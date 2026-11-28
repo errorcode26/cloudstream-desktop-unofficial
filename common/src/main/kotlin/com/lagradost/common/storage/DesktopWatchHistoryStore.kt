@@ -38,7 +38,11 @@ object DesktopWatchHistoryStore {
                         it.showName.isNotBlank() &&
                             !it.showName.equals("Unknown Channel", ignoreCase = true) &&
                             !it.showName.equals("Unknown", ignoreCase = true) &&
-                            (it.duration > 0 || it.position > 0)
+                            (
+                                it.duration > 0 ||
+                                    it.position > 0 ||
+                                    ((it.episode != null || it.season != null) && it.episodeId.isNotEmpty())
+                                )
                     }
                     .map {
                         WatchHistory(
@@ -199,10 +203,13 @@ object DesktopWatchHistoryStore {
         }
     }
 
-    fun setLastWatched(history: WatchHistory, forceNotify: Boolean = false) {
+    private fun isValidHistoryEntry(
+        history: WatchHistory,
+        allowQueuedZeroProgress: Boolean,
+    ): Boolean {
         val name = history.showName.trim()
         if (name.isBlank() || name.equals("Unknown Channel", ignoreCase = true) || name.equals("Unknown", ignoreCase = true)) {
-            return
+            return false
         }
         val normalizedDuration = history.duration.coerceAtLeast(0)
         val normalizedPosition = if (normalizedDuration > 0) {
@@ -210,8 +217,25 @@ object DesktopWatchHistoryStore {
         } else {
             history.position.coerceAtLeast(0)
         }
-        if (normalizedDuration <= 0 && normalizedPosition <= 0) {
+        if (normalizedDuration > 0 || normalizedPosition > 0) return true
+        return allowQueuedZeroProgress &&
+            (history.episode != null || history.season != null) &&
+            !history.episodeId.isNullOrBlank()
+    }
+
+    fun setLastWatched(
+        history: WatchHistory,
+        forceNotify: Boolean = false,
+        allowQueuedZeroProgress: Boolean = false,
+    ) {
+        if (!isValidHistoryEntry(history, allowQueuedZeroProgress)) {
             return
+        }
+        val normalizedDuration = history.duration.coerceAtLeast(0)
+        val normalizedPosition = if (normalizedDuration > 0) {
+            history.position.coerceIn(0, normalizedDuration)
+        } else {
+            history.position.coerceAtLeast(0)
         }
 
         val resolvedProfileId = if (history.parentId.startsWith("p") && history.parentId.contains("_")) {
@@ -249,11 +273,7 @@ object DesktopWatchHistoryStore {
 
     fun setMultipleLastWatched(histories: List<WatchHistory>) {
         val validHistories = histories.filter {
-            val name = it.showName.trim()
-            name.isNotBlank() &&
-                !name.equals("Unknown Channel", ignoreCase = true) &&
-                !name.equals("Unknown", ignoreCase = true) &&
-                (it.duration > 0 || it.position > 0)
+            isValidHistoryEntry(it, allowQueuedZeroProgress = true)
         }
         if (validHistories.isEmpty()) return
         DesktopDataStore.withDbLock {

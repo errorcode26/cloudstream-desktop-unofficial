@@ -30,20 +30,69 @@ internal object DetailsWatchCoordinator {
         return patchedData
     }
 
-    fun buildWatchHistory(providerName: String, ep: Episode, data: LoadResponse): WatchHistory {
-        val effectiveApiName = if (data.apiName.isNotBlank() && APIHolder.getApiFromNameNull(data.apiName) != null) {
-            data.apiName
-        } else {
-            DetailsRepository.findProviderForUrl(data.url)?.name ?: providerName
+    fun resolveEffectiveApiName(
+        providerName: String,
+        data: LoadResponse?,
+        fallbackUrl: String = data?.url.orEmpty(),
+    ): String {
+        val responseApiName = data?.apiName
+        if (!responseApiName.isNullOrBlank() && APIHolder.getApiFromNameNull(responseApiName) != null) {
+            return responseApiName
         }
+        val targetUrl = data?.url?.takeIf { it.isNotBlank() } ?: fallbackUrl
+        return DetailsRepository.findProviderForUrl(targetUrl)?.name ?: providerName
+    }
+
+    fun resolveCandidateParentIds(
+        providerName: String,
+        data: LoadResponse?,
+        fallbackUrl: String,
+    ): List<String> {
+        val currentDataUrl = data?.url?.takeIf { it.isNotBlank() } ?: fallbackUrl
+        val candidateApis = listOfNotNull(
+            resolveEffectiveApiName(providerName, data, fallbackUrl),
+            providerName,
+            data?.apiName?.takeIf { it.isNotBlank() },
+            DetailsRepository.findProviderForUrl(currentDataUrl)?.name,
+            DetailsRepository.findProviderForUrl(fallbackUrl)?.name,
+        ).distinct()
+        val candidateUrls = listOf(currentDataUrl, fallbackUrl)
+            .filter { it.isNotBlank() }
+            .distinct()
+        return buildList {
+            for (api in candidateApis) {
+                for (showUrl in candidateUrls) {
+                    val pid = DesktopDataStore.watchHistoryId(api, showUrl)
+                    add(pid)
+                    if (pid.startsWith("p") && pid.contains("_")) {
+                        add(pid.substringAfter("_"))
+                    }
+                }
+            }
+        }.distinct()
+    }
+
+    internal fun mergeWatchHistoryRows(rows: List<WatchHistory>): Map<String, WatchHistory> {
+        val prioritized = rows.sortedWith(
+            compareByDescending<WatchHistory> { it.duration > 0L && PlayerLinkHandler.isCompleted(it.position, it.duration) }
+                .thenByDescending { it.updateTime }
+                .thenByDescending { it.position },
+        )
+        val merged = LinkedHashMap<String, WatchHistory>(prioritized.size)
+        prioritized.forEachIndexed { idx, row ->
+            val key = row.episodeId?.takeIf { it.isNotBlank() }
+                ?: "__no_id_s${row.season ?: 1}_e${row.episode ?: idx}_${row.parentId}"
+            merged.putIfAbsent(key, row)
+        }
+        return merged
+    }
+
+    fun buildWatchHistory(providerName: String, ep: Episode, data: LoadResponse): WatchHistory {
+        val effectiveApiName = resolveEffectiveApiName(providerName, data, data.url)
         val fallbackParentId = if (effectiveApiName != providerName) {
             DesktopDataStore.watchHistoryId(apiName = providerName, showUrl = data.url)
         } else null
-        val parentId = DesktopDataStore.watchHistoryId(effectiveApiName, data.url) /*
-            apiName = providerName,
-            showUrl = data.url,
-        )
-        */
+        val parentId = DesktopDataStore.watchHistoryId(effectiveApiName, data.url)
         val saved = DesktopDataStore.getEpisodeWatched(parentId, ep.data) ?: fallbackParentId?.let { DesktopDataStore.getEpisodeWatched(it, ep.data) }
             ?: if (data is MovieLoadResponse && ep.data != data.url) {
                 DesktopDataStore.getEpisodeWatched(parentId, data.url)?.also { corrupted ->
@@ -55,10 +104,6 @@ internal object DetailsWatchCoordinator {
             } else {
                 null
             }
-        val resumePos = PlayerLinkHandler.resumeStartSeconds(
-            saved?.position ?: 0L,
-            saved?.duration ?: 0L,
-        )
         val isMovie = data is MovieLoadResponse
         return WatchHistory(
             parentId = parentId,
@@ -71,7 +116,7 @@ internal object DetailsWatchCoordinator {
             episode = if (isMovie) null else ep.episode,
             season = if (isMovie) null else ep.season,
             episodeId = ep.data,
-            position = resumePos,
+            position = saved?.position ?: 0L,
             duration = saved?.duration ?: 0L,
             episodeName = if (isMovie) null else ep.name,
             episodeDescription = ep.description ?: data.plot,
@@ -159,27 +204,33 @@ internal object DetailsWatchCoordinator {
         season: Int? = null,
         episode: Int? = null,
         extraEpisodeIds: List<String> = emptyList(),
+        data: LoadResponse? = null,
     ) {
-        val currentParentId = DesktopDataStore.watchHistoryId(providerName, currentDataUrl)
-        val fallbackParentId = DesktopDataStore.watchHistoryId(providerName, fallbackUrl)
+        val candidateParentIds = if (data != null) {
+            resolveCandidateParentIds(providerName, data, fallbackUrl)
+        } else {
+            val effectiveApiName = resolveEffectiveApiName(providerName, null, currentDataUrl.ifBlank { fallbackUrl })
+            buildList {
+                for (api in listOf(effectiveApiName, providerName).distinct()) {
+                    for (showUrl in listOf(currentDataUrl, fallbackUrl).filter { it.isNotBlank() }.distinct()) {
+                        val pid = DesktopDataStore.watchHistoryId(api, showUrl)
+                        add(pid)
+                        if (pid.startsWith("p") && pid.contains("_")) add(pid.substringAfter("_"))
+                    }
+                }
+            }.distinct()
+        }
 
-        removeWatchHistory.awaitByEpisode(
-            parentId = currentParentId,
-            episodeId = epData,
-            season = season,
-            episode = episode,
-            extraEpisodeIds = extraEpisodeIds,
-        )
-        if (fallbackParentId != currentParentId) {
+        candidateParentIds.forEach { pid ->
             removeWatchHistory.awaitByEpisode(
-                parentId = fallbackParentId,
+                parentId = pid,
                 episodeId = epData,
                 season = season,
                 episode = episode,
                 extraEpisodeIds = extraEpisodeIds,
             )
         }
-        cleanupOrphanWatchHistory(listOf(currentParentId, fallbackParentId))
+        cleanupOrphanWatchHistory(candidateParentIds)
     }
 
     suspend fun toggleEpisodeWatched(
@@ -190,45 +241,35 @@ internal object DetailsWatchCoordinator {
         isWatched: Boolean,
         extraEpisodeIds: List<String> = emptyList(),
     ) {
+        val effectiveApiName = resolveEffectiveApiName(providerName, data, fallbackUrl)
         val currentParentId = DesktopDataStore.watchHistoryId(
-            apiName = providerName,
+            apiName = effectiveApiName,
             showUrl = data.url,
         )
-        val fallbackParentId = DesktopDataStore.watchHistoryId(
-            apiName = providerName,
-            showUrl = fallbackUrl,
-        )
+        val candidateParentIds = resolveCandidateParentIds(providerName, data, fallbackUrl)
 
         if (!isWatched) {
-            DesktopDataStore.removeEpisodeWatched(
-                parentId = currentParentId,
-                episodeId = ep.data,
-                season = ep.season,
-                episode = ep.episode,
-                extraEpisodeIds = extraEpisodeIds,
-            )
-            if (fallbackParentId != currentParentId) {
+            candidateParentIds.forEach { pid ->
                 DesktopDataStore.removeEpisodeWatched(
-                    parentId = fallbackParentId,
+                    parentId = pid,
                     episodeId = ep.data,
                     season = ep.season,
                     episode = ep.episode,
                     extraEpisodeIds = extraEpisodeIds,
                 )
             }
-            cleanupOrphanWatchHistory(listOf(currentParentId, fallbackParentId))
+            cleanupOrphanWatchHistory(candidateParentIds)
             return
         }
 
-        val saved = DesktopDataStore.getEpisodeWatched(currentParentId, ep.data)
-            ?: DesktopDataStore.getEpisodeWatched(fallbackParentId, ep.data)
+        val saved = candidateParentIds.firstNotNullOfOrNull { DesktopDataStore.getEpisodeWatched(it, ep.data) }
         val dur = if (saved != null && saved.duration > 0L) saved.duration else 60L
         val isMovie = data is MovieLoadResponse
         val history = WatchHistory(
             parentId = currentParentId,
             showName = data.name,
             showUrl = data.url,
-            apiName = providerName,
+            apiName = effectiveApiName,
             posterUrl = data.posterUrl,
             episodeThumbnailUrl = ep.posterUrl,
             screenshotUrl = saved?.screenshotUrl,
@@ -250,14 +291,13 @@ internal object DetailsWatchCoordinator {
         val currentIdx = allEps.indexOfFirst { it.data == ep.data }
         if (currentIdx != -1 && currentIdx + 1 < allEps.size) {
             val nextEp = allEps[currentIdx + 1]
-            val existingNext = DesktopDataStore.getEpisodeWatched(currentParentId, nextEp.data)
-                ?: DesktopDataStore.getEpisodeWatched(fallbackParentId, nextEp.data)
+            val existingNext = candidateParentIds.firstNotNullOfOrNull { DesktopDataStore.getEpisodeWatched(it, nextEp.data) }
             if (existingNext == null) {
                 val nextEpHistory = WatchHistory(
                     parentId = currentParentId,
                     showName = data.name,
                     showUrl = data.url,
-                    apiName = providerName,
+                    apiName = effectiveApiName,
                     posterUrl = data.posterUrl,
                     episodeThumbnailUrl = nextEp.posterUrl ?: data.posterUrl,
                     screenshotUrl = null,
@@ -270,7 +310,7 @@ internal object DetailsWatchCoordinator {
                     episodeName = nextEp.name,
                     episodeDescription = nextEp.description ?: data.plot,
                 )
-                DesktopDataStore.setLastWatched(nextEpHistory, forceNotify = true)
+                DesktopDataStore.setLastWatched(nextEpHistory, forceNotify = true, allowQueuedZeroProgress = true)
             } else if (existingNext.position < (existingNext.duration * 0.9)) {
                 DesktopDataStore.setLastWatched(
                     existingNext.copy(
@@ -294,9 +334,10 @@ internal object DetailsWatchCoordinator {
         currentWatchHistory: Map<String, WatchHistory>,
         backupSeasonHistory: Map<String, WatchHistory>,
     ): Map<String, WatchHistory> {
+        val effectiveApiName = resolveEffectiveApiName(providerName, data, fallbackUrl)
         val currentDataUrl = data.url
-        val currentParentId = DesktopDataStore.watchHistoryId(providerName, currentDataUrl)
-        val fallbackParentId = DesktopDataStore.watchHistoryId(providerName, fallbackUrl)
+        val currentParentId = DesktopDataStore.watchHistoryId(effectiveApiName, currentDataUrl)
+        val candidateParentIds = resolveCandidateParentIds(providerName, data, fallbackUrl)
 
         if (isWatched) {
             val newBackupMap = mutableMapOf<String, WatchHistory>()
@@ -307,8 +348,9 @@ internal object DetailsWatchCoordinator {
                 if (hist != null) {
                     newBackupMap[ep.data] = hist
                 }
-                val saved = DesktopDataStore.getEpisodeWatched(currentParentId, ep.data)
-                    ?: DesktopDataStore.getEpisodeWatched(fallbackParentId, ep.data)
+                val saved = candidateParentIds.firstNotNullOfOrNull {
+                    DesktopDataStore.getEpisodeWatched(it, ep.data)
+                }
                 val dur = if (saved != null && saved.duration > 0L) saved.duration else 60L
                 val isMovie = data is MovieLoadResponse
                 historiesToSave.add(
@@ -316,7 +358,7 @@ internal object DetailsWatchCoordinator {
                         parentId = currentParentId,
                         showName = data.name,
                         showUrl = data.url,
-                        apiName = providerName,
+                        apiName = effectiveApiName,
                         posterUrl = data.posterUrl,
                         episodeThumbnailUrl = ep.posterUrl,
                         screenshotUrl = saved?.screenshotUrl,
@@ -341,15 +383,16 @@ internal object DetailsWatchCoordinator {
                 val lastIdx = allEps.indexOfFirst { it.data == lastWatchedEp.data }
                 if (lastIdx != -1 && lastIdx + 1 < allEps.size) {
                     val nextEp = allEps[lastIdx + 1]
-                    val existingNext = DesktopDataStore.getEpisodeWatched(currentParentId, nextEp.data)
-                        ?: DesktopDataStore.getEpisodeWatched(fallbackParentId, nextEp.data)
+                    val existingNext = candidateParentIds.firstNotNullOfOrNull {
+                        DesktopDataStore.getEpisodeWatched(it, nextEp.data)
+                    }
                     if (existingNext == null) {
                         historiesToSave.add(
                             WatchHistory(
                                 parentId = currentParentId,
                                 showName = data.name,
                                 showUrl = data.url,
-                                apiName = providerName,
+                                apiName = effectiveApiName,
                                 posterUrl = data.posterUrl,
                                 episodeThumbnailUrl = nextEp.posterUrl ?: data.posterUrl,
                                 screenshotUrl = null,
@@ -392,7 +435,7 @@ internal object DetailsWatchCoordinator {
                             parentId = currentParentId,
                             showName = data.name,
                             showUrl = data.url,
-                            apiName = providerName,
+                            apiName = effectiveApiName,
                             posterUrl = data.posterUrl,
                             episodeThumbnailUrl = ep.posterUrl,
                             screenshotUrl = backup.screenshotUrl,
@@ -418,11 +461,10 @@ internal object DetailsWatchCoordinator {
                 DesktopDataStore.setMultipleLastWatched(historiesToRestore)
             }
             if (episodesToRemove.isNotEmpty()) {
-                DesktopDataStore.removeMultipleEpisodesWatched(currentParentId, episodesToRemove)
-                if (fallbackParentId != currentParentId) {
-                    DesktopDataStore.removeMultipleEpisodesWatched(fallbackParentId, episodesToRemove)
+                candidateParentIds.forEach { pid ->
+                    DesktopDataStore.removeMultipleEpisodesWatched(pid, episodesToRemove)
                 }
-                cleanupOrphanWatchHistory(listOf(currentParentId, fallbackParentId))
+                cleanupOrphanWatchHistory(candidateParentIds)
             }
             return emptyMap()
         }

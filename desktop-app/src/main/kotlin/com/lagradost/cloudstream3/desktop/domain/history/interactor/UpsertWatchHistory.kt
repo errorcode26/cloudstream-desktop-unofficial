@@ -12,6 +12,10 @@ class UpsertWatchHistory(
         repository.upsert(history, forceNotify = forceNotify)
     }
 
+    suspend fun awaitQueued(history: WatchHistory, forceNotify: Boolean = false) = withContext(Dispatchers.IO) {
+        repository.upsertQueued(history, forceNotify = forceNotify)
+    }
+
     suspend fun markEpisodeWatched(
         parentId: String,
         episodeId: String,

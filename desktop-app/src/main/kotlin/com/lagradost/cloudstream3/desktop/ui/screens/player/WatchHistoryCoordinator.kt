@@ -66,7 +66,7 @@ internal object WatchHistoryCoordinator {
                         episodeName = nextEpisode.name,
                         episodeDescription = nextEpisode.description,
                     )
-                    saveProgress.await(nextEpHistory, forceNotify = forceNotify)
+                    saveProgress.awaitQueued(nextEpHistory, forceNotify = forceNotify)
                 } else {
                     saveProgress.await(
                         existingNext.copy(

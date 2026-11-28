@@ -38,6 +38,10 @@ class WatchHistoryRepositoryImpl : WatchHistoryRepository {
         DesktopDataStore.setLastWatched(history, forceNotify = forceNotify)
     }
 
+    override suspend fun upsertQueued(history: WatchHistory, forceNotify: Boolean) = withContext(Dispatchers.IO) {
+        DesktopDataStore.setLastWatched(history, forceNotify = forceNotify, allowQueuedZeroProgress = true)
+    }
+
     override suspend fun deleteByParent(parentId: String) = withContext(Dispatchers.IO) {
         DesktopDataStore.removeWatchHistory(parentId)
     }

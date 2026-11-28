@@ -373,13 +373,32 @@ fun Episode.matchesHistory(history: WatchHistory?): Boolean {
 
 class EpisodeHistoryLookup(historyMap: Map<String, WatchHistory>) {
     private val byData = historyMap
-    private val bySeasonEp: Map<Pair<Int, Int>, WatchHistory> = historyMap.values
-        .mapNotNull { hist -> hist.episode?.let { ep -> Pair(Pair(hist.season ?: 1, ep), hist) } }
-        .toMap()
+    private val bySeasonEp: Map<Pair<Int, Int>, WatchHistory> = run {
+        val prioritized = historyMap.values.sortedWith(
+            compareByDescending<WatchHistory> { it.duration > 0L && PlayerLinkHandler.isCompleted(it.position, it.duration) }
+                .thenByDescending { it.updateTime }
+                .thenByDescending { it.position },
+        )
+        val map = HashMap<Pair<Int, Int>, WatchHistory>(prioritized.size)
+        prioritized.forEach { hist ->
+            hist.episode?.let { epNum ->
+                map.putIfAbsent(Pair(hist.season ?: 1, epNum), hist)
+            }
+        }
+        map
+    }
 
     fun find(ep: Episode): WatchHistory? {
-        return byData[ep.data] ?: ep.episode?.let { epNum ->
-            bySeasonEp[Pair(ep.season ?: 1, epNum)]
+        val direct = byData[ep.data]
+        val byNum = ep.episode?.let { epNum -> bySeasonEp[Pair(ep.season ?: 1, epNum)] }
+        return when {
+            direct == null -> byNum
+            byNum == null -> direct
+            byNum.duration > 0L && direct.duration <= 0L -> byNum
+            byNum.duration > 0L && direct.duration > 0L &&
+                !PlayerLinkHandler.isCompleted(direct.position, direct.duration) &&
+                PlayerLinkHandler.isCompleted(byNum.position, byNum.duration) -> byNum
+            else -> direct
         }
     }
 }

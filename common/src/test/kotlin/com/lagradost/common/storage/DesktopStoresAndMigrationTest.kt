@@ -151,11 +151,23 @@ class DesktopStoresAndMigrationTest {
         val epParent = DesktopWatchHistoryStore.watchHistoryId("SrcApi", "https://example.org/show/alpha", season = 1, episode = 2, episodeData = "e2", profileId = 0)
         assertNotEquals(parent0, epParent)
 
-        // Unknown / zero-progress entries must be filtered out
+        // Unknown / unqueued zero-progress entries must be filtered out
         DesktopWatchHistoryStore.setLastWatched(
             WatchHistory(parent0, "Unknown", "https://example.org/show/alpha", "SrcApi", null, null, null, 1, 1, "e0", 100L, 1000L),
         )
+        DesktopWatchHistoryStore.setLastWatched(
+            WatchHistory(parent0, "Alpha", "https://example.org/show/alpha", "SrcApi", null, null, null, 1, 1, "e0", 0L, 0L),
+            allowQueuedZeroProgress = false,
+        )
         assertTrue(DesktopWatchHistoryStore.getAllWatchHistory(profileId = 0).isEmpty())
+
+        // Queued next-episode placeholder persists only when allowQueuedZeroProgress=true for an episode with ID
+        DesktopWatchHistoryStore.setLastWatched(
+            WatchHistory(parent0, "Alpha", "https://example.org/show/alpha", "SrcApi", null, null, null, 2, 1, "queued-e2", 0L, 0L),
+            allowQueuedZeroProgress = true,
+        )
+        assertEquals("queued-e2", DesktopWatchHistoryStore.getAllWatchHistory(profileId = 0).singleOrNull()?.episodeId)
+        DesktopWatchHistoryStore.removeEpisodeWatched(parent0, "queued-e2")
 
         DesktopWatchHistoryStore.setMultipleLastWatched(
             listOf(

@@ -6124,13 +6124,6 @@
         evaluateUIStates();
         document.getElementById('overlay').style.opacity = '';
         forceShowLoading();
-        if (episodesData && currentEpisodeId && durationMs > 0 && (currentPosMs / durationMs) >= 0.80) {
-            const curEp = episodesData.find(e => e.id === currentEpisodeId);
-            if (curEp) {
-                curEp.isSeen = true;
-                curEp.watchedPercentage = 100;
-            }
-        }
         send('loadNextEpisode');
     };
     window.triggerNextEpisode = triggerNextEpisode; nextEpBtn.addEventListener('click', e => { e.stopPropagation(); triggerNextEpisode(); });

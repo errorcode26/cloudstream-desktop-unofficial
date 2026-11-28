@@ -3,6 +3,7 @@ package com.lagradost.cloudstream3.desktop.domain.history.interactor
 import com.lagradost.common.storage.WatchHistory
 import org.junit.jupiter.api.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertNull
 
 class GetContinueWatchingTest {
 
@@ -75,8 +76,47 @@ class GetContinueWatchingTest {
         assertEquals(1, result.size)
         val advanced = result[0]
         assertEquals(4, advanced.episode)
+        assertEquals(null, advanced.episodeId)
         assertEquals(0L, advanced.position)
         assertEquals(0L, advanced.duration)
+        assertNull(advanced.episodeName)
+        assertNull(advanced.episodeDescription)
+    }
+
+    @Test
+    fun testPrefersQueuedZeroProgressNextEpisodeAcrossSeasons() {
+        val input = listOf(
+            createHistory(
+                parentId = "series-1",
+                episode = 12,
+                season = 1,
+                position = 1440L,
+                duration = 1440L,
+                updateTime = 2000L,
+            ),
+            WatchHistory(
+                parentId = "series-1",
+                showName = "Test Show",
+                showUrl = "https://example.com/series-1",
+                apiName = "TestProvider",
+                posterUrl = null,
+                episodeThumbnailUrl = null,
+                screenshotUrl = null,
+                episode = 1,
+                season = 2,
+                episodeId = "series-1-s2-e1",
+                position = 0L,
+                duration = 0L,
+                updateTime = 3000L,
+                episodeName = "Season 2 Premiere",
+            ),
+        )
+
+        val result = GetContinueWatching.filterContinueWatching(input)
+        assertEquals(1, result.size)
+        assertEquals(2, result[0].season)
+        assertEquals(1, result[0].episode)
+        assertEquals("series-1-s2-e1", result[0].episodeId)
     }
 
     @Test

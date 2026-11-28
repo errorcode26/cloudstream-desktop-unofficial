@@ -35,6 +35,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.Assertions.assertEquals
@@ -508,5 +509,160 @@ class PlayerRegressionTests {
         // Verify episode watched threshold alignment at 85% vs 80%
         assertTrue(syncState.episodes[0].isSeen, "Episode at 85% should be marked seen")
         assertFalse(syncState.episodes[1].isSeen, "Episode at 80% before explicit Next Episode flush should remain in-progress")
+    }
+
+    @Test
+    fun `PlayerState syncFinalPositionAtEof clears pending seek lock and accepts near-EOF position`() {
+        val state = PlayerState()
+        state._durationMs.value = 1_440_000L
+        state.notifySeekTo(1_200_000L)
+
+        // Near-EOF tick immediately unlocks without a 10s freeze
+        state.updatePositionFromPlayer(1_439_000L)
+        assertEquals(1_439_000L, state.positionMs.value)
+
+        // syncFinalPositionAtEof force-clears seek lock even for arbitrary clamped coordinates
+        state.notifySeekTo(900_000L)
+        state.syncFinalPositionAtEof(posMs = 1_438_500L, durMs = 1_440_000L)
+        assertEquals(-1L, state.targetSeekMs)
+        assertEquals(1_438_500L, state.positionMs.value)
+        assertEquals(1_440_000L, state.durationMs.value)
+    }
+
+    @Test
+    @Suppress("DEPRECATION_ERROR")
+    fun `EmbeddedPlayerViewModel completes short-episode EOF despite longer series metadata and does not delete prior history on 0ms error`() = runBlocking {
+        val fakeRepo = FakeWatchHistoryRepository()
+        val saveInteractor = SavePlaybackProgress(fakeRepo, UpsertWatchHistory(fakeRepo))
+        var fakeClockMs = 2_000_000L
+
+        val parentId = "p0_SrcA_999"
+        val ep1File = File(tempDir, "ep1_eof.mkv").apply { writeText("stub1") }
+        val ep2File = File(tempDir, "ep2_eof.mkv").apply { writeText("stub2") }
+
+        val ep1 = Episode(data = ep1File.absolutePath, name = "Episode 1", season = 1, episode = 1)
+        val ep2 = Episode(data = ep2File.absolutePath, name = "Episode 2", season = 1, episode = 2)
+        val ep1Link = newExtractorLink("Offline", "Ep1", ep1File.absolutePath, ExtractorLinkType.VIDEO) {
+            this.quality = Qualities.P1080.value
+        }
+
+        // Pre-existing completed Ep 1 row in DesktopDataStore must survive a failed load on Ep 2 at 0ms
+        DesktopDataStore.setLastWatched(
+            WatchHistory(
+                parentId = parentId,
+                showName = "Sample Show",
+                showUrl = "https://cdn.example.invalid/show",
+                apiName = "Offline",
+                posterUrl = null,
+                episodeThumbnailUrl = null,
+                screenshotUrl = null,
+                episode = 1,
+                season = 1,
+                episodeId = ep1.data,
+                position = 600L,
+                duration = 600L,
+            ),
+            forceNotify = true,
+        )
+
+        val mockSeriesResponse = com.lagradost.cloudstream3.TvSeriesLoadResponse(
+            name = "Sample Show",
+            url = "https://cdn.example.invalid/show",
+            apiName = "Offline",
+            type = com.lagradost.cloudstream3.TvType.TvSeries,
+            episodes = listOf(ep1, ep2),
+            duration = 60, // Show metadata says 60m while Ep 1 stream is 10m (600s)
+        )
+
+        val launchData = VideoLaunchData(
+            links = listOf(ep1Link),
+            initialIndex = 0,
+            title = "Sample Show - S1E1",
+            subtitles = emptyList(),
+            startPositionMs = 0L,
+            history = WatchHistory(
+                parentId = parentId,
+                showName = "Sample Show",
+                showUrl = "https://cdn.example.invalid/show",
+                apiName = "Offline",
+                posterUrl = null,
+                episodeThumbnailUrl = null,
+                screenshotUrl = null,
+                episode = 1,
+                season = 1,
+                episodeId = ep1.data,
+                position = 0L,
+                duration = 0L,
+            ),
+            loadResponse = mockSeriesResponse,
+            episodes = listOf(ep1, ep2),
+        )
+
+        val vm = EmbeddedPlayerViewModel(
+            savePlaybackProgress = saveInteractor,
+            trackerSyncEngine = null,
+            trackingRepository = null,
+            clockMs = { fakeClockMs },
+        )
+
+        val receivedEffects = CopyOnWriteArrayList<com.lagradost.cloudstream3.desktop.ui.screens.player.contract.PlayerUiEffect>()
+        val effectJob = launch {
+            vm.effectFlow.collect { receivedEffects.add(it) }
+        }
+
+        try {
+            vm.onEvent(PlayerUiEvent.OnInit(launchData))
+            vm.onEvent(PlayerUiEvent.OnPlaybackReady)
+            repeat(40) {
+                if (vm.uiState.value.phase is PlayerPhase.Playing) return@repeat
+                delay(15)
+            }
+            assertTrue(vm.uiState.value.phase is PlayerPhase.Playing)
+
+            vm.playerState._durationMs.value = 600_000L
+            vm.playerState._isBuffering.value = false
+            vm.playerState._isPaused.value = false
+
+            // Watch 200s -> skip -> reach EOF at 592s/600s
+            for (sec in 0L..200L step 4L) {
+                fakeClockMs += 1_000L
+                vm.playerState.updatePositionFromPlayer(sec * 1000L)
+                delay(1)
+            }
+            vm.playerState.syncFinalPositionAtEof(posMs = 592_000L, durMs = 600_000L)
+            vm.onEvent(PlayerUiEvent.OnPlaybackFinished)
+
+            repeat(50) {
+                val saved = fakeRepo.getByEpisode(parentId, ep1.data)
+                val queued = fakeRepo.getByEpisode(parentId, ep2.data)
+                if (saved != null && saved.position == 600L && queued != null) return@repeat
+                delay(25)
+            }
+            val savedEp1 = fakeRepo.getByEpisode(parentId, ep1.data)
+            assertNotNull(savedEp1)
+            assertEquals(600L, savedEp1!!.position, "EOF with skipped section and differing series average duration must mark completed")
+            assertNotNull(fakeRepo.getByEpisode(parentId, ep2.data), "Completed ep1 must queue ep2")
+            assertTrue(
+                receivedEffects.any { it is com.lagradost.cloudstream3.desktop.ui.screens.player.contract.PlayerUiEffect.ShowVideoEnded },
+                "Verified EOF completion must emit ShowVideoEnded effect",
+            )
+
+            // Drive all retries to Exhausted at 0ms -> prior DesktopDataStore ep1 row must stay intact
+            vm.playerState.reset()
+            repeat(3) {
+                if (vm.uiState.value.phase !is PlayerPhase.Exhausted) {
+                    vm.onEvent(PlayerUiEvent.OnPlaybackError(ep1Link.url, "Dead link"))
+                    delay(20)
+                }
+            }
+            assertTrue(vm.uiState.value.phase is PlayerPhase.Exhausted)
+            assertNotNull(
+                DesktopDataStore.getEpisodeWatched(parentId, ep1.data),
+                "Failing playback at 0ms must never delete existing series watch history",
+            )
+        } finally {
+            effectJob.cancel()
+            vm.dispose()
+        }
     }
 }

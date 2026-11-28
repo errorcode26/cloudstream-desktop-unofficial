@@ -463,8 +463,11 @@ object DesktopDataStore {
     fun getEpisodeWatched(parentId: String, episodeId: String?): WatchHistory? =
         DesktopWatchHistoryStore.getEpisodeWatched(parentId, episodeId)
 
-    fun setLastWatched(history: WatchHistory, forceNotify: Boolean = false) =
-        DesktopWatchHistoryStore.setLastWatched(history, forceNotify)
+    fun setLastWatched(
+        history: WatchHistory,
+        forceNotify: Boolean = false,
+        allowQueuedZeroProgress: Boolean = false,
+    ) = DesktopWatchHistoryStore.setLastWatched(history, forceNotify, allowQueuedZeroProgress)
 
     fun setMultipleLastWatched(histories: List<WatchHistory>) =
         DesktopWatchHistoryStore.setMultipleLastWatched(histories)

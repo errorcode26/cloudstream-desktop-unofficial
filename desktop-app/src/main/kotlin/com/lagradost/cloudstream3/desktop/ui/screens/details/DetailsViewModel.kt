@@ -20,7 +20,11 @@ import com.lagradost.common.storage.DesktopDataStore
 import com.lagradost.common.storage.WatchHistory
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.drop
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 
 class DetailsViewModel(
@@ -47,6 +51,8 @@ class DetailsViewModel(
     initialState = cachedUiState?.copy(
         fetchFailed = false,
         error = null,
+        watchHistory = emptyMap(),
+        bookmarks = emptyMap(),
         selectedSeason = initialSeason ?: cachedUiState.selectedSeason,
         hasUserSelectedSeason = initialSeason != null,
         canonicalSeed = canonicalSeed ?: cachedUiState.canonicalSeed,
@@ -117,19 +123,20 @@ class DetailsViewModel(
             }
         }
         viewModelScope.launch(Dispatchers.IO) {
-            getWatchHistory.subscribeAll().collect {
-                val currentDataUrl = uiState.value.response?.url ?: url
-                val currentParentId = DesktopDataStore.watchHistoryId(provider.name, currentDataUrl)
-                val fallbackParentId = DesktopDataStore.watchHistoryId(provider.name, url)
+            combine(
+                getWatchHistory.subscribeAll(),
+                uiState.map { Pair(it.response?.url, it.response?.apiName) }.distinctUntilChanged(),
+            ) { _, _ ->
+                DetailsWatchCoordinator.resolveCandidateParentIds(
+                    providerName = provider.name,
+                    data = uiState.value.response,
+                    fallbackUrl = url,
+                )
+            }.collectLatest { parentIds ->
+                val allRows = parentIds.flatMap { pid -> getWatchHistory.awaitByParent(pid) }
+                val historyMap = DetailsWatchCoordinator.mergeWatchHistoryRows(allRows)
 
-                val historyMap = (
-                    getWatchHistory.awaitByParent(currentParentId) +
-                        getWatchHistory.awaitByParent(fallbackParentId)
-                    )
-                    .distinctBy { it.episodeId }
-                    .associateBy { it.episodeId ?: "" }
-
-                if (uiState.value.watchHistory == historyMap) return@collect
+                if (uiState.value.watchHistory == historyMap) return@collectLatest
 
                 val latestHistory = historyMap.values.maxByOrNull { it.updateTime }
                 val resp = uiState.value.response
@@ -645,6 +652,7 @@ class DetailsViewModel(
                 season = ep.season,
                 episode = ep.episode,
                 extraEpisodeIds = candidateIds,
+                data = data,
             )
         }
     }
@@ -664,7 +672,8 @@ class DetailsViewModel(
         // Optimistic in-memory update for instant UI feedback
         val updatedMap = uiState.value.watchHistory.toMutableMap()
         if (isWatched) {
-            val currentParentId = DesktopDataStore.watchHistoryId(provider.name, data.url)
+            val effectiveApiName = DetailsWatchCoordinator.resolveEffectiveApiName(provider.name, data, url)
+            val currentParentId = DesktopDataStore.watchHistoryId(effectiveApiName, data.url)
             val saved = updatedMap[ep.data] ?: updatedMap.values.find { ep.matchesHistory(it) }
             val dur = if (saved != null && saved.duration > 0L) saved.duration else 60L
             val isMovie = data is MovieLoadResponse
@@ -672,7 +681,7 @@ class DetailsViewModel(
                 parentId = currentParentId,
                 showName = data.name,
                 showUrl = data.url,
-                apiName = provider.name,
+                apiName = effectiveApiName,
                 posterUrl = data.posterUrl,
                 episodeThumbnailUrl = ep.posterUrl,
                 screenshotUrl = saved?.screenshotUrl,
@@ -746,7 +755,8 @@ class DetailsViewModel(
         // Optimistic in-memory update for instant UI feedback
         val updatedMap = uiState.value.watchHistory.toMutableMap()
         if (isWatched) {
-            val currentParentId = DesktopDataStore.watchHistoryId(provider.name, data.url)
+            val effectiveApiName = DetailsWatchCoordinator.resolveEffectiveApiName(provider.name, data, url)
+            val currentParentId = DesktopDataStore.watchHistoryId(effectiveApiName, data.url)
             val isMovie = data is MovieLoadResponse
             targetEpisodes.forEach { ep ->
                 val saved = updatedMap[ep.data] ?: updatedMap.values.find { ep.matchesHistory(it) }
@@ -755,7 +765,7 @@ class DetailsViewModel(
                     parentId = currentParentId,
                     showName = data.name,
                     showUrl = data.url,
-                    apiName = provider.name,
+                    apiName = effectiveApiName,
                     posterUrl = data.posterUrl,
                     episodeThumbnailUrl = ep.posterUrl,
                     screenshotUrl = saved?.screenshotUrl,

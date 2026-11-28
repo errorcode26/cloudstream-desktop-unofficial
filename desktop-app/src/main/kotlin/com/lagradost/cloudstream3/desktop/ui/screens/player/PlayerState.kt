@@ -202,6 +202,19 @@ class PlayerState {
         com.lagradost.player.impl.proxy.LocalStreamProxyState.reset()
     }
 
+    /** Forces exact end-of-file coordinates past any pending seek lock before completion evaluation. */
+    fun syncFinalPositionAtEof(posMs: Long, durMs: Long) {
+        targetSeekMs = -1L
+        if (durMs > 0L) {
+            _durationMs.value = durMs
+        }
+        if (posMs > 0L) {
+            val effectiveDur = _durationMs.value
+            val clampedPos = if (effectiveDur > 0L) minOf(posMs, effectiveDur) else posMs
+            _positionMs.value = clampedPos
+        }
+    }
+
     fun togglePlayPause() {
         engine?.togglePause()
         _isPaused.value = !isPaused.value
@@ -290,25 +303,20 @@ class PlayerState {
 
     fun setSpeed(speed: Float) = setPlaybackSpeed(speed)
 
-    // Called by the native event observer loop
-    // Smart debounced to prevent stale time-pos events from reverting the slider visually right after a seek.
+    // Called by the native event observer loop.
+    // Suppresses brief pre-seek stale frames without dropping keyframe-snapped or EOF-clamped playback ticks.
     fun updatePositionFromPlayer(posMs: Long) {
         val now = System.currentTimeMillis()
         if (targetSeekMs != -1L) {
-            // We recently sought to targetSeekMs.
-            // If the player's reported posMs is within 2 seconds of targetSeekMs,
-            // we consider the seek "completed" and resume normal updates.
-            if (kotlin.math.abs(posMs - targetSeekMs) < 2000L) {
+            val durMs = _durationMs.value
+            val elapsedSinceSeekMs = now - lastSeekTime
+            val diffMs = kotlin.math.abs(posMs - targetSeekMs)
+            val isNearEof = durMs > 0L && posMs >= durMs - 2000L
+            val isKeyframeSettled = elapsedSinceSeekMs >= 400L && diffMs < 5000L
+            if (diffMs < 2000L || isNearEof || isKeyframeSettled || elapsedSinceSeekMs >= 2500L) {
                 targetSeekMs = -1L
-            } else if (now - lastSeekTime < 10000L) {
-                // If it's not close to the target, AND we are within a 10-second grace period,
-                // it means the player is still reporting the OLD time or is still buffering.
-                // IGNORE this update to prevent rubber-banding.
-                return
             } else {
-                // 10 seconds have passed and it's STILL not close to the target.
-                // The seek probably failed, was queued behind another, or we hit EOF. Reset and accept.
-                targetSeekMs = -1L
+                return
             }
         }
 

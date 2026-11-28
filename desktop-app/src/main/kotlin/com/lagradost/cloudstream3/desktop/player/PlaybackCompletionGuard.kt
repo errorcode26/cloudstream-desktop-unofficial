@@ -20,7 +20,7 @@ class PlaybackCompletionGuard(
         private const val MIN_UNIQUE_COVERAGE_RATIO = 0.45f
         private const val MIN_PRIOR_RESUME_RATIO = 0.45f
         private const val MAX_PLAYBACK_BUCKET_SEC = 86_400L
-        private const val MAX_TICK_STEP_SEC = 12L
+        private const val MAX_TICK_STEP_SEC = 16L
         private const val DEFAULT_MIN_AUTO_TRACK_ACTIVE_SEC = 10L
     }
 
@@ -59,6 +59,10 @@ class PlaybackCompletionGuard(
         sessionEndedWithError = true
         lastTrackedPosSec = -1L
         lastTickWallMs = 0L
+    }
+
+    fun clearError() {
+        sessionEndedWithError = false
     }
 
     fun updateExpectedDurationMinutes(minutes: Int?) {
@@ -108,8 +112,8 @@ class PlaybackCompletionGuard(
         }
 
         val elapsedWallSec = ((nowMs - lastTickWallMs) / 1000.0).coerceAtLeast(0.0)
-        // Reject seeks/scrub jumps that advance faster than max playback speed (<= 3.5x + jitter slack).
-        val maxCredibleAdvance = (elapsedWallSec * 3.5 + 2.0)
+        // Allow up to 4.0x UI playback speed with scheduler jitter slack while rejecting scrub jumps.
+        val maxCredibleAdvance = (elapsedWallSec * 4.5 + 3.0)
         if (deltaMediaSec <= MAX_TICK_STEP_SEC && deltaMediaSec.toDouble() <= maxCredibleAdvance) {
             val startBucket = (lastTrackedPosSec + 1L).coerceIn(0L, MAX_PLAYBACK_BUCKET_SEC)
             val endBucket = posSec.coerceIn(0L, MAX_PLAYBACK_BUCKET_SEC)
@@ -152,6 +156,7 @@ class PlaybackCompletionGuard(
         posSec: Long,
         durSec: Long,
         completionThreshold: Float = 0.85f,
+        atEof: Boolean = false,
     ): Boolean {
         if (sessionEndedWithError) return false
         if (!isDurationValidForCompletion(durSec)) return false
@@ -167,11 +172,17 @@ class PlaybackCompletionGuard(
             return true
         }
 
-        // Valid prior progress on the same media credits already-watched offset alongside current session playback.
+        // At verified engine EOF, genuine active playback past the floor qualifies even when intros/segments were skipped.
+        if (atEof && activeSessionWatchedSec >= fullWatchFloor) {
+            return true
+        }
+
+        // Valid prior progress on the same media (with mirror duration slack) credits already-watched offset.
+        val durationToleranceSec = maxOf(90L, (maxOf(priorDurationSec, durSec) * 0.12f).toLong())
         val hasSameMediaPrior = priorDurationSec >= MIN_HISTORY_PERSIST_DURATION_SEC &&
             priorPositionSec > 0L &&
-            abs(priorDurationSec - durSec) <= 60L
-        if (!hasSameMediaPrior || posSec <= priorPositionSec) {
+            abs(priorDurationSec - durSec) <= durationToleranceSec
+        if (!hasSameMediaPrior || (!atEof && posSec <= priorPositionSec)) {
             return false
         }
 
@@ -185,10 +196,19 @@ class PlaybackCompletionGuard(
         val combinedCoveredSec = cappedPriorSec + (uniqueWatchedSec - overlapWithPriorSec).coerceAtLeast(0L)
         val combinedCoverage = combinedCoveredSec.toFloat() / durSec.toFloat()
         val priorRatio = priorPositionSec.toFloat() / priorDurationSec.toFloat()
-        val resumeWatchFloor = minOf(20L, (durSec * 0.05f).toLong().coerceAtLeast(10L))
+        val baseResumeFloor = minOf(20L, (durSec * 0.05f).toLong().coerceAtLeast(10L))
+        val effectiveResumeFloor = if (atEof && durSec > priorPositionSec) {
+            ((durSec - priorPositionSec) / 2L).coerceIn(3L, baseResumeFloor)
+        } else if (atEof) {
+            3L
+        } else {
+            baseResumeFloor
+        }
 
-        return activeSessionWatchedSec >= resumeWatchFloor &&
-            (combinedCoverage >= MIN_UNIQUE_COVERAGE_RATIO || priorRatio >= MIN_PRIOR_RESUME_RATIO)
+        val hasRequiredCoverage = combinedCoverage >= MIN_UNIQUE_COVERAGE_RATIO ||
+            priorRatio >= MIN_PRIOR_RESUME_RATIO ||
+            atEof
+        return activeSessionWatchedSec >= effectiveResumeFloor && hasRequiredCoverage
     }
 
     /**
@@ -225,9 +245,10 @@ class PlaybackCompletionGuard(
         posSec: Long,
         durSec: Long,
         completionThreshold: Float = 0.85f,
+        atEof: Boolean = false,
     ): Long {
         if (durSec <= 0L || posSec <= 0L) return 0L
-        if (canMarkCompleted(posSec, durSec, completionThreshold)) {
+        if (canMarkCompleted(posSec, durSec, completionThreshold, atEof)) {
             return durSec
         }
         val safePartialCap = ((durSec * (completionThreshold - 0.05f)).toLong()).coerceAtLeast(0L)

@@ -62,6 +62,7 @@ class EmbeddedPlayerViewModel(
     private val linkRetries = mutableMapOf<String, Int>()
     private val completionGuard = PlaybackCompletionGuard(clockMs)
     private val autoSyncedEpisodeKeys = ConcurrentHashMap.newKeySet<String>()
+    private val completedEpisodeKeysInSession = ConcurrentHashMap.newKeySet<String>()
     private val hasShownNowPlayingToast = AtomicBoolean(false)
     @Volatile
     private var playbackGeneration = 0L
@@ -231,6 +232,7 @@ class EmbeddedPlayerViewModel(
         val currentPosSec = playerState.positionMs.value / 1000L
         val showName = currentData?.history?.showName?.trim().orEmpty()
         val isValidName = showName.isNotBlank() && !showName.equals("Unknown Channel", ignoreCase = true) && !showName.equals("Unknown", ignoreCase = true)
+        val pendingFlushJob = flushJob
         if (currentData != null && isValidName && currentDurSec > 0 && currentPosSec > 0) {
             dispatchAutoTrackerCompletionIfEligible(currentData, currentPosSec, currentDurSec)
             val screenshotPath = "${com.lagradost.common.platform.PlatformPaths.appDataDir.absolutePath}/screenshots/history_${currentData.history.parentId}.jpg"
@@ -245,20 +247,30 @@ class EmbeddedPlayerViewModel(
             )
             if (safeUpdate != null) {
                 val (updatedHistory, allowCompletion) = safeUpdate
-                com.lagradost.cloudstream3.desktop.utils.appScope.launch(Dispatchers.IO) {
-                    try {
-                        File(screenshotPath).parentFile?.mkdirs()
-                        playerState.takeScreenshot(screenshotPath)
-                        WatchHistoryCoordinator.saveWithNextEpisodeQueue(
-                            history = updatedHistory,
-                            hasNextEpisode = hasNextEpisode,
-                            nextEpisode = nextEpisodeData,
-                            saveProgress = savePlaybackProgress,
-                            forceNotify = true,
-                            allowCompletion = allowCompletion,
-                        )
-                    } catch (e: Exception) {
-                        AppLogger.e("EmbeddedPlayerViewModel", "Failed to save history or screenshot on dispose", e)
+                val epKey = episodeSessionKey(updatedHistory)
+                val shouldSkipDowngrade = !allowCompletion && completedEpisodeKeysInSession.contains(epKey)
+                if (!shouldSkipDowngrade) {
+                    if (allowCompletion) {
+                        completedEpisodeKeysInSession.add(epKey)
+                    }
+                    com.lagradost.cloudstream3.desktop.utils.appScope.launch(Dispatchers.IO) {
+                        try {
+                            File(screenshotPath).parentFile?.mkdirs()
+                            playerState.takeScreenshot(screenshotPath)
+                            pendingFlushJob?.join()
+                            historyPersistenceMutex.withLock {
+                                WatchHistoryCoordinator.saveWithNextEpisodeQueue(
+                                    history = updatedHistory,
+                                    hasNextEpisode = hasNextEpisode,
+                                    nextEpisode = nextEpisodeData,
+                                    saveProgress = savePlaybackProgress,
+                                    forceNotify = true,
+                                    allowCompletion = allowCompletion,
+                                )
+                            }
+                        } catch (e: Exception) {
+                            AppLogger.e("EmbeddedPlayerViewModel", "Failed to save history or screenshot on dispose", e)
+                        }
                     }
                 }
             }
@@ -283,7 +295,6 @@ class EmbeddedPlayerViewModel(
         sleepTimer.cancel()
         scrapeCoordinator.cancelAll()
         playbackGeneration++
-        flushJob?.cancel()
         saveJob?.cancel()
         countdownJob?.cancel()
         timeoutJob?.cancel()
@@ -416,6 +427,7 @@ class EmbeddedPlayerViewModel(
 
     private fun handlePlaybackReady() {
         timeoutJob?.cancel()
+        completionGuard.clearError()
         val currentPhase = uiState.value.phase
         if (currentPhase is PlayerPhase.Probing && !currentPhase.isInitial) {
             if (hasShownNowPlayingToast.compareAndSet(false, true)) {
@@ -462,8 +474,17 @@ class EmbeddedPlayerViewModel(
             }
         }
 
-        val isVerifiedCompletion = completionGuard.canMarkCompleted(posSec, durSec, 0.85f)
-        flushCurrentEpisodeProgress(markCompletedIfNearEnd = isVerifiedCompletion)
+        val isVerifiedCompletion = completionGuard.canMarkCompleted(
+            posSec = posSec,
+            durSec = durSec,
+            completionThreshold = effectiveThreshold,
+            atEof = true,
+        )
+        flushCurrentEpisodeProgress(
+            markCompletedIfNearEnd = isVerifiedCompletion,
+            atEof = true,
+            completionThresholdOverride = effectiveThreshold,
+        )
         state.launchData?.let { data ->
             dispatchAutoTrackerCompletionIfEligible(data, posSec, durSec)
         }
@@ -499,6 +520,7 @@ class EmbeddedPlayerViewModel(
             updateState { copy(consecutiveAutoplayCount = consecutiveAutoplayCount + 1) }
             triggerBackgroundPreScrape()
         }
+        sendEffect(PlayerUiEffect.ShowVideoEnded(hasNextEpisode = hasNext, autoPlayEnabled = autoPlay))
     }
 
     private fun cancelCountdown() {
@@ -620,12 +642,6 @@ class EmbeddedPlayerViewModel(
             )
             if (playerState.positionMs.value <= 0L) {
                 saveJob?.cancel()
-                val parentId = currentState.launchData?.history?.parentId
-                if (!parentId.isNullOrBlank()) {
-                    viewModelScope.launch(Dispatchers.IO) {
-                        DesktopDataStore.removeWatchHistory(parentId)
-                    }
-                }
             }
         }
     }
@@ -655,14 +671,33 @@ class EmbeddedPlayerViewModel(
         }
     }
 
-    private fun resetCompletionGuard(data: VideoLaunchData) {
-        val isMovie = data.loadResponse is com.lagradost.cloudstream3.MovieLoadResponse ||
+    private fun episodeSessionKey(history: WatchHistory): String =
+        "${history.parentId}:${history.episodeId ?: ""}"
+
+    private fun isMovieLaunch(data: VideoLaunchData): Boolean =
+        data.loadResponse is com.lagradost.cloudstream3.MovieLoadResponse ||
             data.loadResponse?.type == com.lagradost.cloudstream3.TvType.Movie ||
             data.loadResponse?.type == com.lagradost.cloudstream3.TvType.AnimeMovie ||
             data.history.episode == null
+
+    private fun resetCompletionGuard(data: VideoLaunchData) {
+        val isMovie = isMovieLaunch(data)
+        val expectedMinutes = if (isMovie) {
+            data.loadResponse?.duration
+        } else {
+            val matchingEp = data.episodes.find { it.data == data.history.episodeId }
+                ?: when (val resp = data.loadResponse) {
+                    is com.lagradost.cloudstream3.TvSeriesLoadResponse -> resp.episodes.find { it.data == data.history.episodeId }
+                    is com.lagradost.cloudstream3.AnimeLoadResponse -> resp.episodes.values.flatten().find { it.data == data.history.episodeId }
+                    else -> null
+                }
+            matchingEp?.runTime?.takeIf { it > 0 }?.let { raw ->
+                if (raw > 300) (raw + 30) / 60 else raw
+            }
+        }
         completionGuard.reset(
             isMovie = isMovie,
-            expectedDurationMinutes = data.loadResponse?.duration,
+            expectedDurationMinutes = expectedMinutes,
             priorPositionSec = data.startPositionMs / 1000L,
             priorDurationSec = data.history.duration,
         )
@@ -674,14 +709,15 @@ class EmbeddedPlayerViewModel(
         durSec: Long,
         completionThreshold: Float,
         screenshotUrl: String? = baseHistory.screenshotUrl,
+        atEof: Boolean = false,
     ): Pair<WatchHistory, Boolean>? {
         if (!completionGuard.isDurationValidForPersistence(durSec)) return null
         if (!completionGuard.hasMinimumActivePlayback(durSec)) return null
-        val canComplete = completionGuard.canMarkCompleted(posSec, durSec, completionThreshold)
+        val canComplete = completionGuard.canMarkCompleted(posSec, durSec, completionThreshold, atEof = atEof)
         val safePosSec = if (canComplete) {
             durSec
         } else {
-            completionGuard.clampPersistablePosition(posSec, durSec, completionThreshold)
+            completionGuard.clampPersistablePosition(posSec, durSec, completionThreshold, atEof = atEof)
         }
         if (safePosSec <= 0L) return null
         return baseHistory.copy(
@@ -710,6 +746,13 @@ class EmbeddedPlayerViewModel(
         if (expectedGeneration != playbackGeneration || (activeEpisodeId != null && history.episodeId != null && activeEpisodeId != history.episodeId)) {
             return
         }
+        val epKey = episodeSessionKey(history)
+        if (!allowCompletion && completedEpisodeKeysInSession.contains(epKey)) {
+            return
+        }
+        if (allowCompletion) {
+            completedEpisodeKeysInSession.add(epKey)
+        }
         saveJob?.cancel()
         saveJob = viewModelScope.launch(Dispatchers.IO) {
             val previousFlush = flushJob
@@ -718,6 +761,7 @@ class EmbeddedPlayerViewModel(
             }
             historyPersistenceMutex.withLock {
                 if (expectedGeneration != playbackGeneration) return@withLock
+                if (!allowCompletion && completedEpisodeKeysInSession.contains(epKey)) return@withLock
                 val latestState = uiState.value
                 val latestEpId = latestState.launchData?.history?.episodeId
                 if (latestEpId != null && history.episodeId != null && latestEpId != history.episodeId) {
@@ -735,7 +779,11 @@ class EmbeddedPlayerViewModel(
         }
     }
 
-    private fun flushCurrentEpisodeProgress(markCompletedIfNearEnd: Boolean = false) {
+    private fun flushCurrentEpisodeProgress(
+        markCompletedIfNearEnd: Boolean = false,
+        atEof: Boolean = false,
+        completionThresholdOverride: Float? = null,
+    ) {
         val activeState = uiState.value
         val currentData = activeState.launchData ?: return
         val currentDurSec = playerState.durationMs.value / 1000L
@@ -744,13 +792,22 @@ class EmbeddedPlayerViewModel(
 
         val durSec = if (currentDurSec > 0) currentDurSec else currentData.history.duration
         val posSec = if (currentPosSec > 0) currentPosSec else currentData.history.position
-        val threshold = if (markCompletedIfNearEnd) 0.80f else 0.85f
+        val threshold = completionThresholdOverride ?: if (markCompletedIfNearEnd) 0.80f else 0.85f
         val (updatedHistory, allowCompletion) = buildSafeProgressUpdate(
             baseHistory = currentData.history,
             posSec = posSec,
             durSec = durSec,
             completionThreshold = threshold,
+            atEof = atEof,
         ) ?: return
+        val epKey = episodeSessionKey(updatedHistory)
+        if (!allowCompletion && completedEpisodeKeysInSession.contains(epKey)) {
+            dispatchAutoTrackerCompletionIfEligible(currentData, posSec, durSec)
+            return
+        }
+        if (allowCompletion) {
+            completedEpisodeKeysInSession.add(epKey)
+        }
 
         val capturedHasNext = activeState.hasNextEpisode
         val capturedNextEp = activeState.nextEpisodeData
@@ -932,7 +989,7 @@ class EmbeddedPlayerViewModel(
                                     }
                                 },
                                 onMetadataLoaded = { _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, duration, _, actors, _, _ ->
-                                    if (duration != null && duration > 0) {
+                                    if (duration != null && duration > 0 && isMovieLaunch(activeLaunch)) {
                                         completionGuard.updateExpectedDurationMinutes(duration)
                                     }
                                     if (!actors.isNullOrEmpty()) {

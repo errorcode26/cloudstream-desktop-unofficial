@@ -55,6 +55,11 @@ fun EmbeddedVideoPlayer(
                 is com.lagradost.cloudstream3.desktop.ui.screens.player.contract.PlayerUiEffect.ShowError -> {
                     onError(effect.message)
                 }
+                is com.lagradost.cloudstream3.desktop.ui.screens.player.contract.PlayerUiEffect.ShowVideoEnded -> {
+                    com.lagradost.cloudstream3.desktop.player.webview.NativePlayerBridge.executeScript(
+                        "window.showVideoEnded && window.showVideoEnded(${effect.hasNextEpisode}, ${effect.autoPlayEnabled});",
+                    )
+                }
             }
         }
     }
@@ -321,12 +326,12 @@ fun EmbeddedVideoPlayer(
                         onReplayEpisode = {
                             com.lagradost.common.logging.AppLogger.i("EmbeddedVideoPlayer: onReplayEpisode triggered")
                             playerState.pause()
-                            playerState.reset()
                             isLoading = true
                             val currentEp = episodes.find { it.data == actualLaunchData.history.episodeId }
                             if (currentEp != null) {
                                 viewModel.onEvent(PlayerUiEvent.OnLoadEpisode(currentEp))
                             } else {
+                                playerState.reset()
                                 viewModel.onEvent(PlayerUiEvent.OnInit(actualLaunchData.copy(startPositionMs = 0L)))
                             }
                         },
@@ -362,11 +367,7 @@ fun EmbeddedVideoPlayer(
                             viewModel.onEvent(PlayerUiEvent.OnCancelScraping)
                         },
                         onFinished = {
-                            // Clear loading first so JS isAppLoading=false before showVideoEnded runs.
                             isLoading = false
-                            val hasNext = uiState.hasNextEpisode
-                            val autoPlay = uiState.autoPlayEnabled
-                            com.lagradost.cloudstream3.desktop.player.webview.NativePlayerBridge.executeScript("window.showVideoEnded && window.showVideoEnded($hasNext, $autoPlay);")
                             viewModel.onEvent(PlayerUiEvent.OnPlaybackFinished)
                         },
                         onPlaybackError = { err ->

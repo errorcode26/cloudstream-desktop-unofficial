@@ -12,4 +12,8 @@ class SavePlaybackProgress(
     suspend fun await(history: WatchHistory, forceNotify: Boolean = false) {
         upsertWatchHistory.await(history, forceNotify = forceNotify)
     }
+
+    suspend fun awaitQueued(history: WatchHistory, forceNotify: Boolean = false) {
+        upsertWatchHistory.awaitQueued(history, forceNotify = forceNotify)
+    }
 }

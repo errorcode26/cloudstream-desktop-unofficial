@@ -56,10 +56,13 @@ class GetContinueWatching(
                     if (latestCompleted != null && (latestCompleted.episode != null || latestCompleted.season != null)) {
                         latestCompleted.copy(
                             episode = (latestCompleted.episode ?: 0) + 1,
+                            episodeId = null,
                             position = 0L,
                             duration = 0L,
                             screenshotUrl = null,
                             episodeThumbnailUrl = null,
+                            episodeName = null,
+                            episodeDescription = null,
                         )
                     } else {
                         null

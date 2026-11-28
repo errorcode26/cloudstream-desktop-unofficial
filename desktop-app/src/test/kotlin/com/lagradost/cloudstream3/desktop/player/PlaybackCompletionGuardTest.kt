@@ -202,4 +202,85 @@ class PlaybackCompletionGuardTest {
 
         assertFalse(guard.canMarkCompleted(posSec = 1185L, durSec = 1440L, completionThreshold = 0.80f))
     }
+
+    @Test
+    fun `allows completion at genuine EOF after substantial viewing with skipped segments`() {
+        var fakeNow = 1000L
+        val guard = PlaybackCompletionGuard(clockMs = { fakeNow })
+        guard.reset(isMovie = false, expectedDurationMinutes = 24, priorPositionSec = 0L, priorDurationSec = 0L)
+
+        // Watch 180s -> scrub past recap/filler -> watch 300s to genuine EOF (~33% unique coverage < 45%)
+        for (sec in 0L..180L) {
+            guard.recordTick(posSec = sec, durSec = 1440L, isPaused = false, isBuffering = false, isPlayingPhase = true)
+            fakeNow += 1000L
+        }
+        for (sec in 1130L..1430L) {
+            guard.recordTick(posSec = sec, durSec = 1440L, isPaused = false, isBuffering = false, isPlayingPhase = true)
+            fakeNow += 1000L
+        }
+
+        assertFalse(guard.canMarkCompleted(posSec = 1430L, durSec = 1440L, completionThreshold = 0.85f, atEof = false))
+        assertTrue(guard.canMarkCompleted(posSec = 1430L, durSec = 1440L, completionThreshold = 0.85f, atEof = true))
+        assertEquals(1440L, guard.clampPersistablePosition(posSec = 1430L, durSec = 1440L, completionThreshold = 0.85f, atEof = true))
+    }
+
+    @Test
+    fun `still rejects short scrub to EOF on full unseen episode`() {
+        var fakeNow = 1000L
+        val guard = PlaybackCompletionGuard(clockMs = { fakeNow })
+        guard.reset(isMovie = false, expectedDurationMinutes = 24, priorPositionSec = 0L, priorDurationSec = 0L)
+
+        for (sec in 1420L..1435L) {
+            guard.recordTick(posSec = sec, durSec = 1440L, isPaused = false, isBuffering = false, isPlayingPhase = true)
+            fakeNow += 1000L
+        }
+
+        assertFalse(guard.canMarkCompleted(posSec = 1435L, durSec = 1440L, completionThreshold = 0.85f, atEof = true))
+    }
+
+    @Test
+    fun `accepts playback ticks at 4x speed`() {
+        var fakeNow = 1000L
+        val guard = PlaybackCompletionGuard(clockMs = { fakeNow })
+        guard.reset(isMovie = false, expectedDurationMinutes = 10, priorPositionSec = 0L, priorDurationSec = 0L)
+
+        for (sec in 0L..540L step 4L) {
+            guard.recordTick(posSec = sec, durSec = 600L, isPaused = false, isBuffering = false, isPlayingPhase = true)
+            fakeNow += 1000L
+        }
+
+        assertTrue(guard.canMarkCompleted(posSec = 540L, durSec = 600L, completionThreshold = 0.85f))
+    }
+
+    @Test
+    fun `allows EOF completion across mirror switch duration drift and short final resume`() {
+        var fakeNow = 1000L
+        val guard = PlaybackCompletionGuard(clockMs = { fakeNow })
+        // Prior mirror was 1440s stopped at 1420s; new mirror without bumper is 1350s resumed at 1338s -> EOF at 1348s
+        guard.reset(isMovie = false, expectedDurationMinutes = null, priorPositionSec = 1338L, priorDurationSec = 1440L)
+
+        for (sec in 1338L..1348L) {
+            guard.recordTick(posSec = sec, durSec = 1350L, isPaused = false, isBuffering = false, isPlayingPhase = true)
+            fakeNow += 1000L
+        }
+
+        assertTrue(guard.canMarkCompleted(posSec = 1348L, durSec = 1350L, completionThreshold = 0.85f, atEof = true))
+    }
+
+    @Test
+    fun `clearError restores completion eligibility after failover recovery`() {
+        var fakeNow = 1000L
+        val guard = PlaybackCompletionGuard(clockMs = { fakeNow })
+        guard.reset(isMovie = false, expectedDurationMinutes = 24, priorPositionSec = 0L, priorDurationSec = 0L)
+
+        for (sec in 0L..1260L) {
+            guard.recordTick(posSec = sec, durSec = 1440L, isPaused = false, isBuffering = false, isPlayingPhase = true)
+            fakeNow += 1000L
+        }
+        guard.markError()
+        assertFalse(guard.canMarkCompleted(posSec = 1260L, durSec = 1440L, completionThreshold = 0.85f))
+
+        guard.clearError()
+        assertTrue(guard.canMarkCompleted(posSec = 1260L, durSec = 1440L, completionThreshold = 0.85f))
+    }
 }

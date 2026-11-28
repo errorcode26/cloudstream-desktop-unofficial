@@ -105,6 +105,22 @@ internal class MpvEventLoop(
             var playbackStartedAt = 0L
             var hasFiredFinished = false
             var lastStreamErrorReason: String? = null
+            var prematureEofSinceMs = 0L
+
+            fun syncEofCoordinates() {
+                val polledDur = MpvLibrary.getPropertyDouble(handle, "duration", -1.0)
+                if (polledDur > 0.0) {
+                    lastDur = polledDur
+                }
+                val polledPos = MpvLibrary.getPropertyDouble(handle, "time-pos", -1.0)
+                if (polledPos >= 0.0) {
+                    lastPos = polledPos
+                }
+                val posMs = (lastPos * 1000.0).toLong()
+                val durMs = (lastDur * 1000.0).toLong()
+                playerState?.syncFinalPositionAtEof(posMs, durMs)
+                onPositionChange(posMs, durMs)
+            }
 
             while (isActive && !isDestroyed.get()) {
                 try {
@@ -128,6 +144,7 @@ internal class MpvEventLoop(
                                 playbackStartedAt = 0L
                                 diagnosticLogged = false
                                 hasFiredFinished = false
+                                prematureEofSinceMs = 0L
                                 trackManager.reset()
                                 playerState?._positionMs?.value = 0L
                                 playerState?._durationMs?.value = 0L
@@ -169,6 +186,7 @@ internal class MpvEventLoop(
                                                 onPlaybackError(errDesc)
                                             } else if (!hasFiredFinished) {
                                                 hasFiredFinished = true
+                                                syncEofCoordinates()
                                                 AppLogger.i("DesktopMpvEngine", "Stream reached genuine EOF.")
                                                 onFinished()
                                             }
@@ -346,10 +364,13 @@ internal class MpvEventLoop(
                                                     val isNearEnd = isGenuineEndOfFile(lastPos, lastDur)
                                                     if (isEof && hasEverPlayed && !hasFiredFinished && !waitingForTimePosReset && isNearEnd) {
                                                         hasFiredFinished = true
+                                                        prematureEofSinceMs = 0L
+                                                        syncEofCoordinates()
                                                         AppLogger.i("DesktopMpvEngine", "Stream reached genuine EOF (property) at ${lastPos}s of ${lastDur}s.")
                                                         onFinished()
                                                     } else if (!isEof && lastDur > 0 && lastPos < lastDur - 5.0) {
                                                         hasFiredFinished = false
+                                                        prematureEofSinceMs = 0L
                                                     }
                                                 }
                                             }
@@ -417,10 +438,26 @@ internal class MpvEventLoop(
                             val isNearEnd = isGenuineEndOfFile(lastPos, lastDur)
                             if (isEofPolled && hasEverPlayed && !hasFiredFinished && !waitingForTimePosReset && isNearEnd) {
                                 hasFiredFinished = true
+                                prematureEofSinceMs = 0L
+                                syncEofCoordinates()
                                 AppLogger.i("DesktopMpvEngine", "Stream reached genuine EOF (polled) at ${lastPos}s of ${lastDur}s.")
                                 onFinished()
-                            } else if (!isEofPolled && lastDur > 0 && lastPos < lastDur - 5.0) {
-                                hasFiredFinished = false
+                            } else if (isEofPolled && hasEverPlayed && !hasFiredFinished && !waitingForTimePosReset && !isNearEnd && !isLive) {
+                                // With keep-open=yes, a mid-stream connection drop holds eof-reached=yes without END_FILE.
+                                if (prematureEofSinceMs == 0L) {
+                                    prematureEofSinceMs = now
+                                } else if (now - prematureEofSinceMs >= 1500L) {
+                                    hasFiredFinished = true
+                                    prematureEofSinceMs = 0L
+                                    val errDesc = lastStreamErrorReason ?: "Stream stalled at premature EOF (${lastPos.toInt()}s / ${lastDur.toInt()}s)"
+                                    AppLogger.w("DesktopMpvEngine", errDesc)
+                                    onPlaybackError(errDesc)
+                                }
+                            } else if (!isEofPolled) {
+                                prematureEofSinceMs = 0L
+                                if (lastDur > 0 && lastPos < lastDur - 5.0) {
+                                    hasFiredFinished = false
+                                }
                             }
                         }
                     }
