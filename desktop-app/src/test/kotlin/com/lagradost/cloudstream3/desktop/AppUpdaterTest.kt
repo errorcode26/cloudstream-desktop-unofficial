@@ -1,5 +1,9 @@
 package com.lagradost.cloudstream3.desktop
 
+import com.lagradost.cloudstream3.desktop.updates.GitHubApiRelease
+import com.lagradost.cloudstream3.desktop.updates.GitHubAsset
+import com.lagradost.cloudstream3.desktop.updates.UnifiedUpdateManager
+import com.lagradost.common.platform.PlatformPaths
 import org.junit.jupiter.api.Test
 import kotlin.test.assertEquals
 
@@ -73,10 +77,70 @@ class AppUpdaterTest {
         val tempFile = java.io.File.createTempFile("test_sha", ".txt")
         try {
             tempFile.writeText("hello world")
-            val hash = com.lagradost.cloudstream3.desktop.updates.UnifiedUpdateManager.computeSha256(tempFile)
+            val hash = UnifiedUpdateManager.computeSha256(tempFile)
             assertEquals("b94d27b9934d3e08a52e52d7da7dabfac484efe37a5380ee9088f7ace2efcde9", hash)
         } finally {
             tempFile.delete()
         }
+    }
+
+    @Test
+    fun `resolveInstallerAsset matches versioned x64 setup exe portable zip and msi`() {
+        val release = GitHubApiRelease(
+            tag_name = "v0.2.5",
+            name = "v0.2.5",
+            body = null,
+            html_url = "https://github.com/example/repo/releases/tag/v0.2.5",
+            published_at = "2026-11-29T00:00:00Z",
+            assets = listOf(
+                GitHubAsset("checksums.txt", "https://example.com/checksums.txt"),
+                GitHubAsset("CloudStream-Desktop-0.2.5.msi", "https://example.com/CloudStream-Desktop-0.2.5.msi"),
+                GitHubAsset("CloudStream-Portable-0.2.5-windows-x64.zip", "https://example.com/CloudStream-Portable-0.2.5-windows-x64.zip"),
+                GitHubAsset("CloudStream-Setup-0.2.5-windows-x64.exe", "https://example.com/CloudStream-Setup-0.2.5-windows-x64.exe"),
+            ),
+        )
+
+        assertEquals(
+            "CloudStream-Setup-0.2.5-windows-x64.exe",
+            UnifiedUpdateManager.resolveInstallerAsset(release, PlatformPaths.Flavor.INNO_SETUP)?.name,
+        )
+        assertEquals(
+            "CloudStream-Portable-0.2.5-windows-x64.zip",
+            UnifiedUpdateManager.resolveInstallerAsset(release, PlatformPaths.Flavor.PORTABLE)?.name,
+        )
+        assertEquals(
+            "CloudStream-Desktop-0.2.5.msi",
+            UnifiedUpdateManager.resolveInstallerAsset(release, PlatformPaths.Flavor.MSI)?.name,
+        )
+    }
+
+    @Test
+    fun `extractVersionFromInstallerFileName and parseSha256 handle versioned x64 setup filename`() {
+        assertEquals(
+            "0.2.5",
+            UnifiedUpdateManager.extractVersionFromInstallerFileName("CloudStream-Setup-0.2.5-windows-x64.exe"),
+        )
+        assertEquals(
+            "0.2.5",
+            UnifiedUpdateManager.extractVersionFromInstallerFileName("CloudStream-Setup-0.2.5-x64.exe"),
+        )
+        assertEquals(
+            "0.2.5",
+            UnifiedUpdateManager.extractVersionFromInstallerFileName("CloudStream-Portable-0.2.5-windows-x64.zip"),
+        )
+        assertEquals(
+            "0.2.5",
+            UnifiedUpdateManager.extractVersionFromInstallerFileName("CloudStream-Desktop-0.2.5.msi"),
+        )
+
+        val checksums = """
+            aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa  CloudStream-Desktop-0.2.5.msi
+            bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb  CloudStream-Portable-0.2.5-windows-x64.zip
+            cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc  CloudStream-Setup-0.2.5-windows-x64.exe
+        """.trimIndent()
+        assertEquals(
+            "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+            UnifiedUpdateManager.parseSha256(checksums, "CloudStream-Setup-0.2.5-windows-x64.exe"),
+        )
     }
 }

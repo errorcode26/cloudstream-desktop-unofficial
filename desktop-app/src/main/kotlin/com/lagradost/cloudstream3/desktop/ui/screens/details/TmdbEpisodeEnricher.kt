@@ -7,6 +7,7 @@ import com.lagradost.cloudstream3.LoadResponse
 import com.lagradost.cloudstream3.MainAPI
 import com.lagradost.cloudstream3.Score
 import com.lagradost.cloudstream3.TvSeriesLoadResponse
+import com.lagradost.cloudstream3.desktop.metadata.EpisodeRatingCoordinator
 import com.lagradost.cloudstream3.desktop.metadata.RatingSource
 import com.lagradost.cloudstream3.newEpisode
 import kotlinx.coroutines.Dispatchers
@@ -73,6 +74,7 @@ internal object TmdbEpisodeEnricher {
         seasonNum: Int,
         seasonNode: JsonNode,
         overwrite: Boolean,
+        existingUiSources: Map<Pair<Int, Int>, RatingSource> = emptyMap(),
     ): Map<Pair<Int, Int>, RatingSource> {
         if (!seasonNode.isObject) return emptyMap()
         val episodesNode = seasonNode.get("episodes")
@@ -136,6 +138,7 @@ internal object TmdbEpisodeEnricher {
                         this.score = epVote?.let { Score.from10(it) }
                     }
                     if (epVote != null) {
+                        EpisodeRatingCoordinator.recordSourceIfHigher(loaded, seasonNum, epNum, RatingSource.TMDB)
                         tmdbRatedKeys[seasonNum to epNum] = RatingSource.TMDB
                     }
                     newEpisodesToAdd.add(synthetic)
@@ -165,8 +168,16 @@ internal object TmdbEpisodeEnricher {
                             }
                         }
                         if (patch.runtime != null) existingEp.runTime = patch.runtime
-                        if (patch.vote != null && (existingEp.score == null || existingEp.score!!.toDouble(10) <= 0.0)) {
-                            existingEp.score = Score.from10(patch.vote)
+                        if (patch.vote != null && EpisodeRatingCoordinator.applyScore(
+                                loaded = loaded,
+                                episode = existingEp,
+                                season = seasonNum,
+                                episodeNumber = patch.epNum,
+                                score10p = patch.vote,
+                                source = RatingSource.TMDB,
+                                existingUiSources = existingUiSources,
+                            )
+                        ) {
                             tmdbRatedKeys[seasonNum to patch.epNum] = RatingSource.TMDB
                         }
                     }

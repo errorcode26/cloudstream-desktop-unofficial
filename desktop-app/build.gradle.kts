@@ -209,6 +209,8 @@ tasks.matching { it.name == "run" }.configureEach {
 
 val generateInstallerVersion by tasks.registering {
     val versionFile = project.file("../installer/version.iss")
+    inputs.property("appVersion", resolvedAppVersion)
+    inputs.property("numericVersion", numericVersion4Part)
     outputs.file(versionFile)
     doLast {
         versionFile.writeText("#define AppVersion \"$resolvedAppVersion\"\n#define NumericVersion \"$numericVersion4Part\"\n")

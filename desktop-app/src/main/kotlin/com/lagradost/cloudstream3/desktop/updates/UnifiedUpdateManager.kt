@@ -106,8 +106,11 @@ object UnifiedUpdateManager {
     private val _isFetchingHistory = MutableStateFlow(false)
     val isFetchingHistory: StateFlow<Boolean> = _isFetchingHistory.asStateFlow()
 
-    fun resolveInstallerAsset(release: GitHubApiRelease): GitHubAsset? {
-        return when (PlatformPaths.installationFlavor) {
+    fun resolveInstallerAsset(
+        release: GitHubApiRelease,
+        flavor: PlatformPaths.Flavor = PlatformPaths.installationFlavor,
+    ): GitHubAsset? {
+        return when (flavor) {
             PlatformPaths.Flavor.PORTABLE -> {
                 release.assets.firstOrNull { it.name.contains("portable", ignoreCase = true) && it.name.endsWith(".zip", ignoreCase = true) }
             }
@@ -468,7 +471,7 @@ object UnifiedUpdateManager {
         val fileName = when (PlatformPaths.installationFlavor) {
             PlatformPaths.Flavor.PORTABLE -> "CloudStream-Portable-v$cleanTag-windows-x64.zip"
             PlatformPaths.Flavor.MSI -> "CloudStream-Desktop-$cleanTag.msi"
-            PlatformPaths.Flavor.INNO_SETUP -> "CloudStream-Setup-v$cleanTag.exe"
+            PlatformPaths.Flavor.INNO_SETUP -> "CloudStream-Setup-$cleanTag-windows-x64.exe"
         }
         return File(getUpdatesDirectory(), fileName)
     }
@@ -519,6 +522,7 @@ object UnifiedUpdateManager {
             .removePrefix("CloudStream-Portable-v")
             .removePrefix("CloudStream-Portable-")
             .substringBefore("-windows")
+            .substringBefore("-x64")
             .substringBefore(".exe")
             .substringBefore(".msi")
             .substringBefore(".zip")

@@ -23,7 +23,7 @@ Download the latest release from the [**Releases Page**](https://github.com/erro
 
 | Package | Description |
 | :--- | :--- |
-| `CloudStream-Setup.exe` | Standard Windows x64 installer with auto-update support. |
+| `CloudStream-Setup-*.exe` | Standard Windows x64 installer with auto-update support. |
 | `CloudStream-Portable-*.zip` | Portable x64 build (`CloudStreamData/` stored beside the executable; no registry writes). |
 
 **Requirements:** 64-bit Windows 10 / 11 · [Microsoft Edge WebView2 Runtime](https://developer.microsoft.com/en-us/microsoft-edge/webview2/)

@@ -1,10 +1,15 @@
 package com.lagradost.cloudstream3.desktop.metadata
 
 import com.lagradost.cloudstream3.ActorData
+import com.lagradost.cloudstream3.Episode
+import com.lagradost.cloudstream3.LoadResponse
+import com.lagradost.cloudstream3.Score
 import com.lagradost.cloudstream3.SearchResponse
 import com.lagradost.cloudstream3.desktop.ui.screens.details.contract.ReviewData
 import com.lagradost.cloudstream3.desktop.ui.screens.details.contract.SeasonMetadata
 import com.lagradost.cloudstream3.desktop.ui.screens.details.contract.TrailerData
+import java.lang.ref.ReferenceQueue
+import java.lang.ref.WeakReference
 
 /**
  * Represents a resolved universal media match from a metadata resolver.
@@ -112,8 +117,141 @@ enum class RatingSource {
     TMDB,
     TVMAZE,
     ANILIST,
+    MAL,
     KITSU,
     PROVIDER,
+}
+
+private fun RatingSource.authorityRank(): Int = when (this) {
+    RatingSource.IMDB -> 7
+    RatingSource.TMDB -> 6
+    RatingSource.ANILIST -> 5
+    RatingSource.MAL -> 4
+    RatingSource.KITSU -> 3
+    RatingSource.TVMAZE -> 2
+    RatingSource.PROVIDER -> 1
+}
+
+fun mergeRatingSource(current: RatingSource?, incoming: RatingSource): RatingSource =
+    if (current != null && current.authorityRank() > incoming.authorityRank()) current else incoming
+
+fun mergeEpisodeRatingSources(
+    current: Map<Pair<Int, Int>, RatingSource>,
+    incoming: Map<Pair<Int, Int>, RatingSource>,
+): Map<Pair<Int, Int>, RatingSource> {
+    if (incoming.isEmpty()) return current
+    val merged = LinkedHashMap(current)
+    for ((key, source) in incoming) {
+        merged[key] = mergeRatingSource(merged[key], source)
+    }
+    return merged
+}
+
+/**
+ * Coordinates episode-level score writes and source attribution across parallel enrichers
+ * and cached [LoadResponse] instances without allowing lower-priority sources to overwrite
+ * stronger ones or dropping attribution when scores already exist.
+ */
+object EpisodeRatingCoordinator {
+    private class WeakIdentityKey(
+        referent: LoadResponse,
+        queue: ReferenceQueue<LoadResponse>,
+    ) : WeakReference<LoadResponse>(referent, queue) {
+        val identityHash: Int = System.identityHashCode(referent)
+
+        override fun hashCode(): Int = identityHash
+
+        override fun equals(other: Any?): Boolean {
+            if (this === other) return true
+            if (other !is WeakIdentityKey) return false
+            val a = get() ?: return false
+            val b = other.get() ?: return false
+            return a === b
+        }
+    }
+
+    private val lock = Any()
+    private val queue = ReferenceQueue<LoadResponse>()
+    private val attributedSources = HashMap<WeakIdentityKey, MutableMap<Pair<Int, Int>, RatingSource>>()
+
+    private fun expungeStaleLocked() {
+        while (true) {
+            val stale = queue.poll() as? WeakIdentityKey ?: break
+            attributedSources.remove(stale)
+        }
+    }
+
+    private fun sourcesForLocked(loaded: LoadResponse): MutableMap<Pair<Int, Int>, RatingSource>? =
+        attributedSources[WeakIdentityKey(loaded, queue)]
+
+    fun snapshotFor(loaded: LoadResponse): Map<Pair<Int, Int>, RatingSource> = synchronized(lock) {
+        expungeStaleLocked()
+        sourcesForLocked(loaded)?.toMap().orEmpty()
+    }
+
+    fun recordSourceIfHigher(
+        loaded: LoadResponse,
+        season: Int,
+        episodeNumber: Int,
+        source: RatingSource,
+    ) {
+        if (episodeNumber <= 0) return
+        val key = season.coerceAtLeast(0) to episodeNumber
+        synchronized(lock) {
+            expungeStaleLocked()
+            val map = attributedSources.getOrPut(WeakIdentityKey(loaded, queue)) { HashMap() }
+            map[key] = mergeRatingSource(map[key], source)
+        }
+    }
+
+    fun applyScore(
+        loaded: LoadResponse,
+        episode: Episode,
+        season: Int,
+        episodeNumber: Int,
+        score10p: Double,
+        source: RatingSource,
+        existingUiSources: Map<Pair<Int, Int>, RatingSource> = emptyMap(),
+    ): Boolean {
+        if (score10p <= 0.0 || episodeNumber <= 0) return false
+        val key = season.coerceAtLeast(0) to episodeNumber
+        val currentScore = episode.score?.toDouble(10) ?: 0.0
+        val currentAttributed = synchronized(lock) {
+            expungeStaleLocked()
+            val recorded = sourcesForLocked(loaded)?.get(key)
+            val uiSource = existingUiSources[key]
+            when {
+                recorded != null && uiSource != null -> mergeRatingSource(recorded, uiSource)
+                else -> recorded ?: uiSource
+            }
+        }
+
+        val isFallbackSource = source == RatingSource.TVMAZE || source == RatingSource.PROVIDER
+        if (currentAttributed == null && currentScore > 0.0 && isFallbackSource) {
+            return false
+        }
+        if (currentAttributed != null &&
+            currentScore > 0.0 &&
+            currentAttributed.authorityRank() > source.authorityRank()
+        ) {
+            return false
+        }
+
+        episode.score = Score.from10(score10p)
+        synchronized(lock) {
+            expungeStaleLocked()
+            val map = attributedSources.getOrPut(WeakIdentityKey(loaded, queue)) { HashMap() }
+            map[key] = mergeRatingSource(map[key], source)
+        }
+        return true
+    }
+
+    fun clearForTesting() {
+        synchronized(lock) {
+            attributedSources.clear()
+            while (queue.poll() != null) { /* drain stale refs */ }
+        }
+    }
 }
 
 /**

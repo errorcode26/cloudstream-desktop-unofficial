@@ -414,11 +414,16 @@ object TvMazeMetadataProvider : MetadataProvider {
                                     existingEp.runTime = tvmEp.runtime
                                 }
                                 val epRating = tvmEp.rating?.average?.takeIf { it > 0.0 }
-                                if (epRating != null && (existingEp.score == null || existingEp.score!!.toDouble(10) <= 0.0)) {
-                                    existingEp.score = Score.from10(epRating)
-                                    if (epNum > 0) {
-                                        tvMazeRatedEpisodes[epSeason to epNum] = RatingSource.TVMAZE
-                                    }
+                                if (epRating != null && epNum > 0 && EpisodeRatingCoordinator.applyScore(
+                                        loaded = loaded,
+                                        episode = existingEp,
+                                        season = epSeason,
+                                        episodeNumber = epNum,
+                                        score10p = epRating,
+                                        source = RatingSource.TVMAZE,
+                                    )
+                                ) {
+                                    tvMazeRatedEpisodes[epSeason to epNum] = RatingSource.TVMAZE
                                     anyRatingsEnriched = true
                                 }
                             }
@@ -460,6 +465,7 @@ object TvMazeMetadataProvider : MetadataProvider {
                                             this.score = futureRating?.let { Score.from10(it) }
                                         }
                                         if (futureRating != null) {
+                                            EpisodeRatingCoordinator.recordSourceIfHigher(loaded, epSeason, epNum, RatingSource.TVMAZE)
                                             tvMazeRatedEpisodes[epSeason to epNum] = RatingSource.TVMAZE
                                             anyRatingsEnriched = true
                                         }

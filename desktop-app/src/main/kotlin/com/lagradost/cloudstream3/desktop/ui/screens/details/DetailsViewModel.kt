@@ -9,7 +9,9 @@ import com.lagradost.cloudstream3.desktop.domain.history.interactor.GetWatchHist
 import com.lagradost.cloudstream3.desktop.domain.history.interactor.RemoveWatchHistory
 import com.lagradost.cloudstream3.desktop.domain.history.interactor.UpsertWatchHistory
 import com.lagradost.cloudstream3.desktop.domain.tracking.repository.TrackingRepository
+import com.lagradost.cloudstream3.desktop.metadata.EpisodeRatingCoordinator
 import com.lagradost.cloudstream3.desktop.metadata.RatingSource
+import com.lagradost.cloudstream3.desktop.metadata.mergeEpisodeRatingSources
 import com.lagradost.cloudstream3.desktop.ui.base.BaseMviViewModel
 import com.lagradost.cloudstream3.desktop.ui.navigation.Config
 import com.lagradost.cloudstream3.desktop.ui.screens.details.contract.DetailsUiEffect
@@ -64,6 +66,7 @@ class DetailsViewModel(
     ) ?: DetailsUiState(
         preloadedName = preloadedName,
         response = cachedResponse,
+        episodeRatingSources = cachedResponse?.let { EpisodeRatingCoordinator.snapshotFor(it) }.orEmpty(),
         tmdbId = canonicalSeed?.tmdbId,
         imdbId = canonicalSeed?.imdbId,
         anilistId = canonicalSeed?.anilistId,
@@ -320,12 +323,14 @@ class DetailsViewModel(
                         }
 
                         updateState {
+                            val coordinatorSources = EpisodeRatingCoordinator.snapshotFor(update.response)
                             copy(
                                 response = update.response,
                                 isLoading = false,
                                 fakeData = null,
                                 enrichedLogoUrl = update.response.logoUrl,
                                 enrichedBackdropUrl = update.response.backgroundPosterUrl,
+                                episodeRatingSources = mergeEpisodeRatingSources(episodeRatingSources, coordinatorSources),
                                 isEnriching = true,
                                 enrichmentPhase = com.lagradost.cloudstream3.desktop.ui.screens.details.contract.EnrichmentPhase.InProgress,
                                 tmdbId = rawTmdbId ?: tmdbId,
@@ -378,7 +383,7 @@ class DetailsViewModel(
                         if (update.sources.isNotEmpty()) {
                             updateState {
                                 copy(
-                                    episodeRatingSources = episodeRatingSources + update.sources,
+                                    episodeRatingSources = mergeEpisodeRatingSources(episodeRatingSources, update.sources),
                                     episodeThumbnailVersion = episodeThumbnailVersion + 1,
                                 )
                             }
@@ -545,38 +550,35 @@ class DetailsViewModel(
         val loaded = state.response ?: return
         val tmdbId = state.tmdbId ?: loaded.syncData["tmdb"]?.toIntOrNull() ?: return
         val seasonEps = when (loaded) {
-            is TvSeriesLoadResponse -> loaded.episodes.filter { it.season == season }
-            is AnimeLoadResponse -> loaded.episodes.values.flatten().filter { it.season == season }
+            is TvSeriesLoadResponse -> loaded.episodes.filter { (it.season ?: 1) == season }
+            is AnimeLoadResponse -> loaded.episodes.values.flatten().filter { (it.season ?: 1) == season }
             else -> emptyList()
         }
         if (seasonEps.isEmpty()) return
 
-        val missingEpisodeData = seasonEps.any { ep ->
-            val epNum = ep.episode
+        val needsSeasonEnrichment = seasonEps.any { ep ->
+            val epNum = ep.episode?.takeIf { it > 0 }
             val epScore = ep.score?.toDouble(10) ?: 0.0
-            ep.posterUrl.isNullOrBlank() && epScore <= 0.0 &&
-                (epNum == null || (season to epNum) !in state.episodeRatingSources)
+            ep.posterUrl.isNullOrBlank() ||
+                epScore <= 0.0 ||
+                (epNum != null && (season to epNum) !in state.episodeRatingSources)
         }
-        val missingTmdbSeasonBatch = seasonEps.none { ep ->
-            val epNum = ep.episode
-            epNum != null && (season to epNum) in state.episodeRatingSources
-        } && seasonEps.any { ep ->
-            (ep.score?.toDouble(10) ?: 0.0) <= 0.0 || ep.posterUrl.isNullOrBlank()
-        }
-        if (!missingEpisodeData && !missingTmdbSeasonBatch) return
+        if (!needsSeasonEnrichment) return
         if (!fetchedEpisodeSeasons.add(season)) return
 
+        val existingSourcesSnapshot = state.episodeRatingSources
         viewModelScope.launch(Dispatchers.IO) {
             try {
                 val sources = TmdbEnrichmentService.enrichSeason(
                     loaded = loaded,
                     tmdbId = tmdbId,
                     seasonNumber = season,
+                    existingUiSources = existingSourcesSnapshot,
                 )
                 if (sources.isNotEmpty() || seasonEps.any { !it.posterUrl.isNullOrBlank() || (it.score?.toDouble(10) ?: 0.0) > 0.0 }) {
                     updateState {
                         copy(
-                            episodeRatingSources = if (sources.isNotEmpty()) episodeRatingSources + sources else episodeRatingSources,
+                            episodeRatingSources = mergeEpisodeRatingSources(episodeRatingSources, sources),
                             episodeThumbnailVersion = episodeThumbnailVersion + 1,
                         )
                     }

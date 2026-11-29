@@ -22,7 +22,7 @@ SetupIconFile=..\desktop-app\src\main\resources\app_icon.ico
 UninstallDisplayIcon={app}\CloudStream-Desktop.exe
 ; Output directory for the compiled installer
 OutputDir=..\desktop-app\build\outputs
-OutputBaseFilename=CloudStream-Setup
+OutputBaseFilename=CloudStream-Setup-{#AppVersion}-windows-x64
 Compression=lzma2/ultra64
 SolidCompression=yes
 LZMAUseSeparateProcess=yes

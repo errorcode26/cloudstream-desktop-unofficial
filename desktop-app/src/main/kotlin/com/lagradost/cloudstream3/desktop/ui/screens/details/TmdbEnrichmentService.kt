@@ -200,6 +200,7 @@ object TmdbEnrichmentService {
         tmdbId: Int,
         seasonNumber: Int,
         overwrite: Boolean = false,
+        existingUiSources: Map<Pair<Int, Int>, com.lagradost.cloudstream3.desktop.metadata.RatingSource> = emptyMap(),
     ): Map<Pair<Int, Int>, com.lagradost.cloudstream3.desktop.metadata.RatingSource> = withContext(Dispatchers.IO) {
         if (TMDB_API_KEY.isBlank() || seasonNumber <= 0) return@withContext emptyMap()
         try {
@@ -213,6 +214,7 @@ object TmdbEnrichmentService {
                 seasonNum = seasonNumber,
                 seasonNode = seasonData,
                 overwrite = overwrite,
+                existingUiSources = existingUiSources,
             )
         } catch (e: CancellationException) {
             throw e

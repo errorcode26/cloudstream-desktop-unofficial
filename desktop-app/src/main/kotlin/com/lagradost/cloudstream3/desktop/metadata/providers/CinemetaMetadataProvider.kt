@@ -4,6 +4,7 @@ import com.lagradost.cloudstream3.LoadResponse
 import com.lagradost.cloudstream3.TvType
 import com.lagradost.cloudstream3.desktop.metadata.MetadataEnrichmentCallbacks
 import com.lagradost.cloudstream3.desktop.metadata.MetadataEnrichmentContext
+import com.lagradost.cloudstream3.desktop.metadata.EpisodeRatingCoordinator
 import com.lagradost.cloudstream3.desktop.metadata.MetadataMatch
 import com.lagradost.cloudstream3.desktop.metadata.MetadataProvider
 import com.lagradost.cloudstream3.desktop.metadata.RatingSource
@@ -286,10 +287,18 @@ object CinemetaMetadataProvider : MetadataProvider {
                         val epImdbDouble = cinemetaEp.imdbRating?.toDoubleOrNull()?.takeIf { it > 0.0 }
                         val epFallbackDouble = cinemetaEp.rating?.toDoubleOrNull()?.takeIf { it > 0.0 }
                         val epScoreDouble = epImdbDouble ?: epFallbackDouble
-                        if (epScoreDouble != null && (ep.score == null || ep.score!!.toDouble(10) <= 0.0)) {
-                            ep.score = com.lagradost.cloudstream3.Score.from10(epScoreDouble)
+                        val epNum = ep.episode ?: 0
+                        if (epScoreDouble != null && epNum > 0) {
                             val source = if (epImdbDouble != null) RatingSource.IMDB else RatingSource.PROVIDER
-                            ep.episode?.let { epNum ->
+                            if (EpisodeRatingCoordinator.applyScore(
+                                    loaded = loaded,
+                                    episode = ep,
+                                    season = seasonToUse,
+                                    episodeNumber = epNum,
+                                    score10p = epScoreDouble,
+                                    source = source,
+                                )
+                            ) {
                                 imdbRatedEpisodes[seasonToUse to epNum] = source
                             }
                         }

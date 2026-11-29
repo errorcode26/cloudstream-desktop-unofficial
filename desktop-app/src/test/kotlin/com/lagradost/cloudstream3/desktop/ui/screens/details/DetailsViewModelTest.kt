@@ -10,6 +10,9 @@ import com.lagradost.cloudstream3.desktop.ui.screens.details.contract.DetailsUiE
 import com.lagradost.cloudstream3.desktop.ui.screens.details.contract.DetailsUiState
 import com.lagradost.cloudstream3.newEpisode
 import com.lagradost.cloudstream3.newTvSeriesLoadResponse
+import com.lagradost.cloudstream3.Score
+import com.lagradost.cloudstream3.desktop.metadata.EpisodeRatingCoordinator
+import com.lagradost.cloudstream3.desktop.metadata.RatingSource
 import com.lagradost.common.storage.DesktopDataStore
 import com.lagradost.common.storage.WatchHistory
 import kotlinx.coroutines.launch
@@ -45,6 +48,7 @@ class DetailsViewModelTest {
     fun tearDown() {
         activeVm?.dispose()
         activeVm = null
+        EpisodeRatingCoordinator.clearForTesting()
         runBlocking { DesktopDataStore.awaitPendingIoForTesting() }
         DesktopDataStore.resetForTesting()
         if (prevDataDir != null) {
@@ -285,5 +289,38 @@ class DetailsViewModelTest {
             kotlinx.coroutines.delay(25)
         }
         assertEquals(0, remainingCount)
+    }
+
+    @Test
+    fun testCachedResponse_RestoresEpisodeRatingSourcesImmediately() = runBlocking {
+        val ep = testApi.newEpisode("ep_cached_1") {
+            this.name = "Episode 1"
+            this.season = 1
+            this.episode = 1
+            this.score = Score.from10(8.4)
+        }
+        val seriesResponse = testApi.newTvSeriesLoadResponse(
+            "Test Cached Show",
+            "https://details.example.com/show/101",
+            TvType.TvSeries,
+            listOf(ep),
+        )
+        EpisodeRatingCoordinator.applyScore(
+            loaded = seriesResponse,
+            episode = ep,
+            season = 1,
+            episodeNumber = 1,
+            score10p = 8.4,
+            source = RatingSource.TMDB,
+        )
+
+        val vm = DetailsViewModel(
+            provider = testApi,
+            url = "https://details.example.com/show/101",
+            cachedResponse = seriesResponse,
+            cachedUiState = null,
+        ).also { activeVm = it }
+
+        assertEquals(RatingSource.TMDB, vm.uiState.value.episodeRatingSources[1 to 1])
     }
 }

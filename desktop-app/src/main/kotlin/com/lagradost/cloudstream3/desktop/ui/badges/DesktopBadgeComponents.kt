@@ -22,6 +22,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
@@ -41,8 +42,10 @@ import androidx.compose.ui.res.loadImageBitmap
 import androidx.compose.ui.res.loadSvgPainter
 import androidx.compose.ui.res.useResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.lagradost.cloudstream3.AnimeLoadResponse
 import com.lagradost.cloudstream3.LoadResponse
 import com.lagradost.cloudstream3.desktop.ui.components.collectIsKeyboardFocusedAsState
 import com.lagradost.cloudstream3.desktop.ui.components.desktopInteractiveFocus
@@ -771,8 +774,71 @@ object DesktopBadgeComponents {
         }
     }
 
+    @Immutable
+    internal sealed interface EpisodeBadgeVisual {
+        @Immutable
+        data class Logo(
+            val resourcePath: String,
+            val width: Dp,
+            val height: Dp,
+            val contentDescription: String,
+        ) : EpisodeBadgeVisual
+
+        @Immutable
+        data class TextTag(
+            val label: String,
+            val accentColor: Color,
+        ) : EpisodeBadgeVisual
+
+        @Immutable
+        data object GenericStar : EpisodeBadgeVisual
+    }
+
+    internal fun resolveEpisodeBadgeVisual(
+        source: RatingSource?,
+        isNarrow: Boolean,
+        compact: Boolean,
+    ): EpisodeBadgeVisual {
+        val standardHeight = if (isNarrow && !compact) 14.dp else 16.dp
+        return when (source) {
+            RatingSource.IMDB -> EpisodeBadgeVisual.Logo(
+                resourcePath = "badges/rating_imdb.png",
+                width = if (isNarrow && !compact) 29.dp else 33.dp,
+                height = standardHeight,
+                contentDescription = "IMDb",
+            )
+            RatingSource.TMDB -> EpisodeBadgeVisual.Logo(
+                resourcePath = "badges/rating_tmdb.png",
+                width = if (isNarrow && !compact) 25.dp else 28.dp,
+                height = standardHeight,
+                contentDescription = "TMDb",
+            )
+            RatingSource.ANILIST -> EpisodeBadgeVisual.Logo(
+                resourcePath = "badges/tracker_anilist.svg",
+                width = standardHeight,
+                height = standardHeight,
+                contentDescription = "AniList",
+            )
+            RatingSource.MAL -> EpisodeBadgeVisual.Logo(
+                resourcePath = "badges/rating_mal.png",
+                width = standardHeight * 1.58f,
+                height = standardHeight,
+                contentDescription = "MyAnimeList",
+            )
+            RatingSource.KITSU -> EpisodeBadgeVisual.TextTag(
+                label = "KITSU",
+                accentColor = Color(0xFFF75239),
+            )
+            RatingSource.TVMAZE -> EpisodeBadgeVisual.TextTag(
+                label = "TVM",
+                accentColor = Color(0xFF3C948B),
+            )
+            RatingSource.PROVIDER, null -> EpisodeBadgeVisual.GenericStar
+        }
+    }
+
     /**
-     * Renders an episode rating badge attributed strictly to the actual [RatingSource]
+     * Renders a single episode rating badge attributed strictly to the actual [RatingSource]
      * that produced the score, falling back to a neutral gold star when unattributed.
      */
     @Composable
@@ -799,20 +865,11 @@ object DesktopBadgeComponents {
             isNarrow -> 10.5.sp
             else -> 11.5.sp
         }
-
-        val brandLogo = when (source) {
-            RatingSource.IMDB -> Triple(
-                "badges/rating_imdb.png",
-                if (isNarrow && !compact) 29.dp else 33.dp,
-                if (isNarrow && !compact) 14.dp else 16.dp,
-            )
-            RatingSource.TMDB -> Triple(
-                "badges/rating_tmdb.png",
-                if (isNarrow && !compact) 25.dp else 28.dp,
-                if (isNarrow && !compact) 14.dp else 16.dp,
-            )
-            else -> null
-        }
+        val visual = resolveEpisodeBadgeVisual(
+            source = source,
+            isNarrow = isNarrow,
+            compact = compact,
+        )
 
         Box(
             modifier = modifier
@@ -825,19 +882,39 @@ object DesktopBadgeComponents {
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(spacing),
             ) {
-                if (brandLogo != null) {
-                    androidx.compose.foundation.Image(
-                        painter = rememberSharpBadgePainter(brandLogo.first),
-                        contentDescription = null,
-                        modifier = Modifier.size(width = brandLogo.second, height = brandLogo.third),
-                    )
-                } else {
-                    Icon(
-                        imageVector = Icons.Default.Star,
-                        contentDescription = null,
-                        tint = GoldStar,
-                        modifier = Modifier.size(if (isNarrow && !compact) 12.dp else 13.5.dp),
-                    )
+                when (visual) {
+                    is EpisodeBadgeVisual.Logo -> {
+                        androidx.compose.foundation.Image(
+                            painter = rememberSharpBadgePainter(visual.resourcePath),
+                            contentDescription = visual.contentDescription,
+                            modifier = Modifier.size(width = visual.width, height = visual.height),
+                        )
+                    }
+                    is EpisodeBadgeVisual.TextTag -> {
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(3.dp))
+                                .background(visual.accentColor.copy(alpha = 0.22f))
+                                .border(0.5.dp, visual.accentColor.copy(alpha = 0.55f), RoundedCornerShape(3.dp))
+                                .padding(horizontal = 4.dp, vertical = 1.dp),
+                        ) {
+                            Text(
+                                text = visual.label,
+                                color = visual.accentColor,
+                                fontSize = if (isNarrow && !compact) 8.5.sp else 9.sp,
+                                fontWeight = FontWeight.ExtraBold,
+                                letterSpacing = 0.3.sp,
+                            )
+                        }
+                    }
+                    EpisodeBadgeVisual.GenericStar -> {
+                        Icon(
+                            imageVector = Icons.Default.Star,
+                            contentDescription = null,
+                            tint = GoldStar,
+                            modifier = Modifier.size(if (isNarrow && !compact) 12.dp else 13.5.dp),
+                        )
+                    }
                 }
                 Text(
                     text = formatted,
@@ -846,15 +923,63 @@ object DesktopBadgeComponents {
                         fontWeight = FontWeight.Bold,
                         letterSpacing = 0.2.sp,
                     ),
-                    color = if (brandLogo != null) Color.White else GoldText,
+                    color = if (visual is EpisodeBadgeVisual.GenericStar) GoldText else Color.White,
                 )
             }
         }
     }
 
+    internal data class HeaderRatingsSelection(
+        val imdbScore: Double? = null,
+        val tmdbScore: Double? = null,
+        val anilistScore: Double? = null,
+        val fallbackScore: Double? = null,
+    )
+
+    internal fun selectHeaderRatings(
+        data: LoadResponse,
+        imdbScore: Double?,
+        tmdbScore: Double?,
+        anilistScore: Double?,
+    ): HeaderRatingsSelection {
+        val validImdb = imdbScore?.takeIf { it > 0.0 }
+        val validTmdb = tmdbScore?.takeIf { it > 0.0 }
+        val validAniList = anilistScore?.takeIf { it > 0.0 }
+        val isAnime = data is AnimeLoadResponse ||
+            data.type == TvType.Anime ||
+            data.type == TvType.AnimeMovie ||
+            data.type == TvType.OVA
+
+        return if (isAnime) {
+            if (validAniList != null) {
+                HeaderRatingsSelection(anilistScore = validAniList)
+            } else if (validImdb != null || validTmdb != null) {
+                HeaderRatingsSelection(
+                    imdbScore = validImdb,
+                    tmdbScore = validTmdb,
+                )
+            } else {
+                HeaderRatingsSelection(
+                    fallbackScore = data.score?.toFloat(10)?.toDouble()?.takeIf { it > 0.0 },
+                )
+            }
+        } else {
+            val fallback = if (validImdb == null && validTmdb == null) {
+                data.score?.toFloat(10)?.toDouble()?.takeIf { it > 0.0 }
+            } else {
+                null
+            }
+            HeaderRatingsSelection(
+                imdbScore = validImdb,
+                tmdbScore = validTmdb,
+                fallbackScore = fallback,
+            )
+        }
+    }
+
     /**
-     * Renders verified title-level scores (IMDb, TMDb, AniList) without mislabeling
-     * fallback provider/TVmaze scores as TMDb.
+     * Renders title-level ratings scoped by media type without stacking anime and live-action
+     * sources together when native scores are present.
      */
     @Composable
     fun MediaRatingsRow(
@@ -868,14 +993,16 @@ object DesktopBadgeComponents {
         onOpenUrl: (String) -> Unit,
         trailingContent: @Composable (hasRatings: Boolean) -> Unit = {},
     ) {
-        val validImdb = imdbScore?.takeIf { it > 0.0 }
-        val validTmdb = tmdbScore?.takeIf { it > 0.0 }
-        val validAniList = anilistScore?.takeIf { it > 0.0 }
-        val fallbackScore = if (validImdb == null && validTmdb == null && validAniList == null) {
-            data.score?.toFloat(10)?.toDouble()?.takeIf { it > 0.0 }
-        } else {
-            null
-        }
+        val selection = selectHeaderRatings(
+            data = data,
+            imdbScore = imdbScore,
+            tmdbScore = tmdbScore,
+            anilistScore = anilistScore,
+        )
+        val validImdb = selection.imdbScore
+        val validTmdb = selection.tmdbScore
+        val validAniList = selection.anilistScore
+        val fallbackScore = selection.fallbackScore
         val hasRatings = validImdb != null || validTmdb != null || validAniList != null || fallbackScore != null
 
         Row(
