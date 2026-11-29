@@ -11,14 +11,18 @@ build/
 *.iws
 .vscode/
 
-# Desktop App specific
+# Desktop App Runtime & Packaging
 desktop-app/mpv/
 desktop-app/appResources/windows/mpv/portable_config/watch_later/
 desktop-app/mpv-shot*.jpg
+screenshots/
 *.jar
 *.cs3
+Output/
+*.iss.bak
+temp_ext/
 
-# Executables and Native Binaries
+# Executables & Native Binaries (libmpv-2.dll exceeds GitHub 100MB limit; fetched via Releases)
 *.exe
 *.msi
 *.dll
@@ -28,76 +32,49 @@ desktop-app/mpv-shot*.jpg
 *.zip
 *.tar.gz
 *.rar
-ms-playwright/
-
-# Large binaries (>100MB exceeds GitHub single-file limit; distributed via Releases)
 desktop-app/appResources/windows/mpv/libmpv-2.dll
 
-# Binary Exceptions (MUST come after wildcard rules above to take effect)
+# Tracked Binary & SDK Exceptions (must stay after wildcards above)
 !gradle/wrapper/gradle-wrapper.jar
 !desktop-app/appResources/windows/jni/*.dll
-
-# OS
-.DS_Store
-Thumbs.db
-
-# Kotlin
-.kotlin_module
-
-# Local Configs
-local.properties
-
-# Logs
-logs/
-*.log
-
-# Scratch Test Files
-test_*.kt
-test_*.kts
-cloudstream_mpv_url_*
-test-repos/
-.gemini/
-
-# Generated Logs
-spotless_*.log
-spotless_*.txt
-*.bak
-*.tmp
-*.orig
-.env
-secrets.properties
-# Build/Dev logs and output
-dev_err.txt
-dev_out.txt
-exe_err.txt
-exe_out.txt
-
-# Installer Outputs
-Output/
-*.iss.bak
-
-# Temporary Extension Data
-temp_ext/
-.agents/
-exe_test_err.txt
-exe_test_out.txt
-
-# Documentation
-docs/
-code-review/
-
-# Exceptions for WebView2 SDK
 !desktop-app/src/main/cpp/webview2/build/
 !desktop-app/src/main/cpp/webview2/build/**
 !desktop-app/src/main/cpp/webview2/build/**/*.dll
 !desktop-app/src/main/cpp/webview2/build/**/*.lib
 
-StreamPlay_Extracted/
-TestZip.java
-test*.ttf
-testZip.main.kts
+# OS & Kotlin
+.DS_Store
+Thumbs.db
+.kotlin_module
 
-# Auto-generated runtime data & user storage (Never push to public repos!)
+# Secrets & Local Configs
+local.properties
+.env
+secrets.properties
+
+# Local Tooling, Logs & Scratch Files
+.agents/
+.gemini/
+docs/
+code-review/
+test-repos/
+test_*.kt
+test_*.kts
+logs/
+*.log
+spotless_*.log
+spotless_*.txt
+dev_err.txt
+dev_out.txt
+exe_err.txt
+exe_out.txt
+exe_test_err.txt
+exe_test_out.txt
+*.bak
+*.tmp
+*.orig
+
+# Auto-generated Runtime Data & User Storage
 /manifests/
 /plugins/
 desktop-app/plugins/
@@ -110,22 +87,5 @@ desktop-app/plugins/
 *.sqlite
 *.sqlite3
 
-# External reference repositories
-mihon-main/
-NuvioDesktop-Dev/
-QuickNovel-master/
-vega-desktop-main/
-
-# Badges resource packs & icon assets (Never commit to repository)
-/badges/
+# Badge Resource Packs (do not commit)
 desktop-app/src/main/resources/badges/
-
-# Screenshots & temporary media dumps
-*.jpg
-*.jpeg
-desktop-app/mpv-shot*.jpg
-screenshots/
-
-settings.json
-appDataDir/
-vega-bridge/t e m p _ c o m p o s e _ n a v 2 . t x t
