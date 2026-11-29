@@ -299,23 +299,31 @@ internal object DashProxyHandler {
             val transferReqBuilder = Request.Builder().url(url)
             mergedHeaders.forEach { (k, v) -> transferReqBuilder.safeHeader(k, v) }
 
-            StreamTransferEngine.transferStream(
-                call = call,
-                response = response,
-                parsedContentType = parsedContentType,
-                finalCode = finalCode,
-                contentLengthParam = contentLengthParam,
-                skipBytes = skipBytes,
-                detectedTsOffset = 0,
-                url = url,
-                requestBuilder = transferReqBuilder,
-                mergedHeaders = mergedHeaders,
-                client = client,
-                tracksListener = null,
-            )
-
-            if (key != null) {
-                entry.last[key] = rest
+            val previousLast = if (key != null) entry.last.put(key, rest) else null
+            try {
+                StreamTransferEngine.transferStream(
+                    call = call,
+                    response = response,
+                    parsedContentType = parsedContentType,
+                    finalCode = finalCode,
+                    contentLengthParam = contentLengthParam,
+                    skipBytes = skipBytes,
+                    detectedTsOffset = 0,
+                    url = url,
+                    requestBuilder = transferReqBuilder,
+                    mergedHeaders = mergedHeaders,
+                    client = client,
+                    tracksListener = null,
+                )
+            } catch (t: Throwable) {
+                if (key != null) {
+                    if (previousLast != null) {
+                        entry.last.replace(key, rest, previousLast)
+                    } else {
+                        entry.last.remove(key, rest)
+                    }
+                }
+                throw t
             }
         } catch (e: kotlinx.coroutines.CancellationException) {
             throw e
