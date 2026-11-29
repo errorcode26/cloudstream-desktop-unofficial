@@ -112,7 +112,7 @@ class LibraryViewModelCoroutineTest {
             override fun webUrl(remoteMediaId: String) = "https://myanimelist.net/anime/$remoteMediaId"
             override suspend fun resolveMatch(request: MatchRequest, repository: TrackingRepository) = MatchResolution.Skipped("n/a")
             override suspend fun searchCandidates(query: String, year: Int?, tvType: TvType) = emptyList<TrackerMediaCandidate>()
-            override suspend fun getRemoteStatus(repository: TrackingRepository, remoteMediaId: String, fallbackTotalEpisodes: Int?) = null
+            override suspend fun getRemoteStatus(repository: TrackingRepository, remoteMediaId: String, fallbackTotalEpisodes: Int?, mappedSeason: Int) = null
             override suspend fun updateRemoteStatus(repository: TrackingRepository, remoteMediaId: String, update: TrackerStatusUpdate, bounds: ReleaseBounds) = true
             override suspend fun removeEntry(repository: TrackingRepository, remoteMediaId: String) = true
             override suspend fun toggleFavorite(repository: TrackingRepository, remoteMediaId: String) = null

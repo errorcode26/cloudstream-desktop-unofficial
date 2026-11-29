@@ -323,9 +323,12 @@ class PlayerScrapeCoordinator(
         }.distinct()
 
         val cached = candidateKeys.firstNotNullOfOrNull { LinkCache.get(it) }
-        if (cached != null && cached.links.isNotEmpty()) {
+        val filteredCachedLinks = cached?.links
+            ?.filterNot(com.lagradost.cloudstream3.desktop.utils.ArchivePackFilter::isArchiveLink)
+            .orEmpty()
+        if (cached != null && filteredCachedLinks.isNotEmpty()) {
             AppLogger.i("EmbeddedPlayerViewModel:${provider.name}", "Using cached links for episode: $targetEpisodeId")
-            val sortedLinks = PlayerStreamSelector.sortLinks(cached.links, startPos)
+            val sortedLinks = PlayerStreamSelector.sortLinks(filteredCachedLinks, startPos)
 
             val newLaunchData = buildEpisodeLaunchData(
                 current = current,

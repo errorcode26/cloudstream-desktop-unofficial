@@ -14,10 +14,12 @@ import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
 import androidx.compose.animation.shrinkHorizontally
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.MoreVert
@@ -51,6 +53,7 @@ import com.lagradost.cloudstream3.ActorData
 import com.lagradost.cloudstream3.LoadResponse
 import com.lagradost.cloudstream3.MainAPI
 import com.lagradost.cloudstream3.TvType
+import com.lagradost.cloudstream3.desktop.tracking.UnifiedWatchStatus
 import com.lagradost.cloudstream3.desktop.ui.DesktopDimens
 import com.lagradost.cloudstream3.desktop.ui.badges.DesktopBadgeComponents
 import com.lagradost.cloudstream3.desktop.ui.badges.RatingBadgeUrlResolver
@@ -534,6 +537,23 @@ fun DetailsMetadata(
                         )
 
                         val trackersUiState = uiState?.trackers
+                        val showTrackerPills = trackersUiState != null && trackersUiState.availableTrackers.isNotEmpty()
+                        val trackerHighlightColor = remember(trackersUiState) {
+                            val entries = trackersUiState?.availableTrackers.orEmpty()
+                            val activeSynced = entries.firstOrNull { entry ->
+                                val status = entry.remoteStatus
+                                entry.boundEntry != null && status != null &&
+                                    (status.progress > 0 || status.status == UnifiedWatchStatus.COMPLETED)
+                            }
+                            val boundEntry = entries.firstOrNull { it.boundEntry != null }
+                            val fallback = entries.firstOrNull()
+                            when {
+                                activeSynced != null -> Color(activeSynced.descriptor.syncedColorHex)
+                                boundEntry != null -> Color(boundEntry.descriptor.accentColorHex)
+                                fallback != null -> Color(fallback.descriptor.accentColorHex)
+                                else -> null
+                            }
+                        }
 
                         val webButton: @Composable (Modifier) -> Unit = { modifier ->
                             DetailsHeroWebButton(
@@ -560,12 +580,27 @@ fun DetailsMetadata(
                                 Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxSize()) {
                                     Icon(
                                         imageVector = Icons.Default.MoreVert,
-                                        contentDescription = if (isActionsExpanded) "Hide secondary actions" else "Show more actions",
+                                        contentDescription = when {
+                                            isActionsExpanded -> "Hide secondary actions"
+                                            showTrackerPills -> "Show more actions & tracking"
+                                            else -> "Show more actions"
+                                        },
                                         tint = Color.White,
                                         modifier = Modifier
                                             .size(if (isNarrowBtn) 20.dp else 22.dp)
                                             .graphicsLayer { rotationZ = toggleRotation },
                                     )
+                                    if (!isActionsExpanded && trackerHighlightColor != null) {
+                                        Surface(
+                                            shape = CircleShape,
+                                            color = trackerHighlightColor,
+                                            border = BorderStroke(1.2.dp, Color.Black.copy(alpha = 0.75f)),
+                                            modifier = Modifier
+                                                .align(Alignment.TopEnd)
+                                                .padding(if (isNarrowBtn) 7.dp else 9.dp)
+                                                .size(if (isNarrowBtn) 7.dp else 8.dp),
+                                        ) {}
+                                    }
                                 }
                             }
                         }
@@ -602,14 +637,19 @@ fun DetailsMetadata(
                                         end = if (isNarrowBtn) 10.dp else 14.dp,
                                     ),
                                 ) {
+                                    if (showTrackerPills && trackersUiState != null) {
+                                        DetailsTrackersHeroCluster(
+                                            trackersState = trackersUiState,
+                                            isButtonsNarrow = isNarrowBtn,
+                                            onOpenTracker = { pId -> onEvent(DetailsUiEvent.OnOpenTrackerDrawer(pId)) },
+                                        )
+                                    }
                                     libraryButton(Modifier)
                                     downloadAction?.invoke(Modifier)
                                     webButton(Modifier)
                                 }
                             }
                         }
-
-                        val showTrackerPills = trackersUiState != null && trackersUiState.availableTrackers.isNotEmpty()
 
                         if (isButtonsNarrow) {
                             Row(
@@ -622,14 +662,6 @@ fun DetailsMetadata(
                             ) {
                                 Box(modifier = Modifier.weight(1f)) {
                                     heroAction(Modifier.fillMaxWidth())
-                                }
-
-                                if (showTrackerPills) {
-                                    DetailsTrackersHeroCluster(
-                                        trackersState = trackersUiState,
-                                        isButtonsNarrow = true,
-                                        onOpenTracker = { pId -> onEvent(DetailsUiEvent.OnOpenTrackerDrawer(pId)) },
-                                    )
                                 }
 
                                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -647,13 +679,6 @@ fun DetailsMetadata(
                                     verticalAlignment = Alignment.CenterVertically,
                                 ) {
                                     heroAction(Modifier.wrapContentWidth())
-                                    if (showTrackerPills) {
-                                        DetailsTrackersHeroCluster(
-                                            trackersState = trackersUiState,
-                                            isButtonsNarrow = false,
-                                            onOpenTracker = { pId -> onEvent(DetailsUiEvent.OnOpenTrackerDrawer(pId)) },
-                                        )
-                                    }
                                     Row(verticalAlignment = Alignment.CenterVertically) {
                                         bloomingCluster(false)
                                         moreActionsToggle(false)

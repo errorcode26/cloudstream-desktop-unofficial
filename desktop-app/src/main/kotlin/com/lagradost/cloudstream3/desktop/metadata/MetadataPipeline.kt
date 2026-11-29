@@ -92,6 +92,7 @@ object MetadataPipeline {
         withContext(Dispatchers.IO) {
             val isDummy = url.startsWith("dummy_")
             val urlClean = url.removePrefix("dummy_")
+            com.lagradost.cloudstream3.desktop.utils.ArchivePackFilter.sanitizeLoadResponse(loaded)
 
             // 1. Season adjustment from title if all episodes default to null or 1
             val titleSeason = Regex("""(?i)\b(?:season|series)\b\s*(\d+)""").find(loaded.name)?.groupValues?.get(1)?.toIntOrNull()

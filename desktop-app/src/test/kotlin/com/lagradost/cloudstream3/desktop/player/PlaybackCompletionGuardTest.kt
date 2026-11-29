@@ -225,17 +225,70 @@ class PlaybackCompletionGuardTest {
     }
 
     @Test
-    fun `still rejects short scrub to EOF on full unseen episode`() {
+    fun `completes on verified engine EOF after scrubbing to the end of an unseen episode`() {
+        var fakeNow = 1000L
+        val guard = PlaybackCompletionGuard(clockMs = { fakeNow })
+        guard.reset(isMovie = false, expectedDurationMinutes = 51, priorPositionSec = 0L, priorDurationSec = 0L)
+
+        // A few seconds at the start, a scrub to ~99%, then the final stretch to a real EOF at 3028s/3033s
+        for (sec in 0L..5L) {
+            guard.recordTick(posSec = sec, durSec = 3033L, isPaused = false, isBuffering = false, isPlayingPhase = true)
+            fakeNow += 1000L
+        }
+        for (sec in 2998L..3028L) {
+            guard.recordTick(posSec = sec, durSec = 3033L, isPaused = false, isBuffering = false, isPlayingPhase = true)
+            fakeNow += 1000L
+        }
+
+        assertTrue(guard.canMarkCompleted(posSec = 3028L, durSec = 3033L, completionThreshold = 0.80f, atEof = true))
+        assertEquals(3033L, guard.clampPersistablePosition(posSec = 3028L, durSec = 3033L, completionThreshold = 0.80f, atEof = true))
+
+        // Without the engine confirming an EOF, the same position is still an unverified seek
+        assertFalse(guard.canMarkCompleted(posSec = 3028L, durSec = 3033L, completionThreshold = 0.80f, atEof = false))
+    }
+
+    @Test
+    fun `verified EOF needs no credited playback to persist completion`() {
+        val guard = PlaybackCompletionGuard(clockMs = { 1000L })
+        guard.reset(isMovie = false, expectedDurationMinutes = 51, priorPositionSec = 0L, priorDurationSec = 0L)
+
+        // Seek straight to the final frames: EOF lands before a single tick can be credited
+        guard.recordTick(posSec = 3028L, durSec = 3033L, isPaused = false, isBuffering = false, isPlayingPhase = true)
+
+        assertEquals(0L, guard.activeWatchedSeconds())
+        assertTrue(guard.hasMinimumActivePlayback(3033L, atEof = true))
+        assertTrue(guard.canMarkCompleted(posSec = 3028L, durSec = 3033L, completionThreshold = 0.80f, atEof = true))
+        assertFalse(guard.hasMinimumActivePlayback(3033L))
+    }
+
+    @Test
+    fun `verified EOF still rejects after an unresolved stream error`() {
+        var fakeNow = 1000L
+        val guard = PlaybackCompletionGuard(clockMs = { fakeNow })
+        guard.reset(isMovie = false, expectedDurationMinutes = 51, priorPositionSec = 0L, priorDurationSec = 0L)
+
+        for (sec in 2998L..3028L) {
+            guard.recordTick(posSec = sec, durSec = 3033L, isPaused = false, isBuffering = false, isPlayingPhase = true)
+            fakeNow += 1000L
+        }
+        guard.markError()
+
+        assertFalse(guard.canMarkCompleted(posSec = 3028L, durSec = 3033L, completionThreshold = 0.80f, atEof = true))
+    }
+
+    @Test
+    fun `verified EOF still rejects decoy clips and truncated streams`() {
         var fakeNow = 1000L
         val guard = PlaybackCompletionGuard(clockMs = { fakeNow })
         guard.reset(isMovie = false, expectedDurationMinutes = 24, priorPositionSec = 0L, priorDurationSec = 0L)
 
-        for (sec in 1420L..1435L) {
-            guard.recordTick(posSec = sec, durSec = 1440L, isPaused = false, isBuffering = false, isPlayingPhase = true)
+        // 5-minute truncated playlist of a 24-minute episode, run to its own EOF
+        for (sec in 0L..295L) {
+            guard.recordTick(posSec = sec, durSec = 300L, isPaused = false, isBuffering = false, isPlayingPhase = true)
             fakeNow += 1000L
         }
 
-        assertFalse(guard.canMarkCompleted(posSec = 1435L, durSec = 1440L, completionThreshold = 0.85f, atEof = true))
+        assertFalse(guard.canMarkCompleted(posSec = 295L, durSec = 300L, completionThreshold = 0.80f, atEof = true))
     }
 
     @Test
@@ -282,5 +335,77 @@ class PlaybackCompletionGuardTest {
 
         guard.clearError()
         assertTrue(guard.canMarkCompleted(posSec = 1260L, durSec = 1440L, completionThreshold = 0.85f))
+    }
+
+    @Test
+    fun `allows resumed episode reaching genuine EOF in 75 to 79 percent window`() {
+        var fakeNow = 1000L
+        val guard = PlaybackCompletionGuard(clockMs = { fakeNow })
+        // Session 1 watched to 60% (864s); session 2 resumes and hits real EOF at 78% (1123s) on padded timeline
+        guard.reset(isMovie = false, expectedDurationMinutes = 24, priorPositionSec = 864L, priorDurationSec = 1440L)
+
+        for (sec in 864L..1123L) {
+            guard.recordTick(posSec = sec, durSec = 1440L, isPaused = false, isBuffering = false, isPlayingPhase = true)
+            fakeNow += 1000L
+        }
+
+        assertTrue(guard.canMarkCompleted(posSec = 1123L, durSec = 1440L, completionThreshold = 0.80f, atEof = true))
+        assertEquals(1440L, guard.clampPersistablePosition(posSec = 1123L, durSec = 1440L, completionThreshold = 0.80f, atEof = true))
+
+        // Unseen session scrubbing to 78% with < 40% active watch must still reject
+        val unseen = PlaybackCompletionGuard(clockMs = { fakeNow })
+        unseen.reset(isMovie = false, expectedDurationMinutes = 24, priorPositionSec = 0L, priorDurationSec = 0L)
+        for (sec in 1100L..1123L) {
+            unseen.recordTick(posSec = sec, durSec = 1440L, isPaused = false, isBuffering = false, isPlayingPhase = true)
+            fakeNow += 1000L
+        }
+        assertFalse(unseen.canMarkCompleted(posSec = 1123L, durSec = 1440L, completionThreshold = 0.80f, atEof = true))
+    }
+
+    @Test
+    fun `allows near-end next-episode transition after skipped segments without clamping to 75 percent`() {
+        var fakeNow = 1000L
+        val guard = PlaybackCompletionGuard(clockMs = { fakeNow })
+        guard.reset(isMovie = false, expectedDurationMinutes = 24, priorPositionSec = 0L, priorDurationSec = 0L)
+
+        // Skips OP/recap, watches 60s (< 45% coverage), and Up Next triggers 15s before EOF (99%)
+        for (sec in 1365L..1425L) {
+            guard.recordTick(posSec = sec, durSec = 1440L, isPaused = false, isBuffering = false, isPlayingPhase = true)
+            fakeNow += 1000L
+        }
+
+        assertTrue(
+            guard.canMarkCompleted(
+                posSec = 1425L,
+                durSec = 1440L,
+                completionThreshold = 0.80f,
+                allowNearEndNextTransition = true,
+            ),
+        )
+        assertEquals(
+            1440L,
+            guard.clampPersistablePosition(
+                posSec = 1425L,
+                durSec = 1440L,
+                completionThreshold = 0.80f,
+                allowNearEndNextTransition = true,
+            ),
+        )
+
+        // Accidental < 5s scrub+Next must still reject
+        val accidental = PlaybackCompletionGuard(clockMs = { fakeNow })
+        accidental.reset(isMovie = false, expectedDurationMinutes = 24, priorPositionSec = 0L, priorDurationSec = 0L)
+        for (sec in 1420L..1423L) {
+            accidental.recordTick(posSec = sec, durSec = 1440L, isPaused = false, isBuffering = false, isPlayingPhase = true)
+            fakeNow += 1000L
+        }
+        assertFalse(
+            accidental.canMarkCompleted(
+                posSec = 1423L,
+                durSec = 1440L,
+                completionThreshold = 0.80f,
+                allowNearEndNextTransition = true,
+            ),
+        )
     }
 }

@@ -68,6 +68,7 @@ object AppearanceConfig {
     private const val PREF_CLOCK_TIME_FORMAT = "pref_clock_time_format"
     private const val PREF_CLOCK_DATE_FORMAT = "pref_clock_date_format"
     private const val PREF_ANTI_SPOILER_ENABLED = "pref_anti_spoiler_enabled"
+    private const val PREF_SHOW_TRACKER_EPISODE_INDICATORS = "pref_show_tracker_episode_indicators"
     private const val PREF_LOCK_UNRELEASED_EPISODES = "pref_lock_unreleased_episodes"
     private const val PREF_DETAILS_SECTION_ORDER = "pref_details_section_order"
     private const val PREF_DETAILS_DISABLED_SECTIONS = "pref_details_disabled_sections"
@@ -97,6 +98,9 @@ object AppearanceConfig {
 
     private val _antiSpoilerEnabled = MutableStateFlow(DesktopDataStore.getKey<Boolean>(PREF_ANTI_SPOILER_ENABLED) ?: true)
     val antiSpoilerEnabled: StateFlow<Boolean> = _antiSpoilerEnabled.asStateFlow()
+
+    private val _showTrackerEpisodeIndicators = MutableStateFlow(DesktopDataStore.getKey<Boolean>(PREF_SHOW_TRACKER_EPISODE_INDICATORS) ?: true)
+    val showTrackerEpisodeIndicators: StateFlow<Boolean> = _showTrackerEpisodeIndicators.asStateFlow()
 
     private val _lockUnreleasedEpisodes = MutableStateFlow(DesktopDataStore.getKey<Boolean>(PREF_LOCK_UNRELEASED_EPISODES) ?: true)
     val lockUnreleasedEpisodes: StateFlow<Boolean> = _lockUnreleasedEpisodes.asStateFlow()
@@ -331,6 +335,11 @@ object AppearanceConfig {
     fun setAntiSpoilerEnabled(enabled: Boolean) {
         _antiSpoilerEnabled.value = enabled
         persist(PREF_ANTI_SPOILER_ENABLED, enabled)
+    }
+
+    fun setShowTrackerEpisodeIndicators(enabled: Boolean) {
+        _showTrackerEpisodeIndicators.value = enabled
+        persist(PREF_SHOW_TRACKER_EPISODE_INDICATORS, enabled)
     }
 
     fun setThemeMode(mode: ThemeMode) {

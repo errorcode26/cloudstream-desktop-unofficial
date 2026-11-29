@@ -32,11 +32,15 @@ object EpisodeSectionState {
     }
 
     fun resolveSeasons(data: LoadResponse): List<Int> {
-        val rawList = when (data) {
-            is TvSeriesLoadResponse -> data.episodes.mapNotNull { it.season }.distinct()
-            is AnimeLoadResponse -> data.episodes.values.flatten().mapNotNull { it.season }.distinct()
+        val rawEpisodes = when (data) {
+            is TvSeriesLoadResponse -> data.episodes
+            is AnimeLoadResponse -> data.episodes.values.flatten()
             else -> emptyList()
         }
+        val rawList = com.lagradost.cloudstream3.desktop.utils.ArchivePackFilter
+            .filterPlayableEpisodes(rawEpisodes)
+            .mapNotNull { it.season }
+            .distinct()
         val list = rawList.filter { it > 0 }.sorted() + rawList.filter { it <= 0 }.sorted()
         return if (list.isEmpty() && (data is TvSeriesLoadResponse || data is AnimeLoadResponse)) {
             listOf(1)
@@ -54,7 +58,7 @@ object EpisodeSectionState {
     }
 
     fun resolveRawEpisodes(data: LoadResponse, selectedDub: DubStatus?): List<Episode> {
-        return when (data) {
+        val raw = when (data) {
             is AnimeLoadResponse -> {
                 selectedDub?.let { data.episodes[it] }?.takeIf { it.isNotEmpty() }
                     ?: data.episodes.values.firstOrNull { it.isNotEmpty() }
@@ -63,6 +67,7 @@ object EpisodeSectionState {
             is TvSeriesLoadResponse -> data.episodes
             else -> emptyList()
         }
+        return com.lagradost.cloudstream3.desktop.utils.ArchivePackFilter.filterPlayableEpisodes(raw)
     }
 
     fun filterAndSortEpisodes(

@@ -456,8 +456,12 @@ class EmbeddedPlayerViewModel(
         }
 
         val effectiveThreshold = minOf(0.85f, autoSyncThresholdRatio())
+        // Declared durations can exceed the playable content, so use a permissive near-end
+        // ratio to decide whether the stream actually finished. The completion decision
+        // itself is delegated to the guard, which treats a verified EOF as authoritative.
+        val nearEndThreshold = minOf(0.75f, effectiveThreshold)
         val isPremature = !completionGuard.isDurationValidForCompletion(durSec) ||
-            (durSec > 0L && posSec < (durSec * effectiveThreshold).toLong())
+            (durSec > 0L && posSec < (durSec * nearEndThreshold).toLong())
         if (isPremature) {
             if (currentUrl != null) {
                 val candidateLinks = state.nextEpisodeLinks.ifEmpty { state.launchData?.links ?: emptyList() }
@@ -491,7 +495,7 @@ class EmbeddedPlayerViewModel(
         if (!isVerifiedCompletion) {
             AppLogger.i(
                 "EmbeddedPlayerViewModel",
-                "EOF reached at ${posSec}s/${durSec}s without verified watch coverage (watched=${completionGuard.uniqueWatchedSeconds()}s); suppressing auto-completion and auto-next.",
+                "EOF reached at ${posSec}s/${durSec}s without verified watch coverage (unique=${completionGuard.uniqueWatchedSeconds()}s, active=${completionGuard.activeWatchedSeconds()}s); suppressing auto-completion and auto-next.",
             )
             return
         }
@@ -674,11 +678,18 @@ class EmbeddedPlayerViewModel(
     private fun episodeSessionKey(history: WatchHistory): String =
         "${history.parentId}:${history.episodeId ?: ""}"
 
-    private fun isMovieLaunch(data: VideoLaunchData): Boolean =
-        data.loadResponse is com.lagradost.cloudstream3.MovieLoadResponse ||
-            data.loadResponse?.type == com.lagradost.cloudstream3.TvType.Movie ||
-            data.loadResponse?.type == com.lagradost.cloudstream3.TvType.AnimeMovie ||
-            data.history.episode == null
+    private fun isMovieLaunch(data: VideoLaunchData): Boolean {
+        val resp = data.loadResponse
+        return when {
+            resp is com.lagradost.cloudstream3.MovieLoadResponse -> true
+            resp?.type == com.lagradost.cloudstream3.TvType.Movie ||
+                resp?.type == com.lagradost.cloudstream3.TvType.AnimeMovie -> true
+            resp is com.lagradost.cloudstream3.TvSeriesLoadResponse ||
+                resp is com.lagradost.cloudstream3.AnimeLoadResponse ||
+                data.episodes.size > 1 -> false
+            else -> data.history.episode == null
+        }
+    }
 
     private fun resetCompletionGuard(data: VideoLaunchData) {
         val isMovie = isMovieLaunch(data)
@@ -710,14 +721,27 @@ class EmbeddedPlayerViewModel(
         completionThreshold: Float,
         screenshotUrl: String? = baseHistory.screenshotUrl,
         atEof: Boolean = false,
+        allowNearEndNextTransition: Boolean = false,
     ): Pair<WatchHistory, Boolean>? {
         if (!completionGuard.isDurationValidForPersistence(durSec)) return null
-        if (!completionGuard.hasMinimumActivePlayback(durSec)) return null
-        val canComplete = completionGuard.canMarkCompleted(posSec, durSec, completionThreshold, atEof = atEof)
+        if (!completionGuard.hasMinimumActivePlayback(durSec, atEof = atEof)) return null
+        val canComplete = completionGuard.canMarkCompleted(
+            posSec = posSec,
+            durSec = durSec,
+            completionThreshold = completionThreshold,
+            atEof = atEof,
+            allowNearEndNextTransition = allowNearEndNextTransition,
+        )
         val safePosSec = if (canComplete) {
             durSec
         } else {
-            completionGuard.clampPersistablePosition(posSec, durSec, completionThreshold, atEof = atEof)
+            completionGuard.clampPersistablePosition(
+                posSec = posSec,
+                durSec = durSec,
+                completionThreshold = completionThreshold,
+                atEof = atEof,
+                allowNearEndNextTransition = allowNearEndNextTransition,
+            )
         }
         if (safePosSec <= 0L) return null
         return baseHistory.copy(
@@ -782,6 +806,7 @@ class EmbeddedPlayerViewModel(
     private fun flushCurrentEpisodeProgress(
         markCompletedIfNearEnd: Boolean = false,
         atEof: Boolean = false,
+        allowNearEndNextTransition: Boolean = false,
         completionThresholdOverride: Float? = null,
     ) {
         val activeState = uiState.value
@@ -799,6 +824,7 @@ class EmbeddedPlayerViewModel(
             durSec = durSec,
             completionThreshold = threshold,
             atEof = atEof,
+            allowNearEndNextTransition = allowNearEndNextTransition,
         ) ?: return
         val epKey = episodeSessionKey(updatedHistory)
         if (!allowCompletion && completedEpisodeKeysInSession.contains(epKey)) {
@@ -933,6 +959,7 @@ class EmbeddedPlayerViewModel(
                             provider.load(currentShowUrl)
                         }
                         if (res is LoadResponse) {
+                            com.lagradost.cloudstream3.desktop.utils.ArchivePackFilter.sanitizeLoadResponse(res)
                             effectiveResp = res
                             updateState {
                                 val curr = launchData
@@ -1054,7 +1081,7 @@ class EmbeddedPlayerViewModel(
         }
     }
 
-    private fun loadEpisode(episode: Episode) {
+    private fun loadEpisode(episode: Episode, isNextEpisodeTransition: Boolean = false) {
         val currentTarget = uiState.value.targetEpisodeData
         val currentPhase = uiState.value.phase
         if (currentTarget?.data == episode.data && (currentPhase is PlayerPhase.Scraping || currentPhase is PlayerPhase.Probing)) {
@@ -1062,7 +1089,8 @@ class EmbeddedPlayerViewModel(
             return
         }
         linkRetries.clear()
-        val currentData = uiState.value.launchData ?: return
+        val activeState = uiState.value
+        val currentData = activeState.launchData ?: return
 
         val lockUnreleased = AppearanceConfig.lockUnreleasedEpisodes.value
         val hasCachedLinks = LinkCache.get(episode.data) != null
@@ -1078,7 +1106,13 @@ class EmbeddedPlayerViewModel(
             return
         }
 
-        flushCurrentEpisodeProgress(markCompletedIfNearEnd = true)
+        val isAdvancingToNext = isNextEpisodeTransition ||
+            (activeState.nextEpisodeData?.data == episode.data && episode.data != currentData.history.episodeId)
+        flushCurrentEpisodeProgress(
+            markCompletedIfNearEnd = true,
+            allowNearEndNextTransition = isAdvancingToNext,
+            completionThresholdOverride = if (isAdvancingToNext) minOf(0.85f, autoSyncThresholdRatio()) else null,
+        )
         playbackGeneration++
         lastSavedPositionSec = 0L
 
@@ -1337,7 +1371,7 @@ class EmbeddedPlayerViewModel(
                 sendEffect(PlayerUiEffect.ShowToast(lockStatus.message ?: "Next episode is locked."))
                 return
             }
-            loadEpisode(nextEpisode)
+            loadEpisode(nextEpisode, isNextEpisodeTransition = true)
         } else {
             updateState {
                 copy(

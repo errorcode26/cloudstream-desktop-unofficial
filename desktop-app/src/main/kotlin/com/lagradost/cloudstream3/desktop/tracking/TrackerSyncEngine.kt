@@ -337,7 +337,12 @@ class TrackerSyncEngine(
 
         try {
             val remoteStatus = if (provider != null) {
-                provider.getRemoteStatus(repository, binding.remoteMediaId, binding.expectedTotalEpisodes?.toInt())
+                provider.getRemoteStatus(
+                    repository = repository,
+                    remoteMediaId = binding.remoteMediaId,
+                    fallbackTotalEpisodes = binding.expectedTotalEpisodes?.toInt(),
+                    mappedSeason = seasonNum,
+                )
             } else {
                 null
             }
@@ -387,8 +392,13 @@ class TrackerSyncEngine(
                 return SyncExecutionResult.Blocked(rowId, epCheck.reason)
             }
 
-            if (oldProgress >= effectiveEp) {
-                AppLogger.d(TAG, "Skipping sync for '$displayTitle' (${binding.remoteMediaId}): remote progress $oldProgress >= $effectiveEp")
+            val alreadySynced = if (remoteStatus != null) {
+                remoteStatus.isEpisodeSynced(seasonNum, effectiveEp, bounds)
+            } else {
+                oldProgress >= effectiveEp
+            }
+            if (alreadySynced) {
+                AppLogger.d(TAG, "Skipping sync for '$displayTitle' (${binding.remoteMediaId} S$seasonNum): Ep $effectiveEp already synced (progress=$oldProgress)")
                 return SyncExecutionResult.AlreadySynced(oldProgress)
             }
 
@@ -474,6 +484,8 @@ class TrackerSyncEngine(
                             status = unifiedTargetStatus,
                             progress = effectiveEp,
                             score100 = null,
+                            mappedSeason = seasonNum,
+                            explicitEpisodes = listOf(effectiveEp),
                         ),
                         bounds = bounds,
                     )

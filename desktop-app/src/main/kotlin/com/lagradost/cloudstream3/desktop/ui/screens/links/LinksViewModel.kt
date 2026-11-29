@@ -117,14 +117,17 @@ class LinksViewModel : BaseMviViewModel<LinksUiState, LinksUiEvent, LinksUiEffec
 
         if (!forceRefresh) {
             val cached = cacheKeys.firstNotNullOfOrNull { com.lagradost.cloudstream3.desktop.ui.screens.player.LinkCache.get(it) }
-            if (cached != null && cached.links.isNotEmpty()) {
-                AppLogger.i("LinksViewModel", "Restored ${cached.links.size} streams from LinkCache for $dataUrl")
+            val filteredCachedLinks = cached?.links
+                ?.filterNot(com.lagradost.cloudstream3.desktop.utils.ArchivePackFilter::isArchiveLink)
+                .orEmpty()
+            if (cached != null && filteredCachedLinks.isNotEmpty()) {
+                AppLogger.i("LinksViewModel", "Restored ${filteredCachedLinks.size} streams from LinkCache for $dataUrl")
                 updateState {
                     copy(
-                        links = cached.links,
+                        links = filteredCachedLinks,
                         subtitles = cached.subtitles,
                         isScraping = false,
-                        statusText = "Ready — ${cached.links.size} stream${if (cached.links.size == 1) "" else "s"} available.",
+                        statusText = "Ready — ${filteredCachedLinks.size} stream${if (filteredCachedLinks.size == 1) "" else "s"} available.",
                         selectedSource = null,
                     )
                 }
@@ -196,6 +199,10 @@ class LinksViewModel : BaseMviViewModel<LinksUiState, LinksUiEvent, LinksUiEffec
             }
 
             val linkCallback = SafePluginInvoker.wrapCallback("LinkCallback") { link: ExtractorLink ->
+                if (com.lagradost.cloudstream3.desktop.utils.ArchivePackFilter.isArchiveLink(link)) {
+                    AppLogger.i("Plugin:${provider.name}", "Filtered archive link: ${link.name} -> ${link.url}")
+                    return@wrapCallback
+                }
                 AppLogger.i("Plugin:${provider.name}", "Extracted link: ${link.name} (quality=${link.quality}, source=${link.source}) -> ${link.url}")
                 pendingLinks.add(link)
             }

@@ -376,6 +376,34 @@ fun ComposeDetailsScreen(
                 )
             }
 
+            // Hoisted Tracker Drawer Layer (renders outside hazeSource so backdrop/content blur cleanly)
+            val drawerData = response ?: fakeData
+            if (drawerData != null) {
+                val drawerLatestHistory = remember(showHistory) {
+                    showHistory.values.maxByOrNull { it.updateTime }
+                }
+                val drawerIsMovieLike = remember(drawerData) { resolveIsMovieLike(drawerData) }
+                val drawerAvailableSeasons = remember(drawerData) { resolveAvailableSeasons(drawerData) }
+                val drawerCurrentSeason = remember(drawerAvailableSeasons, uiState.selectedSeason, drawerLatestHistory) {
+                    resolveCurrentSeason(drawerAvailableSeasons, uiState.selectedSeason, drawerLatestHistory)
+                }
+                val drawerSeasonEpisodes = remember(drawerData, drawerCurrentSeason, drawerAvailableSeasons) {
+                    resolveCurrentSeasonEpisodes(drawerData, drawerCurrentSeason, drawerAvailableSeasons)
+                }
+                val drawerShowName = remember(drawerData.name, uiState.preloadedName) {
+                    drawerData.name.takeIf { it.isNotBlank() } ?: uiState.preloadedName.orEmpty()
+                }
+                com.lagradost.cloudstream3.desktop.ui.screens.details.DetailsTrackerDrawerHost(
+                    isOpen = uiState.trackers.isDrawerOpen,
+                    showName = drawerShowName,
+                    trackersState = uiState.trackers,
+                    currentSeasonEpisodes = drawerSeasonEpisodes,
+                    isMovieLike = drawerIsMovieLike,
+                    hazeState = hazeState,
+                    onEvent = viewModel::onEvent,
+                )
+            }
+
             // Hoisted Floating Top Action Layer (Corner-anchored)
             if (currentStage != com.lagradost.cloudstream3.desktop.ui.components.ScreenStage.LOADING) {
                 FocusLayerBoundary(
@@ -447,45 +475,17 @@ fun DetailsContent(
     var trailersExpanded by remember { mutableStateOf(true) }
     var lightboxIndex by remember { mutableStateOf<Int?>(null) }
 
-    val isMovieLike = remember(data) {
-        data is com.lagradost.cloudstream3.MovieLoadResponse || data is com.lagradost.cloudstream3.TorrentLoadResponse || data is com.lagradost.cloudstream3.LiveStreamLoadResponse ||
-            (data is com.lagradost.cloudstream3.TvSeriesLoadResponse && data.episodes.size == 1 && data.type == com.lagradost.cloudstream3.TvType.Movie) ||
-            (data is com.lagradost.cloudstream3.AnimeLoadResponse && data.episodes.values.sumOf { it.size } == 1 && data.type == com.lagradost.cloudstream3.TvType.AnimeMovie)
-    }
+    val isMovieLike = remember(data) { resolveIsMovieLike(data) }
 
-    val availableSeasons = remember(data) {
-        val rawList = when (data) {
-            is com.lagradost.cloudstream3.TvSeriesLoadResponse -> data.episodes.mapNotNull { it.season }.distinct()
-            is com.lagradost.cloudstream3.AnimeLoadResponse -> data.episodes.values.flatten().mapNotNull { it.season }.distinct()
-            else -> emptyList()
-        }
-        val list = rawList.filter { it > 0 }.sorted() + rawList.filter { it <= 0 }.sorted()
-        if (list.isEmpty() && (data is com.lagradost.cloudstream3.TvSeriesLoadResponse || data is com.lagradost.cloudstream3.AnimeLoadResponse)) {
-            listOf(1)
-        } else {
-            list
-        }
-    }
-    val currentSeason = (
-        uiState?.selectedSeason?.takeIf { it in availableSeasons }
-            ?: latestHistory?.season?.takeIf { it in availableSeasons }
-            ?: availableSeasons.firstOrNull { it > 0 }
-            ?: availableSeasons.firstOrNull()
-            ?: 1
-        )
+    val availableSeasons = remember(data) { resolveAvailableSeasons(data) }
+    val currentSeason = resolveCurrentSeason(availableSeasons, uiState?.selectedSeason, latestHistory)
 
     val detailsSectionOrder by AppearanceConfig.detailsSectionOrder.collectAsState()
     val detailsDisabledSections by AppearanceConfig.detailsDisabledSections.collectAsState()
 
         val isTrackerDrawerOpen = uiState?.trackers?.isDrawerOpen == true
         val currentSeasonEps = remember(data, currentSeason, availableSeasons) {
-            val raw = when (data) {
-                is com.lagradost.cloudstream3.TvSeriesLoadResponse -> data.episodes
-                is com.lagradost.cloudstream3.AnimeLoadResponse -> data.episodes.values.flatten()
-                else -> emptyList()
-            }
-            val seasonList = raw.filter { it.season == currentSeason || (it.season == null && availableSeasons.size <= 1) }
-            seasonList.ifEmpty { raw }
+            resolveCurrentSeasonEpisodes(data, currentSeason, availableSeasons)
         }
 
         BoxWithConstraints(
@@ -896,16 +896,52 @@ fun DetailsContent(
             trailer = uiState?.activeTrailer,
             onDismissRequest = { onEvent(DetailsUiEvent.OnSelectTrailer(null)) },
         )
-
-        uiState?.trackers?.let { trackersState ->
-            com.lagradost.cloudstream3.desktop.ui.screens.details.DetailsTrackerDrawerHost(
-                isOpen = trackersState.isDrawerOpen,
-                showName = data.name.takeIf { it.isNotBlank() } ?: uiState.preloadedName.orEmpty(),
-                trackersState = trackersState,
-                currentSeasonEpisodes = currentSeasonEps,
-                isMovieLike = isMovieLike,
-                onEvent = onEvent,
-            )
-        }
     }
+}
+
+private fun resolveIsMovieLike(data: LoadResponse): Boolean =
+    data is com.lagradost.cloudstream3.MovieLoadResponse ||
+        data is com.lagradost.cloudstream3.TorrentLoadResponse ||
+        data is com.lagradost.cloudstream3.LiveStreamLoadResponse ||
+        (data is com.lagradost.cloudstream3.TvSeriesLoadResponse && data.episodes.size == 1 && data.type == com.lagradost.cloudstream3.TvType.Movie) ||
+        (data is com.lagradost.cloudstream3.AnimeLoadResponse && data.episodes.values.sumOf { it.size } == 1 && data.type == com.lagradost.cloudstream3.TvType.AnimeMovie)
+
+private fun resolveAvailableSeasons(data: LoadResponse): List<Int> {
+    val rawList = when (data) {
+        is com.lagradost.cloudstream3.TvSeriesLoadResponse -> data.episodes.mapNotNull { it.season }.distinct()
+        is com.lagradost.cloudstream3.AnimeLoadResponse -> data.episodes.values.flatten().mapNotNull { it.season }.distinct()
+        else -> emptyList()
+    }
+    val list = rawList.filter { it > 0 }.sorted() + rawList.filter { it <= 0 }.sorted()
+    return if (list.isEmpty() && (data is com.lagradost.cloudstream3.TvSeriesLoadResponse || data is com.lagradost.cloudstream3.AnimeLoadResponse)) {
+        listOf(1)
+    } else {
+        list
+    }
+}
+
+private fun resolveCurrentSeason(
+    availableSeasons: List<Int>,
+    selectedSeason: Int?,
+    latestHistory: com.lagradost.common.storage.WatchHistory?,
+): Int = (
+    selectedSeason?.takeIf { it in availableSeasons }
+        ?: latestHistory?.season?.takeIf { it in availableSeasons }
+        ?: availableSeasons.firstOrNull { it > 0 }
+        ?: availableSeasons.firstOrNull()
+        ?: 1
+    )
+
+private fun resolveCurrentSeasonEpisodes(
+    data: LoadResponse,
+    currentSeason: Int,
+    availableSeasons: List<Int>,
+): List<com.lagradost.cloudstream3.Episode> {
+    val raw = when (data) {
+        is com.lagradost.cloudstream3.TvSeriesLoadResponse -> data.episodes
+        is com.lagradost.cloudstream3.AnimeLoadResponse -> data.episodes.values.flatten()
+        else -> emptyList()
+    }
+    val seasonList = raw.filter { it.season == currentSeason || (it.season == null && availableSeasons.size <= 1) }
+    return seasonList.ifEmpty { raw }
 }

@@ -316,7 +316,6 @@ fun EmbeddedVideoPlayer(
                             }
                         },
                         onNextEpisode = {
-                            playerState.pause()
                             isLoading = true
                             viewModel.onEvent(PlayerUiEvent.OnLoadNextEpisode)
                         },

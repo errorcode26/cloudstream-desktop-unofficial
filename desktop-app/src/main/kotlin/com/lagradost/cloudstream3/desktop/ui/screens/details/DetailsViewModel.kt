@@ -728,7 +728,8 @@ class DetailsViewModel(
 
     private fun handleToggleSeasonWatched(episodes: List<Episode>, isWatched: Boolean) {
         val data = uiState.value.response ?: return
-        val ceiling = uiState.value.trackers.strictLocalReleaseCeiling
+        val seasonNum = (episodes.firstOrNull()?.season ?: uiState.value.selectedSeason ?: 1).coerceAtLeast(1)
+        val ceiling = uiState.value.trackers.strictLocalReleaseCeilingFor(seasonNum)
         val targetEpisodes = if (isWatched) {
             val released = EpisodeSectionState.filterReleasedEpisodes(
                 episodes = episodes,

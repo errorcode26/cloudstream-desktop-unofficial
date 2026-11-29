@@ -87,6 +87,7 @@ class SimklTrackerProvider(
         repository: TrackingRepository,
         remoteMediaId: String,
         fallbackTotalEpisodes: Int?,
+        mappedSeason: Int,
     ): UnifiedTrackerStatus? {
         val auth = repository.getAccountsForProvider(id)?.firstOrNull() ?: return null
         val ref = SimklMediaRef.parse(remoteMediaId) ?: return null
@@ -96,18 +97,21 @@ class SimklTrackerProvider(
             }
         }.onFailure { if (it is CancellationException) throw it }.getOrNull() ?: return null
 
-        val bounds = item.computeReleaseBounds(slots)
+        val targetSeason = mappedSeason.coerceAtLeast(1)
+        val seasonView = item.resolveSeasonView(episodeSlots = slots, mappedSeason = targetSeason)
         return UnifiedTrackerStatus(
             providerId = id,
             remoteMediaId = item.ref.encode(),
             title = item.title,
             status = item.watchStatus,
-            progress = item.watchedEpisodesCount,
-            totalEpisodes = item.totalEpisodesCount ?: fallbackTotalEpisodes,
+            progress = seasonView.seasonWatchedCount,
+            totalEpisodes = seasonView.seasonTotalEpisodes ?: fallbackTotalEpisodes,
             score100 = item.userScore100,
             isFavourite = false,
             posterUrl = item.posterUrl,
-            releaseBounds = bounds,
+            releaseBounds = seasonView.releaseBounds,
+            mappedSeason = targetSeason,
+            watchedEpisodes = seasonView.watchedEpisodes,
         )
     }
 
@@ -127,6 +131,8 @@ class SimklTrackerProvider(
             score100 = update.score100,
             clearScore = update.clearScore,
             persistAuth = { updated -> persistUpdatedAuth(repository, updated) },
+            mappedSeason = update.mappedSeason,
+            explicitEpisodes = update.explicitEpisodes,
         )
     }
 

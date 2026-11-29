@@ -40,8 +40,8 @@ fun DetailsEpisodeSection(
     if (isMovieLike) return
 
     val hasEpisodes = when (data) {
-        is TvSeriesLoadResponse -> data.episodes.isNotEmpty()
-        is AnimeLoadResponse -> data.episodes.isNotEmpty()
+        is TvSeriesLoadResponse -> com.lagradost.cloudstream3.desktop.utils.ArchivePackFilter.filterPlayableEpisodes(data.episodes).isNotEmpty()
+        is AnimeLoadResponse -> com.lagradost.cloudstream3.desktop.utils.ArchivePackFilter.filterPlayableEpisodes(data.episodes.values.flatten()).isNotEmpty()
         else -> false
     }
     if (!isLoading && !hasEpisodes) {
@@ -71,6 +71,13 @@ fun DetailsEpisodeSection(
     var isSortAscending by remember(data.url) { mutableStateOf(true) }
     var selectedEpisodeChunk by remember(data.url) { mutableStateOf(0) }
     val isAntiSpoiler by AppearanceConfig.antiSpoilerEnabled.collectAsState()
+    val showTrackerIndicators by AppearanceConfig.showTrackerEpisodeIndicators.collectAsState()
+    val hasActiveTracker = remember(uiState?.trackers, effectiveSeason) {
+        hasTrackableEpisodeEntry(uiState?.trackers, effectiveSeason)
+    }
+    val hasRemoteTrackerWatched = remember(uiState?.trackers, effectiveSeason) {
+        hasAnyRemoteTrackerWatched(uiState?.trackers, effectiveSeason)
+    }
     val episodesScrollState = rememberLazyListState()
 
     if (isLoading) {
@@ -157,11 +164,12 @@ fun DetailsEpisodeSection(
                 currentSeasonEpisodes,
                 provider.name,
                 uiState?.trackers,
+                effectiveSeason,
             ) {
                 EpisodeSectionState.filterReleasedEpisodes(
                     episodes = currentSeasonEpisodes,
                     providerName = provider.name,
-                    aniListCeilingEpisode = uiState?.trackers?.strictLocalReleaseCeiling,
+                    aniListCeilingEpisode = uiState?.trackers?.strictLocalReleaseCeilingFor(effectiveSeason),
                     episodeOffset = 0,
                 )
             }
@@ -183,6 +191,8 @@ fun DetailsEpisodeSection(
                         releasedEpisodesCount = releasedSeasonEpisodes.size,
                         isSeasonWatched = isSeasonWatched,
                         isAntiSpoiler = isAntiSpoiler,
+                        hasActiveTracker = hasActiveTracker,
+                        showTrackerIndicators = showTrackerIndicators,
                         isSortAscending = isSortAscending,
                         currentMode = currentMode,
                         onSeasonSelect = updateSeason,
@@ -205,6 +215,8 @@ fun DetailsEpisodeSection(
                         releasedEpisodesCount = releasedSeasonEpisodes.size,
                         isSeasonWatched = isSeasonWatched,
                         isAntiSpoiler = isAntiSpoiler,
+                        hasActiveTracker = hasActiveTracker,
+                        showTrackerIndicators = showTrackerIndicators,
                         isSortAscending = isSortAscending,
                         currentMode = currentMode,
                         onSeasonSelect = updateSeason,
@@ -233,6 +245,8 @@ fun DetailsEpisodeSection(
                             lockUnreleasedEpisodes = lockUnreleasedEpisodes,
                             posterHoverGlowEnabled = posterHoverGlowEnabled,
                             uiCardOpacity = uiCardOpacity,
+                            showTrackerIndicators = showTrackerIndicators,
+                            hasRemoteTrackerWatched = hasRemoteTrackerWatched,
                             provider = provider,
                             data = data,
                             uiState = uiState,

@@ -57,6 +57,8 @@ fun EpisodeCard(
     data: LoadResponse,
     uiState: com.lagradost.cloudstream3.desktop.ui.screens.details.contract.DetailsUiState?,
     isAntiSpoiler: Boolean = false,
+    showTrackerIndicators: Boolean = true,
+    hasRemoteTrackerWatched: Boolean = false,
     thumbnailVersion: Int = 0,
     lockUnreleasedEpisodes: Boolean = true,
     posterHoverGlowEnabled: Boolean = true,
@@ -164,16 +166,32 @@ fun EpisodeCard(
     val heroColor = MaterialTheme.colorScheme.primary
 
     val rating10p = ep.score?.toFloat(10)?.takeIf { it > 0.0f }
+    val trackerBadges = if (showTrackerIndicators) {
+        rememberEpisodeTrackerBadges(
+            ep = ep,
+            releaseStatus = releaseStatus,
+            trackersState = uiState?.trackers,
+        )
+    } else {
+        emptyList()
+    }
+    val showTrackerFooter = showTrackerIndicators &&
+        !shouldHideSpoilers &&
+        !isEpisodeLocked &&
+        (hasRemoteTrackerWatched || trackerBadges.any { it.isSynced })
 
-    Box(
-        modifier = modifier
-            .then(if (isActiveForPanel) Modifier.zIndex(25f) else Modifier)
-            .aspectRatio(16f / 13.5f)
-            .graphicsLayer {
-                scaleX = scale
-                scaleY = scale
-            },
+    Column(
+        modifier = modifier.then(if (isActiveForPanel) Modifier.zIndex(25f) else Modifier),
     ) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .aspectRatio(16f / 13.5f)
+                .graphicsLayer {
+                    scaleX = scale
+                    scaleY = scale
+                },
+        ) {
         val showGlow = isActiveVisual && posterHoverGlowEnabled && isContextMenuEnabled && !isEpisodeLocked
         val glowAlpha by animateFloatAsState(if (showGlow) 1f else 0f, animationSpec = tween(180))
         if (posterHoverGlowEnabled) {
@@ -617,6 +635,15 @@ fun EpisodeCard(
                     )
                 }
             }
+        }
+        }
+
+        if (showTrackerFooter) {
+            Spacer(modifier = Modifier.height(6.dp))
+            EpisodeTrackerWatchedFooter(
+                badges = trackerBadges,
+                reserveSpaceWhenEmpty = true,
+            )
         }
     }
 }

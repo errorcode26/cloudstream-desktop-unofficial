@@ -57,22 +57,24 @@ data class PlayerUiState(
 
     val episodes: List<Episode> get() {
         val currentData = launchData ?: return emptyList()
-        if (currentData.episodes.isNotEmpty()) {
-            return currentData.episodes
-        }
-        return when (val resp = currentData.loadResponse) {
-            is com.lagradost.cloudstream3.TvSeriesLoadResponse -> resp.episodes
-            is com.lagradost.cloudstream3.AnimeLoadResponse -> {
-                val exactDub = resp.episodes.entries.firstOrNull { entry ->
-                    entry.value.any { it.data == currentData.history.episodeId }
-                }?.key
-                val fallbackDub = exactDub ?: resp.episodes.entries.firstOrNull { entry ->
-                    entry.value.any { currentData.history.episode != null && it.episode == currentData.history.episode }
-                }?.key
-                resp.episodes[fallbackDub] ?: resp.episodes.values.firstOrNull() ?: emptyList()
+        val raw = if (currentData.episodes.isNotEmpty()) {
+            currentData.episodes
+        } else {
+            when (val resp = currentData.loadResponse) {
+                is com.lagradost.cloudstream3.TvSeriesLoadResponse -> resp.episodes
+                is com.lagradost.cloudstream3.AnimeLoadResponse -> {
+                    val exactDub = resp.episodes.entries.firstOrNull { entry ->
+                        entry.value.any { it.data == currentData.history.episodeId }
+                    }?.key
+                    val fallbackDub = exactDub ?: resp.episodes.entries.firstOrNull { entry ->
+                        entry.value.any { currentData.history.episode != null && it.episode == currentData.history.episode }
+                    }?.key
+                    resp.episodes[fallbackDub] ?: resp.episodes.values.firstOrNull() ?: emptyList()
+                }
+                else -> emptyList()
             }
-            else -> emptyList()
         }
+        return com.lagradost.cloudstream3.desktop.utils.ArchivePackFilter.filterPlayableEpisodes(raw)
     }
 
     val hasNextEpisode: Boolean get() {

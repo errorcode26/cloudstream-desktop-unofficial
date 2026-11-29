@@ -46,6 +46,7 @@ fun EpisodeListItem(
     data: LoadResponse,
     uiState: com.lagradost.cloudstream3.desktop.ui.screens.details.contract.DetailsUiState?,
     isAntiSpoiler: Boolean = false,
+    showTrackerIndicators: Boolean = true,
     thumbnailVersion: Int = 0,
     lockUnreleasedEpisodes: Boolean = true,
     uiCardOpacity: Float = 0.65f,
@@ -96,6 +97,19 @@ fun EpisodeListItem(
     val hasDesc = p.hasDesc
     val formattedDate = p.formattedDate
     val rating10p = ep.score?.toFloat(10)?.takeIf { it > 0.0f }
+    val trackerBadges = if (showTrackerIndicators) {
+        rememberEpisodeTrackerBadges(
+            ep = ep,
+            releaseStatus = releaseStatus,
+            trackersState = uiState?.trackers,
+        )
+    } else {
+        emptyList()
+    }
+    val showTrackerFooter = showTrackerIndicators &&
+        !shouldHideSpoilers &&
+        !isEpisodeLocked &&
+        trackerBadges.any { it.isSynced }
 
     val baseColor = MaterialTheme.colorScheme.surfaceVariant
     val heroColor = MaterialTheme.colorScheme.primary
@@ -199,9 +213,10 @@ fun EpisodeListItem(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             // 1. Thumbnail
+            Column(modifier = Modifier.width(340.dp)) {
             Box(
                 modifier = Modifier
-                    .width(340.dp)
+                    .fillMaxWidth()
                     .aspectRatio(16f / 9f)
                     .clip(RoundedCornerShape(12.dp))
                     .then(
@@ -341,6 +356,12 @@ fun EpisodeListItem(
                         )
                     }
                 }
+            }
+
+            if (showTrackerFooter) {
+                Spacer(modifier = Modifier.height(6.dp))
+                EpisodeTrackerWatchedFooter(badges = trackerBadges)
+            }
             }
 
             Spacer(modifier = Modifier.width(24.dp))

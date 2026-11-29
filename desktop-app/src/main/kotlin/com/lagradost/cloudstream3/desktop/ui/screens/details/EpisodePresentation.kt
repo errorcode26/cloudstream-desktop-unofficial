@@ -9,8 +9,13 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Check
@@ -35,6 +40,7 @@ import com.lagradost.cloudstream3.LoadResponse
 import com.lagradost.cloudstream3.MainAPI
 import com.lagradost.cloudstream3.desktop.tracking.EpisodeSyncCheck
 import com.lagradost.cloudstream3.desktop.tracking.TrackerRegistry
+import com.lagradost.cloudstream3.desktop.tracking.UnifiedWatchStatus
 import com.lagradost.cloudstream3.desktop.ui.badges.DesktopBadgeComponents
 import com.lagradost.cloudstream3.desktop.ui.components.desktopInteractiveFocus
 import com.lagradost.cloudstream3.desktop.ui.screens.details.contract.DetailsTrackersUiState
@@ -62,6 +68,7 @@ fun rememberEpisodeTrackerBadges(
     trackersState: DetailsTrackersUiState?,
 ): List<EpisodeTrackerBadgeState> {
     return remember(
+        ep.season,
         ep.episode,
         releaseStatus.isUnreleased,
         releaseStatus.isMissingFromProvider,
@@ -69,8 +76,10 @@ fun rememberEpisodeTrackerBadges(
     ) {
         if (trackersState == null) return@remember emptyList()
         trackersState.entries.values.mapNotNull { entry ->
-            if (!entry.isConnected || entry.boundEntry == null) return@mapNotNull null
+            if (!entry.isConnected || (entry.boundEntry == null && entry.remoteStatus == null)) return@mapNotNull null
             if (!entry.descriptor.supportsPerEpisodeSync) return@mapNotNull null
+            val epSeason = ep.season ?: 1
+            if (ep.season == 0 || epSeason != entry.mappedSeason) return@mapNotNull null
             val provider = TrackerRegistry.get(entry.descriptor.id) ?: return@mapNotNull null
             val check = provider.canSyncEpisode(
                 bounds = entry.releaseBounds,
@@ -81,17 +90,113 @@ fun rememberEpisodeTrackerBadges(
             when (check) {
                 is EpisodeSyncCheck.Blocked -> null
                 is EpisodeSyncCheck.Allowed -> {
-                    val remoteProg = entry.remoteStatus?.progress ?: 0
+                    val synced = entry.remoteStatus?.isEpisodeSynced(
+                        episodeSeason = epSeason,
+                        effectiveEpisode = check.effectiveEpisode,
+                        bounds = entry.releaseBounds,
+                    ) == true
                     EpisodeTrackerBadgeState(
                         providerId = entry.descriptor.id,
                         shortTag = entry.descriptor.shortTag,
                         accentColorHex = entry.descriptor.accentColorHex,
                         syncedColorHex = entry.descriptor.syncedColorHex,
                         effectiveEpisode = check.effectiveEpisode,
-                        isSynced = check.effectiveEpisode <= remoteProg,
+                        isSynced = synced,
                         isSyncing = entry.syncingEpisodeNum == ep.episode,
                     )
                 }
+            }
+        }
+    }
+}
+
+fun hasTrackableEpisodeEntry(
+    trackersState: DetailsTrackersUiState?,
+    season: Int? = null,
+): Boolean {
+    if (trackersState == null) return false
+    return trackersState.entries.values.any { entry ->
+        entry.isConnected && entry.descriptor.supportsPerEpisodeSync &&
+            (entry.boundEntry != null || entry.remoteStatus != null) &&
+            (season == null || entry.mappedSeason == season.coerceAtLeast(1))
+    }
+}
+
+fun hasAnyRemoteTrackerWatched(
+    trackersState: DetailsTrackersUiState?,
+    season: Int? = null,
+): Boolean {
+    if (trackersState == null) return false
+    val targetSeason = season?.coerceAtLeast(1)
+    return trackersState.entries.values.any { entry ->
+        if (!entry.isConnected || !entry.descriptor.supportsPerEpisodeSync) return@any false
+        if (entry.boundEntry == null && entry.remoteStatus == null) return@any false
+        if (targetSeason != null && entry.mappedSeason != targetSeason) return@any false
+        val remote = entry.remoteStatus ?: return@any false
+        val exactSet = remote.watchedEpisodes
+        when {
+            exactSet != null -> {
+                val seasonToCheck = targetSeason ?: entry.mappedSeason
+                exactSet.any { it.first == seasonToCheck }
+            }
+            remote.progress > 0 -> true
+            !entry.releaseBounds.isMultiSeasonAggregate && remote.status == UnifiedWatchStatus.COMPLETED -> true
+            else -> false
+        }
+    }
+}
+
+@Composable
+fun EpisodeTrackerWatchedFooter(
+    badges: List<EpisodeTrackerBadgeState>,
+    reserveSpaceWhenEmpty: Boolean = false,
+    modifier: Modifier = Modifier,
+) {
+    val syncedBadges = remember(badges) { badges.filter { it.isSynced }.distinctBy { it.providerId } }
+    if (syncedBadges.isEmpty()) {
+        if (reserveSpaceWhenEmpty) {
+            Spacer(modifier = modifier.fillMaxWidth().height(20.dp))
+        }
+        return
+    }
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .height(20.dp)
+            .padding(horizontal = 2.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        syncedBadges.forEach { badge ->
+            val pillColor = Color(badge.syncedColorHex)
+            val pillShape = RoundedCornerShape(6.dp)
+            Row(
+                modifier = Modifier
+                    .clip(pillShape)
+                    .background(pillColor.copy(alpha = 0.14f))
+                    .border(0.6.dp, pillColor.copy(alpha = 0.42f), pillShape)
+                    .padding(horizontal = 6.dp, vertical = 2.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                DesktopBadgeComponents.TrackerBrandIcon(
+                    trackerId = badge.providerId,
+                    size = 11.dp,
+                )
+                Icon(
+                    imageVector = Icons.Default.Check,
+                    contentDescription = "Synced to ${badge.shortTag}",
+                    tint = pillColor,
+                    modifier = Modifier.size(10.dp),
+                )
+                Text(
+                    text = "Synced",
+                    style = MaterialTheme.typography.labelSmall.copy(
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.SemiBold,
+                    ),
+                    color = pillColor,
+                )
             }
         }
     }

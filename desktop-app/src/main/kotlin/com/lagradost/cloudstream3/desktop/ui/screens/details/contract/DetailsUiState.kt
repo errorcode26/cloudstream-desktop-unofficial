@@ -66,12 +66,17 @@ data class DetailsTrackersUiState(
      * after accounting for each tracker's episode offset.
      */
     val strictLocalReleaseCeiling: Int?
-        get() = entries.values
-            .filter { it.isConnected && it.boundEntry != null }
+        get() = strictLocalReleaseCeilingFor(activeEntry?.mappedSeason ?: 1)
+
+    fun strictLocalReleaseCeilingFor(season: Int): Int? {
+        val targetSeason = season.coerceAtLeast(1)
+        return entries.values
+            .filter { it.isConnected && it.boundEntry != null && it.mappedSeason == targetSeason }
             .mapNotNull { entry ->
                 entry.releaseBounds.ceilingEpisode?.let { ceiling -> ceiling - entry.editOffset }
             }
             .minOrNull()
+    }
 }
 
 @Immutable

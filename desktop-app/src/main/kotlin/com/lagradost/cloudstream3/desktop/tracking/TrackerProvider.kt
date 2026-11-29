@@ -115,7 +115,23 @@ data class UnifiedTrackerStatus(
     val isFavourite: Boolean,
     val posterUrl: String?,
     val releaseBounds: ReleaseBounds,
-)
+    val mappedSeason: Int = 1,
+    val watchedEpisodes: Set<Pair<Int, Int>>? = null,
+) {
+    fun isEpisodeSynced(
+        episodeSeason: Int,
+        effectiveEpisode: Int,
+        bounds: ReleaseBounds = releaseBounds,
+    ): Boolean {
+        if (episodeSeason != mappedSeason || effectiveEpisode <= 0) return false
+        watchedEpisodes?.let { exactSet ->
+            return (episodeSeason to effectiveEpisode) in exactSet
+        }
+        val withinTotal = bounds.totalEpisodes == null || effectiveEpisode <= bounds.totalEpisodes
+        return effectiveEpisode <= progress ||
+            (!bounds.isMultiSeasonAggregate && status == UnifiedWatchStatus.COMPLETED && withinTotal)
+    }
+}
 
 @Immutable
 data class TrackerStatusUpdate(
@@ -123,6 +139,8 @@ data class TrackerStatusUpdate(
     val progress: Int?,
     val score100: Int?,
     val clearScore: Boolean = false,
+    val mappedSeason: Int = 1,
+    val explicitEpisodes: List<Int>? = null,
 )
 
 @Immutable
@@ -209,6 +227,7 @@ interface TrackerProvider {
         repository: TrackingRepository,
         remoteMediaId: String,
         fallbackTotalEpisodes: Int? = null,
+        mappedSeason: Int = 1,
     ): UnifiedTrackerStatus?
 
     suspend fun updateRemoteStatus(

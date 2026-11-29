@@ -665,4 +665,236 @@ class PlayerRegressionTests {
             vm.dispose()
         }
     }
+
+    @Test
+    @Suppress("DEPRECATION_ERROR")
+    fun `EmbeddedPlayerViewModel completes a scrubbed-to-end episode on genuine EOF and keeps it completed after Next Episode`() = runBlocking {
+        val fakeRepo = FakeWatchHistoryRepository()
+        val saveInteractor = SavePlaybackProgress(fakeRepo, UpsertWatchHistory(fakeRepo))
+        var fakeClockMs = 3_000_000L
+
+        val parentId = "p0_Offline_scrub_eof"
+        val ep1File = File(tempDir, "ep1_scrub_eof.mkv").apply { writeText("stub1") }
+        val ep2File = File(tempDir, "ep2_scrub_eof.mkv").apply { writeText("stub2") }
+
+        val ep1 = Episode(data = ep1File.absolutePath, name = "Episode 1", season = 1, episode = 1)
+        val ep2 = Episode(data = ep2File.absolutePath, name = "Episode 2", season = 1, episode = 2)
+        val ep1Link = newExtractorLink("Offline", "Ep1", ep1File.absolutePath, ExtractorLinkType.VIDEO) {
+            this.quality = Qualities.P1080.value
+        }
+
+        val launchData = VideoLaunchData(
+            links = listOf(ep1Link),
+            initialIndex = 0,
+            title = "Sample Show - S1E1",
+            subtitles = emptyList(),
+            startPositionMs = 0L,
+            history = WatchHistory(
+                parentId = parentId,
+                showName = "Sample Show",
+                showUrl = "https://cdn.example.invalid/show",
+                apiName = "Offline",
+                posterUrl = null,
+                episodeThumbnailUrl = null,
+                screenshotUrl = null,
+                episode = 1,
+                season = 1,
+                episodeId = ep1.data,
+                position = 0L,
+                duration = 0L,
+            ),
+            episodes = listOf(ep1, ep2),
+        )
+
+        val vm = EmbeddedPlayerViewModel(
+            savePlaybackProgress = saveInteractor,
+            trackerSyncEngine = null,
+            trackingRepository = null,
+            clockMs = { fakeClockMs },
+        )
+
+        val receivedEffects = CopyOnWriteArrayList<com.lagradost.cloudstream3.desktop.ui.screens.player.contract.PlayerUiEffect>()
+        val effectJob = launch {
+            vm.effectFlow.collect { receivedEffects.add(it) }
+        }
+
+        try {
+            vm.onEvent(PlayerUiEvent.OnInit(launchData))
+            vm.onEvent(PlayerUiEvent.OnPlaybackReady)
+            repeat(40) {
+                if (vm.uiState.value.phase is PlayerPhase.Playing) return@repeat
+                delay(15)
+            }
+            assertTrue(vm.uiState.value.phase is PlayerPhase.Playing)
+
+            vm.playerState._durationMs.value = 3_033_216L
+            vm.playerState._isBuffering.value = false
+            vm.playerState._isPaused.value = false
+
+            // A few seconds at the start, then scrub to ~99% and play the final stretch to a real EOF
+            for (sec in 0L..5L) {
+                fakeClockMs += 1_000L
+                vm.playerState.updatePositionFromPlayer(sec * 1000L)
+                delay(1)
+            }
+            vm.playerState.notifySeekTo(2998_000L)
+            for (sec in 2999L..3028L) {
+                fakeClockMs += 1_000L
+                vm.playerState.updatePositionFromPlayer(sec * 1000L)
+                delay(1)
+            }
+
+            vm.playerState.syncFinalPositionAtEof(posMs = 3_028_150L, durMs = 3_033_216L)
+            vm.onEvent(PlayerUiEvent.OnPlaybackFinished)
+
+            repeat(50) {
+                val saved = fakeRepo.getByEpisode(parentId, ep1.data)
+                val queued = fakeRepo.getByEpisode(parentId, ep2.data)
+                if (saved != null && saved.position == 3033L && queued != null) return@repeat
+                delay(25)
+            }
+            val savedEp1 = fakeRepo.getByEpisode(parentId, ep1.data)
+            assertNotNull(savedEp1)
+            assertEquals(3033L, savedEp1!!.position, "Genuine EOF after scrubbing to the end must mark the episode watched instead of clamping it to 75%")
+            assertNotNull(fakeRepo.getByEpisode(parentId, ep2.data), "Completed ep1 must queue ep2")
+            assertTrue(
+                receivedEffects.any { it is com.lagradost.cloudstream3.desktop.ui.screens.player.contract.PlayerUiEffect.ShowVideoEnded },
+                "Verified EOF must emit ShowVideoEnded so auto-next can run",
+            )
+
+            // Head to the next episode: the outgoing flush must not downgrade ep1 back to a partial position
+            vm.onEvent(PlayerUiEvent.OnLoadEpisode(ep2))
+            delay(300)
+            assertEquals(3033L, fakeRepo.getByEpisode(parentId, ep1.data)?.position, "Next Episode must not downgrade the completed ep1")
+        } finally {
+            effectJob.cancel()
+            vm.dispose()
+        }
+    }
+
+    @Test
+    @Suppress("DEPRECATION_ERROR")
+    fun `EmbeddedPlayerViewModel marks ep1 completed on pre-roll OnLoadNextEpisode after skipped sections and completes short unnumbered series episode`() = runBlocking {
+        val fakeRepo = FakeWatchHistoryRepository()
+        val saveInteractor = SavePlaybackProgress(fakeRepo, UpsertWatchHistory(fakeRepo))
+        var fakeClockMs = 4_000_000L
+
+        val parentId = "p0_Offline_preroll_next"
+        val ep1File = File(tempDir, "ep1_preroll.mkv").apply { writeText("stub1") }
+        val ep2File = File(tempDir, "ep2_preroll.mkv").apply { writeText("stub2") }
+
+        val ep1 = Episode(data = ep1File.absolutePath, name = "Episode 1", season = 1, episode = 1)
+        val ep2 = Episode(data = ep2File.absolutePath, name = "Special", season = 1, episode = null)
+        val ep1Link = newExtractorLink("Offline", "Ep1", ep1File.absolutePath, ExtractorLinkType.VIDEO) {
+            this.quality = Qualities.P1080.value
+        }
+        val seriesResponse = com.lagradost.cloudstream3.TvSeriesLoadResponse(
+            name = "Sample Show",
+            url = "https://cdn.example.invalid/show_preroll",
+            apiName = "Offline",
+            type = com.lagradost.cloudstream3.TvType.TvSeries,
+            episodes = listOf(ep1, ep2),
+        )
+
+        val launchData = VideoLaunchData(
+            links = listOf(ep1Link),
+            initialIndex = 0,
+            title = "Sample Show - S1E1",
+            subtitles = emptyList(),
+            startPositionMs = 0L,
+            history = WatchHistory(
+                parentId = parentId,
+                showName = "Sample Show",
+                showUrl = "https://cdn.example.invalid/show_preroll",
+                apiName = "Offline",
+                posterUrl = null,
+                episodeThumbnailUrl = null,
+                screenshotUrl = null,
+                episode = 1,
+                season = 1,
+                episodeId = ep1.data,
+                position = 0L,
+                duration = 0L,
+            ),
+            loadResponse = seriesResponse,
+            episodes = listOf(ep1, ep2),
+        )
+
+        val vm = EmbeddedPlayerViewModel(
+            savePlaybackProgress = saveInteractor,
+            trackerSyncEngine = null,
+            trackingRepository = null,
+            clockMs = { fakeClockMs },
+        )
+
+        try {
+            vm.onEvent(PlayerUiEvent.OnInit(launchData))
+            vm.onEvent(PlayerUiEvent.OnPlaybackReady)
+            repeat(40) {
+                if (vm.uiState.value.phase is PlayerPhase.Playing) return@repeat
+                delay(15)
+            }
+            assertTrue(vm.uiState.value.phase is PlayerPhase.Playing)
+
+            vm.playerState._durationMs.value = 1_440_000L
+            vm.playerState._isBuffering.value = false
+            vm.playerState._isPaused.value = false
+
+            // Skip OP/recap, watch 180s -> jump to final stretch -> Up Next pre-roll fires OnLoadNextEpisode 12s before EOF
+            for (sec in 90L..180L step 3L) {
+                fakeClockMs += 1_000L
+                vm.playerState.updatePositionFromPlayer(sec * 1000L)
+                delay(1)
+            }
+            vm.playerState.notifySeekTo(1_395_000L)
+            for (sec in 1396L..1428L) {
+                fakeClockMs += 1_000L
+                vm.playerState.updatePositionFromPlayer(sec * 1000L)
+                delay(1)
+            }
+
+            vm.onEvent(PlayerUiEvent.OnLoadNextEpisode)
+
+            repeat(50) {
+                val savedEp1 = fakeRepo.getByEpisode(parentId, ep1.data)
+                if (savedEp1 != null && savedEp1.position == 1440L) return@repeat
+                delay(25)
+            }
+            val savedEp1 = fakeRepo.getByEpisode(parentId, ep1.data)
+            assertNotNull(savedEp1)
+            assertEquals(1440L, savedEp1!!.position, "Pre-roll OnLoadNextEpisode must mark ep1 completed instead of clamping to 75%")
+
+            // Unnumbered series episode (episode == null) under 900s (e.g. 420s special) must also complete at EOF
+            repeat(40) {
+                if (vm.uiState.value.launchData?.history?.episodeId == ep2.data) return@repeat
+                delay(15)
+            }
+            vm.onEvent(PlayerUiEvent.OnPlaybackReady)
+            repeat(40) {
+                if (vm.uiState.value.phase is PlayerPhase.Playing) return@repeat
+                delay(15)
+            }
+            vm.playerState._durationMs.value = 420_000L
+            vm.playerState._isBuffering.value = false
+            vm.playerState._isPaused.value = false
+            for (sec in 0L..120L step 3L) {
+                fakeClockMs += 1_000L
+                vm.playerState.updatePositionFromPlayer(sec * 1000L)
+                delay(1)
+            }
+            vm.playerState.syncFinalPositionAtEof(posMs = 416_000L, durMs = 420_000L)
+            vm.onEvent(PlayerUiEvent.OnPlaybackFinished)
+
+            repeat(50) {
+                val savedEp2 = fakeRepo.getByEpisode(parentId, ep2.data)
+                if (savedEp2 != null && savedEp2.position == 420L) return@repeat
+                delay(25)
+            }
+            val savedEp2 = fakeRepo.getByEpisode(parentId, ep2.data)
+            assertNotNull(savedEp2)
+            assertEquals(420L, savedEp2!!.position, "Unnumbered series episode (episode == null) under 900s must not use movie min duration floor")
+        } finally {
+            vm.dispose()
+        }
+    }
 }

@@ -273,6 +273,7 @@ object DetailsRepository {
                         } else if (loaded is com.lagradost.cloudstream3.AnimeLoadResponse) {
                             loaded.episodes.values.flatten().forEach { ep -> ep.posterUrl = targetProvider.fixUrlNull(ep.posterUrl) }
                         }
+                        com.lagradost.cloudstream3.desktop.utils.ArchivePackFilter.sanitizeLoadResponse(loaded)
                         if (loaded.url.isBlank()) loaded.url = targetUrl
                         DetailsCache.put(url, loaded)
                         if (targetUrl != url) DetailsCache.put(targetUrl, loaded)

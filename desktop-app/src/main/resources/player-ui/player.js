@@ -1738,7 +1738,7 @@
                     const t = (inv.type || '').toUpperCase();
                     return (t === 'ENDING' || t === 'OUTRO') && inv.startMs >= 0 && inv.endMs > inv.startMs;
                 });
-                if (outroInv && remainingMs <= 25000 && currentPosMs >= outroInv.startMs) {
+                if (outroInv && remainingMs <= 25000 && currentPosMs >= outroInv.startMs && currentPosMs >= durationMs * 0.80) {
                     isOutroZone = true;
                 }
             }
@@ -8329,6 +8329,7 @@
     // Video Ended / Up Next Docked Card Logic
     let isUpNextPreRollActive = false;
     let isUpNextHovered = false;
+    let isPostEofPreRoll = false;
     let upNextDismissedEpisodeId = null;
 
     function hideUpNextCard(markDismissed = true) {
@@ -8338,6 +8339,7 @@
         }
         isUpNextPreRollActive = false;
         isUpNextHovered = false;
+        isPostEofPreRoll = false;
         if (markDismissed && currentEpisodeId) {
             upNextDismissedEpisodeId = currentEpisodeId;
         }
@@ -8366,7 +8368,7 @@
     }
     window.triggerNextEpisode = triggerNextEpisode; */
 
-    function triggerUpNextPreRoll(secondsRemaining) {
+    function triggerUpNextPreRoll(secondsRemaining, fromEof = false) {
         const activeIdx = (episodesData || []).findIndex(e => e.isActive);
         const nextEp = (activeIdx !== -1 && activeIdx < (episodesData || []).length - 1) ? episodesData[activeIdx + 1] : null;
         if (!nextEp) return;
@@ -8374,6 +8376,7 @@
         const isLocked = !!(nextEp.isLocked || (nextEp.id && (nextEp.id.startsWith('unreleased_') || nextEp.id.startsWith('synthetic_') || nextEp.id === 'null' || nextEp.id === '{}' || nextEp.id === '[]' || !nextEp.id.trim())));
         if (isLocked) return;
 
+        isPostEofPreRoll = !!fromEof;
         isUpNextPreRollActive = true;
         const overlay = document.getElementById('videoEndedOverlay');
         const card = document.getElementById('videoEndedNextCard');
@@ -8431,6 +8434,7 @@
 
             endCountdownTimer = setInterval(() => {
                 if (isUpNextHovered) return; // Pause countdown while reading synopsis on hover
+                if (!isPostEofPreRoll && (!globalIsPlaying || globalIsLoading)) return;
 
                 currentEndCountdown--;
                 const elapsed = totalDuration - currentEndCountdown;
@@ -8487,7 +8491,8 @@
 
     window.showVideoEnded = (hasNextEpisode, autoPlayEnabled) => {
         if (hasNextEpisode) {
-            if (isUpNextPreRollActive && endCountdownTimer) { if (currentEndCountdown <= 0) { clearInterval(endCountdownTimer); endCountdownTimer = null; isUpNextPreRollActive = false; triggerNextEpisode(); } } else { triggerUpNextPreRoll(5); }
+            isPostEofPreRoll = true;
+            if (isUpNextPreRollActive && endCountdownTimer) { if (currentEndCountdown <= 0) { clearInterval(endCountdownTimer); endCountdownTimer = null; isUpNextPreRollActive = false; triggerNextEpisode(); } } else { triggerUpNextPreRoll(5, true); }
         } else {
             hideUpNextCard(true);
         }

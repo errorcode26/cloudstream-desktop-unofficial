@@ -104,13 +104,21 @@ object ProfileManager {
         val job = scope.launch(persistenceDispatcher) {
             block()
         }
-        activeSaveJobs.add(job)
-        job.invokeOnCompletion { activeSaveJobs.remove(job) }
+        synchronized(activeSaveJobs) {
+            if (!job.isCompleted) {
+                activeSaveJobs.add(job)
+            }
+        }
+        job.invokeOnCompletion {
+            synchronized(activeSaveJobs) {
+                activeSaveJobs.remove(job)
+            }
+        }
     }
 
     internal suspend fun awaitPendingSaves() {
         while (true) {
-            val pending = activeSaveJobs.toList()
+            val pending = synchronized(activeSaveJobs) { activeSaveJobs.toList() }
             if (pending.isEmpty()) break
             pending.forEach { it.join() }
         }

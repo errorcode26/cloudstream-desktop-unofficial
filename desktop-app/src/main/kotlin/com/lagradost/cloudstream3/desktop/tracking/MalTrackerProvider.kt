@@ -61,6 +61,7 @@ class MalTrackerProvider(
         repository: TrackingRepository,
         remoteMediaId: String,
         fallbackTotalEpisodes: Int?,
+        mappedSeason: Int,
     ): UnifiedTrackerStatus? {
         val auth = repository.getAccountsForProvider(id)?.firstOrNull() ?: return null
         val malId = remoteMediaId.toIntOrNull() ?: return null
@@ -84,6 +85,7 @@ class MalTrackerProvider(
             isFavourite = false,
             posterUrl = details.posterUrl,
             releaseBounds = bounds,
+            mappedSeason = mappedSeason.coerceAtLeast(1),
         )
     }
 

@@ -20,7 +20,9 @@ object PlayerStreamSelector {
     ): ExtractorLink? {
         val p2pReady = DesktopTorrentEngine.isP2pReady
         val available = links.filter { link ->
-            link.url !in failed && (p2pReady || !DesktopTorrentEngine.isTorrentLink(link))
+            link.url !in failed &&
+                !com.lagradost.cloudstream3.desktop.utils.ArchivePackFilter.isArchiveLink(link) &&
+                (p2pReady || !DesktopTorrentEngine.isTorrentLink(link))
         }
         if (available.isEmpty()) return null
         return sortLinks(available, startPositionMs).firstOrNull()

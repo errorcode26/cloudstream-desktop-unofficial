@@ -148,6 +148,8 @@ fun DetailsEpisodeCompactHeader(
     releasedEpisodesCount: Int = currentSeasonEpisodes.size,
     isSeasonWatched: Boolean,
     isAntiSpoiler: Boolean,
+    hasActiveTracker: Boolean = false,
+    showTrackerIndicators: Boolean = true,
     isSortAscending: Boolean,
     currentMode: Int,
     onSeasonSelect: (Int) -> Unit,
@@ -264,6 +266,13 @@ fun DetailsEpisodeCompactHeader(
                 Spacer(Modifier.width(1.dp))
             }
 
+            if (hasActiveTracker) {
+                TrackerEpisodeIndicatorsToggleButton(
+                    isEnabled = showTrackerIndicators,
+                    isCompact = true,
+                )
+            }
+
             AntiSpoilerToggleButton(
                 isAntiSpoiler = isAntiSpoiler,
                 isCompact = true,
@@ -273,9 +282,11 @@ fun DetailsEpisodeCompactHeader(
 }
 
 @Composable
-private fun AntiSpoilerToggleButton(
-    isAntiSpoiler: Boolean,
+private fun EpisodeHeaderSwitchToggle(
+    label: String,
+    checked: Boolean,
     isCompact: Boolean,
+    onCheckedChange: (Boolean) -> Unit,
 ) {
     val toggleShape = com.lagradost.cloudstream3.desktop.ui.theme.LocalDesktopButtonShapes.current.compact
     val interactionSource = remember { MutableInteractionSource() }
@@ -289,7 +300,7 @@ private fun AntiSpoilerToggleButton(
         Color.White.copy(alpha = 0.1f)
     }
     Surface(
-        onClick = { AppearanceConfig.setAntiSpoilerEnabled(!isAntiSpoiler) },
+        onClick = { onCheckedChange(!checked) },
         shape = toggleShape,
         color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
         border = BorderStroke(if (isFocused) 1.5.dp else 1.dp, borderColor),
@@ -303,15 +314,15 @@ private fun AntiSpoilerToggleButton(
             modifier = Modifier.padding(horizontal = if (isCompact) 8.dp else 12.dp),
         ) {
             Text(
-                "Anti-spoiler",
+                label,
                 style = if (isCompact) MaterialTheme.typography.labelMedium else MaterialTheme.typography.titleSmall,
-                fontWeight = if (isAntiSpoiler) FontWeight.Bold else FontWeight.Medium,
-                color = if (isAntiSpoiler) Color.White else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.85f),
+                fontWeight = if (checked) FontWeight.Bold else FontWeight.Medium,
+                color = if (checked) Color.White else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.85f),
             )
             Spacer(modifier = Modifier.width(if (isCompact) 4.dp else 8.dp))
             Switch(
-                checked = isAntiSpoiler,
-                onCheckedChange = { AppearanceConfig.setAntiSpoilerEnabled(it) },
+                checked = checked,
+                onCheckedChange = onCheckedChange,
                 modifier = Modifier
                     .scale(if (isCompact) 0.7f else 0.8f)
                     .focusProperties { canFocus = false },
@@ -322,6 +333,32 @@ private fun AntiSpoilerToggleButton(
             )
         }
     }
+}
+
+@Composable
+private fun AntiSpoilerToggleButton(
+    isAntiSpoiler: Boolean,
+    isCompact: Boolean,
+) {
+    EpisodeHeaderSwitchToggle(
+        label = "Anti-spoiler",
+        checked = isAntiSpoiler,
+        isCompact = isCompact,
+        onCheckedChange = AppearanceConfig::setAntiSpoilerEnabled,
+    )
+}
+
+@Composable
+private fun TrackerEpisodeIndicatorsToggleButton(
+    isEnabled: Boolean,
+    isCompact: Boolean,
+) {
+    EpisodeHeaderSwitchToggle(
+        label = "Tracker",
+        checked = isEnabled,
+        isCompact = isCompact,
+        onCheckedChange = AppearanceConfig::setShowTrackerEpisodeIndicators,
+    )
 }
 
 @Composable
@@ -337,6 +374,8 @@ fun DetailsEpisodeDesktopHeader(
     releasedEpisodesCount: Int = currentSeasonEpisodes.size,
     isSeasonWatched: Boolean,
     isAntiSpoiler: Boolean,
+    hasActiveTracker: Boolean = false,
+    showTrackerIndicators: Boolean = true,
     isSortAscending: Boolean,
     currentMode: Int,
     onSeasonSelect: (Int) -> Unit,
@@ -427,6 +466,13 @@ fun DetailsEpisodeDesktopHeader(
                     onClick = { onToggleSeasonWatched(currentSeasonEpisodes, !isSeasonWatched) },
                     isActive = isSeasonWatched,
                     activeColor = Color(0xFF4ADE80),
+                )
+            }
+
+            if (hasActiveTracker) {
+                TrackerEpisodeIndicatorsToggleButton(
+                    isEnabled = showTrackerIndicators,
+                    isCompact = false,
                 )
             }
 

@@ -26,7 +26,9 @@ import com.lagradost.cloudstream3.desktop.tracking.buildTrackerShowKey
 import com.lagradost.cloudstream3.desktop.ui.screens.details.contract.DetailsTrackerEntryState
 import com.lagradost.cloudstream3.desktop.ui.screens.details.contract.DetailsUiEffect
 import com.lagradost.cloudstream3.desktop.ui.screens.details.contract.DetailsUiState
+import com.lagradost.common.logging.AppLogger
 import com.lagradost.common.storage.DesktopDataStore
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -64,11 +66,48 @@ class DetailsTrackerCoordinator(
             val current = trackers.entries[providerId]
                 ?: registry.get(providerId)?.let { DetailsTrackerEntryState(descriptor = it.descriptor) }
                 ?: return@updateState this
+            val next = current.transform()
+            if (next === current) return@updateState this
             copy(
                 trackers = trackers.copy(
-                    entries = trackers.entries + (providerId to current.transform()),
+                    entries = trackers.entries + (providerId to next),
                 ),
             )
+        }
+    }
+
+    private fun launchTrackerAction(
+        providerId: String,
+        clearBusy: DetailsTrackerEntryState.() -> DetailsTrackerEntryState = {
+            if (isSaving) copy(isSaving = false) else this
+        },
+        onFailureToast: (String) -> Unit = {},
+        block: suspend () -> Unit,
+    ) {
+        scope.launch(Dispatchers.IO) {
+            var caughtFailure: Throwable? = null
+            try {
+                block()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (t: Throwable) {
+                caughtFailure = t
+                AppLogger.e("DetailsTrackerCoordinator: action failed for $providerId", t)
+            } finally {
+                val failure = caughtFailure
+                val reason = failure?.message?.takeIf { it.isNotBlank() } ?: "Unexpected error updating tracker."
+                updateEntry(providerId) {
+                    val reset = clearBusy()
+                    if (failure != null) {
+                        reset.copy(feedbackMessage = reason, feedbackIsError = true)
+                    } else {
+                        reset
+                    }
+                }
+                if (failure != null) {
+                    onFailureToast(reason)
+                }
+            }
         }
     }
 
@@ -284,9 +323,19 @@ class DetailsTrackerCoordinator(
             val needsRemoteFetch = bound != null && (
                 forceRemoteFetch ||
                     targetProviderId == pId ||
-                    prevEntry?.remoteStatus?.remoteMediaId != bound.remoteMediaId
+                    prevEntry?.mappedSeason != mappedSeason ||
+                    prevEntry.remoteStatus?.remoteMediaId != bound.remoteMediaId ||
+                    prevEntry.remoteStatus.mappedSeason != mappedSeason
                 )
 
+            val matchingPrevStatus = if (bound == null) {
+                null
+            } else {
+                prevEntry?.remoteStatus?.takeIf {
+                    it.remoteMediaId == bound.remoteMediaId && it.mappedSeason == mappedSeason
+                }
+            }
+            val sameSeasonAsPrev = prevEntry?.mappedSeason == mappedSeason
             val baseEntry = (prevEntry ?: DetailsTrackerEntryState(descriptor = trackerProvider.descriptor)).copy(
                 descriptor = trackerProvider.descriptor,
                 isConnected = true,
@@ -303,10 +352,10 @@ class DetailsTrackerCoordinator(
                     prevEntry?.searchResults.orEmpty()
                 },
                 isLoadingStatus = needsRemoteFetch,
-                remoteStatus = if (bound == null) null else prevEntry?.remoteStatus?.takeIf { it.remoteMediaId == bound.remoteMediaId },
-                releaseBounds = if (bound == null) ReleaseBounds() else prevEntry?.releaseBounds ?: ReleaseBounds(),
-                editScore = if (bound == null) 0 else prevEntry?.editScore ?: 0,
-                isFavourite = if (bound == null) false else prevEntry?.isFavourite ?: false,
+                remoteStatus = matchingPrevStatus,
+                releaseBounds = if (bound == null || matchingPrevStatus == null) ReleaseBounds() else prevEntry?.releaseBounds ?: ReleaseBounds(),
+                editScore = if (bound == null || !sameSeasonAsPrev) 0 else prevEntry?.editScore ?: 0,
+                isFavourite = if (bound == null || !sameSeasonAsPrev) false else prevEntry?.isFavourite ?: false,
                 isAutoSyncEnabled = isAutoSync,
                 bindPolicy = bindPolicy,
             )
@@ -328,7 +377,24 @@ class DetailsTrackerCoordinator(
                         live.searchResults.isNotEmpty() -> live.searchResults
                         else -> freshEntry.searchResults
                     }
+                    // Preserve live action flags, feedback, and active edits across suspend points in resolveMatch.
+                    val keepLiveEdits = (live.isSaving ||
+                        live.syncingEpisodeNum != null ||
+                        (live.boundEntry != null && freshEntry.boundEntry?.remoteMediaId == live.boundEntry.remoteMediaId)) &&
+                        live.mappedSeason == freshEntry.mappedSeason
                     freshEntry.copy(
+                        isSaving = live.isSaving,
+                        syncingEpisodeNum = live.syncingEpisodeNum,
+                        feedbackMessage = live.feedbackMessage,
+                        feedbackIsError = live.feedbackIsError,
+                        editStatus = if (keepLiveEdits) live.editStatus else freshEntry.editStatus,
+                        editProgress = if (keepLiveEdits) live.editProgress else freshEntry.editProgress,
+                        editScore = if (keepLiveEdits) live.editScore else freshEntry.editScore,
+                        editOffset = if (live.boundEntry?.episodeOffset == freshEntry.boundEntry?.episodeOffset) {
+                            live.editOffset
+                        } else {
+                            freshEntry.editOffset
+                        },
                         searchQuery = live.searchQuery.ifBlank { freshEntry.searchQuery },
                         searchResults = effectiveResults,
                         isSearching = live.isSearching,
@@ -358,11 +424,17 @@ class DetailsTrackerCoordinator(
             coroutineScope {
                 fetchTargets.map { (trackerProvider, bound) ->
                     async {
-                        val freshStatus = trackerProvider.getRemoteStatus(
-                            repository = trackingRepository,
-                            remoteMediaId = bound.remoteMediaId,
-                            fallbackTotalEpisodes = bound.expectedTotalEpisodes?.toInt(),
-                        )
+                        val freshStatus = runCatching {
+                            trackerProvider.getRemoteStatus(
+                                repository = trackingRepository,
+                                remoteMediaId = bound.remoteMediaId,
+                                fallbackTotalEpisodes = bound.expectedTotalEpisodes?.toInt(),
+                                mappedSeason = bound.mappedSeason.toInt().coerceAtLeast(1),
+                            )
+                        }.onFailure {
+                            if (it is CancellationException) throw it
+                            AppLogger.w("DetailsTrackerCoordinator", "getRemoteStatus(${trackerProvider.id}) failed: ${it.message}")
+                        }.getOrNull()
                         trackerProvider to (bound to freshStatus)
                     }
                 }.awaitAll()
@@ -385,9 +457,9 @@ class DetailsTrackerCoordinator(
                     copy(
                         remoteStatus = effectiveStatus,
                         releaseBounds = bounds,
-                        editStatus = resolvedWatchStatus,
-                        editProgress = initialProgress,
-                        editScore = effectiveStatus?.score100 ?: 0,
+                        editStatus = if (isSaving) editStatus else resolvedWatchStatus,
+                        editProgress = if (isSaving) editProgress else initialProgress,
+                        editScore = if (isSaving) editScore else (effectiveStatus?.score100 ?: 0),
                         isFavourite = effectiveStatus?.isFavourite == true,
                         isLoadingStatus = false,
                     )
@@ -547,7 +619,7 @@ class DetailsTrackerCoordinator(
         }
 
         updateEntry(providerId) { copy(isSaving = true, feedbackMessage = null) }
-        scope.launch(Dispatchers.IO) {
+        launchTrackerAction(providerId) {
             if (entry.editOffset.toLong() != binding.episodeOffset) {
                 trackingRepository.saveBinding(
                     binding.copy(
@@ -567,9 +639,23 @@ class DetailsTrackerCoordinator(
                     progress = entry.editProgress,
                     score100 = entry.editScore.takeIf { it > 0 },
                     clearScore = clearScore,
+                    mappedSeason = entry.mappedSeason,
                 ),
                 bounds = entry.releaseBounds,
             )
+            // Clear isSaving before recordAudit so auditVersion-triggered refreshes observe the completed state.
+            updateEntry(providerId) {
+                copy(
+                    isSaving = false,
+                    feedbackMessage = if (ok) {
+                        val scoreNote = if (entry.editScore > 0) " · ★ ${String.format(Locale.US, "%.1f", entry.editScore / 10.0)}/10" else ""
+                        "Saved to ${trackerProvider.descriptor.displayName}: Ep ${entry.editProgress} (${entry.editStatus.label})$scoreNote"
+                    } else {
+                        "Failed to update ${trackerProvider.descriptor.displayName} entry."
+                    },
+                    feedbackIsError = !ok,
+                )
+            }
             trackingRepository.recordAudit(
                 profileId = DesktopDataStore.activeProfileId.toLong(),
                 trackerId = providerId,
@@ -584,18 +670,6 @@ class DetailsTrackerCoordinator(
                 reason = if (ok) "Manual Details Drawer update" else "${trackerProvider.descriptor.displayName} rejected update",
                 timestamp = System.currentTimeMillis(),
             )
-            updateEntry(providerId) {
-                copy(
-                    isSaving = false,
-                    feedbackMessage = if (ok) {
-                        val scoreNote = if (entry.editScore > 0) " · ★ ${String.format(Locale.US, "%.1f", entry.editScore / 10.0)}/10" else ""
-                        "Saved to ${trackerProvider.descriptor.displayName}: Ep ${entry.editProgress} (${entry.editStatus.label})$scoreNote"
-                    } else {
-                        "Failed to update ${trackerProvider.descriptor.displayName} entry."
-                    },
-                    feedbackIsError = !ok,
-                )
-            }
             if (ok) refreshAll(forceRemoteFetch = true, targetProviderId = providerId)
         }
     }
@@ -610,8 +684,20 @@ class DetailsTrackerCoordinator(
         val showTitle = entry.boundEntry.remoteTitle.ifBlank { state.response?.name ?: preloadedName.orEmpty() }
 
         updateEntry(providerId) { copy(isSaving = true, feedbackMessage = null) }
-        scope.launch(Dispatchers.IO) {
+        launchTrackerAction(providerId) {
             val ok = trackerProvider.toggleFavorite(trackingRepository, remoteId) == true
+            updateEntry(providerId) {
+                copy(
+                    isSaving = false,
+                    isFavourite = if (ok) nextFav else isFavourite,
+                    feedbackMessage = if (ok) {
+                        if (nextFav) "Added to ${trackerProvider.descriptor.displayName} favorites" else "Removed from favorites"
+                    } else {
+                        "Could not update favorite status."
+                    },
+                    feedbackIsError = !ok,
+                )
+            }
             if (ok) {
                 val curProgress = (entry.remoteStatus?.progress ?: entry.editProgress).toLong()
                 trackingRepository.recordAudit(
@@ -628,20 +714,8 @@ class DetailsTrackerCoordinator(
                     reason = if (nextFav) "Added to ${trackerProvider.descriptor.displayName} favorites" else "Removed from ${trackerProvider.descriptor.displayName} favorites",
                     timestamp = System.currentTimeMillis(),
                 )
+                refreshAll(forceRemoteFetch = true, targetProviderId = providerId)
             }
-            updateEntry(providerId) {
-                copy(
-                    isSaving = false,
-                    isFavourite = if (ok) nextFav else isFavourite,
-                    feedbackMessage = if (ok) {
-                        if (nextFav) "Added to ${trackerProvider.descriptor.displayName} favorites" else "Removed from favorites"
-                    } else {
-                        "Could not update favorite status."
-                    },
-                    feedbackIsError = !ok,
-                )
-            }
-            if (ok) refreshAll(forceRemoteFetch = true, targetProviderId = providerId)
         }
     }
 
@@ -652,8 +726,15 @@ class DetailsTrackerCoordinator(
         val binding = entry.boundEntry ?: return
 
         updateEntry(providerId) { copy(isSaving = true, feedbackMessage = null) }
-        scope.launch(Dispatchers.IO) {
+        launchTrackerAction(providerId) {
             val ok = trackerProvider.removeEntry(trackingRepository, binding.remoteMediaId)
+            updateEntry(providerId) {
+                copy(
+                    isSaving = false,
+                    feedbackMessage = if (ok) "Removed entry from ${trackerProvider.descriptor.displayName}." else "Failed to remove entry.",
+                    feedbackIsError = !ok,
+                )
+            }
             trackingRepository.recordAudit(
                 profileId = DesktopDataStore.activeProfileId.toLong(),
                 trackerId = providerId,
@@ -668,13 +749,6 @@ class DetailsTrackerCoordinator(
                 reason = if (ok) "Removed entry from ${trackerProvider.descriptor.displayName}" else "Failed to remove entry",
                 timestamp = System.currentTimeMillis(),
             )
-            updateEntry(providerId) {
-                copy(
-                    isSaving = false,
-                    feedbackMessage = if (ok) "Removed entry from ${trackerProvider.descriptor.displayName}." else "Failed to remove entry.",
-                    feedbackIsError = !ok,
-                )
-            }
             if (ok) refreshAll(forceRemoteFetch = true, targetProviderId = providerId)
         }
     }
@@ -693,11 +767,16 @@ class DetailsTrackerCoordinator(
         val localBlocked = localStatus.isUnreleased || localStatus.isMissingFromProvider
 
         updateEntry(providerId) { copy(syncingEpisodeNum = ep.episode, feedbackMessage = null) }
-        scope.launch(Dispatchers.IO) {
+        launchTrackerAction(
+            providerId = providerId,
+            clearBusy = { if (syncingEpisodeNum != null) copy(syncingEpisodeNum = null) else this },
+            onFailureToast = { reason -> sendEffect(DetailsUiEffect.ShowToast(reason)) },
+        ) {
             val freshStatus = trackerProvider.getRemoteStatus(
                 repository = trackingRepository,
                 remoteMediaId = binding.remoteMediaId,
                 fallbackTotalEpisodes = binding.expectedTotalEpisodes?.toInt(),
+                mappedSeason = entry.mappedSeason,
             )
             val bounds = trackerProvider.evaluateBounds(
                 status = freshStatus ?: entry.remoteStatus,
@@ -711,6 +790,14 @@ class DetailsTrackerCoordinator(
             )
             if (check is EpisodeSyncCheck.Blocked) {
                 val oldProg = (freshStatus?.progress ?: entry.remoteStatus?.progress ?: 0).toLong()
+                updateEntry(providerId) {
+                    copy(
+                        syncingEpisodeNum = null,
+                        releaseBounds = bounds,
+                        feedbackMessage = check.reason,
+                        feedbackIsError = true,
+                    )
+                }
                 trackingRepository.recordAudit(
                     profileId = DesktopDataStore.activeProfileId.toLong(),
                     trackerId = providerId,
@@ -725,36 +812,45 @@ class DetailsTrackerCoordinator(
                     reason = check.reason,
                     timestamp = System.currentTimeMillis(),
                 )
-                updateEntry(providerId) {
-                    copy(
-                        syncingEpisodeNum = null,
-                        releaseBounds = bounds,
-                        feedbackMessage = check.reason,
-                        feedbackIsError = true,
-                    )
-                }
                 sendEffect(DetailsUiEffect.ShowToast(check.reason))
-                return@launch
+                return@launchTrackerAction
             }
 
             val effectiveEp = (check as EpisodeSyncCheck.Allowed).effectiveEpisode
-            val oldProgress = freshStatus?.progress ?: entry.remoteStatus?.progress ?: 0
-            val oldWatchStatus = freshStatus?.status ?: entry.remoteStatus?.status ?: UnifiedWatchStatus.NONE
-            if (oldProgress >= effectiveEp) {
+            val activeStatus = freshStatus ?: entry.remoteStatus
+            val oldProgress = activeStatus?.progress ?: 0
+            val oldWatchStatus = activeStatus?.status ?: UnifiedWatchStatus.NONE
+            if (activeStatus?.isEpisodeSynced(entry.mappedSeason, effectiveEp, bounds) == true) {
                 updateEntry(providerId) {
                     copy(syncingEpisodeNum = null, remoteStatus = freshStatus ?: remoteStatus)
                 }
-                sendEffect(DetailsUiEffect.ShowToast("${trackerProvider.descriptor.displayName} already at Ep $oldProgress."))
-                return@launch
+                sendEffect(DetailsUiEffect.ShowToast("${trackerProvider.descriptor.displayName} already synced S${entry.mappedSeason}E$effectiveEp."))
+                return@launchTrackerAction
             }
 
             val nextStatus = trackerProvider.nextStatusForManualEpisodeSync(bounds, oldWatchStatus, effectiveEp)
             val ok = trackerProvider.updateRemoteStatus(
                 repository = trackingRepository,
                 remoteMediaId = binding.remoteMediaId,
-                update = TrackerStatusUpdate(status = nextStatus, progress = effectiveEp, score100 = null),
+                update = TrackerStatusUpdate(
+                    status = nextStatus,
+                    progress = effectiveEp,
+                    score100 = null,
+                    mappedSeason = entry.mappedSeason,
+                    explicitEpisodes = listOf(effectiveEp),
+                ),
                 bounds = bounds,
             )
+            updateEntry(providerId) {
+                copy(
+                    syncingEpisodeNum = null,
+                    releaseBounds = bounds,
+                    editProgress = if (ok) effectiveEp else editProgress,
+                    editStatus = if (ok) nextStatus else editStatus,
+                    feedbackMessage = if (ok) "Synced Ep $effectiveEp (${nextStatus.label})" else "Failed to sync Ep $effectiveEp.",
+                    feedbackIsError = !ok,
+                )
+            }
             trackingRepository.recordAudit(
                 profileId = DesktopDataStore.activeProfileId.toLong(),
                 trackerId = providerId,
@@ -769,16 +865,6 @@ class DetailsTrackerCoordinator(
                 reason = if (ok) "Manual episode sync" else "${trackerProvider.descriptor.displayName} rejected episode sync",
                 timestamp = System.currentTimeMillis(),
             )
-            updateEntry(providerId) {
-                copy(
-                    syncingEpisodeNum = null,
-                    releaseBounds = bounds,
-                    editProgress = if (ok) effectiveEp else editProgress,
-                    editStatus = if (ok) nextStatus else editStatus,
-                    feedbackMessage = if (ok) "Synced Ep $effectiveEp (${nextStatus.label})" else "Failed to sync Ep $effectiveEp.",
-                    feedbackIsError = !ok,
-                )
-            }
             if (ok) {
                 sendEffect(DetailsUiEffect.ShowToast("Synced Ep $effectiveEp to ${trackerProvider.descriptor.displayName} (${nextStatus.label})"))
                 refreshAll(forceRemoteFetch = true, targetProviderId = providerId)
@@ -793,12 +879,16 @@ class DetailsTrackerCoordinator(
         val trackerProvider = registry.get(providerId) ?: return
         val binding = entry.boundEntry ?: return
 
-        scope.launch(Dispatchers.IO) {
-            updateEntry(providerId) { copy(isSaving = true, feedbackMessage = null) }
+        updateEntry(providerId) { copy(isSaving = true, feedbackMessage = null) }
+        launchTrackerAction(
+            providerId = providerId,
+            onFailureToast = { reason -> sendEffect(DetailsUiEffect.ShowToast(reason)) },
+        ) {
             val freshStatus = trackerProvider.getRemoteStatus(
                 repository = trackingRepository,
                 remoteMediaId = binding.remoteMediaId,
                 fallbackTotalEpisodes = binding.expectedTotalEpisodes?.toInt(),
+                mappedSeason = entry.mappedSeason,
             )
             val bounds = trackerProvider.evaluateBounds(
                 status = freshStatus ?: entry.remoteStatus,
@@ -821,39 +911,35 @@ class DetailsTrackerCoordinator(
                 val msg = "No released episodes available to sync yet."
                 updateEntry(providerId) { copy(isSaving = false, releaseBounds = bounds, feedbackMessage = msg, feedbackIsError = true) }
                 sendEffect(DetailsUiEffect.ShowToast(msg))
-                return@launch
+                return@launchTrackerAction
             }
 
             val (highestEp, targetEffEp) = maxEpEntry
-            val oldProgress = freshStatus?.progress ?: entry.remoteStatus?.progress ?: 0
-            if (oldProgress >= targetEffEp) {
-                val msg = "All released episodes up to Ep $oldProgress are already synced."
+            val activeStatus = freshStatus ?: entry.remoteStatus
+            val oldProgress = activeStatus?.progress ?: 0
+            val unsyncedEpisodes = releasedValid.filter { (_, effEp) ->
+                activeStatus?.isEpisodeSynced(entry.mappedSeason, effEp, bounds) != true
+            }
+            if (unsyncedEpisodes.isEmpty()) {
+                val msg = "All released episodes in Season ${entry.mappedSeason} are already synced."
                 updateEntry(providerId) { copy(isSaving = false, releaseBounds = bounds, feedbackMessage = msg, feedbackIsError = false) }
                 sendEffect(DetailsUiEffect.ShowToast(msg))
-                return@launch
+                return@launchTrackerAction
             }
 
-            val oldWatchStatus = freshStatus?.status ?: entry.remoteStatus?.status ?: UnifiedWatchStatus.NONE
+            val oldWatchStatus = activeStatus?.status ?: UnifiedWatchStatus.NONE
             val nextStatus = trackerProvider.nextStatusForManualEpisodeSync(bounds, oldWatchStatus, targetEffEp)
             val ok = trackerProvider.updateRemoteStatus(
                 repository = trackingRepository,
                 remoteMediaId = binding.remoteMediaId,
-                update = TrackerStatusUpdate(status = nextStatus, progress = targetEffEp, score100 = null),
+                update = TrackerStatusUpdate(
+                    status = nextStatus,
+                    progress = targetEffEp,
+                    score100 = null,
+                    mappedSeason = entry.mappedSeason,
+                    explicitEpisodes = unsyncedEpisodes.map { it.second }.distinct().sorted(),
+                ),
                 bounds = bounds,
-            )
-            trackingRepository.recordAudit(
-                profileId = DesktopDataStore.activeProfileId.toLong(),
-                trackerId = providerId,
-                showName = binding.remoteTitle,
-                remoteMediaId = binding.remoteMediaId,
-                episodeNum = (highestEp.episode ?: targetEffEp).toLong(),
-                effectiveRemoteEpisode = targetEffEp.toLong(),
-                oldProgress = oldProgress.toLong(),
-                newProgress = if (ok) targetEffEp.toLong() else oldProgress.toLong(),
-                statusApplied = nextStatus.name,
-                state = if (ok) SyncState.SENT else SyncState.FAILED,
-                reason = if (ok) "Manual batch sync of released episodes" else "Rejected batch sync",
-                timestamp = System.currentTimeMillis(),
             )
             val skippedCount = (episodes.size - releasedValid.size).coerceAtLeast(0)
             val successMsg = buildString {
@@ -868,6 +954,20 @@ class DetailsTrackerCoordinator(
                     feedbackIsError = !ok,
                 )
             }
+            trackingRepository.recordAudit(
+                profileId = DesktopDataStore.activeProfileId.toLong(),
+                trackerId = providerId,
+                showName = binding.remoteTitle,
+                remoteMediaId = binding.remoteMediaId,
+                episodeNum = (highestEp.episode ?: targetEffEp).toLong(),
+                effectiveRemoteEpisode = targetEffEp.toLong(),
+                oldProgress = oldProgress.toLong(),
+                newProgress = if (ok) targetEffEp.toLong() else oldProgress.toLong(),
+                statusApplied = nextStatus.name,
+                state = if (ok) SyncState.SENT else SyncState.FAILED,
+                reason = if (ok) "Manual batch sync of released episodes" else "Rejected batch sync",
+                timestamp = System.currentTimeMillis(),
+            )
             if (ok) {
                 sendEffect(DetailsUiEffect.ShowToast(successMsg))
                 refreshAll(forceRemoteFetch = true, targetProviderId = providerId)
@@ -997,7 +1097,8 @@ class DetailsTrackerCoordinator(
     }
 
     fun isEpisodeReleasedForAllTrackers(ep: Episode, hasCachedLinks: Boolean): Boolean {
-        val ceiling = getState().trackers.strictLocalReleaseCeiling ?: return true
+        val season = (ep.season ?: 1).coerceAtLeast(1)
+        val ceiling = getState().trackers.strictLocalReleaseCeilingFor(season) ?: return true
         val epNum = ep.episode ?: return true
         return epNum <= 0 || epNum <= ceiling || hasCachedLinks
     }

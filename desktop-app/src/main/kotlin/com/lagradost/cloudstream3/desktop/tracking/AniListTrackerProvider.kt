@@ -55,13 +55,16 @@ class AniListTrackerProvider(
         repository: TrackingRepository,
         remoteMediaId: String,
         fallbackTotalEpisodes: Int?,
+        mappedSeason: Int,
     ): UnifiedTrackerStatus? {
         val auth = repository.getAccountsForProvider(id)?.firstOrNull() ?: return null
         val idInt = remoteMediaId.toIntOrNull() ?: return null
         val holder = runCatching {
             apiProvider().getDataAboutId(auth, idInt, allowCache = false)
         }.getOrNull() ?: return null
-        return holder.toUnifiedStatus(remoteMediaId, fallbackTotalEpisodes)
+        return holder.toUnifiedStatus(remoteMediaId, fallbackTotalEpisodes).copy(
+            mappedSeason = mappedSeason.coerceAtLeast(1),
+        )
     }
 
     override suspend fun updateRemoteStatus(

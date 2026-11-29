@@ -147,6 +147,13 @@ data class SimklEpisodeSlot(
     val airDateEpochSec: Long?,
 )
 
+data class SimklSeasonProgressView(
+    val seasonWatchedCount: Int,
+    val seasonTotalEpisodes: Int?,
+    val releaseBounds: ReleaseBounds,
+    val watchedEpisodes: Set<Pair<Int, Int>>?,
+)
+
 data class SimklMediaItem(
     val ref: SimklMediaRef,
     val title: String,
@@ -165,37 +172,84 @@ data class SimklMediaItem(
     val notAiredEpisodesCount: Int? = null,
     val userScore100: Int = 0,
     val lastWatchedEpochSec: Long = 0L,
+    val watchedEpisodeKeys: Set<Pair<Int, Int>> = emptySet(),
+    val hasPerEpisodeWatchedMap: Boolean = false,
 ) {
-    fun computeReleaseBounds(episodeSlots: List<SimklEpisodeSlot> = emptyList()): ReleaseBounds {
-        val effectiveFormat = when {
-            ref.kind == SimklMediaKind.MOVIE -> "MOVIE"
-            !format.isNullOrBlank() -> format
-            ref.kind == SimklMediaKind.SHOW -> "SERIES"
-            else -> "TV"
+    fun resolveSeasonView(
+        episodeSlots: List<SimklEpisodeSlot> = emptyList(),
+        mappedSeason: Int = 1,
+    ): SimklSeasonProgressView {
+        if (ref.kind == SimklMediaKind.MOVIE) {
+            return SimklSeasonProgressView(
+                seasonWatchedCount = watchedEpisodesCount,
+                seasonTotalEpisodes = 1,
+                releaseBounds = computeReleaseBounds(emptyList()),
+                watchedEpisodes = null,
+            )
         }
 
-        if (episodeSlots.isNotEmpty() && effectiveFormat != "MOVIE") {
-            val nowSec = System.currentTimeMillis() / 1000L
-            val airedCount = episodeSlots.count { it.aired }
-            val nextUpcoming = episodeSlots.firstOrNull { !it.aired && (it.airDateEpochSec ?: Long.MAX_VALUE) > nowSec }
-            val total = totalEpisodesCount ?: episodeSlots.size
-            val derivedStatus = when {
-                normalizedAirStatus != null -> normalizedAirStatus
-                airedCount == 0 && episodeSlots.isNotEmpty() -> "NOT_YET_RELEASED"
-                nextUpcoming != null || airedCount < total -> "RELEASING"
-                else -> "FINISHED"
-            }
-            val base = AniListReleaseGuard.evaluate(
-                mediaStatus = derivedStatus,
-                format = effectiveFormat,
-                totalEpisodes = total,
-                nextAiring = null,
+        val targetSeason = mappedSeason.coerceAtLeast(1)
+        val distinctSeasons = episodeSlots.filter { it.season > 0 }.map { it.season }.distinct()
+        val isMultiSeason = distinctSeasons.size > 1
+        val exactSeasonSlots = episodeSlots.filter { it.season == targetSeason }
+
+        if (exactSeasonSlots.isNotEmpty()) {
+            val bounds = computeBoundsFromSlots(
+                slots = exactSeasonSlots,
+                totalFallback = exactSeasonSlots.size,
+                baseAirStatus = if (!isMultiSeason) normalizedAirStatus else null,
+                isMultiSeasonAggregate = isMultiSeason,
             )
-            return base.copy(
-                nextAiringEpisode = nextUpcoming?.ordinal,
-                nextAiringTimeUntilSec = nextUpcoming?.airDateEpochSec?.let { (it - nowSec).coerceAtLeast(0L).toInt() },
-                maxAiredEpisode = airedCount,
-                ceilingEpisode = airedCount,
+            val seasonTotal = exactSeasonSlots.size
+            val watchedInSeason = if (hasPerEpisodeWatchedMap) {
+                val matched = exactSeasonSlots.count { (targetSeason to it.episode) in watchedEpisodeKeys }
+                if (matched > 0) matched else watchedEpisodeKeys.count { it.first == targetSeason }.coerceAtMost(seasonTotal)
+            } else {
+                val priorSlots = episodeSlots.count { it.season in 1 until targetSeason }
+                (watchedEpisodesCount - priorSlots).coerceIn(0, seasonTotal)
+            }
+            val watchedSet: Set<Pair<Int, Int>>? = when {
+                hasPerEpisodeWatchedMap -> watchedEpisodeKeys
+                watchedEpisodesCount > 0 -> episodeSlots.take(watchedEpisodesCount).map { it.season to it.episode }.toSet()
+                else -> emptySet()
+            }
+            return SimklSeasonProgressView(
+                seasonWatchedCount = watchedInSeason,
+                seasonTotalEpisodes = seasonTotal,
+                releaseBounds = bounds,
+                watchedEpisodes = watchedSet,
+            )
+        }
+
+        val bounds = computeReleaseBounds(episodeSlots).let { base ->
+            if (isMultiSeason) base.copy(isMultiSeasonAggregate = true) else base
+        }
+        val remappedWatchedSet: Set<Pair<Int, Int>>? = if (hasPerEpisodeWatchedMap) {
+            if (episodeSlots.isEmpty() || distinctSeasons.size <= 1) {
+                watchedEpisodeKeys.map { targetSeason to it.second }.toSet()
+            } else {
+                watchedEpisodeKeys
+            }
+        } else {
+            null
+        }
+        return SimklSeasonProgressView(
+            seasonWatchedCount = watchedEpisodesCount,
+            seasonTotalEpisodes = totalEpisodesCount,
+            releaseBounds = bounds,
+            watchedEpisodes = remappedWatchedSet,
+        )
+    }
+
+    fun computeReleaseBounds(episodeSlots: List<SimklEpisodeSlot> = emptyList()): ReleaseBounds {
+        val effectiveFormat = effectiveFormatString()
+        if (episodeSlots.isNotEmpty() && effectiveFormat != "MOVIE") {
+            val isMultiSeason = episodeSlots.filter { it.season > 0 }.distinctBy { it.season }.size > 1
+            return computeBoundsFromSlots(
+                slots = episodeSlots,
+                totalFallback = totalEpisodesCount ?: episodeSlots.size,
+                baseAirStatus = normalizedAirStatus,
+                isMultiSeasonAggregate = isMultiSeason,
             )
         }
 
@@ -215,6 +269,44 @@ data class SimklMediaItem(
             )
         }
         return base
+    }
+
+    private fun effectiveFormatString(): String = when {
+        ref.kind == SimklMediaKind.MOVIE -> "MOVIE"
+        !format.isNullOrBlank() -> format
+        ref.kind == SimklMediaKind.SHOW -> "SERIES"
+        else -> "TV"
+    }
+
+    private fun computeBoundsFromSlots(
+        slots: List<SimklEpisodeSlot>,
+        totalFallback: Int,
+        baseAirStatus: String?,
+        isMultiSeasonAggregate: Boolean,
+    ): ReleaseBounds {
+        val effectiveFormat = effectiveFormatString()
+        val nowSec = System.currentTimeMillis() / 1000L
+        val airedCount = slots.count { it.aired }
+        val nextUpcoming = slots.firstOrNull { !it.aired && (it.airDateEpochSec ?: Long.MAX_VALUE) > nowSec }
+        val derivedStatus = when {
+            baseAirStatus != null -> baseAirStatus
+            airedCount == 0 && slots.isNotEmpty() -> "NOT_YET_RELEASED"
+            nextUpcoming != null || airedCount < totalFallback -> "RELEASING"
+            else -> "FINISHED"
+        }
+        val base = AniListReleaseGuard.evaluate(
+            mediaStatus = derivedStatus,
+            format = effectiveFormat,
+            totalEpisodes = totalFallback,
+            nextAiring = null,
+        )
+        return base.copy(
+            nextAiringEpisode = nextUpcoming?.episode,
+            nextAiringTimeUntilSec = nextUpcoming?.airDateEpochSec?.let { (it - nowSec).coerceAtLeast(0L).toInt() },
+            maxAiredEpisode = airedCount,
+            ceilingEpisode = airedCount,
+            isMultiSeasonAggregate = isMultiSeasonAggregate,
+        )
     }
 }
 
@@ -720,7 +812,8 @@ class SimklApi(
                 continue
             }
 
-            val url = "$apiBaseUrl/sync/all-items/${kind.listKey}?extended=full"
+            val query = if (kind == SimklMediaKind.MOVIE) "extended=full" else "extended=full&episode_watched_at=yes"
+            val url = "$apiBaseUrl/sync/all-items/${kind.listKey}?$query"
             val (code, text) = simklGet(url, headers = headers, timeoutMs = 15_000L)
             if (code == 401) {
                 throw IllegalStateException("SIMKL session expired or unauthorized (HTTP 401).")
@@ -912,6 +1005,8 @@ class SimklApi(
         score100: Int?,
         clearScore: Boolean = false,
         persistAuth: ((AuthData) -> Unit)? = null,
+        mappedSeason: Int = 1,
+        explicitEpisodes: List<Int>? = null,
     ): Boolean = writeMutex.withLock {
         withContext(Dispatchers.IO) {
             val activeAuth = ensureValidAuth(auth, persistAuth) ?: return@withContext false
@@ -1032,9 +1127,34 @@ class SimklApi(
                 }
             }
 
-            if (effectiveTargetProgress != null &&
+            val explicitList = explicitEpisodes?.filter { it > 0 }?.distinct()?.sorted().orEmpty()
+            if (ref.kind != SimklMediaKind.MOVIE && explicitList.isNotEmpty()) {
+                val slots = getEpisodeSlots(ref)
+                val remoteSeason = resolveSimklSeasonForWrite(slots, mappedSeason)
+                val watchedSet = existing?.takeIf { it.hasPerEpisodeWatchedMap }?.watchedEpisodeKeys
+                val epsToAdd = explicitList.filter { ep -> watchedSet == null || (remoteSeason to ep) !in watchedSet }
+                if (epsToAdd.isNotEmpty()) {
+                    val historyPayload = buildSeasonEpisodesPayload(
+                        ref = ref,
+                        seasonNumber = remoteSeason,
+                        episodeNumbers = epsToAdd,
+                        watchedAtIso = Instant.now().toString(),
+                    )
+                    if (postSyncPayload(
+                            endpoint = "$apiBaseUrl/sync/history",
+                            payload = historyPayload,
+                            headers = headers,
+                            expectedEnvelopeKey = "added",
+                        )
+                    ) {
+                        anyWriteSucceeded = true
+                    } else {
+                        allSucceeded = false
+                    }
+                }
+            } else if (effectiveTargetProgress != null &&
                 !shouldClearMovieHistory &&
-                effectiveTargetProgress != oldProgress
+                (ref.kind != SimklMediaKind.MOVIE || effectiveTargetProgress != oldProgress)
             ) {
                 val targetProgress = effectiveTargetProgress
                 if (ref.kind == SimklMediaKind.MOVIE) {
@@ -1061,29 +1181,66 @@ class SimklApi(
                     }
                 } else {
                     val slots = getEpisodeSlots(ref)
-                    val isAdding = targetProgress > oldProgress
-                    val range = if (isAdding) {
-                        (oldProgress + 1)..targetProgress
+                    val remoteSeason = resolveSimklSeasonForWrite(slots, mappedSeason)
+                    val seasonSlots = slots.filter { it.season == remoteSeason }
+                    val desiredEps = if (seasonSlots.isNotEmpty()) {
+                        seasonSlots.take(targetProgress).map { it.episode }.toSet()
+                    } else if (targetProgress > 0) {
+                        (1..targetProgress).toSet()
                     } else {
-                        (targetProgress + 1)..oldProgress
+                        emptySet()
                     }
-                    val historyEndpoint = if (isAdding) "$apiBaseUrl/sync/history" else "$apiBaseUrl/sync/history/remove"
-                    val historyPayload = buildEpisodeHistoryPayload(
-                        ref = ref,
-                        ordinalRange = range,
-                        slots = slots,
-                        watchedAtIso = Instant.now().toString(),
-                    )
-                    if (postSyncPayload(
-                            endpoint = historyEndpoint,
-                            payload = historyPayload,
-                            headers = headers,
-                            expectedEnvelopeKey = if (isAdding) "added" else "deleted",
+                    val currentEps = when {
+                        existing?.hasPerEpisodeWatchedMap == true ->
+                            existing.watchedEpisodeKeys.filter { it.first == remoteSeason }.map { it.second }.toSet()
+                        seasonSlots.isNotEmpty() -> {
+                            val priorSlots = slots.count { it.season in 1 until remoteSeason }
+                            val currentInSeason = (oldProgress - priorSlots).coerceIn(0, seasonSlots.size)
+                            seasonSlots.take(currentInSeason).map { it.episode }.toSet()
+                        }
+                        oldProgress > 0 -> (1..oldProgress).toSet()
+                        else -> emptySet()
+                    }
+                    val toAdd = (desiredEps - currentEps).sorted()
+                    val toRemove = (currentEps - desiredEps).sorted()
+                    val nowIso = Instant.now().toString()
+                    if (toAdd.isNotEmpty()) {
+                        val addPayload = buildSeasonEpisodesPayload(
+                            ref = ref,
+                            seasonNumber = remoteSeason,
+                            episodeNumbers = toAdd,
+                            watchedAtIso = nowIso,
                         )
-                    ) {
-                        anyWriteSucceeded = true
-                    } else {
-                        allSucceeded = false
+                        if (postSyncPayload(
+                                endpoint = "$apiBaseUrl/sync/history",
+                                payload = addPayload,
+                                headers = headers,
+                                expectedEnvelopeKey = "added",
+                            )
+                        ) {
+                            anyWriteSucceeded = true
+                        } else {
+                            allSucceeded = false
+                        }
+                    }
+                    if (toRemove.isNotEmpty()) {
+                        val removePayload = buildSeasonEpisodesPayload(
+                            ref = ref,
+                            seasonNumber = remoteSeason,
+                            episodeNumbers = toRemove,
+                            watchedAtIso = nowIso,
+                        )
+                        if (postSyncPayload(
+                                endpoint = "$apiBaseUrl/sync/history/remove",
+                                payload = removePayload,
+                                headers = headers,
+                                expectedEnvelopeKey = "deleted",
+                            )
+                        ) {
+                            anyWriteSucceeded = true
+                        } else {
+                            allSucceeded = false
+                        }
                     }
                 }
             }
@@ -1411,6 +1568,45 @@ class SimklApi(
             listKey to listOf(mapOf("ids" to mapOf("simkl" to simklId))),
         )
 
+        internal fun resolveSimklSeasonForWrite(
+            slots: List<SimklEpisodeSlot>,
+            requestedSeason: Int,
+        ): Int {
+            val safeSeason = requestedSeason.coerceAtLeast(1)
+            if (slots.isEmpty()) return safeSeason
+            if (slots.any { it.season == safeSeason }) return safeSeason
+            val distinctSeasons = slots.filter { it.season > 0 }.map { it.season }.distinct()
+            return if (distinctSeasons.size == 1) distinctSeasons.first() else safeSeason
+        }
+
+        internal fun buildSeasonEpisodesPayload(
+            ref: SimklMediaRef,
+            seasonNumber: Int,
+            episodeNumbers: List<Int>,
+            watchedAtIso: String,
+        ): Map<String, Any> {
+            val eps = episodeNumbers.filter { it > 0 }.distinct().sorted().map { epNum ->
+                mapOf(
+                    "number" to epNum,
+                    "watched_at" to watchedAtIso,
+                )
+            }
+            val topKey = if (ref.kind == SimklMediaKind.ANIME) "anime" else "shows"
+            return mapOf(
+                topKey to listOf(
+                    mapOf(
+                        "ids" to mapOf("simkl" to ref.simklId),
+                        "seasons" to listOf(
+                            mapOf(
+                                "number" to seasonNumber,
+                                "episodes" to eps,
+                            ),
+                        ),
+                    ),
+                ),
+            )
+        }
+
         internal fun buildEpisodeHistoryPayload(
             ref: SimklMediaRef,
             ordinalRange: IntRange,
@@ -1572,6 +1768,61 @@ class SimklApi(
             return null
         }
 
+        internal fun parseWatchedEpisodesJson(
+            seasonsNode: JsonNode?,
+            watchedEpisodesCount: Int,
+        ): Pair<Set<Pair<Int, Int>>, Boolean> {
+            if (seasonsNode == null || seasonsNode.isNull || seasonsNode.isMissingNode) {
+                return emptySet<Pair<Int, Int>>() to (watchedEpisodesCount == 0)
+            }
+            val pairs = LinkedHashSet<Pair<Int, Int>>()
+            when {
+                seasonsNode.isArray -> {
+                    for (seasonNode in seasonsNode) {
+                        val seasonNum = seasonNode["number"]?.asInt(0) ?: 0
+                        if (seasonNum < 0) continue
+                        val episodesNode = seasonNode["episodes"] ?: continue
+                        collectEpisodeNumbers(episodesNode, seasonNum, pairs)
+                    }
+                }
+                seasonsNode.isObject -> {
+                    val seasonFields = seasonsNode.fields()
+                    while (seasonFields.hasNext()) {
+                        val (sKey, seasonNode) = seasonFields.next()
+                        val seasonNum = sKey.toIntOrNull() ?: seasonNode["number"]?.asInt(0) ?: continue
+                        if (seasonNum < 0) continue
+                        val episodesNode = seasonNode["episodes"] ?: continue
+                        collectEpisodeNumbers(episodesNode, seasonNum, pairs)
+                    }
+                }
+                else -> return emptySet<Pair<Int, Int>>() to (watchedEpisodesCount == 0)
+            }
+            val hasMap = pairs.isNotEmpty() || watchedEpisodesCount == 0 || seasonsNode.isArray || seasonsNode.isObject
+            return pairs to hasMap
+        }
+
+        private fun collectEpisodeNumbers(
+            episodesNode: JsonNode,
+            seasonNum: Int,
+            out: MutableSet<Pair<Int, Int>>,
+        ) {
+            if (episodesNode.isArray) {
+                for (epNode in episodesNode) {
+                    if (epNode["watched"]?.takeIf { it.isBoolean }?.asBoolean() == false) continue
+                    val epNum = epNode["number"]?.asInt(0) ?: 0
+                    if (epNum > 0) out += (seasonNum to epNum)
+                }
+            } else if (episodesNode.isObject) {
+                val epFields = episodesNode.fields()
+                while (epFields.hasNext()) {
+                    val (eKey, epNode) = epFields.next()
+                    if (epNode["watched"]?.takeIf { it.isBoolean }?.asBoolean() == false) continue
+                    val epNum = eKey.toIntOrNull() ?: epNode["number"]?.asInt(0) ?: continue
+                    if (epNum > 0) out += (seasonNum to epNum)
+                }
+            }
+        }
+
         internal fun parseAllItemsJson(text: String, kind: SimklMediaKind): List<SimklMediaItem> {
             val root = runCatching { mapper.readTree(text) }.getOrNull() ?: return emptyList()
             val array = root[kind.listKey] ?: return emptyList()
@@ -1609,6 +1860,11 @@ class SimklApi(
                     else -> null
                 }
                 val score100 = (entry["user_rating"]?.asInt(0) ?: 0).coerceIn(0, 10) * 10
+                val (watchedKeys, hasWatchedMap) = if (kind == SimklMediaKind.MOVIE) {
+                    emptySet<Pair<Int, Int>>() to false
+                } else {
+                    parseWatchedEpisodesJson(entry["seasons"], watchedCount)
+                }
 
                 SimklMediaItem(
                     ref = SimklMediaRef(kind, ids.simkl),
@@ -1629,6 +1885,8 @@ class SimklApi(
                     notAiredEpisodesCount = notAiredEps,
                     userScore100 = score100,
                     lastWatchedEpochSec = parseIsoEpochSeconds(entry["last_watched_at"]?.asText()),
+                    watchedEpisodeKeys = watchedKeys,
+                    hasPerEpisodeWatchedMap = hasWatchedMap,
                 )
             }
         }

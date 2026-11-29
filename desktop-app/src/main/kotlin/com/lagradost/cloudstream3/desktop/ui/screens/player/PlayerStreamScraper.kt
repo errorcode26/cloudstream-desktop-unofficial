@@ -145,7 +145,9 @@ class PlayerStreamScraper(
                         isCasting = false,
                         subtitleCallback = { sub -> collectedSubs.add(sub) },
                         callback = { link ->
-                            collectedLinks.add(link)
+                            if (!com.lagradost.cloudstream3.desktop.utils.ArchivePackFilter.isArchiveLink(link)) {
+                                collectedLinks.add(link)
+                            }
                         },
                     )
                 }
@@ -190,6 +192,10 @@ class PlayerStreamScraper(
         }
 
         val sharedLinkCallback = SafePluginInvoker.wrapCallback("LinkCallback") { link: ExtractorLink ->
+            if (com.lagradost.cloudstream3.desktop.utils.ArchivePackFilter.isArchiveLink(link)) {
+                AppLogger.i("Plugin:${provider.name}", "Filtered archive link: ${link.name} -> ${link.url}")
+                return@wrapCallback
+            }
             AppLogger.i("Plugin:${provider.name}", "Extracted link: ${link.name} (quality=${link.quality}) -> ${link.url}")
             onLink(link)
         }

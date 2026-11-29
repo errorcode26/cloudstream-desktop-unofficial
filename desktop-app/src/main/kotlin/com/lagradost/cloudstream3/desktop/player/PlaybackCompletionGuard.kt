@@ -6,7 +6,8 @@ import kotlin.math.abs
 /**
  * Verifies genuine active playback progress per episode session so broken short clips,
  * truncated manifests, stream errors, and timeline scrubbing cannot falsely complete
- * local watch history or trigger remote tracker writes.
+ * local watch history or trigger remote tracker writes. A verified engine end-of-file is
+ * a genuine finish and completes without watch coverage.
  */
 class PlaybackCompletionGuard(
     private val clockMs: () -> Long = { System.currentTimeMillis() },
@@ -19,6 +20,8 @@ class PlaybackCompletionGuard(
         private const val MIN_TRUNCATED_RATIO = 0.45f
         private const val MIN_UNIQUE_COVERAGE_RATIO = 0.45f
         private const val MIN_PRIOR_RESUME_RATIO = 0.45f
+        private const val MIN_NEAR_END_RATIO = 0.75f
+        private const val PRE_ROLL_TRAILING_WINDOW_SEC = 30L
         private const val MAX_PLAYBACK_BUCKET_SEC = 86_400L
         private const val MAX_TICK_STEP_SEC = 16L
         private const val DEFAULT_MIN_AUTO_TRACK_ACTIVE_SEC = 10L
@@ -147,7 +150,9 @@ class PlaybackCompletionGuard(
         return durSec >= minHardFloor
     }
 
-    fun hasMinimumActivePlayback(durSec: Long): Boolean {
+    fun hasMinimumActivePlayback(durSec: Long, atEof: Boolean = false): Boolean {
+        // A verified engine EOF finishes the episode even before a single tick can be credited.
+        if (atEof) return true
         if (activeSessionWatchedSec > 0L) return true
         return priorDurationSec > 0L && durSec > 0L && abs(priorDurationSec - durSec) <= 15L && priorPositionSec > 0L
     }
@@ -157,31 +162,57 @@ class PlaybackCompletionGuard(
         durSec: Long,
         completionThreshold: Float = 0.85f,
         atEof: Boolean = false,
+        allowNearEndNextTransition: Boolean = false,
     ): Boolean {
         if (sessionEndedWithError) return false
         if (!isDurationValidForCompletion(durSec)) return false
         if (posSec < 0L || durSec <= 0L) return false
 
+        val activeWatchFloor = (durSec * 0.40f).toLong()
+        val fullWatchFloor = minOf(120L, activeWatchFloor.coerceAtLeast(10L))
+        val substantialWatchFloor = maxOf(fullWatchFloor, activeWatchFloor)
         val pct = posSec.toFloat() / durSec.toFloat()
-        if (pct < completionThreshold) return false
+        val nearEndFloor = minOf(MIN_NEAR_END_RATIO, completionThreshold)
 
-        val uniqueWatchedSec = watchedBuckets.cardinality().toLong()
-        val uniqueCoverage = uniqueWatchedSec.toFloat() / durSec.toFloat()
-        val fullWatchFloor = minOf(120L, (durSec * 0.40f).toLong().coerceAtLeast(10L))
-        if (uniqueCoverage >= MIN_UNIQUE_COVERAGE_RATIO && activeSessionWatchedSec >= fullWatchFloor) {
+        // [atEof] is only ever set by the engine's end-of-file event, which the event loop reports
+        // solely for a valid stream that genuinely ran to its end. That is the completion signal on
+        // its own, so a viewer who scrubbed to the end still completes. When the declared duration
+        // overruns the playable content and EOF lands below the threshold, the position ratio is not
+        // reliable and substantial active viewing or verified prior progress is required instead.
+        if (atEof && (pct >= completionThreshold || activeSessionWatchedSec >= substantialWatchFloor)) {
             return true
         }
 
-        // At verified engine EOF, genuine active playback past the floor qualifies even when intros/segments were skipped.
-        if (atEof && activeSessionWatchedSec >= fullWatchFloor) {
-            return true
-        }
-
-        // Valid prior progress on the same media (with mirror duration slack) credits already-watched offset.
         val durationToleranceSec = maxOf(90L, (maxOf(priorDurationSec, durSec) * 0.12f).toLong())
         val hasSameMediaPrior = priorDurationSec >= MIN_HISTORY_PERSIST_DURATION_SEC &&
             priorPositionSec > 0L &&
             abs(priorDurationSec - durSec) <= durationToleranceSec
+
+        if (allowNearEndNextTransition) {
+            val isInPreRollTrailingWindow = durSec >= posSec &&
+                (durSec - posSec) <= PRE_ROLL_TRAILING_WINDOW_SEC &&
+                pct >= nearEndFloor
+            if (pct >= completionThreshold || isInPreRollTrailingWindow) {
+                val activeFloor = minOf(DEFAULT_MIN_AUTO_TRACK_ACTIVE_SEC, (durSec * 0.15f).toLong().coerceAtLeast(5L))
+                if (activeSessionWatchedSec >= activeFloor) {
+                    return true
+                }
+                if (hasSameMediaPrior && activeSessionWatchedSec >= 3L && (posSec > priorPositionSec || isInPreRollTrailingWindow)) {
+                    return true
+                }
+            }
+        }
+
+        val allowResumedEofBelowThreshold = atEof && pct >= nearEndFloor && hasSameMediaPrior
+        if (pct < completionThreshold && !allowResumedEofBelowThreshold) return false
+
+        val uniqueWatchedSec = watchedBuckets.cardinality().toLong()
+        val uniqueCoverage = uniqueWatchedSec.toFloat() / durSec.toFloat()
+        if (pct >= completionThreshold && uniqueCoverage >= MIN_UNIQUE_COVERAGE_RATIO && activeSessionWatchedSec >= fullWatchFloor) {
+            return true
+        }
+
+        // Valid prior progress on the same media (with mirror duration slack) credits already-watched offset.
         if (!hasSameMediaPrior || (!atEof && posSec <= priorPositionSec)) {
             return false
         }
@@ -246,9 +277,10 @@ class PlaybackCompletionGuard(
         durSec: Long,
         completionThreshold: Float = 0.85f,
         atEof: Boolean = false,
+        allowNearEndNextTransition: Boolean = false,
     ): Long {
         if (durSec <= 0L || posSec <= 0L) return 0L
-        if (canMarkCompleted(posSec, durSec, completionThreshold, atEof)) {
+        if (canMarkCompleted(posSec, durSec, completionThreshold, atEof, allowNearEndNextTransition)) {
             return durSec
         }
         val safePartialCap = ((durSec * (completionThreshold - 0.05f)).toLong()).coerceAtLeast(0L)

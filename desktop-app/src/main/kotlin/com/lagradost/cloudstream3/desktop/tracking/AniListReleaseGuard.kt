@@ -16,6 +16,7 @@ data class ReleaseBounds(
     val canMarkCompleted: Boolean = true,
     val maxAiredEpisode: Int? = null,
     val ceilingEpisode: Int? = null,
+    val isMultiSeasonAggregate: Boolean = false,
 ) {
     val statusBadgeText: String?
         get() = when {
@@ -180,7 +181,8 @@ object AniListReleaseGuard {
         effectiveEpisode: Int,
     ): AniListStatusType {
         val total = bounds.totalEpisodes
-        val reachedFinishedFinale = total != null &&
+        val reachedFinishedFinale = !bounds.isMultiSeasonAggregate &&
+            total != null &&
             total > 0 &&
             effectiveEpisode >= total &&
             bounds.canMarkCompleted &&
