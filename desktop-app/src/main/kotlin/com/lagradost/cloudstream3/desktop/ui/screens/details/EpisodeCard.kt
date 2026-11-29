@@ -59,6 +59,8 @@ fun EpisodeCard(
     isAntiSpoiler: Boolean = false,
     showTrackerIndicators: Boolean = true,
     hasRemoteTrackerWatched: Boolean = false,
+    reserveFooterSpace: Boolean = false,
+    compactFooterLabels: Boolean = false,
     thumbnailVersion: Int = 0,
     lockUnreleasedEpisodes: Boolean = true,
     posterHoverGlowEnabled: Boolean = true,
@@ -71,6 +73,8 @@ fun EpisodeCard(
     onRemoveEpisodeWatched: (Episode) -> Unit,
     onMarkPreviousWatched: ((Episode) -> Unit)? = null,
     onSyncEpisodeToTracker: ((String, Episode) -> Unit)? = null,
+    onRateEpisode: ((Episode, Int?) -> Unit)? = null,
+    onOpenTrackerDrawer: ((String) -> Unit)? = null,
 ) {
     val interactionSource = remember { MutableInteractionSource() }
     val isHovered by interactionSource.collectIsHoveredAsState()
@@ -86,6 +90,7 @@ fun EpisodeCard(
     val currentOnToggleWatched by rememberUpdatedState(onToggleWatched)
     val currentOnRemoveEpisodeWatched by rememberUpdatedState(onRemoveEpisodeWatched)
     val currentOnMarkPreviousWatched by rememberUpdatedState(onMarkPreviousWatched)
+    val currentOnRateEpisode by rememberUpdatedState(onRateEpisode)
 
     val p = rememberEpisodePresentation(
         ep = ep,
@@ -130,6 +135,9 @@ fun EpisodeCard(
             currentOnPlay(ep)
         }
     }
+    val userRatingKey = episodeUserRatingKey(ep)
+    val userRating100 = userRatingKey?.let { uiState?.episodeUserRatings?.get(it) }
+    val currentUserRating100 by rememberUpdatedState(userRating100)
     val onShowEpisodeMenu: () -> Unit = {
         val latestHistory = currentHistory
         com.lagradost.cloudstream3.desktop.ui.components.GlobalContextMenuState.showForEpisode(
@@ -139,11 +147,13 @@ fun EpisodeCard(
             provider = currentProvider,
             isAntiSpoiler = isAntiSpoiler,
             enableDownloadButtons = enableDownloadButtons,
+            userRating100 = currentUserRating100,
             onPlay = currentOnPlay,
             onDownload = currentOnDownload,
             onToggleWatched = currentOnToggleWatched,
             onRemoveEpisodeWatched = currentOnRemoveEpisodeWatched,
             onMarkPreviousWatched = currentOnMarkPreviousWatched,
+            onRateEpisode = currentOnRateEpisode,
         )
     }
     val currentOnActivateEpisode by rememberUpdatedState(onActivateEpisode)
@@ -175,10 +185,12 @@ fun EpisodeCard(
     } else {
         emptyList()
     }
-    val showTrackerFooter = showTrackerIndicators &&
-        !shouldHideSpoilers &&
+    val hasSyncedTracker = showTrackerIndicators && trackerBadges.any { it.isSynced }
+    val isWatchedOrSynced = isWatched || hasSyncedTracker
+    val shouldReserveFooter = reserveFooterSpace || (showTrackerIndicators && hasRemoteTrackerWatched)
+    val showTrackerFooter = !shouldHideSpoilers &&
         !isEpisodeLocked &&
-        (hasRemoteTrackerWatched || trackerBadges.any { it.isSynced })
+        (shouldReserveFooter || hasSyncedTracker || isWatched || (userRating100 ?: 0) > 0)
 
     Column(
         modifier = modifier.then(if (isActiveForPanel) Modifier.zIndex(25f) else Modifier),
@@ -639,10 +651,19 @@ fun EpisodeCard(
         }
 
         if (showTrackerFooter) {
-            Spacer(modifier = Modifier.height(6.dp))
+            Spacer(modifier = Modifier.height(8.dp))
             EpisodeTrackerWatchedFooter(
-                badges = trackerBadges,
-                reserveSpaceWhenEmpty = true,
+                badges = if (showTrackerIndicators) trackerBadges else emptyList(),
+                isWatchedOrSynced = isWatchedOrSynced,
+                userRating100 = userRating100,
+                reserveSpaceWhenEmpty = shouldReserveFooter,
+                compactStatusLabels = compactFooterLabels,
+                onOpenTrackerDrawer = onOpenTrackerDrawer,
+                onRateEpisode = if (userRatingKey != null && onRateEpisode != null) {
+                    { score -> onRateEpisode(ep, score) }
+                } else {
+                    null
+                },
             )
         }
     }

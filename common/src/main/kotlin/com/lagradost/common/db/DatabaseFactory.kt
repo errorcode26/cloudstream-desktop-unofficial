@@ -14,7 +14,7 @@ import java.util.Date
 import java.util.Properties
 
 object DatabaseFactory {
-    const val CURRENT_SCHEMA_VERSION: Long = 2L
+    const val CURRENT_SCHEMA_VERSION: Long = 3L
     private const val MAX_PRE_UPGRADE_SNAPSHOTS = 5
     private const val LOCK_RETRY_ATTEMPTS = 3
 
@@ -214,6 +214,7 @@ object DatabaseFactory {
             driver.execute(null, "UPDATE WatchHistory SET profileId = CAST(SUBSTR(parentId, 2, INSTR(parentId, '_') - 2) AS INTEGER) WHERE parentId GLOB 'p[0-9]*_*' AND profileId = 0;", 0)
 
             driver.execute(null, "CREATE INDEX IF NOT EXISTS idx_tracker_audit_lookup ON TrackerSyncAudit(profileId, trackerId, timestamp);", 0)
+            driver.execute(null, "CREATE INDEX IF NOT EXISTS idx_episode_ratings_lookup ON EpisodeRatings(profileId, showKey);", 0)
             driver.execute(null, "PRAGMA user_version = $CURRENT_SCHEMA_VERSION;", 0)
         }
     }

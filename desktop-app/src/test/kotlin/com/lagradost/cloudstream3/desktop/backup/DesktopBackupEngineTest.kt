@@ -138,6 +138,13 @@ class DesktopBackupEngineTest {
             expectedTotalEpisodes = 28L,
             updatedAt = 1_700_000_000L,
         )
+        DesktopDataStore.setEpisodeRating(
+            showKey = DesktopDataStore.bookmarkId("DemoApi", "https://example.invalid/anime/1"),
+            season = 1,
+            episode = 5,
+            rating100 = 90,
+            profileId = p2.id,
+        )
 
         DesktopRepositoryManager.initialize()
         DesktopRepositoryManager.saveRepository(
@@ -161,6 +168,7 @@ class DesktopBackupEngineTest {
             assertEquals(1, exported.manifest.counts.bookmarks)
             assertEquals(1, exported.manifest.counts.watchHistoryEntries)
             assertEquals(1, exported.manifest.counts.trackerBindings)
+            assertEquals(1, exported.manifest.counts.episodeRatings)
             assertEquals(1, exported.manifest.counts.clonedSites)
             assertEquals(1, exported.manifest.counts.repositories)
             assertEquals(1, exported.manifest.counts.extensions)
@@ -200,6 +208,11 @@ class DesktopBackupEngineTest {
             val restoredHist = DesktopDataStore.getAllWatchHistory(restoredP2.id).single()
             assertEquals(650_000L, restoredHist.position)
             assertNotNull(DesktopTrackerStore.getBinding(restoredP2.id.toLong(), TrackerIds.ANILIST, "DemoApi|https://example.invalid/anime/1", 1L))
+            val restoredRatings = DesktopDataStore.getEpisodeRatingsForShowKeys(
+                listOf(DesktopDataStore.bookmarkId("DemoApi", "https://example.invalid/anime/1")),
+                profileId = restoredP2.id,
+            )
+            assertEquals(90, restoredRatings[1 to 5])
 
             DesktopRepositoryManager.initialize()
             assertEquals(listOf("https://example.invalid/repo.json"), DesktopRepositoryManager.getSavedRepositories().map { it.url })

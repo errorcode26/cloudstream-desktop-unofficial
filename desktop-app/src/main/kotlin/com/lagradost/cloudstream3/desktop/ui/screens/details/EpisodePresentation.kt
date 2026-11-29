@@ -1,31 +1,46 @@
 package com.lagradost.cloudstream3.desktop.ui.screens.details
 
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.TooltipArea
+import androidx.compose.foundation.TooltipPlacement
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.hoverable
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.Star
+import androidx.compose.material.icons.filled.StarBorder
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -33,6 +48,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.PointerIcon
 import androidx.compose.ui.input.pointer.pointerHoverIcon
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.DpOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.lagradost.cloudstream3.Episode
@@ -42,6 +59,9 @@ import com.lagradost.cloudstream3.desktop.tracking.EpisodeSyncCheck
 import com.lagradost.cloudstream3.desktop.tracking.TrackerRegistry
 import com.lagradost.cloudstream3.desktop.tracking.UnifiedWatchStatus
 import com.lagradost.cloudstream3.desktop.ui.badges.DesktopBadgeComponents
+import com.lagradost.cloudstream3.desktop.ui.components.AppDropdownMenu
+import com.lagradost.cloudstream3.desktop.ui.components.LocalDesktopTheme
+import com.lagradost.cloudstream3.desktop.ui.components.collectIsKeyboardFocusedAsState
 import com.lagradost.cloudstream3.desktop.ui.components.desktopInteractiveFocus
 import com.lagradost.cloudstream3.desktop.ui.screens.details.contract.DetailsTrackersUiState
 import com.lagradost.cloudstream3.desktop.ui.screens.details.contract.DetailsUiState
@@ -49,17 +69,37 @@ import com.lagradost.cloudstream3.desktop.utils.TitleUtils
 import com.lagradost.cloudstream3.fixUrlNull
 import com.lagradost.common.storage.WatchHistory
 import com.lagradost.player.impl.PlayerLinkHandler
+import kotlin.math.roundToInt
 
 @Immutable
 data class EpisodeTrackerBadgeState(
     val providerId: String,
+    val displayName: String,
     val shortTag: String,
     val accentColorHex: Long,
     val syncedColorHex: Long,
     val effectiveEpisode: Int,
     val isSynced: Boolean,
     val isSyncing: Boolean,
+    val watchStatus: UnifiedWatchStatus = UnifiedWatchStatus.NONE,
+    val seriesScore100: Int = 0,
 )
+
+fun episodeUserRatingKey(ep: Episode): Pair<Int, Int>? {
+    val epNum = ep.episode?.takeIf { it > 0 } ?: return null
+    val seasonNum = (ep.season ?: 1).coerceAtLeast(1)
+    return seasonNum to epNum
+}
+
+fun formatEpisodeTrackerSyncedLabel(
+    badge: EpisodeTrackerBadgeState,
+    compact: Boolean = false,
+): String = when {
+    compact && badge.watchStatus == UnifiedWatchStatus.COMPLETED -> "Completed"
+    compact -> "Watched"
+    badge.watchStatus == UnifiedWatchStatus.COMPLETED -> "Completed in ${badge.displayName}"
+    else -> "Watched in ${badge.displayName}"
+}
 
 @Composable
 fun rememberEpisodeTrackerBadges(
@@ -97,12 +137,15 @@ fun rememberEpisodeTrackerBadges(
                     ) == true
                     EpisodeTrackerBadgeState(
                         providerId = entry.descriptor.id,
+                        displayName = entry.descriptor.displayName,
                         shortTag = entry.descriptor.shortTag,
                         accentColorHex = entry.descriptor.accentColorHex,
                         syncedColorHex = entry.descriptor.syncedColorHex,
                         effectiveEpisode = check.effectiveEpisode,
                         isSynced = synced,
                         isSyncing = entry.syncingEpisodeNum == ep.episode,
+                        watchStatus = entry.remoteStatus?.status ?: entry.editStatus,
+                        seriesScore100 = entry.remoteStatus?.score100 ?: entry.editScore,
                     )
                 }
             }
@@ -146,57 +189,356 @@ fun hasAnyRemoteTrackerWatched(
     }
 }
 
+private val EpisodeRatingGold = Color(0xFFFBBF24)
+
+@Composable
+fun EpisodeRatingSelectorBar(
+    currentRating100: Int?,
+    onSelectRating100: (Int?) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val theme = LocalDesktopTheme.current
+    val selectedScoreTen = currentRating100?.takeIf { it > 0 }?.let { (it / 10.0).roundToInt().coerceIn(1, 10) } ?: 0
+
+    Column(
+        modifier = modifier,
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Icon(
+                    imageVector = Icons.Default.Star,
+                    contentDescription = null,
+                    tint = EpisodeRatingGold,
+                    modifier = Modifier.size(16.dp),
+                )
+                Text(
+                    text = if (selectedScoreTen > 0) "Your Rating • $selectedScoreTen/10" else "Rate This Episode",
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.Bold,
+                    color = theme.TextPrimary,
+                )
+            }
+            if (selectedScoreTen > 0) {
+                val clearInteraction = remember { MutableInteractionSource() }
+                val clearHovered by clearInteraction.collectIsHoveredAsState()
+                val clearShape = RoundedCornerShape(6.dp)
+                Surface(
+                    onClick = { onSelectRating100(null) },
+                    interactionSource = clearInteraction,
+                    shape = clearShape,
+                    color = if (clearHovered) Color.White.copy(alpha = 0.14f) else Color.White.copy(alpha = 0.06f),
+                    border = BorderStroke(0.9.dp, Color.White.copy(alpha = if (clearHovered) 0.34f else 0.16f)),
+                    modifier = Modifier
+                        .height(26.dp)
+                        .desktopInteractiveFocus(clearInteraction, clearShape)
+                        .pointerHoverIcon(PointerIcon.Hand),
+                ) {
+                    Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 9.dp)) {
+                        Text(
+                            text = "Clear",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = theme.TextMuted,
+                        )
+                    }
+                }
+            }
+        }
+
+        val scoreRows = listOf(1..5, 6..10)
+        Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+            scoreRows.forEach { range ->
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                ) {
+                    range.forEach { scoreTen ->
+                        val isSelected = selectedScoreTen == scoreTen
+                        val isUnderMeter = selectedScoreTen > 0 && scoreTen < selectedScoreTen
+                        val cellInteraction = remember { MutableInteractionSource() }
+                        val cellHovered by cellInteraction.collectIsHoveredAsState()
+                        val cellBg by animateColorAsState(
+                            targetValue = when {
+                                isSelected -> EpisodeRatingGold.copy(alpha = 0.28f)
+                                cellHovered -> EpisodeRatingGold.copy(alpha = 0.18f)
+                                isUnderMeter -> EpisodeRatingGold.copy(alpha = 0.10f)
+                                else -> if (theme.isLightMode) theme.SurfaceElevated.copy(alpha = 0.72f) else Color.White.copy(alpha = 0.055f)
+                            },
+                            animationSpec = tween(130),
+                            label = "epScoreCell_$scoreTen",
+                        )
+                        val cellShape = RoundedCornerShape(8.dp)
+                        Surface(
+                            onClick = { onSelectRating100(scoreTen * 10) },
+                            interactionSource = cellInteraction,
+                            shape = cellShape,
+                            color = cellBg,
+                            border = BorderStroke(
+                                width = if (isSelected) 1.2.dp else 0.8.dp,
+                                color = when {
+                                    isSelected -> EpisodeRatingGold.copy(alpha = 0.85f)
+                                    cellHovered -> EpisodeRatingGold.copy(alpha = 0.45f)
+                                    else -> if (theme.isLightMode) theme.Divider.copy(alpha = 0.5f) else Color.White.copy(alpha = 0.12f)
+                                },
+                            ),
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(32.dp)
+                                .desktopInteractiveFocus(cellInteraction, cellShape)
+                                .pointerHoverIcon(PointerIcon.Hand),
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Text(
+                                    text = "$scoreTen",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = if (isSelected) FontWeight.Bold else FontWeight.SemiBold,
+                                    color = when {
+                                        isSelected -> EpisodeRatingGold
+                                        isUnderMeter || cellHovered -> theme.TextPrimary
+                                        else -> theme.TextMuted
+                                    },
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun EpisodeTrackerWatchedFooter(
     badges: List<EpisodeTrackerBadgeState>,
+    isWatchedOrSynced: Boolean = true,
+    userRating100: Int? = null,
     reserveSpaceWhenEmpty: Boolean = false,
+    compactStatusLabels: Boolean = false,
+    onOpenTrackerDrawer: ((String) -> Unit)? = null,
+    onRateEpisode: ((Int?) -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     val syncedBadges = remember(badges) { badges.filter { it.isSynced }.distinctBy { it.providerId } }
-    if (syncedBadges.isEmpty()) {
+    val validRating100 = userRating100?.takeIf { it > 0 }
+    val showRatingPill = onRateEpisode != null && (isWatchedOrSynced || syncedBadges.isNotEmpty() || validRating100 != null)
+
+    if (syncedBadges.isEmpty() && !showRatingPill) {
         if (reserveSpaceWhenEmpty) {
-            Spacer(modifier = modifier.fillMaxWidth().height(20.dp))
+            Spacer(modifier = modifier.fillMaxWidth().height(30.dp))
         }
         return
     }
+
+    val useCompactStatus = compactStatusLabels || syncedBadges.size > 1
+
     Row(
         modifier = modifier
             .fillMaxWidth()
-            .height(20.dp)
+            .heightIn(min = 30.dp)
             .padding(horizontal = 2.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        syncedBadges.forEach { badge ->
-            val pillColor = Color(badge.syncedColorHex)
-            val pillShape = RoundedCornerShape(6.dp)
+        if (syncedBadges.isNotEmpty()) {
             Row(
-                modifier = Modifier
-                    .clip(pillShape)
-                    .background(pillColor.copy(alpha = 0.14f))
-                    .border(0.6.dp, pillColor.copy(alpha = 0.42f), pillShape)
-                    .padding(horizontal = 6.dp, vertical = 2.dp),
+                modifier = Modifier.weight(1f, fill = false),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                DesktopBadgeComponents.TrackerBrandIcon(
-                    trackerId = badge.providerId,
-                    size = 11.dp,
-                )
-                Icon(
-                    imageVector = Icons.Default.Check,
-                    contentDescription = "Synced to ${badge.shortTag}",
-                    tint = pillColor,
-                    modifier = Modifier.size(10.dp),
-                )
-                Text(
-                    text = "Synced",
-                    style = MaterialTheme.typography.labelSmall.copy(
-                        fontSize = 10.sp,
-                        fontWeight = FontWeight.SemiBold,
-                    ),
-                    color = pillColor,
-                )
+                syncedBadges.forEach { badge ->
+                    val pillColor = Color(badge.syncedColorHex)
+                    val pillShape = RoundedCornerShape(8.dp)
+                    val interaction = remember { MutableInteractionSource() }
+                    val hovered by interaction.collectIsHoveredAsState()
+                    val focused by interaction.collectIsKeyboardFocusedAsState()
+                    val active = hovered || focused
+                    val labelText = formatEpisodeTrackerSyncedLabel(badge, compact = useCompactStatus)
+                    val clickableModifier = if (onOpenTrackerDrawer != null) {
+                        Modifier
+                            .pointerHoverIcon(PointerIcon.Hand)
+                            .desktopInteractiveFocus(interactionSource = interaction, shape = pillShape)
+                            .hoverable(interaction)
+                            .clickable(interactionSource = interaction, indication = null) {
+                                onOpenTrackerDrawer(badge.providerId)
+                            }
+                    } else {
+                        Modifier
+                    }
+
+                    val pillContent: @Composable () -> Unit = {
+                        Row(
+                            modifier = Modifier
+                                .heightIn(min = 28.dp)
+                                .clip(pillShape)
+                                .background(pillColor.copy(alpha = if (active) 0.24f else 0.14f))
+                                .border(1.dp, pillColor.copy(alpha = if (active) 0.78f else 0.46f), pillShape)
+                                .then(clickableModifier)
+                                .padding(horizontal = 10.dp, vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            DesktopBadgeComponents.TrackerBrandIcon(
+                                trackerId = badge.providerId,
+                                size = 16.dp,
+                            )
+                            Icon(
+                                imageVector = Icons.Default.Check,
+                                contentDescription = labelText,
+                                tint = pillColor,
+                                modifier = Modifier.size(14.dp),
+                            )
+                            Text(
+                                text = labelText,
+                                style = MaterialTheme.typography.labelMedium.copy(
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                ),
+                                color = pillColor,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+
+                    val tooltipMsg = if (badge.seriesScore100 > 0) {
+                        val seriesScoreTen = (badge.seriesScore100 / 10.0).roundToInt().coerceIn(1, 10)
+                        "${formatEpisodeTrackerSyncedLabel(badge, compact = false)} • Show rating: $seriesScoreTen/10"
+                    } else {
+                        "${formatEpisodeTrackerSyncedLabel(badge, compact = false)} • Show not rated in ${badge.displayName}"
+                    }
+
+                    TooltipArea(
+                        tooltip = {
+                            Surface(
+                                shape = RoundedCornerShape(6.dp),
+                                color = Color(0xFF14171F),
+                                border = BorderStroke(1.dp, pillColor.copy(alpha = 0.45f)),
+                                shadowElevation = 6.dp,
+                            ) {
+                                Text(
+                                    text = tooltipMsg,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = Color.White,
+                                )
+                            }
+                        },
+                        delayMillis = 400,
+                        tooltipPlacement = TooltipPlacement.CursorPoint(offset = DpOffset(0.dp, 16.dp)),
+                    ) {
+                        pillContent()
+                    }
+                }
+            }
+        }
+
+        if (showRatingPill) {
+            var showRatingMenu by remember { mutableStateOf(false) }
+            val ratingInteraction = remember { MutableInteractionSource() }
+            val ratingHovered by ratingInteraction.collectIsHoveredAsState()
+            val ratingFocused by ratingInteraction.collectIsKeyboardFocusedAsState()
+            val ratingActive = ratingHovered || ratingFocused || showRatingMenu
+            val pillShape = RoundedCornerShape(8.dp)
+            val isRated = validRating100 != null
+            val ratingTen = validRating100?.let { (it / 10.0).roundToInt().coerceIn(1, 10) }
+
+            val pillBg = when {
+                isRated && ratingActive -> EpisodeRatingGold.copy(alpha = 0.25f)
+                isRated -> EpisodeRatingGold.copy(alpha = 0.16f)
+                ratingActive -> Color.White.copy(alpha = 0.13f)
+                else -> Color.White.copy(alpha = 0.06f)
+            }
+            val pillBorder = when {
+                isRated && ratingActive -> EpisodeRatingGold.copy(alpha = 0.82f)
+                isRated -> EpisodeRatingGold.copy(alpha = 0.52f)
+                ratingActive -> Color.White.copy(alpha = 0.42f)
+                else -> Color.White.copy(alpha = 0.20f)
+            }
+            val contentColor = when {
+                isRated -> EpisodeRatingGold
+                ratingActive -> Color.White.copy(alpha = 0.95f)
+                else -> Color.White.copy(alpha = 0.78f)
+            }
+
+            Box {
+                TooltipArea(
+                    tooltip = {
+                        Surface(
+                            shape = RoundedCornerShape(6.dp),
+                            color = Color(0xFF14171F),
+                            border = BorderStroke(1.dp, pillBorder),
+                            shadowElevation = 6.dp,
+                        ) {
+                            Text(
+                                text = if (ratingTen != null) "Your episode rating: $ratingTen/10 (saved locally)" else "Rate this episode (saved locally)",
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = Color.White,
+                            )
+                        }
+                    },
+                    delayMillis = 400,
+                    tooltipPlacement = TooltipPlacement.CursorPoint(offset = DpOffset(0.dp, 16.dp)),
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .heightIn(min = 28.dp)
+                            .clip(pillShape)
+                            .background(pillBg)
+                            .border(1.dp, pillBorder, pillShape)
+                            .pointerHoverIcon(PointerIcon.Hand)
+                            .desktopInteractiveFocus(interactionSource = ratingInteraction, shape = pillShape)
+                            .hoverable(ratingInteraction)
+                            .clickable(interactionSource = ratingInteraction, indication = null) {
+                                showRatingMenu = true
+                            }
+                            .padding(horizontal = 10.dp, vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    ) {
+                        Icon(
+                            imageVector = if (isRated) Icons.Default.Star else Icons.Default.StarBorder,
+                            contentDescription = null,
+                            tint = contentColor,
+                            modifier = Modifier.size(14.dp),
+                        )
+                        Text(
+                            text = if (ratingTen != null) "$ratingTen/10" else "Not rated",
+                            style = MaterialTheme.typography.labelMedium.copy(
+                                fontSize = 12.sp,
+                                fontWeight = if (isRated) FontWeight.Bold else FontWeight.SemiBold,
+                            ),
+                            color = contentColor,
+                            maxLines = 1,
+                        )
+                    }
+                }
+
+                AppDropdownMenu(
+                    expanded = showRatingMenu,
+                    onDismissRequest = { showRatingMenu = false },
+                    offset = DpOffset(0.dp, 6.dp),
+                ) {
+                    EpisodeRatingSelectorBar(
+                        currentRating100 = validRating100,
+                        onSelectRating100 = { nextRating ->
+                            showRatingMenu = false
+                            onRateEpisode(nextRating)
+                        },
+                        modifier = Modifier
+                            .widthIn(min = 270.dp, max = 320.dp)
+                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                    )
+                }
             }
         }
     }

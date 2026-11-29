@@ -133,6 +133,7 @@ import dev.chrisbanes.haze.HazeStyle
 import dev.chrisbanes.haze.HazeTint
 import dev.chrisbanes.haze.hazeEffect
 import java.util.Locale
+import kotlin.math.roundToInt
 
 private val StatusGreen = Color(0xFF4ADE80)
 private val StatusSky = Color(0xFF38BDF8)
@@ -557,6 +558,12 @@ private fun DrawerHeader(
                     )
                     if (availableCount == 1 && entry != null) {
                         val badgeLabel = formatTrackerProgressLabel(entry, activeIsMovie)
+                        val boundScoreLabel = if (entry.boundEntry != null) {
+                            val scoreTen = entry.editScore.takeIf { it > 0 }?.let { (it / 10.0).roundToInt().coerceIn(1, 10) }
+                            if (scoreTen != null) " • ★ $scoreTen/10" else " • Not rated"
+                        } else {
+                            ""
+                        }
                         val badgeColor = when {
                             entry.boundEntry != null -> StatusGreen
                             entry.searchResults.isNotEmpty() -> StatusSky
@@ -568,7 +575,7 @@ private fun DrawerHeader(
                             border = BorderStroke(0.8.dp, badgeColor.copy(alpha = 0.36f)),
                         ) {
                             Text(
-                                text = "${trackerShortLabel(entry.descriptor.id)} • $badgeLabel",
+                                text = "${trackerShortLabel(entry.descriptor.id)} • $badgeLabel$boundScoreLabel",
                                 style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp),
                                 fontWeight = FontWeight.SemiBold,
                                 color = badgeColor,

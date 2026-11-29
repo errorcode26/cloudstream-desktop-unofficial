@@ -51,7 +51,9 @@ fun RenderEpisodesSection(
     onToggleWatched: (Episode, Boolean) -> Unit,
     onToggleSeasonWatched: (List<Episode>, Boolean) -> Unit,
     onRemoveEpisodeWatched: (Episode) -> Unit,
+    onSetEpisodeUserRating: ((Episode, Int?) -> Unit)? = null,
     onSyncEpisodeToTracker: ((String, Episode) -> Unit)? = null,
+    onOpenTrackerDrawer: ((String) -> Unit)? = null,
 ) {
     val handleMarkPreviousWatched: (Episode) -> Unit = { targetEp ->
         val targetIdx = allFilteredEpisodes.indexOfFirst { it.data == targetEp.data }
@@ -59,6 +61,26 @@ fun RenderEpisodesSection(
             val epsToMark = allFilteredEpisodes.take(targetIdx + 1)
             onToggleSeasonWatched(epsToMark, true)
         }
+    }
+
+    val hasAnyFooterInView = remember(
+        allFilteredEpisodes,
+        historyLookup,
+        uiState?.episodeUserRatings,
+        hasRemoteTrackerWatched,
+        showTrackerIndicators,
+    ) {
+        (showTrackerIndicators && hasRemoteTrackerWatched) ||
+            allFilteredEpisodes.any { ep ->
+                val hist = historyLookup.find(ep)
+                val watched = hist != null && hist.duration > 0L && (
+                    com.lagradost.player.impl.PlayerLinkHandler.isCompleted(hist.position, hist.duration) ||
+                        hist.position.toFloat() / hist.duration.toFloat() >=
+                        com.lagradost.cloudstream3.desktop.domain.history.interactor.UpsertWatchHistory.WATCHED_THRESHOLD
+                    )
+                val rating = episodeUserRatingKey(ep)?.let { uiState?.episodeUserRatings?.get(it) } ?: 0
+                watched || rating > 0
+            }
     }
 
     val currentMode = uiState?.episodeViewMode ?: if (isEpisodesStackedView) 1 else 0
@@ -124,6 +146,8 @@ fun RenderEpisodesSection(
                                 onRemoveEpisodeWatched = onRemoveEpisodeWatched,
                                 onMarkPreviousWatched = if (canMarkPrevious) handleMarkPreviousWatched else null,
                                 onSyncEpisodeToTracker = onSyncEpisodeToTracker,
+                                onRateEpisode = onSetEpisodeUserRating,
+                                onOpenTrackerDrawer = onOpenTrackerDrawer,
                             )
                         } else {
                             EpisodeCard(
@@ -136,6 +160,8 @@ fun RenderEpisodesSection(
                                 isAntiSpoiler = isAntiSpoiler,
                                 showTrackerIndicators = showTrackerIndicators,
                                 hasRemoteTrackerWatched = hasRemoteTrackerWatched,
+                                reserveFooterSpace = hasAnyFooterInView,
+                                compactFooterLabels = cardWidth < 320.dp,
                                 thumbnailVersion = uiState?.episodeThumbnailVersion ?: 0,
                                 lockUnreleasedEpisodes = lockUnreleasedEpisodes,
                                 posterHoverGlowEnabled = posterHoverGlowEnabled,
@@ -153,6 +179,8 @@ fun RenderEpisodesSection(
                                 onRemoveEpisodeWatched = onRemoveEpisodeWatched,
                                 onMarkPreviousWatched = if (canMarkPrevious) handleMarkPreviousWatched else null,
                                 onSyncEpisodeToTracker = onSyncEpisodeToTracker,
+                                onRateEpisode = onSetEpisodeUserRating,
+                                onOpenTrackerDrawer = onOpenTrackerDrawer,
                             )
                         }
                     }
@@ -196,34 +224,38 @@ fun RenderEpisodesSection(
                     val isActive = isPanelOpen && activeHistory != null && ep.matchesHistory(activeHistory)
                     val isDimmed = isPanelOpen && !isActive
 
-                    EpisodeCard(
-                        ep = ep,
-                        isLatest = isLatest,
-                        history = history,
-                        provider = provider,
-                        data = data,
-                        uiState = uiState,
-                        isAntiSpoiler = isAntiSpoiler,
-                        showTrackerIndicators = showTrackerIndicators,
-                        hasRemoteTrackerWatched = hasRemoteTrackerWatched,
-                        thumbnailVersion = uiState?.episodeThumbnailVersion ?: 0,
-                        lockUnreleasedEpisodes = lockUnreleasedEpisodes,
-                        posterHoverGlowEnabled = posterHoverGlowEnabled,
-                        modifier = Modifier
-                            .width(cardWidth)
-                            .then(
-                                if (isDimmed) Modifier.blur(6.dp).graphicsLayer { alpha = 0.35f }
-                                else if (isActive) Modifier.zIndex(25f)
-                                else Modifier,
-                            ),
-                        enableDownloadButtons = enableDownloadButtons,
-                        onPlay = onPlay,
-                        onDownload = onDownload,
-                        onToggleWatched = onToggleWatched,
-                        onRemoveEpisodeWatched = onRemoveEpisodeWatched,
-                        onMarkPreviousWatched = if (canMarkPrevious) handleMarkPreviousWatched else null,
-                        onSyncEpisodeToTracker = onSyncEpisodeToTracker,
-                    )
+                            EpisodeCard(
+                                ep = ep,
+                                isLatest = isLatest,
+                                history = history,
+                                provider = provider,
+                                data = data,
+                                uiState = uiState,
+                                isAntiSpoiler = isAntiSpoiler,
+                                showTrackerIndicators = showTrackerIndicators,
+                                hasRemoteTrackerWatched = hasRemoteTrackerWatched,
+                                reserveFooterSpace = hasAnyFooterInView,
+                                compactFooterLabels = cardWidth < 320.dp,
+                                thumbnailVersion = uiState?.episodeThumbnailVersion ?: 0,
+                                lockUnreleasedEpisodes = lockUnreleasedEpisodes,
+                                posterHoverGlowEnabled = posterHoverGlowEnabled,
+                                modifier = Modifier
+                                    .width(cardWidth)
+                                    .then(
+                                        if (isDimmed) Modifier.blur(6.dp).graphicsLayer { alpha = 0.35f }
+                                        else if (isActive) Modifier.zIndex(25f)
+                                        else Modifier,
+                                    ),
+                                enableDownloadButtons = enableDownloadButtons,
+                                onPlay = onPlay,
+                                onDownload = onDownload,
+                                onToggleWatched = onToggleWatched,
+                                onRemoveEpisodeWatched = onRemoveEpisodeWatched,
+                                onMarkPreviousWatched = if (canMarkPrevious) handleMarkPreviousWatched else null,
+                                onSyncEpisodeToTracker = onSyncEpisodeToTracker,
+                                onRateEpisode = onSetEpisodeUserRating,
+                                onOpenTrackerDrawer = onOpenTrackerDrawer,
+                            )
                 }
             }
         }

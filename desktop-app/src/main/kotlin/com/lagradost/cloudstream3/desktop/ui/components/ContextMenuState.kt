@@ -42,6 +42,7 @@ object GlobalContextMenuState {
     var loadResponse: LoadResponse? by mutableStateOf(null)
     var isAntiSpoiler: Boolean by mutableStateOf(false)
     var enableDownloadButtons: Boolean by mutableStateOf(true)
+    var episodeUserRating100: Int? by mutableStateOf(null)
 
     var onRemove: (() -> Unit)? by mutableStateOf(null)
     var onDetailsClick: (() -> Unit)? by mutableStateOf(null)
@@ -57,6 +58,7 @@ object GlobalContextMenuState {
     var onToggleWatched: ((Episode, Boolean) -> Unit)? by mutableStateOf(null)
     var onRemoveEpisodeWatched: ((Episode) -> Unit)? by mutableStateOf(null)
     var onMarkPreviousWatched: ((Episode) -> Unit)? by mutableStateOf(null)
+    var onRateEpisode: ((Episode, Int?) -> Unit)? by mutableStateOf(null)
 
     fun dismiss() {
         isActive = false
@@ -74,6 +76,7 @@ object GlobalContextMenuState {
         loadResponse = null
         isAntiSpoiler = false
         enableDownloadButtons = false
+        episodeUserRating100 = null
         onRemove = null
         onDetailsClick = null
         onPlayClick = null
@@ -87,6 +90,7 @@ object GlobalContextMenuState {
         onToggleWatched = null
         onRemoveEpisodeWatched = null
         onMarkPreviousWatched = null
+        onRateEpisode = null
     }
 
     fun showForPoster(
@@ -161,11 +165,13 @@ object GlobalContextMenuState {
         provider: MainAPI?,
         isAntiSpoiler: Boolean = false,
         enableDownloadButtons: Boolean = true,
+        userRating100: Int? = null,
         onPlay: (Episode) -> Unit,
         onDownload: ((Episode) -> Unit)? = null,
         onToggleWatched: (Episode, Boolean) -> Unit,
         onRemoveEpisodeWatched: (Episode) -> Unit,
         onMarkPreviousWatched: ((Episode) -> Unit)? = null,
+        onRateEpisode: ((Episode, Int?) -> Unit)? = null,
     ) {
         this.episode = episode
         this.loadResponse = loadResponse
@@ -187,11 +193,13 @@ object GlobalContextMenuState {
         this.provider = provider
         this.isAntiSpoiler = isAntiSpoiler
         this.enableDownloadButtons = enableDownloadButtons
+        this.episodeUserRating100 = userRating100
         this.onPlayEpisode = onPlay
         this.onDownloadEpisode = onDownload
         this.onToggleWatched = onToggleWatched
         this.onRemoveEpisodeWatched = onRemoveEpisodeWatched
         this.onMarkPreviousWatched = onMarkPreviousWatched
+        this.onRateEpisode = onRateEpisode
         this.menuType = ContextMenuType.EPISODE
         this.isActive = true
     }

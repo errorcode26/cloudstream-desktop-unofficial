@@ -33,6 +33,7 @@ data class BackupCounts(
     val watchHistoryShows: Int = 0,
     val trackerBindings: Int = 0,
     val trackerSyncAudits: Int = 0,
+    val episodeRatings: Int = 0,
     val downloadTasks: Int = 0,
     val pluginUpdates: Int = 0,
     val settingsKeys: Int = 0,
@@ -62,7 +63,7 @@ data class BackedUpExtension(
 data class BackupManifest(
     val formatVersion: Int = 1,
     val appVersion: String = "0.0.0-dev",
-    val schemaVersion: Long = 2L,
+    val schemaVersion: Long = 3L,
     val createdAtEpochMs: Long = System.currentTimeMillis(),
     val kind: BackupKind = BackupKind.MANUAL,
     val options: BackupOptions = BackupOptions(),
@@ -167,8 +168,18 @@ data class TrackerSyncAuditExport(
 )
 
 @JsonIgnoreProperties(ignoreUnknown = true)
+data class EpisodeRatingExport(
+    val profileId: Long,
+    val showKey: String,
+    val season: Long,
+    val episode: Long,
+    val rating100: Long,
+    val updatedAt: Long,
+)
+
+@JsonIgnoreProperties(ignoreUnknown = true)
 data class PortableDatabaseExport(
-    val schemaVersion: Long = 2L,
+    val schemaVersion: Long = 3L,
     val keyValues: List<KeyValueExport> = emptyList(),
     val bookmarks: List<BookmarkExport> = emptyList(),
     val watchHistory: List<WatchHistoryExport> = emptyList(),
@@ -176,6 +187,7 @@ data class PortableDatabaseExport(
     val downloadTasks: List<DownloadTaskExport> = emptyList(),
     val trackerBindings: List<TrackerBindingExport> = emptyList(),
     val trackerSyncAudits: List<TrackerSyncAuditExport> = emptyList(),
+    val episodeRatings: List<EpisodeRatingExport> = emptyList(),
 )
 
 data class BackupInspection(

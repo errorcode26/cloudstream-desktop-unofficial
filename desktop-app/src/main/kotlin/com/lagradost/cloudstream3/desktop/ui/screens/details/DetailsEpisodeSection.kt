@@ -29,9 +29,11 @@ fun DetailsEpisodeSection(
     onToggleWatched: (Episode, Boolean) -> Unit,
     onToggleSeasonWatched: (List<Episode>, Boolean) -> Unit,
     onRemoveEpisodeWatched: (Episode) -> Unit,
+    onSetEpisodeUserRating: ((Episode, Int?) -> Unit)? = null,
     onToggleEpisodesStackedView: (Boolean) -> Unit,
     onSetEpisodeViewMode: (Int) -> Unit = {},
     onSyncEpisodeToTracker: ((String, Episode) -> Unit)? = null,
+    onOpenTrackerDrawer: ((String) -> Unit)? = null,
     selectedSeason: Int? = null,
     onSeasonChange: ((Int) -> Unit)? = null,
 ) {
@@ -258,7 +260,9 @@ fun DetailsEpisodeSection(
                             onToggleWatched = onToggleWatched,
                             onToggleSeasonWatched = onToggleSeasonWatched,
                             onRemoveEpisodeWatched = onRemoveEpisodeWatched,
+                            onSetEpisodeUserRating = onSetEpisodeUserRating,
                             onSyncEpisodeToTracker = onSyncEpisodeToTracker,
+                            onOpenTrackerDrawer = onOpenTrackerDrawer,
                         )
 
                         if (currentMode != 0 && chunks.size > 1) {

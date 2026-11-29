@@ -18,6 +18,7 @@ sealed interface DetailsUiEvent : UiEvent {
     data class OnDownloadEpisode(val ep: com.lagradost.cloudstream3.Episode) : DetailsUiEvent
     data class OnToggleEpisodeWatched(val ep: com.lagradost.cloudstream3.Episode, val isWatched: Boolean) : DetailsUiEvent
     data class OnRemoveEpisodeWatched(val ep: com.lagradost.cloudstream3.Episode) : DetailsUiEvent
+    data class OnSetEpisodeUserRating(val ep: com.lagradost.cloudstream3.Episode, val rating100: Int?) : DetailsUiEvent
     data class OnToggleSeasonWatched(val episodes: List<com.lagradost.cloudstream3.Episode>, val isWatched: Boolean) : DetailsUiEvent
     data class OnToggleEpisodesStackedView(val isStacked: Boolean) : DetailsUiEvent
     data class OnSetEpisodeViewMode(val viewMode: Int) : DetailsUiEvent

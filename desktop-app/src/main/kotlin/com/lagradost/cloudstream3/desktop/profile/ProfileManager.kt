@@ -223,6 +223,7 @@ object ProfileManager {
         launchTrackedIo {
             DesktopDataStore.clearAllWatchHistory(profileId = id)
             DesktopDataStore.clearAllBookmarks(profileId = id)
+            DesktopDataStore.clearAllEpisodeRatings(profileId = id)
             com.lagradost.cloudstream3.syncproviders.AccountManager.clearTrackerAccountsForProfile(id)
         }
 
@@ -230,6 +231,7 @@ object ProfileManager {
             _activeProfile.value = _profiles.value.first()
             DesktopDataStore.notifyHistoryChanged(force = true)
             DesktopDataStore.notifyBookmarksChanged()
+            DesktopDataStore.notifyEpisodeRatingsChanged()
         }
         saveProfilesInternal()
         AppLogger.i("Deleted profile '${target.name}' (ID: $id)")
@@ -246,6 +248,7 @@ object ProfileManager {
         DesktopDataStore.setKey(PREF_ACTIVE_ID, target.id)
         DesktopDataStore.notifyHistoryChanged(force = true)
         DesktopDataStore.notifyBookmarksChanged()
+        DesktopDataStore.notifyEpisodeRatingsChanged()
         com.lagradost.cloudstream3.desktop.ui.theme.AppearanceConfig.reloadFromDataStore()
         com.lagradost.cloudstream3.desktop.metadata.MetadataConfig.reloadFromDataStore()
         com.lagradost.cloudstream3.syncproviders.AccountManager.reloadFromDataStore()

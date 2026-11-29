@@ -274,6 +274,7 @@ object DesktopBackupEngine {
                     watchHistoryShows = dbCounts.watchHistoryShows,
                     trackerBindings = dbCounts.trackerBindings,
                     trackerSyncAudits = dbCounts.trackerSyncAudits,
+                    episodeRatings = dbCounts.episodeRatings,
                     downloadTasks = dbCounts.downloadTasks,
                     pluginUpdates = dbCounts.pluginUpdates,
                     settingsKeys = dbCounts.settingsKeys,
@@ -567,6 +568,7 @@ object DesktopBackupEngine {
         }
         DesktopDataStore.notifyHistoryChanged(force = true)
         DesktopDataStore.notifyBookmarksChanged()
+        DesktopDataStore.notifyEpisodeRatingsChanged()
     }
 
     private suspend fun applyExtensionsRestore(
@@ -748,6 +750,11 @@ object DesktopBackupEngine {
                     it.state, it.reason, it.timestamp,
                 )
             }
+            val episodeRatings = queries.selectAllEpisodeRatings().executeAsList().map {
+                EpisodeRatingExport(
+                    it.profileId, it.showKey, it.season, it.episode, it.rating100, it.updatedAt,
+                )
+            }
             val profileCount = parseProfileCount(allKv.firstOrNull { it.key == PREF_PROFILES }?.value)
             val clonedSiteCount = parseClonedSitesCount(allKv.firstOrNull { it.key == PreferenceKeys.USER_PROVIDER_API }?.value)
 
@@ -758,6 +765,7 @@ object DesktopBackupEngine {
                 watchHistoryShows = history.distinctBy { it.showUrl.ifBlank { it.parentId } }.size,
                 trackerBindings = bindings.size,
                 trackerSyncAudits = audits.size,
+                episodeRatings = episodeRatings.size,
                 downloadTasks = downloads.size,
                 pluginUpdates = updates.size,
                 settingsKeys = allKv.size,
@@ -772,6 +780,7 @@ object DesktopBackupEngine {
                 downloadTasks = downloads,
                 trackerBindings = bindings,
                 trackerSyncAudits = audits,
+                episodeRatings = episodeRatings,
             ) to counts
         } finally {
             driver.close()
@@ -817,6 +826,11 @@ object DesktopBackupEngine {
                         it.profileId, it.trackerId, it.showName, it.remoteMediaId, it.episodeNum,
                         it.effectiveRemoteEpisode, it.oldProgress, it.newProgress, it.statusApplied,
                         it.state, it.reason, it.timestamp,
+                    )
+                }
+                export.episodeRatings.forEach {
+                    queries.upsertEpisodeRating(
+                        it.profileId, it.showKey, it.season, it.episode, it.rating100, it.updatedAt,
                     )
                 }
             }

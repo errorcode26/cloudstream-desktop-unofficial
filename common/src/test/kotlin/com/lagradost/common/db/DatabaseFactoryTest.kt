@@ -159,6 +159,20 @@ class DatabaseFactoryTest {
             "Migrated MAL Binding",
             queries.selectTrackerBinding(2L, "mal", "Demo|https://example.org/legacy", 1L).executeAsOne().remoteTitle,
         )
+
+        queries.upsertEpisodeRating(
+            profileId = 2L,
+            showKey = "Demo_1234",
+            season = 2L,
+            episode = 1L,
+            rating100 = 90L,
+            updatedAt = 1_700_000_000_200L,
+        )
+        val epRating = queries.selectEpisodeRatingsForShow(2L, "Demo_1234").executeAsOneOrNull()
+        assertNotNull(epRating)
+        assertEquals(90L, epRating.rating100)
+        assertEquals(2L, epRating.season)
+        assertEquals(1L, epRating.episode)
     }
 
     @Test

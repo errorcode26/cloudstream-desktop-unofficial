@@ -158,6 +158,7 @@ data class DetailsUiState(
     // Compose observes this to trigger recomposition of episode cards.
     val episodeThumbnailVersion: Int = 0,
     val episodeRatingSources: Map<Pair<Int, Int>, RatingSource> = emptyMap(),
+    val episodeUserRatings: Map<Pair<Int, Int>, Int> = emptyMap(),
     val tmdbId: Int? = null,
     val imdbId: String? = null,
     val anilistId: Int? = null,

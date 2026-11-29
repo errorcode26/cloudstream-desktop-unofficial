@@ -252,3 +252,31 @@ DELETE FROM TrackerSyncAudit WHERE trackerId = ? AND id NOT IN (
 selectAllTrackerSyncAudits:
 SELECT * FROM TrackerSyncAudit ORDER BY id ASC;
 
+
+CREATE TABLE IF NOT EXISTS EpisodeRatings (
+    profileId INTEGER NOT NULL,
+    showKey TEXT NOT NULL,
+    season INTEGER NOT NULL DEFAULT 1,
+    episode INTEGER NOT NULL,
+    rating100 INTEGER NOT NULL,
+    updatedAt INTEGER NOT NULL,
+    PRIMARY KEY (profileId, showKey, season, episode)
+);
+
+upsertEpisodeRating:
+INSERT OR REPLACE INTO EpisodeRatings(profileId, showKey, season, episode, rating100, updatedAt)
+VALUES (?, ?, ?, ?, ?, ?);
+
+deleteEpisodeRating:
+DELETE FROM EpisodeRatings WHERE profileId = ? AND showKey = ? AND season = ? AND episode = ?;
+
+selectEpisodeRatingsForShow:
+SELECT * FROM EpisodeRatings WHERE profileId = ? AND showKey = ?;
+
+deleteEpisodeRatingsForProfile:
+DELETE FROM EpisodeRatings WHERE profileId = ?;
+
+selectAllEpisodeRatings:
+SELECT * FROM EpisodeRatings ORDER BY updatedAt DESC;
+
+

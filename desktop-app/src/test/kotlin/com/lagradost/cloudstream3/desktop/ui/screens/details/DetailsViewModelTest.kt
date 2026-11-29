@@ -246,4 +246,44 @@ class DetailsViewModelTest {
         vm.onEvent(DetailsUiEvent.OnDismissTrackerDrawer)
         assertFalse(vm.uiState.value.trackers.isDrawerOpen)
     }
+
+    @Test
+    fun testOnSetEpisodeUserRating_UpdatesStatePersistsAndClears() = runBlocking {
+        val seriesResponse = testApi.newTvSeriesLoadResponse("Test Show", "https://details.example.com/show/99", TvType.TvSeries, emptyList())
+        val vm = DetailsViewModel(
+            provider = testApi,
+            url = "https://details.example.com/show/99",
+            cachedResponse = seriesResponse,
+        ).also { activeVm = it }
+
+        val ep = testApi.newEpisode("ep_payload_s2_e1") {
+            this.name = "Episode 1"
+            this.season = 2
+            this.episode = 1
+        }
+
+        vm.onEvent(DetailsUiEvent.OnSetEpisodeUserRating(ep, 90))
+        assertEquals(90, vm.uiState.value.episodeUserRatings[2 to 1])
+
+        val keys = DetailsWatchCoordinator.resolveCandidateShowKeys(testApi.name, seriesResponse, "https://details.example.com/show/99")
+        var persisted: Int? = null
+        repeat(40) {
+            persisted = DesktopDataStore.getEpisodeRatingsForShowKeys(keys)[2 to 1]
+            if (persisted == 90) return@repeat
+            kotlinx.coroutines.delay(25)
+        }
+        assertEquals(90, persisted)
+
+        vm.onEvent(DetailsUiEvent.OnSetEpisodeUserRating(ep, null))
+        assertNull(vm.uiState.value.episodeUserRatings[2 to 1])
+
+        var remainingCount = -1
+        repeat(40) {
+            val map = DesktopDataStore.getEpisodeRatingsForShowKeys(keys)
+            remainingCount = map.size
+            if (remainingCount == 0) return@repeat
+            kotlinx.coroutines.delay(25)
+        }
+        assertEquals(0, remainingCount)
+    }
 }

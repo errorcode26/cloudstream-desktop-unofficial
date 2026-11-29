@@ -24,7 +24,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.lagradost.cloudstream3.desktop.repo.BookmarksRepository
+import com.lagradost.cloudstream3.desktop.ui.screens.details.EpisodeRatingSelectorBar
 import com.lagradost.cloudstream3.desktop.ui.screens.downloads.formatBytes
+import kotlin.math.roundToInt
 import com.lagradost.cloudstream3.desktop.ui.theme.AppearanceConfig
 import com.lagradost.common.storage.DesktopBookmark
 import com.lagradost.common.storage.DesktopWatchType
@@ -377,6 +379,32 @@ internal fun EpisodeContextMenuActions(
     )
 
     val epNum = ep.episode
+    if (state.onRateEpisode != null && epNum != null && epNum > 0) {
+        var isRatingExpanded by remember(ep.data) { mutableStateOf(false) }
+        val activeRating100 = state.episodeUserRating100?.takeIf { it > 0 }
+        val ratingTen = activeRating100?.let { (it / 10.0).roundToInt().coerceIn(1, 10) }
+
+        ActionMenuItem(
+            text = if (ratingTen != null) "Your Rating: $ratingTen/10" else "Rate episode",
+            icon = if (ratingTen != null) Icons.Default.Star else Icons.Default.StarBorder,
+            color = if (ratingTen != null) Color(0xFFFBBF24) else Color.White.copy(alpha = 0.9f),
+            onClick = { isRatingExpanded = !isRatingExpanded },
+        )
+
+        AnimatedVisibility(visible = isRatingExpanded) {
+            EpisodeRatingSelectorBar(
+                currentRating100 = activeRating100,
+                onSelectRating100 = { nextRating ->
+                    state.dismiss()
+                    state.onRateEpisode?.invoke(ep, nextRating)
+                },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 14.dp, vertical = 8.dp),
+            )
+        }
+    }
+
     if (state.onMarkPreviousWatched != null && (epNum == null || epNum > 1)) {
         ActionMenuItem(
             text = "Mark previous as watched",

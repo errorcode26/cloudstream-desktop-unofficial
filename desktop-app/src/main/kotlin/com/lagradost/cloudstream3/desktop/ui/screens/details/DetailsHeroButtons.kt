@@ -39,6 +39,7 @@ import com.lagradost.cloudstream3.desktop.utils.ExternalLinkHandler
 import com.lagradost.cloudstream3.fixUrl
 import com.lagradost.common.storage.DesktopBookmark
 import com.lagradost.common.storage.DesktopWatchType
+import kotlin.math.roundToInt
 
 @Composable
 fun DetailsLibraryStatusDialog(
@@ -413,6 +414,13 @@ fun DetailsTrackersHeroCluster(
         statusBadgeText != null -> Color(0xFF38BDF8)
         else -> Color.White
     }
+    val singleBoundRatingTen = if (boundEntries.size == 1 && !hasCandidatesReady) {
+        val score100 = firstBound?.remoteStatus?.score100 ?: firstBound?.editScore ?: 0
+        score100.takeIf { it > 0 }?.let { (it / 10.0).roundToInt().coerceIn(1, 10) }
+    } else {
+        null
+    }
+    val showSingleBoundRatingBadge = boundEntries.size == 1 && !hasCandidatesReady
 
     val tooltipText = buildList {
         boundEntries.forEach { entry ->
@@ -422,16 +430,22 @@ fun DetailsTrackersHeroCluster(
                 bound.remoteMediaId.startsWith("movie:", ignoreCase = true)
             val total = remote?.totalEpisodes ?: bound.expectedTotalEpisodes?.toInt()
             val prog = remote?.progress ?: entry.editProgress
+            val statusLabel = remote?.status?.takeIf { it != com.lagradost.cloudstream3.desktop.tracking.UnifiedWatchStatus.NONE }?.label
             val progText = if (isMovie) {
-                remote?.status?.takeIf { it != com.lagradost.cloudstream3.desktop.tracking.UnifiedWatchStatus.NONE }?.label
-                    ?: if (prog >= 1) "Watched" else "Unwatched"
+                statusLabel ?: if (prog >= 1) "Watched" else "Unwatched"
             } else if (total != null && total > 0) {
-                "$prog/$total"
+                val base = "$prog/$total"
+                if (statusLabel != null) "$statusLabel · $base" else base
             } else {
-                "Ep $prog"
+                val base = "Ep $prog"
+                if (statusLabel != null) "$statusLabel · $base" else base
             }
+            val score100 = remote?.score100 ?: entry.editScore
+            val ratingText = score100.takeIf { it > 0 }?.let {
+                "★ ${(it / 10.0).roundToInt().coerceIn(1, 10)}/10"
+            } ?: "Not rated in ${entry.descriptor.displayName}"
             val autoTag = if (entry.isAutoSyncEnabled) "Auto-Track" else "Manual"
-            add("${entry.descriptor.displayName}: ${bound.remoteTitle} ($progText · $autoTag)")
+            add("${entry.descriptor.displayName}: ${bound.remoteTitle} ($progText · $ratingText · $autoTag)")
         }
         needsConfirmEntries.forEach { entry ->
             val topCand = entry.searchResults.firstOrNull()
@@ -484,6 +498,40 @@ fun DetailsTrackersHeroCluster(
                         fontSize = if (isButtonsNarrow) 13.sp else 14.sp,
                         maxLines = 1,
                     )
+                    if (!isButtonsNarrow && showSingleBoundRatingBadge) {
+                        val gold = Color(0xFFFBBF24)
+                        val isRated = singleBoundRatingTen != null
+                        val chipTint = if (isRated) gold else Color.White.copy(alpha = 0.72f)
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(3.dp),
+                            modifier = Modifier
+                                .background(
+                                    color = if (isRated) gold.copy(alpha = 0.16f) else Color.White.copy(alpha = 0.08f),
+                                    shape = CircleShape,
+                                )
+                                .border(
+                                    width = 0.8.dp,
+                                    color = if (isRated) gold.copy(alpha = 0.45f) else Color.White.copy(alpha = 0.24f),
+                                    shape = CircleShape,
+                                )
+                                .padding(horizontal = 8.dp, vertical = 2.dp),
+                        ) {
+                            Icon(
+                                imageVector = if (isRated) Icons.Default.Star else Icons.Default.StarBorder,
+                                contentDescription = null,
+                                tint = chipTint,
+                                modifier = Modifier.size(12.dp),
+                            )
+                            Text(
+                                text = if (singleBoundRatingTen != null) "$singleBoundRatingTen/10" else "Not rated",
+                                color = chipTint,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                            )
+                        }
+                    }
                     if (!isButtonsNarrow && statusBadgeText != null) {
                         Box(
                             modifier = Modifier
@@ -516,7 +564,7 @@ private fun HeroActionTooltip(
     TooltipArea(
         tooltip = {
             Surface(
-                modifier = Modifier.widthIn(max = 220.dp),
+                modifier = Modifier.widthIn(max = 360.dp),
                 shape = RoundedCornerShape(6.dp),
                 color = theme.SurfaceElevated,
                 border = BorderStroke(1.dp, theme.Divider),
@@ -524,11 +572,11 @@ private fun HeroActionTooltip(
             ) {
                 Text(
                     text = tooltipText,
-                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
                     style = MaterialTheme.typography.labelSmall,
                     color = theme.TextPrimary,
                     fontWeight = FontWeight.Medium,
-                    maxLines = 2,
+                    maxLines = 4,
                     overflow = TextOverflow.Ellipsis,
                 )
             }

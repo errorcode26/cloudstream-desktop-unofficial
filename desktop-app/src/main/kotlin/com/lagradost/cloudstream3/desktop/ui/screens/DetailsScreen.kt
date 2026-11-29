@@ -637,10 +637,16 @@ fun DetailsContent(
                                             onToggleWatched = onToggleWatched,
                                             onToggleSeasonWatched = onToggleSeasonWatched,
                                             onRemoveEpisodeWatched = onRemoveEpisodeWatched,
+                                            onSetEpisodeUserRating = { ep, rating100 ->
+                                                onEvent(DetailsUiEvent.OnSetEpisodeUserRating(ep, rating100))
+                                            },
                                             onToggleEpisodesStackedView = onToggleEpisodesStackedView,
                                             onSetEpisodeViewMode = onSetEpisodeViewMode ?: {},
                                             onSyncEpisodeToTracker = { providerId, ep ->
                                                 onEvent(DetailsUiEvent.OnSyncEpisodeToTracker(providerId, ep))
+                                            },
+                                            onOpenTrackerDrawer = { providerId ->
+                                                onEvent(DetailsUiEvent.OnOpenTrackerDrawer(providerId))
                                             },
                                             selectedSeason = currentSeason,
                                             onSeasonChange = { onEvent(DetailsUiEvent.OnSelectSeason(it)) },

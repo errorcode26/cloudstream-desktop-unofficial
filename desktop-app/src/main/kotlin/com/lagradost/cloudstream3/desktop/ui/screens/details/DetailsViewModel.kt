@@ -53,6 +53,7 @@ class DetailsViewModel(
         error = null,
         watchHistory = emptyMap(),
         bookmarks = emptyMap(),
+        episodeUserRatings = emptyMap(),
         selectedSeason = initialSeason ?: cachedUiState.selectedSeason,
         hasUserSelectedSeason = initialSeason != null,
         canonicalSeed = canonicalSeed ?: cachedUiState.canonicalSeed,
@@ -169,6 +170,23 @@ class DetailsViewModel(
                 updateState { copy(bookmarks = bookmarks) }
             }
         }
+        viewModelScope.launch(Dispatchers.IO) {
+            combine(
+                DesktopDataStore.episodeRatingUpdates,
+                uiState.map { Pair(it.response?.url, it.response?.apiName) }.distinctUntilChanged(),
+            ) { _, _ ->
+                DetailsWatchCoordinator.resolveCandidateShowKeys(
+                    providerName = provider.name,
+                    data = uiState.value.response,
+                    fallbackUrl = url,
+                )
+            }.collectLatest { showKeys ->
+                val ratings = DesktopDataStore.getEpisodeRatingsForShowKeys(showKeys)
+                if (uiState.value.episodeUserRatings != ratings) {
+                    updateState { copy(episodeUserRatings = ratings) }
+                }
+            }
+        }
         viewModelScope.launch {
             trackingRepository.accounts.drop(1).collect { trackerCoordinator.refreshAll() }
         }
@@ -199,6 +217,7 @@ class DetailsViewModel(
             is DetailsUiEvent.OnDownloadEpisode -> handleDownloadEpisode(event.ep)
             is DetailsUiEvent.OnToggleEpisodeWatched -> handleToggleEpisodeWatched(event.ep, event.isWatched)
             is DetailsUiEvent.OnRemoveEpisodeWatched -> handleRemoveEpisodeWatched(event.ep)
+            is DetailsUiEvent.OnSetEpisodeUserRating -> handleSetEpisodeUserRating(event.ep, event.rating100)
             is DetailsUiEvent.OnToggleSeasonWatched -> handleToggleSeasonWatched(event.episodes, event.isWatched)
             is DetailsUiEvent.OnToggleEpisodesStackedView -> handleToggleEpisodesStackedView(event.isStacked)
             is DetailsUiEvent.OnSetEpisodeViewMode -> handleSetEpisodeViewMode(event.viewMode)
@@ -629,6 +648,36 @@ class DetailsViewModel(
         val patchedData = DetailsWatchCoordinator.patchEpisodeData(ep, data)
         val history = DetailsWatchCoordinator.buildWatchHistory(provider.name, ep, data)
         openLinksPanel(Triple(provider, patchedData, history))
+    }
+
+    private fun handleSetEpisodeUserRating(ep: Episode, rating100: Int?) {
+        val epNum = ep.episode ?: return
+        if (epNum <= 0) return
+        val seasonNum = (ep.season ?: 1).coerceAtLeast(1)
+        val epKey = seasonNum to epNum
+        val validScore = com.lagradost.common.storage.DesktopEpisodeRatingStore.normalizeRating100(rating100)
+        val data = uiState.value.response
+
+        updateState {
+            val next = if (validScore == null) {
+                episodeUserRatings - epKey
+            } else {
+                episodeUserRatings + (epKey to validScore)
+            }
+            copy(episodeUserRatings = next)
+        }
+
+        viewModelScope.launch(Dispatchers.IO) {
+            val canonicalKey = DetailsWatchCoordinator.resolveCanonicalShowKey(provider.name, data, url)
+            val candidateKeys = DetailsWatchCoordinator.resolveCandidateShowKeys(provider.name, data, url)
+            DesktopDataStore.setEpisodeRating(
+                showKey = canonicalKey,
+                season = seasonNum,
+                episode = epNum,
+                rating100 = validScore,
+                candidateAliasKeys = candidateKeys,
+            )
+        }
     }
 
     private fun handleRemoveEpisodeWatched(ep: com.lagradost.cloudstream3.Episode) {

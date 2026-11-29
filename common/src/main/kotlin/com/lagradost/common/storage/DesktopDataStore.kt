@@ -29,6 +29,7 @@ object DesktopDataStore {
     fun resetForTesting() {
         rawKeyCache.clear()
         isPreCacheLoaded = false
+        isWorkerMode = System.getProperty("cloudstream.sandbox.worker") == "true"
         activeProfileProvider = { 0 }
         sessionIgnoredCfDomains.clear()
         DatabaseFactory.resetForTesting()
@@ -44,11 +45,16 @@ object DesktopDataStore {
 
     val historyUpdates = MutableStateFlow(0)
     val bookmarkUpdates = MutableStateFlow(0)
+    val episodeRatingUpdates = MutableStateFlow(0)
     val pluginUpdatesFlow = MutableStateFlow(0)
     val keyUpdates = MutableSharedFlow<String>(extraBufferCapacity = 64)
 
     fun notifyBookmarksChanged() {
         bookmarkUpdates.value++
+    }
+
+    fun notifyEpisodeRatingsChanged() {
+        episodeRatingUpdates.value++
     }
 
     @PublishedApi
@@ -194,6 +200,7 @@ object DesktopDataStore {
             isPreCacheLoaded = false
             DatabaseFactory.reopenAfterRestore()
             init()
+            notifyEpisodeRatingsChanged()
         }
     }
 
@@ -433,6 +440,32 @@ object DesktopDataStore {
 
     fun clearAllBookmarks(profileId: Int = activeProfileId) =
         DesktopBookmarkStore.clearAllBookmarks(profileId)
+
+    // ── Episode Rating Store Delegation ─────────────────────────────────────────
+
+    fun getEpisodeRatingsForShowKeys(
+        showKeys: List<String>,
+        profileId: Int = activeProfileId,
+    ): Map<Pair<Int, Int>, Int> = DesktopEpisodeRatingStore.getRatingsForShowKeys(showKeys, profileId)
+
+    fun setEpisodeRating(
+        showKey: String,
+        season: Int,
+        episode: Int,
+        rating100: Int?,
+        candidateAliasKeys: List<String> = listOf(showKey),
+        profileId: Int = activeProfileId,
+    ) = DesktopEpisodeRatingStore.setEpisodeRating(
+        showKey = showKey,
+        season = season,
+        episode = episode,
+        rating100 = rating100,
+        candidateAliasKeys = candidateAliasKeys,
+        profileId = profileId,
+    )
+
+    fun clearAllEpisodeRatings(profileId: Int = activeProfileId) =
+        DesktopEpisodeRatingStore.clearAllRatings(profileId)
 
     // ── Watch History Store Delegation ──────────────────────────────────────────
 

@@ -43,11 +43,11 @@ internal object DetailsWatchCoordinator {
         return DetailsRepository.findProviderForUrl(targetUrl)?.name ?: providerName
     }
 
-    fun resolveCandidateParentIds(
+    private fun resolveCandidateApiUrlPairs(
         providerName: String,
         data: LoadResponse?,
         fallbackUrl: String,
-    ): List<String> {
+    ): Pair<List<String>, List<String>> {
         val currentDataUrl = data?.url?.takeIf { it.isNotBlank() } ?: fallbackUrl
         val candidateApis = listOfNotNull(
             resolveEffectiveApiName(providerName, data, fallbackUrl),
@@ -59,6 +59,15 @@ internal object DetailsWatchCoordinator {
         val candidateUrls = listOf(currentDataUrl, fallbackUrl)
             .filter { it.isNotBlank() }
             .distinct()
+        return candidateApis to candidateUrls
+    }
+
+    fun resolveCandidateParentIds(
+        providerName: String,
+        data: LoadResponse?,
+        fallbackUrl: String,
+    ): List<String> {
+        val (candidateApis, candidateUrls) = resolveCandidateApiUrlPairs(providerName, data, fallbackUrl)
         return buildList {
             for (api in candidateApis) {
                 for (showUrl in candidateUrls) {
@@ -67,6 +76,31 @@ internal object DetailsWatchCoordinator {
                     if (pid.startsWith("p") && pid.contains("_")) {
                         add(pid.substringAfter("_"))
                     }
+                }
+            }
+        }.distinct()
+    }
+
+    fun resolveCanonicalShowKey(
+        providerName: String,
+        data: LoadResponse?,
+        fallbackUrl: String,
+    ): String {
+        val effectiveApiName = resolveEffectiveApiName(providerName, data, fallbackUrl)
+        val targetUrl = data?.url?.takeIf { it.isNotBlank() } ?: fallbackUrl
+        return com.lagradost.common.storage.DesktopBookmarkStore.bookmarkId(effectiveApiName, targetUrl)
+    }
+
+    fun resolveCandidateShowKeys(
+        providerName: String,
+        data: LoadResponse?,
+        fallbackUrl: String,
+    ): List<String> {
+        val (candidateApis, candidateUrls) = resolveCandidateApiUrlPairs(providerName, data, fallbackUrl)
+        return buildList {
+            for (api in candidateApis) {
+                for (showUrl in candidateUrls) {
+                    add(com.lagradost.common.storage.DesktopBookmarkStore.bookmarkId(api, showUrl))
                 }
             }
         }.distinct()
