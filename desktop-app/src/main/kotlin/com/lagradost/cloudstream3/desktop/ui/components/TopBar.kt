@@ -621,6 +621,18 @@ private fun TopBarProfilePill(
     }
 }
 
+private fun clockPatternHasSeconds(pattern: String): Boolean {
+    var inLiteral = false
+    for (ch in pattern) {
+        if (ch == '\'') {
+            inLiteral = !inLiteral
+        } else if (!inLiteral && ch in charArrayOf('s', 'S', 'A', 'n', 'N')) {
+            return true
+        }
+    }
+    return false
+}
+
 @Composable
 private fun ClockWidget(alignment: Alignment.Horizontal = Alignment.Start) {
     val mode by AppearanceConfig.clockMode.collectAsState()
@@ -628,10 +640,31 @@ private fun ClockWidget(alignment: Alignment.Horizontal = Alignment.Start) {
 
     val timeFormat by AppearanceConfig.clockTimeFormat.collectAsState()
     val dateFormat by AppearanceConfig.clockDateFormat.collectAsState()
+    val hasSeconds = remember(timeFormat) { clockPatternHasSeconds(timeFormat) }
+    val timeFormatter = remember(timeFormat) {
+        runCatching { java.time.format.DateTimeFormatter.ofPattern(timeFormat) }.getOrNull()
+    }
+    val dateFormatter = remember(dateFormat) {
+        runCatching { java.time.format.DateTimeFormatter.ofPattern(dateFormat) }.getOrNull()
+    }
+    val isMinimized = com.lagradost.cloudstream3.desktop.ui.LocalWindowState.current?.isMinimized == true
 
-    val now by produceState(initialValue = java.time.LocalDateTime.now()) {
+    val now by produceState(
+        initialValue = java.time.LocalDateTime.now(),
+        key1 = hasSeconds,
+        key2 = isMinimized,
+    ) {
+        value = java.time.LocalDateTime.now()
+        if (isMinimized) return@produceState
         while (true) {
-            delay(1000)
+            val current = java.time.LocalDateTime.now()
+            val delayMs = if (hasSeconds) {
+                (1000L - (current.nano / 1_000_000L)).coerceIn(50L, 1000L)
+            } else {
+                val millisIntoMinute = current.second * 1000L + (current.nano / 1_000_000L)
+                (60_000L - millisIntoMinute + 50L).coerceIn(200L, 60_200L)
+            }
+            delay(delayMs)
             value = java.time.LocalDateTime.now()
         }
     }
@@ -649,11 +682,13 @@ private fun ClockWidget(alignment: Alignment.Horizontal = Alignment.Start) {
     ) {
         if (mode == ClockDisplayMode.TIME_ONLY || mode == ClockDisplayMode.BOTH) {
             Text(
-                text = try {
-                    now.format(java.time.format.DateTimeFormatter.ofPattern(timeFormat))
-                } catch (_: Exception) {
-                    "--:--"
-                },
+                text = timeFormatter?.let { formatter ->
+                    try {
+                        now.format(formatter)
+                    } catch (_: Exception) {
+                        "--:--"
+                    }
+                } ?: "--:--",
                 fontFamily = com.lagradost.cloudstream3.desktop.ui.theme.InterFontFamily,
                 fontSize = if (mode == ClockDisplayMode.BOTH) 15.sp else 16.sp,
                 fontWeight = FontWeight.SemiBold,
@@ -666,11 +701,13 @@ private fun ClockWidget(alignment: Alignment.Horizontal = Alignment.Start) {
         if (mode == ClockDisplayMode.DATE_ONLY || mode == ClockDisplayMode.BOTH) {
             val isDateOnly = mode == ClockDisplayMode.DATE_ONLY
             Text(
-                text = try {
-                    now.format(java.time.format.DateTimeFormatter.ofPattern(dateFormat))
-                } catch (_: Exception) {
-                    "---"
-                },
+                text = dateFormatter?.let { formatter ->
+                    try {
+                        now.format(formatter)
+                    } catch (_: Exception) {
+                        "---"
+                    }
+                } ?: "---",
                 fontFamily = com.lagradost.cloudstream3.desktop.ui.theme.InterFontFamily,
                 fontSize = if (isDateOnly) 14.5.sp else 12.sp,
                 fontWeight = if (isDateOnly) FontWeight.SemiBold else FontWeight.Normal,

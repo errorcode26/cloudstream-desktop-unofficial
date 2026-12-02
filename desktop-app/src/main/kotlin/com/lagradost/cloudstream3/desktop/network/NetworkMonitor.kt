@@ -20,9 +20,8 @@ object NetworkMonitor {
     fun initialize() {
         scope.launch {
             checkConnectivity()
-            // Periodic background monitor every 10 seconds
             while (isActive) {
-                delay(10000)
+                delay(if (_isOnline.value) 60_000L else 10_000L)
                 checkConnectivity()
             }
         }

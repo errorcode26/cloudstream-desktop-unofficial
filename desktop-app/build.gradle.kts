@@ -130,7 +130,7 @@ compose.desktop {
                 "-Xmx512m",
                 "-XX:+UseG1GC",
                 "-XX:MaxGCPauseMillis=50",
-                "-XX:G1PeriodicGCInterval=15000",
+                "-XX:G1PeriodicGCInterval=60000",
                 "-XX:MinHeapFreeRatio=20",
                 "-XX:MaxHeapFreeRatio=40",
                 "-XX:CICompilerCount=2",

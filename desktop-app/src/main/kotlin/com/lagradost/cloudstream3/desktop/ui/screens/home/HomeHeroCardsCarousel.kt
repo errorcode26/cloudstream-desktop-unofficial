@@ -96,7 +96,6 @@ import com.lagradost.cloudstream3.fixUrlNull
 import com.lagradost.common.storage.DesktopBookmark
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlin.math.abs
 import kotlin.math.ceil
@@ -112,6 +111,7 @@ fun HomeHeroCardsCarousel(
     provider: MainAPI?,
     heroMetaMap: Map<String, HeroMeta>,
     @Suppress("UNUSED_PARAMETER") allBookmarks: Map<String, DesktopBookmark>,
+    isAutoSlidePaused: Boolean = false,
     onPrefetchHeroItem: (MainAPI?, SearchResponse) -> Unit,
     onHeroBackgroundChanged: (String?) -> Unit,
     onItemClick: (SearchResponse, String?, Boolean) -> Unit,
@@ -199,16 +199,16 @@ fun HomeHeroCardsCarousel(
     val isCarouselHovered by carouselInteractionSource.collectIsHoveredAsState()
     var isCarouselFocused by remember { mutableStateOf(false) }
 
-    LaunchedEffect(totalItems, autoSlideDelay, isDragging, isCarouselHovered, isCarouselFocused) {
-        if (totalItems > 1 && autoSlideDelay > 0 && !isDragging && !isCarouselHovered && !isCarouselFocused) {
-            while (isActive) {
-                delay(autoSlideDelay * 1000L)
-                if (!isDragging && !isCarouselHovered && !isCarouselFocused && !animatedPosition.isRunning) {
-                    stepRelative(1)
-                }
+    HeroAutoSlideEffect(
+        itemCount = totalItems,
+        autoSlideDelaySeconds = autoSlideDelay,
+        isPaused = isDragging || isCarouselHovered || isCarouselFocused || isAutoSlidePaused,
+        onAdvance = {
+            if (!isDragging && !isCarouselHovered && !isCarouselFocused && !animatedPosition.isRunning) {
+                stepRelative(1)
             }
-        }
-    }
+        },
+    )
 
     val windowInfo = LocalWindowInfo.current
     val density = LocalDensity.current
@@ -568,6 +568,7 @@ private fun HeroStackedCard(
             AsyncImage(
                 model = ImageRequest.Builder(LocalPlatformContext.current)
                     .data(enhancedBackdrop)
+                    .size(1280, 720)
                     .crossfade(true)
                     .build(),
                 contentDescription = item.name,

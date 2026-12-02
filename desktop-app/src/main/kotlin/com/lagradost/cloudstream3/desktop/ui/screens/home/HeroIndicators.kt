@@ -40,6 +40,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -47,9 +48,11 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.unit.Dp
+import com.lagradost.cloudstream3.desktop.ui.LocalIsWindowVisibleActive
 import com.lagradost.cloudstream3.desktop.ui.components.collectIsKeyboardFocusedAsState
 import com.lagradost.cloudstream3.desktop.ui.components.desktopInteractiveFocus
 import androidx.compose.ui.unit.dp
@@ -63,6 +66,28 @@ import com.lagradost.cloudstream3.desktop.ui.components.DesktopIconButton
 import com.lagradost.cloudstream3.desktop.ui.components.LocalDesktopTheme
 import com.lagradost.cloudstream3.desktop.ui.theme.LocalDesktopButtonShapes
 import com.lagradost.cloudstream3.fixUrlNull
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
+
+@Composable
+internal fun HeroAutoSlideEffect(
+    itemCount: Int,
+    autoSlideDelaySeconds: Int,
+    isPaused: Boolean,
+    restartKey: Any? = Unit,
+    onAdvance: () -> Unit,
+) {
+    val isWindowVisibleActive = LocalIsWindowVisibleActive.current
+    val active = itemCount > 1 && autoSlideDelaySeconds > 0 && isWindowVisibleActive && !isPaused
+    val latestOnAdvance by rememberUpdatedState(onAdvance)
+    LaunchedEffect(active, itemCount, autoSlideDelaySeconds, restartKey) {
+        if (!active) return@LaunchedEffect
+        while (isActive) {
+            delay(autoSlideDelaySeconds * 1000L)
+            latestOnAdvance()
+        }
+    }
+}
 
 @Composable
 internal fun BoxScope.HeroFilmstrip(
@@ -76,6 +101,7 @@ internal fun BoxScope.HeroFilmstrip(
     paddingEnd: Dp,
     safeBottom: Dp,
     autoAdvanceIntervalMs: Long,
+    isAutoAdvanceActive: Boolean = true,
     onSelectThumb: (Int) -> Unit,
 ) {
     Box(
@@ -116,8 +142,8 @@ internal fun BoxScope.HeroFilmstrip(
                     )
 
                     val progress = remember { Animatable(0f) }
-                    LaunchedEffect(isSelected, currentIndex, userInteractionTrigger) {
-                        if (isSelected && autoAdvanceIntervalMs > 0) {
+                    LaunchedEffect(isSelected, currentIndex, userInteractionTrigger, autoAdvanceIntervalMs, isAutoAdvanceActive) {
+                        if (isSelected && autoAdvanceIntervalMs > 0 && isAutoAdvanceActive) {
                             progress.snapTo(0f)
                             progress.animateTo(
                                 targetValue = 1f,
@@ -191,8 +217,11 @@ internal fun BoxScope.HeroFilmstrip(
                             if (isSelected) {
                                 Box(
                                     modifier = Modifier
-                                        .fillMaxHeight()
-                                        .fillMaxWidth(progress.value)
+                                        .fillMaxSize()
+                                        .graphicsLayer {
+                                            scaleX = progress.value.coerceIn(0f, 1f)
+                                            transformOrigin = TransformOrigin(0f, 0.5f)
+                                        }
                                         .clip(RoundedCornerShape(1.dp))
                                         .background(Color.White),
                                 )

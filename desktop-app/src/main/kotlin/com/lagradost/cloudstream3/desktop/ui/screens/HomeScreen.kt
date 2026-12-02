@@ -229,6 +229,9 @@ fun ComposeHomeScreen(
                 }
             }
 
+            val isHeroInViewport by remember(listState) {
+                derivedStateOf { listState.firstVisibleItemIndex == 0 }
+            }
             val heroFocusRequester = remember { FocusRequester() }
             Box(modifier = Modifier.fillMaxSize()) {
                 @OptIn(ExperimentalFoundationApi::class)
@@ -267,6 +270,7 @@ fun ComposeHomeScreen(
                                         provider = primaryProvider,
                                         heroMetaMap = uiState.heroMetaMap,
                                         allBookmarks = uiState.bookmarks,
+                                        isAutoSlidePaused = !isHeroInViewport,
                                         onPrefetchHeroItem = { prov, item ->
                                             viewModel.onEvent(HomeUiEvent.OnPrefetchHeroItem(prov ?: primaryProvider, item))
                                         },

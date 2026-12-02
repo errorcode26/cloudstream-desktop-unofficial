@@ -93,7 +93,6 @@ import dev.chrisbanes.haze.HazeTint
 import dev.chrisbanes.haze.hazeEffect
 import dev.chrisbanes.haze.hazeSource
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.isActive
 
 private val SpotlightTransitionEasing = CubicBezierEasing(0.22f, 1.0f, 0.36f, 1.0f)
 
@@ -102,6 +101,7 @@ internal fun HomeHeroGlassSpotlightStack(
     items: List<SearchResponse>,
     provider: MainAPI?,
     heroMetaMap: Map<String, HeroMeta>,
+    isAutoSlidePaused: Boolean = false,
     onPrefetchHeroItem: (MainAPI?, SearchResponse) -> Unit,
     onHeroBackgroundChanged: (String?) -> Unit,
     onItemClick: (SearchResponse, String?, Boolean) -> Unit,
@@ -126,16 +126,17 @@ internal fun HomeHeroGlassSpotlightStack(
         }
     }
 
-    LaunchedEffect(displayItems.size, autoSlideDelay, userInteractionTrigger, isSpotlightFocused) {
-        if (displayItems.size > 1 && autoSlideDelay > 0 && !isSpotlightFocused) {
-            while (isActive) {
-                delay(autoSlideDelay * 1000L)
-                if (!isSpotlightFocused) {
-                    currentIndex = (currentIndex + 1) % displayItems.size
-                }
+    HeroAutoSlideEffect(
+        itemCount = displayItems.size,
+        autoSlideDelaySeconds = autoSlideDelay,
+        isPaused = isSpotlightFocused || isAutoSlidePaused,
+        restartKey = userInteractionTrigger,
+        onAdvance = {
+            if (!isSpotlightFocused && !isAutoSlidePaused) {
+                currentIndex = (currentIndex + 1) % displayItems.size
             }
-        }
-    }
+        },
+    )
 
     LaunchedEffect(currentIndex, displayItems) {
         if (displayItems.isEmpty()) return@LaunchedEffect
@@ -213,6 +214,7 @@ internal fun HomeHeroGlassSpotlightStack(
                     AsyncImage(
                         model = ImageRequest.Builder(LocalPlatformContext.current)
                             .data(targetUrl)
+                            .size(1920, 1080)
                             .crossfade(true)
                             .build(),
                         contentDescription = activeItem.name,

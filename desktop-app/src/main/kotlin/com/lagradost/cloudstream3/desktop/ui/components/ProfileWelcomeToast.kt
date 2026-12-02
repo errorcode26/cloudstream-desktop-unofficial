@@ -35,18 +35,6 @@ fun ProfileWelcomeToast() {
         }
     }
 
-    // Pulsing animation for active status dot
-    val infiniteTransition = rememberInfiniteTransition(label = "WelcomePulse")
-    val pulseScale by infiniteTransition.animateFloat(
-        initialValue = 0.85f,
-        targetValue = 1.25f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(900, easing = FastOutSlowInEasing),
-            repeatMode = RepeatMode.Reverse,
-        ),
-        label = "PulseScale",
-    )
-
     Box(
         modifier = Modifier
             .fillMaxSize()

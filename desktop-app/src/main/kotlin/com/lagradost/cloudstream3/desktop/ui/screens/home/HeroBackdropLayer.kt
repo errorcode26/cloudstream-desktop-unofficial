@@ -88,6 +88,7 @@ internal fun HeroBackdropLayer(
             AsyncImage(
                 model = ImageRequest.Builder(LocalPlatformContext.current)
                     .data(enhancedAmbientBg)
+                    .size(1920, 1080)
                     .crossfade(true)
                     .build(),
                 contentDescription = null,

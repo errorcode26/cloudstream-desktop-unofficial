@@ -76,29 +76,21 @@ object DiscordRpcManager {
             }
         }
 
-        // Reconnect heartbeat — uses its own IO scope so it never starves the dispatch loop
+        // Reconnect monitor serializes connection attempts through updateChannel and backs off while offline
         CoroutineScope(Dispatchers.IO + SupervisorJob()).launch {
+            var retryDelayMs = 8_000L
             while (isActive) {
-                delay(8_000L)
+                delay(retryDelayMs)
                 val state = currentState
                 if (isRpcEnabled() && state !is PresenceState.None) {
-                    try {
-                        if (!client.isConnected()) {
-                            val connected = withTimeout(3_000) { client.connect(getActiveClientId()) }
-                            if (connected) {
-                                if (hasLoggedOffline) {
-                                    AppLogger.i(TAG, "✓ Connected to Discord RPC")
-                                    hasLoggedOffline = false
-                                }
-                                val payload = buildActivityPayload(state)
-                                if (payload != null) client.sendActivity(payload)
-                            }
-                        }
-                    } catch (e: TimeoutCancellationException) {
-                        AppLogger.d(TAG, "Discord presence update timed out: ${e.message}")
-                    } catch (e: Exception) {
-                        AppLogger.d(TAG, "Discord presence update error: ${e.message}")
+                    if (client.isConnected()) {
+                        retryDelayMs = 15_000L
+                    } else {
+                        updateChannel.trySend(state)
+                        retryDelayMs = (retryDelayMs * 2L).coerceAtMost(60_000L)
                     }
+                } else {
+                    retryDelayMs = 15_000L
                 }
             }
         }

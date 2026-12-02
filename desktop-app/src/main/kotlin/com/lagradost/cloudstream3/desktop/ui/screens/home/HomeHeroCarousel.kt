@@ -46,7 +46,6 @@ import com.lagradost.cloudstream3.desktop.ui.theme.HeroBannerStyle
 import com.lagradost.cloudstream3.fixUrlNull
 import com.lagradost.common.storage.DesktopBookmark
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.isActive
 
 data class HeroCarouselDimensions(
     val isCompact: Boolean,
@@ -145,6 +144,7 @@ fun HomeHeroCarousel(
     provider: MainAPI?,
     heroMetaMap: Map<String, HeroMeta>,
     allBookmarks: Map<String, DesktopBookmark>,
+    isAutoSlidePaused: Boolean = false,
     onPrefetchHeroItem: (MainAPI?, SearchResponse) -> Unit,
     onHeroBackgroundChanged: (String?) -> Unit,
     onItemClick: (SearchResponse, String?, Boolean) -> Unit,
@@ -167,14 +167,13 @@ fun HomeHeroCarousel(
         }
     }
 
-    LaunchedEffect(displayItems.size, autoSlideDelay, userInteractionTrigger, heroHasFocus) {
-        if (displayItems.isNotEmpty() && autoSlideDelay > 0 && !heroHasFocus) {
-            while (isActive) {
-                delay(autoSlideDelay * 1000L)
-                currentIndex = (currentIndex + 1) % displayItems.size
-            }
-        }
-    }
+    HeroAutoSlideEffect(
+        itemCount = displayItems.size,
+        autoSlideDelaySeconds = autoSlideDelay,
+        isPaused = heroHasFocus || isAutoSlidePaused,
+        restartKey = userInteractionTrigger,
+        onAdvance = { currentIndex = (currentIndex + 1) % displayItems.size },
+    )
 
     LaunchedEffect(items) {
         // Eagerly prefetch only the first 2 slides to keep startup lightweight
@@ -220,6 +219,7 @@ fun HomeHeroCarousel(
             provider = provider,
             heroMetaMap = heroMetaMap,
             allBookmarks = allBookmarks,
+            isAutoSlidePaused = isAutoSlidePaused,
             onPrefetchHeroItem = onPrefetchHeroItem,
             onHeroBackgroundChanged = onHeroBackgroundChanged,
             onItemClick = onItemClick,
@@ -232,6 +232,7 @@ fun HomeHeroCarousel(
             items = items,
             provider = provider,
             heroMetaMap = heroMetaMap,
+            isAutoSlidePaused = isAutoSlidePaused,
             onPrefetchHeroItem = onPrefetchHeroItem,
             onHeroBackgroundChanged = onHeroBackgroundChanged,
             onItemClick = onItemClick,
@@ -345,6 +346,7 @@ fun HomeHeroCarousel(
                 paddingEnd = layoutPaddings.paddingEnd,
                 safeBottom = safeBottom,
                 autoAdvanceIntervalMs = autoAdvanceIntervalMs,
+                isAutoAdvanceActive = com.lagradost.cloudstream3.desktop.ui.LocalIsWindowVisibleActive.current && !heroHasFocus && !isAutoSlidePaused,
                 onSelectThumb = { selectedIdx ->
                     currentIndex = selectedIdx
                     userInteractionTrigger++

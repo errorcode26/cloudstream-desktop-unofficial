@@ -36,6 +36,8 @@ import dev.chrisbanes.haze.hazeSource
 
 val LocalSafeArea = compositionLocalOf<PaddingValues> { PaddingValues(0.dp) }
 val LocalHazeState = compositionLocalOf<HazeState?> { null }
+val LocalIsUiForegroundActive = compositionLocalOf { true }
+val LocalIsWindowVisibleActive = compositionLocalOf { true }
 
 @Composable
 fun DesktopAppShell(
@@ -54,11 +56,19 @@ fun DesktopAppShell(
     val dockPosition = appearance.dockPosition
     val posterCardStyle = rememberPosterCardStyle()
     val hazeState = remember { HazeState() }
+    val windowInfo = androidx.compose.ui.platform.LocalWindowInfo.current
+    val windowState = LocalWindowState.current
+    val isWindowVisibleActive =
+        !(windowState?.isMinimized ?: false) &&
+            !com.lagradost.cloudstream3.desktop.ui.components.GlobalDialogState.isAnyDialogOpen
+    val isUiForegroundActive = windowInfo.isWindowFocused && isWindowVisibleActive
 
     CompositionLocalProvider(
         LocalDesktopAppearance provides appearance,
         LocalPosterCardStyle provides posterCardStyle,
         LocalHazeState provides hazeState,
+        LocalIsUiForegroundActive provides isUiForegroundActive,
+        LocalIsWindowVisibleActive provides isWindowVisibleActive,
     ) {
         Surface(modifier = Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
             BoxWithConstraints(Modifier.fillMaxSize()) {
