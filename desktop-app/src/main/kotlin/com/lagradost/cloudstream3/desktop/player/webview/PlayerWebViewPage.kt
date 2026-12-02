@@ -1,0 +1,61 @@
+package com.lagradost.cloudstream3.desktop.player.webview
+
+import com.fasterxml.jackson.module.kotlin.jacksonObjectMapper
+import com.lagradost.cloudstream3.desktop.player.PlayerConfig
+import com.lagradost.cloudstream3.desktop.player.ProbingArtwork
+import com.lagradost.cloudstream3.desktop.ui.badges.BadgeManager
+import com.lagradost.cloudstream3.desktop.ui.theme.AppearanceConfig
+import com.lagradost.cloudstream3.desktop.ui.theme.CustomFontManager
+import com.lagradost.common.storage.DesktopDataStore
+import java.io.File
+
+internal object PlayerWebViewPage {
+    private val mapper = jacksonObjectMapper()
+
+    fun prepare(
+        artwork: ProbingArtwork,
+        subtitle: String,
+        accentColor: String,
+        accentRgb: String,
+    ): File {
+        val html = loadResource("player.html")
+        val css = loadResource("player.css")
+        val js = loadResource("player.js")
+        val fonts = CustomFontManager.getDynamicFontFaceCss()
+        val bootstrapScript = "window.__BADGES_BASE_URL__ = ${scriptJson(BadgeManager.getBadgesBaseUri())};\n" +
+            "window.initialProbingArtwork = ${scriptJson(artwork)};\n"
+
+        val content = html
+            .replace("/* CSS_INJECT */", if (fonts.isEmpty()) css else "$fonts\n$css")
+            .replace("{{ACCENT_COLOR}}", accentColor)
+            .replace("{{ACCENT_COLOR_RGB}}", accentRgb)
+            .replace("{{INITIAL_TITLE}}", escapeHtml(artwork.title))
+            .replace("{{INITIAL_SUBTITLE}}", escapeHtml(subtitle))
+            .replace("{{INITIAL_SUBTITLE_STYLE}}", displayStyle(subtitle.isNotEmpty()))
+            .replace("{{INITIAL_PLAYER_THEME}}", DesktopDataStore.getKey<String>(PlayerConfig.PREF_PLAYER_UI_THEME) ?: "modern_default")
+            .replace("{{INITIAL_BUTTON_SHAPE}}", AppearanceConfig.buttonShapeStyle.value.name.lowercase())
+            .replace("{{INITIAL_ANTI_SPOILER}}", AppearanceConfig.antiSpoilerEnabled.value.toString())
+            .replace("/* JS_INJECT */", bootstrapScript + js)
+
+        val directory = File(System.getProperty("java.io.tmpdir"), "CloudStreamWebView2")
+        directory.mkdirs()
+        val page = File.createTempFile("cloudstream_controls_", ".html", directory)
+        try {
+            page.writeText(content, Charsets.UTF_8)
+            return page
+        } catch (e: Exception) {
+            page.delete()
+            throw e
+        }
+    }
+
+    private fun loadResource(name: String): String = NativePlayerBridge.loadPlayerUiResource("/player-ui/$name")
+        .also { check(it.isNotBlank()) { "Missing player UI resource $name" } }
+
+    private fun escapeHtml(value: String): String = value.replace("&", "&amp;").replace("\"", "&quot;")
+        .replace("<", "&lt;").replace(">", "&gt;")
+
+    private fun scriptJson(value: Any?): String = mapper.writeValueAsString(value).replace("<", "\\u003c")
+
+    private fun displayStyle(visible: Boolean): String = if (visible) "display: block;" else "display: none;"
+}

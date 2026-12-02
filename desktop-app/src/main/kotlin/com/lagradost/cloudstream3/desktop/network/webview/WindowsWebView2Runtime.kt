@@ -14,7 +14,10 @@ import com.sun.jna.platform.win32.WinDef
 import com.sun.jna.platform.win32.WinUser
 import com.sun.jna.ptr.IntByReference
 import com.sun.jna.ptr.PointerByReference
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.Cookie
+import okhttp3.HttpUrl
 import java.io.File
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.ConcurrentLinkedQueue
@@ -371,6 +374,7 @@ object WindowsWebView2Runtime {
                         AppLogger.i("$TAG: Cleared all cookies from WebView2 engine.")
                     } else {
                         val clean = domain.lowercase().trim().trimStart('.')
+                        if (clean.isEmpty()) return@post
                         lastSyncedClearanceSig.remove(clean)
                         // Slot 5: GetCookies(uri, handler). Enumerate and delete matching cookies via slot 7 (DeleteCookie)
                         val handler = ComObject.completed(IID_GET_COOKIES_DONE) { hr, list ->
@@ -385,7 +389,7 @@ object WindowsWebView2Runtime {
                                             val c = WindowsCom.getPtr(list, 4, i) ?: continue
                                             try {
                                                 val d = WindowsCom.getString(c, 6)?.trimStart('.')?.lowercase()
-                                                if (d == clean || d?.endsWith(".$clean") == true || clean.endsWith(".$d")) {
+                                                if (d != null && (d == clean || d.endsWith(".$clean") || clean.endsWith(".$d"))) {
                                                     WindowsCom.call(delCm, 7, c) // DeleteCookie
                                                 }
                                             } finally {
@@ -424,8 +428,16 @@ object WindowsWebView2Runtime {
         }, 1500, 1500, TimeUnit.MILLISECONDS)
     }
 
-    private fun syncCookies() {
-        val cm = cookieManager() ?: return
+    internal suspend fun clearanceCookiesForUrl(url: HttpUrl): List<Cookie> {
+        val result = CompletableDeferred<List<Cookie>>()
+        post {
+            readBrowserCookies(url.toString(), { it == "cf_clearance" }) { result.complete(it) }
+        }
+        return withTimeoutOrNull(5_000L) { result.await() }.orEmpty()
+    }
+
+    private fun readBrowserCookies(uri: String, include: (String) -> Boolean, onResult: (List<Cookie>) -> Unit) {
+        val cm = cookieManager() ?: return onResult(emptyList())
         val handler = ComObject.completed(IID_GET_COOKIES_DONE) { hr, list ->
             if (WindowsCom.ok(hr) && list != null) {
                 val count = IntByReference()
@@ -433,13 +445,12 @@ object WindowsWebView2Runtime {
                 val total = count.value
 
                 val allCookies = ArrayList<Cookie>(total)
-                val cookiesByDomain = LinkedHashMap<String, MutableList<Cookie>>()
 
                 for (i in 0 until total) {
                     val c = WindowsCom.getPtr(list, 4, i) ?: continue
                     try {
                         val name = WindowsCom.getString(c, 3) ?: continue
-                        if (isBloatCookie(name)) continue
+                        if (!include(name)) continue
                         val value = WindowsCom.getString(c, 4) ?: ""
                         val domain = WindowsCom.getString(c, 6) ?: continue
                         val path = WindowsCom.getString(c, 7) ?: "/"
@@ -453,9 +464,9 @@ object WindowsWebView2Runtime {
                             Cookie.Builder()
                                 .name(name)
                                 .value(value)
-                                .domain(cleanHost)
                                 .path(path)
                                 .apply {
+                                    if (domain.startsWith('.')) domain(cleanHost) else hostOnlyDomain(cleanHost)
                                     if (isSecure) secure()
                                     if (isHttpOnly) httpOnly()
                                     expires?.let { expiresAt(it) }
@@ -468,47 +479,43 @@ object WindowsWebView2Runtime {
 
                         if (okCookie != null) {
                             allCookies.add(okCookie)
-                            cookiesByDomain.getOrPut(cleanHost) { ArrayList() }.add(okCookie)
                         }
                     } finally {
                         WindowsCom.release(c)
                     }
                 }
 
-                if (allCookies.isNotEmpty()) {
-                    // Batch save into DPAPI Vault
-                    WindowsCookieVault.saveCookies(allCookies)
-
-                    // Find any domain with cf_clearance and register clearance with ALL domain cookies
-                    for ((domain, domainCookies) in cookiesByDomain) {
-                        val clearanceCookie = domainCookies.firstOrNull { it.name == "cf_clearance" }
-                        if (clearanceCookie != null) {
-                            val apex = CloudflareKiller.getApexDomain(domain)
-                            val combinedCookies = LinkedHashMap<String, Cookie>()
-                            if (apex.isNotBlank() && apex != domain) {
-                                cookiesByDomain[apex]?.forEach { combinedCookies[it.name] = it }
-                            }
-                            domainCookies.forEach { combinedCookies[it.name] = it }
-
-                            val sig = "${clearanceCookie.value}_${combinedCookies.size}"
-                            val prevSig = lastSyncedClearanceSig[domain]
-                            if (sig != prevSig) {
-                                lastSyncedClearanceSig[domain] = sig
-                                CloudflareKiller.saveClearance(
-                                    host = domain,
-                                    userAgent = userAgent,
-                                    okCookies = combinedCookies.values.toList(),
-                                )
-                                AppLogger.i("$TAG: Clearance synchronized for $domain (${combinedCookies.size} cookies).")
-                            }
-                        }
-                    }
-                }
-            }
+                onResult(allCookies)
+            } else onResult(emptyList())
         }
 
-        val hr = WindowsCom.call(cm, 5, WString(""), handler.pointer)
-        WindowsCom.release(cm)
-        handler.releaseOwn()
+        try {
+            if (!WindowsCom.ok(WindowsCom.call(cm, 5, WString(uri), handler.pointer))) onResult(emptyList())
+        } finally {
+            WindowsCom.release(cm)
+            handler.releaseOwn()
+        }
+    }
+
+    private fun syncCookies() = readBrowserCookies("", { !isBloatCookie(it) }) { cookies ->
+        if (cookies.isEmpty()) return@readBrowserCookies
+        WindowsCookieVault.saveCookies(cookies)
+        val cookiesByDomain = cookies.groupBy { it.domain }
+        for ((domain, domainCookies) in cookiesByDomain) {
+            val clearanceCookie = domainCookies.firstOrNull { it.name == "cf_clearance" } ?: continue
+            val apex = CloudflareKiller.getApexDomain(domain)
+            val combinedCookies = LinkedHashMap<String, Cookie>()
+            if (apex.isNotBlank() && apex != domain) {
+                cookiesByDomain[apex]?.forEach { combinedCookies[it.name] = it }
+            }
+            domainCookies.forEach { combinedCookies[it.name] = it }
+
+            val sig = "${clearanceCookie.value}_${combinedCookies.size}"
+            if (lastSyncedClearanceSig[domain] != sig) {
+                lastSyncedClearanceSig[domain] = sig
+                CloudflareKiller.saveClearance(host = domain, userAgent = userAgent, okCookies = combinedCookies.values.toList())
+                AppLogger.i("$TAG: Clearance synchronized for $domain (${combinedCookies.size} cookies).")
+            }
+        }
     }
 }

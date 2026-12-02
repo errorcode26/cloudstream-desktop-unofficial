@@ -85,9 +85,9 @@ object WorkerHostBridge {
                 Cookie.Builder()
                     .name(sc.name)
                     .value(sc.value)
-                    .domain(sc.domain)
                     .path(sc.path)
                     .apply {
+                        if (sc.hostOnly) hostOnlyDomain(sc.domain) else domain(sc.domain)
                         if (sc.secure) secure()
                         if (sc.httpOnly) httpOnly()
                         sc.expiresAt?.let { expiresAt(it) }

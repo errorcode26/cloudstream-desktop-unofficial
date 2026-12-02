@@ -68,11 +68,13 @@ object LocalStreamProxy {
     var port: Int = 0
         private set
 
-    data class MpdCacheEntry(val content: String, val timestamp: Long)
+    data class MpdCacheEntry(val content: String, val timestamp: Long, val isDynamic: Boolean)
+
+    data class PrefetchedPlaylist(val bytes: ByteArray, val reusable: Boolean)
 
     data class ProxySession(
         val headers: Map<String, String>,
-        val masterCache: ConcurrentHashMap<String, kotlinx.coroutines.Deferred<ByteArray>> = ConcurrentHashMap(),
+        val masterCache: ConcurrentHashMap<String, kotlinx.coroutines.Deferred<PrefetchedPlaylist?>> = ConcurrentHashMap(),
         val mpdCache: ConcurrentHashMap<String, MpdCacheEntry> = ConcurrentHashMap(),
         val interceptor: Interceptor? = null,
         val originalUrl: String? = null,

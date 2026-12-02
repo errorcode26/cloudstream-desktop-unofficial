@@ -1,17 +1,16 @@
 package com.lagradost.cloudstream3.desktop.sandbox.host
 
-import com.lagradost.cloudstream3.desktop.sandbox.protocol.SerializableCookie
 import com.lagradost.cloudstream3.desktop.sandbox.protocol.WorkerCallbackRequest
 import com.lagradost.cloudstream3.desktop.sandbox.protocol.WorkerCallbackResponse
 import com.lagradost.cloudstream3.desktop.sandbox.protocol.WorkerProtocolSerializer
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.slf4j.LoggerFactory
 import java.io.File
@@ -28,26 +27,61 @@ class SandboxHostCallbackHandler(
     private val loadedPluginPaths: Set<String>,
     private val sendCallbackResponse: (WorkerCallbackResponse) -> Unit,
 ) {
+    companion object {
+        internal fun filterRedirectHeaders(
+            headers: Map<String, String>,
+            initialUrl: String,
+            currentUrl: String,
+        ): Map<String, String> {
+            val origin = initialUrl.toHttpUrlOrNull()
+            val target = currentUrl.toHttpUrlOrNull()
+            val sameOrigin = origin != null && target != null &&
+                origin.scheme == target.scheme &&
+                origin.host.equals(target.host, ignoreCase = true) &&
+                origin.port == target.port
+            return headers.filterKeys { key ->
+                val lower = key.lowercase()
+                if (lower == "content-length" || lower == "host") return@filterKeys false
+                sameOrigin || (lower != "authorization" && lower != "proxy-authorization" && lower != "cookie")
+            }
+        }
+    }
+
     private val logger = LoggerFactory.getLogger(SandboxHostCallbackHandler::class.java)
 
-    private val lastSolveAttempts = ConcurrentHashMap<String, Long>()
+    private val proxyClient by lazy {
+        okhttp3.OkHttpClient.Builder()
+            .followRedirects(false)
+            .followSslRedirects(false)
+            .connectTimeout(15, java.util.concurrent.TimeUnit.SECONDS)
+            .readTimeout(30, java.util.concurrent.TimeUnit.SECONDS)
+            .build()
+    }
+    private val lastSolveAttempts = LinkedHashMap<String, Long>()
     private var repoCatalogSyncJob: Job? = null
-    private val repoCatalogSyncMutex = Mutex()
 
+    @Synchronized
+    private fun reserveSolve(host: String): Boolean {
+        val now = System.nanoTime()
+        val window = java.util.concurrent.TimeUnit.SECONDS.toNanos(3)
+        lastSolveAttempts.entries.removeIf { now - it.value >= window }
+        if (host in lastSolveAttempts || lastSolveAttempts.size >= 256) return false
+        lastSolveAttempts[host] = now
+        return true
+    }
+
+    @Synchronized
     private fun scheduleBridgedCatalogSync() {
-        scope.launch(Dispatchers.IO) {
-            repoCatalogSyncMutex.withLock {
-                repoCatalogSyncJob?.cancel()
-                repoCatalogSyncJob = scope.launch(Dispatchers.IO) {
-                    delay(3500L)
-                    logger.info("Triggering debounced catalog sync on host for bridged repositories...")
-                    try {
-                        com.lagradost.cloudstream3.desktop.repo.DesktopRepositoryManager.rebuildRemotePluginCatalog()
-                        com.lagradost.cloudstream3.desktop.repo.DesktopRepositoryManager.incrementSyncGeneration()
-                    } catch (e: Throwable) {
-                        logger.error("Debounced catalog sync failed on host", e)
-                    }
-                }
+        repoCatalogSyncJob?.cancel()
+        repoCatalogSyncJob = scope.launch(Dispatchers.IO) {
+            delay(3500L)
+            try {
+                com.lagradost.cloudstream3.desktop.repo.DesktopRepositoryManager.rebuildRemotePluginCatalog()
+                com.lagradost.cloudstream3.desktop.repo.DesktopRepositoryManager.incrementSyncGeneration()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                logger.error("Debounced catalog sync failed on host", e)
             }
         }
     }
@@ -104,7 +138,7 @@ class SandboxHostCallbackHandler(
             val icon = cbReq.repoIcon
             val normalized = com.lagradost.cloudstream3.ui.settings.extensions.RepositoryData(iconUrl = icon, name = name, url = url)
             logger.info("Host handling ACTION_ADD_REPOSITORY from worker for: $name ($url)")
-            scope.launch(Dispatchers.IO) {
+            withContext(Dispatchers.IO) {
                 try {
                     val isNew = com.lagradost.cloudstream3.desktop.repo.DesktopRepositoryManager.saveRepository(normalized)
                     if (isNew) {
@@ -205,12 +239,8 @@ class SandboxHostCallbackHandler(
                         }
                     }
 
-                    val fetchClient = okhttp3.OkHttpClient.Builder()
+                    val fetchClient = proxyClient.newBuilder()
                         .dns(pinnedDns)
-                        .followRedirects(false)
-                        .followSslRedirects(false)
-                        .connectTimeout(15, java.util.concurrent.TimeUnit.SECONDS)
-                        .readTimeout(30, java.util.concurrent.TimeUnit.SECONDS)
                         .build()
 
                     var currentUrl = url
@@ -232,18 +262,15 @@ class SandboxHostCallbackHandler(
                         } else {
                             reqBuilder.method(reqMethod, null)
                         }
-                        headers.forEach { (k, v) ->
-                            if (!k.equals("content-length", ignoreCase = true) && !k.equals("host", ignoreCase = true)) {
-                                reqBuilder.header(k, v)
-                            }
+                        filterRedirectHeaders(headers, initialUrl = url, currentUrl = currentUrl).forEach { (k, v) ->
+                            reqBuilder.header(k, v)
                         }
                         val okReq = reqBuilder.build()
-                        val response = fetchClient.newCall(okReq).execute()
+                        val response = fetchClient.newCall(okReq).readSandboxResponse()
 
-                        if (response.isRedirect) {
-                            val loc = response.header("Location")
-                            response.close()
-                            if (loc.isNullOrBlank()) {
+                        val loc = response.redirect
+                        if (loc != null) {
+                            if (loc.isBlank()) {
                                 return@withContext listOf(502, "text/plain", "", "Redirect without Location header")
                             }
                             val resolvedLocation = try {
@@ -255,9 +282,8 @@ class SandboxHostCallbackHandler(
                             redirectCount++
                         } else {
                             finalCode = response.code
-                            finalContentType = response.header("content-type") ?: "text/html"
-                            finalBody = response.body.string()
-                            response.close()
+                            finalContentType = response.contentType
+                            finalBody = response.body
                             break
                         }
                     }
@@ -267,7 +293,11 @@ class SandboxHostCallbackHandler(
                     } else {
                         listOf(finalCode, finalContentType, finalBody, null)
                     }
-                } catch (t: Throwable) {
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: SandboxSizeLimit) {
+                    listOf(413, "text/plain", "", e.message)
+                } catch (t: Exception) {
                     listOf(500, "text/plain", "", t.message)
                 }
             }
@@ -285,25 +315,21 @@ class SandboxHostCallbackHandler(
         }
 
         if (cbReq.action == WorkerCallbackRequest.ACTION_SOLVE_CLOUDFLARE) {
-            val url = cbReq.url ?: return
-            val host = cbReq.host ?: return
-            val headers = cbReq.headers ?: emptyMap()
-
-            if (SandboxSecurityPolicy.isBlockedOrPrivateUrl(url) || SandboxSecurityPolicy.isBlockedOrPrivateUrl("https://$host")) {
-                logger.warn("Rejecting SSRF/private Cloudflare solve callback for host: $host (url: $url)")
+            val target = verificationTarget(cbReq.url, cbReq.host)
+            if (target == null || SandboxSecurityPolicy.isBlockedOrPrivateUrl(target.toString())) {
+                logger.warn("Rejected invalid or private sandbox verification target")
                 sendCallbackResponse(
                     WorkerCallbackResponse(
                         callbackId = cbReq.callbackId,
                         success = false,
-                        error = "SSRF blocked: Cloudflare solver cannot target loopback, private LAN, or invalid network destinations."
+                        error = "Invalid or private verification target."
                     )
                 )
                 return
             }
 
-            val now = System.currentTimeMillis()
-            val lastAttempt = lastSolveAttempts[host] ?: 0L
-            if (now - lastAttempt < 3_000L) {
+            val host = target.host
+            if (!reserveSolve(host)) {
                 logger.warn("Throttling excessive Cloudflare solve callback requests for host: $host")
                 sendCallbackResponse(
                     WorkerCallbackResponse(
@@ -314,7 +340,6 @@ class SandboxHostCallbackHandler(
                 )
                 return
             }
-            lastSolveAttempts[host] = now
 
             if (com.lagradost.cloudstream3.desktop.init.PluginWarmupState.progress.value.isWarmingUp) {
                 logger.warn("Suppressing interactive Cloudflare verification modal for $host during background warmup.")
@@ -344,35 +369,17 @@ class SandboxHostCallbackHandler(
             }
 
             logger.info("Handling Cloudflare solve callback from sandboxed worker for host: $host")
-            val solved = withContext(Dispatchers.IO) {
-                com.lagradost.cloudstream3.network.CloudflareKiller.solveWithEmbeddedWebView(url, host, headers)
+            val response = try {
+                withContext(Dispatchers.IO) {
+                    solveForWorker(cbReq.callbackId, target, cbReq.headers.orEmpty())
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                logger.warn("Sandbox verification failed for {} ({})", host, e.javaClass.simpleName)
+                WorkerCallbackResponse(cbReq.callbackId, success = false, error = "Verification failed.")
             }
-
-            val clearanceCookies = com.lagradost.cloudstream3.network.CloudflareKiller.getClearance(host)?.cookies.orEmpty()
-            val vaultCookies = com.lagradost.cloudstream3.desktop.network.vault.WindowsCookieVault.getUnexpiredForHost(host)
-            val cookies = (clearanceCookies + vaultCookies).distinctBy { "${it.name}|${it.domain}" }
-
-            val serializable = cookies.map { c ->
-                SerializableCookie(
-                    name = c.name,
-                    value = c.value,
-                    domain = c.domain,
-                    path = c.path,
-                    expiresAt = c.expiresAt,
-                    secure = c.secure,
-                    httpOnly = c.httpOnly
-                )
-            }
-
-            val userAgent = com.lagradost.cloudstream3.desktop.network.webview.WindowsWebView2Runtime.userAgent
-            val cbResp = WorkerCallbackResponse(
-                callbackId = cbReq.callbackId,
-                success = solved,
-                cookies = serializable,
-                userAgent = userAgent
-            )
-
-            sendCallbackResponse(cbResp)
+            sendCallbackResponse(response)
         }
     }
 }

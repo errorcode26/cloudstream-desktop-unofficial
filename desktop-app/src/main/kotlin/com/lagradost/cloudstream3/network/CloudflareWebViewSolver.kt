@@ -1,18 +1,50 @@
 package com.lagradost.cloudstream3.network
 
 import com.lagradost.common.logging.AppLogger
+import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.MediaType.Companion.toMediaTypeOrNull
 import okhttp3.Protocol
 import okhttp3.Request
 import okhttp3.Response
 import okhttp3.ResponseBody.Companion.toResponseBody
-import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.CompletableFuture
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicReference
+
+internal class VerificationSingleFlight {
+    private data class Session(val origin: HttpUrl, val result: CompletableFuture<Boolean>)
+    private val active = AtomicReference<Session?>()
+
+    fun run(target: HttpUrl, solve: () -> Boolean): Boolean {
+        val session = Session(target.resolve("/")!!, CompletableFuture())
+        val existing = active.compareAndExchange(null, session)
+        if (existing != null) {
+            if (existing.origin != session.origin) return false
+            return try {
+                existing.result.get(65, TimeUnit.SECONDS)
+            } catch (_: InterruptedException) {
+                Thread.currentThread().interrupt()
+                false
+            } catch (_: java.util.concurrent.TimeoutException) {
+                false
+            }
+        }
+        try {
+            val solved = solve()
+            session.result.complete(solved)
+            return solved
+        } finally {
+            session.result.complete(false)
+            active.compareAndSet(session, null)
+        }
+    }
+}
 
 object CloudflareWebViewSolver {
     private const val TAG = "CloudflareWebViewSolver"
 
-    private val inFlightSolvers = ConcurrentHashMap<String, java.util.concurrent.CompletableFuture<Boolean>>()
+    private val verificationSession = VerificationSingleFlight()
 
     internal fun solveWithEmbeddedWebView(targetUrl: String, hostName: String, headers: Map<String, String> = emptyMap()): Boolean {
         val isBypassAllowed = com.lagradost.common.storage.DesktopDataStore.getKey<Boolean>(
@@ -39,29 +71,9 @@ object CloudflareWebViewSolver {
             AppLogger.i("$TAG: Domain $cleanHost is ignored/silenced. Skipping embedded WebView2 solve.")
             return false
         }
-        val lockKey = "GLOBAL_CF_SOLVER_LOCK"
-
-        val myFuture = java.util.concurrent.CompletableFuture<Boolean>()
-        val existing = inFlightSolvers.putIfAbsent(lockKey, myFuture)
-        if (existing != null) {
-            AppLogger.i("$TAG: Cloudflare solve already in progress for $lockKey, awaiting existing solver...")
-            return try {
-                existing.get(65, java.util.concurrent.TimeUnit.SECONDS)
-            } catch (e: Throwable) {
-                AppLogger.w("$TAG: Timed out or interrupted waiting for active solver on $lockKey: ${e.message}")
-                false
-            }
-        }
-
-        try {
-            val solved = executeEmbeddedWebViewSolve(targetUrl, hostName, headers)
-            myFuture.complete(solved)
-            return solved
-        } catch (t: Throwable) {
-            myFuture.complete(false)
-            throw t
-        } finally {
-            inFlightSolvers.remove(lockKey)
+        val target = targetUrl.toHttpUrlOrNull() ?: return false
+        return verificationSession.run(target) {
+            executeEmbeddedWebViewSolve(targetUrl, hostName, headers)
         }
     }
 
@@ -81,7 +93,7 @@ object CloudflareWebViewSolver {
 
         val navigateUrl = if (targetUrl.contains("/api", ignoreCase = true) || targetUrl.endsWith(".json", ignoreCase = true)) {
             val httpUrl = targetUrl.toHttpUrlOrNull()
-            if (httpUrl != null) "${httpUrl.scheme}://${httpUrl.host}/" else targetUrl
+            httpUrl?.resolve("/")?.toString() ?: targetUrl
         } else {
             targetUrl
         }

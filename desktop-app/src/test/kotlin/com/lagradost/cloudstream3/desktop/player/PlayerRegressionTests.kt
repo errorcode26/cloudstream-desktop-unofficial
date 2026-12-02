@@ -444,7 +444,7 @@ class PlayerRegressionTests {
             ),
         )
 
-        val syncState = PlayerSyncStateBuilder.buildPlayerUiSyncState(
+        val metadataUpdate = PlayerSyncStateBuilder.buildMetadataUpdatePayload(
             plot = "Plot",
             year = 2025,
             tags = listOf("Drama"),
@@ -499,6 +499,7 @@ class PlayerRegressionTests {
             episodeRatingSource = null,
         )
 
+        val syncState = metadataUpdate.value
         assertNotNull(syncState.badgesBaseUrl)
         val linkPayload = syncState.links.single()
         assertTrue(linkPayload.techTags.any { it.text == "TorBox" && it.badgeUrl?.startsWith("file:///") == true })

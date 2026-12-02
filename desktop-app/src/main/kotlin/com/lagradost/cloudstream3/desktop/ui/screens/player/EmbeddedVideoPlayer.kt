@@ -206,12 +206,20 @@ fun EmbeddedVideoPlayer(
                     val resolvedBackdropUrl = rawBackdrop?.let { raw ->
                         (provider?.fixUrlNull(raw) ?: raw).let { if (it.startsWith("//")) "https:$it" else it }
                     }
-
-                    val rawLogo = actualLaunchData.enrichedLogoUrl?.takeIf { it.isNotBlank() }
-                        ?: actualLaunchData.loadResponse?.logoUrl?.takeIf { it.isNotBlank() }
-                    val resolvedLogoUrl = rawLogo?.let { raw ->
+                    val backdropCandidates = listOfNotNull(
+                        actualLaunchData.enrichedBackdropUrl,
+                        actualLaunchData.loadResponse?.backgroundPosterUrl,
+                        episodes.find { it.data == displayEpisodeId }?.posterUrl,
+                        actualLaunchData.loadResponse?.posterUrl,
+                        actualLaunchData.history.posterUrl,
+                    ).filter { it.isNotBlank() }.map { raw ->
                         (provider?.fixUrlNull(raw) ?: raw).let { if (it.startsWith("//")) "https:$it" else it }
-                    }
+                    }.distinct()
+
+                    val logoCandidates = listOfNotNull(actualLaunchData.enrichedLogoUrl, actualLaunchData.loadResponse?.logoUrl)
+                        .filter { it.isNotBlank() }.map { raw ->
+                        (provider?.fixUrlNull(raw) ?: raw).let { if (it.startsWith("//")) "https:$it" else it }
+                    }.distinct()
 
                     val plot = targetEpisodeData?.description ?: actualLaunchData.loadResponse?.plot
                     val year = uiState.launchData?.loadResponse?.year
@@ -297,7 +305,11 @@ fun EmbeddedVideoPlayer(
                         isScraping = !isExiting && uiState.isScrapingLinks,
                         failedLinks = uiFailedLinks,
                         backdropUrl = resolvedBackdropUrl,
-                        logoUrl = resolvedLogoUrl,
+                        backdropCandidates = backdropCandidates,
+                        logoUrl = logoCandidates.firstOrNull(),
+                        probingLogoCandidates = logoCandidates,
+                        probingShowKey = actualLaunchData.history.showUrl,
+                        probingShowTitle = actualLaunchData.history.showName,
                         isExhausted = phase is com.lagradost.cloudstream3.desktop.ui.screens.player.contract.PlayerPhase.Exhausted,
                         exhaustionReason = (phase as? com.lagradost.cloudstream3.desktop.ui.screens.player.contract.PlayerPhase.Exhausted)?.reason,
                         exhaustionDiagnostics = (phase as? com.lagradost.cloudstream3.desktop.ui.screens.player.contract.PlayerPhase.Exhausted)?.diagnostics,

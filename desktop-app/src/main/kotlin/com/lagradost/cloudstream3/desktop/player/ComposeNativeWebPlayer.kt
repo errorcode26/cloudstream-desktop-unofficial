@@ -7,6 +7,8 @@ import androidx.compose.ui.awt.SwingPanel
 import com.fasterxml.jackson.module.kotlin.jacksonObjectMapper
 import com.lagradost.cloudstream3.desktop.player.ipc.PlayerInboundEvent
 import com.lagradost.cloudstream3.desktop.player.webview.NativePlayerBridge
+import com.lagradost.cloudstream3.desktop.player.webview.PlayerWebViewPage
+import com.lagradost.cloudstream3.desktop.utils.ImageUtils
 import com.lagradost.cloudstream3.utils.ExtractorLink
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.flowOf
@@ -14,6 +16,8 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.awt.event.*
 import java.io.File
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
 
 private val playerObjectMapper = jacksonObjectMapper()
 
@@ -55,7 +59,11 @@ fun ComposeNativeWebPlayer(
     isScraping: Boolean = false,
     failedLinks: Map<Int, String> = emptyMap(),
     backdropUrl: String? = null,
+    backdropCandidates: List<String> = emptyList(),
     logoUrl: String? = null,
+    probingLogoCandidates: List<String> = emptyList(),
+    probingShowKey: String? = null,
+    probingShowTitle: String? = null,
     onLinkChange: ((String) -> Unit)? = null,
     onEpisodeChange: ((String) -> Unit)? = null,
     onNextEpisode: (() -> Unit)? = null,
@@ -329,9 +337,33 @@ fun ComposeNativeWebPlayer(
         }
     }
 
+    val resolvedBackdropCandidates = remember(backdropCandidates, backdropUrl, episodes, currentEpisodeId, seriesPosterUrl) {
+        val urls = backdropCandidates.ifEmpty {
+            listOfNotNull(backdropUrl, episodes.find { it.data == currentEpisodeId }?.posterUrl, seriesPosterUrl)
+        }
+        urls.filter { it.isNotBlank() }
+            .map { if (it.startsWith("//")) "https:$it" else it }
+            .flatMap { url -> listOfNotNull(ImageUtils.getCachedDiskFileUri(url, isBackdrop = true), url) }
+            .distinct()
+    }
+
+    val resolvedLogoCandidates = remember(probingLogoCandidates, logoUrl) {
+        probingLogoCandidates.ifEmpty { listOfNotNull(logoUrl) }.filter { it.isNotBlank() }
+            .map { if (it.startsWith("//")) "https:$it" else it }
+            .flatMap { url -> listOfNotNull(ImageUtils.getCachedDiskFileUri(url), url) }
+            .distinct()
+    }
+    val heroTitle = probingShowTitle?.takeIf { it.isNotBlank() } ?: title.orEmpty()
+    val probingArtwork = ProbingArtwork(
+        showKey = probingShowKey?.takeIf { it.isNotBlank() } ?: parentId ?: heroTitle,
+        title = heroTitle,
+        backdropCandidates = resolvedBackdropCandidates,
+        logoCandidates = resolvedLogoCandidates,
+    )
+
     fun pushSyncStateToWebView() {
         try {
-            val payload = PlayerSyncStateBuilder.buildPlayerUiSyncState(
+            val payload = PlayerSyncStateBuilder.buildMetadataUpdatePayload(
                 plot = plot,
                 year = year,
                 tags = tags,
@@ -340,6 +372,7 @@ fun ComposeNativeWebPlayer(
                 isProbing = isProbing,
                 isScraping = isScraping,
                 backdropUrl = backdropUrl,
+                probingArtwork = probingArtwork,
                 logoUrl = logoUrl,
                 currentLinkIndex = currentLinkIndex,
                 failedLinks = failedLinks,
@@ -386,8 +419,7 @@ fun ComposeNativeWebPlayer(
                 episodeRatingSource = episodeRatingSource,
             )
 
-            val wrapper = MetadataUpdatePayloadWrapper(value = payload)
-            NativePlayerBridge.postMessage(playerObjectMapper.writeValueAsString(wrapper))
+            NativePlayerBridge.postMessage(playerObjectMapper.writeValueAsString(payload))
         } catch (e: Throwable) {
             com.lagradost.common.logging.AppLogger.e("pushSyncStateToWebView error: ${e.message}")
         }
@@ -415,7 +447,7 @@ fun ComposeNativeWebPlayer(
 
     var lastSyncPriorityKey by remember { mutableStateOf<Any?>(null) }
     var lastSyncPushAtMs by remember { mutableStateOf(0L) }
-    LaunchedEffect(isUiReady, isLoading, links, currentLinkIndex, episodes, currentEpisodeId, currentEpisodeNumber, currentSeasonNumber, audioTracks, subtitleTracks, videoTracks, chapters, currentChapterIndex, proxyAudioTracks, proxySubtitleTracks, proxyVideoTracks, autoFetchedSubtitleTracks, loadingStatusText, isProbing, isScraping, failedLinks, backdropUrl, logoUrl, title, activeShader, activeLazyVideoTrackUrl, activeLazyAudioTrackUrl, activeSkipInterval, skipIntervals, resolution, liveFileSize, plot, year, tags, contentRating, rating, imdbScore, tmdbScore, anilistScore, episodeScore, episodeRatingSource, activeSubtitleOverrideEnabled, subtitleSettingsVersion, isLive, isAudioOnlyStream, isAudioMode, actors, isAnime, isExhausted, exhaustionReason, exhaustionDiagnostics, watchHistoryList) {
+    LaunchedEffect(isUiReady, isLoading, links, currentLinkIndex, episodes, currentEpisodeId, currentEpisodeNumber, currentSeasonNumber, audioTracks, subtitleTracks, videoTracks, chapters, currentChapterIndex, proxyAudioTracks, proxySubtitleTracks, proxyVideoTracks, autoFetchedSubtitleTracks, loadingStatusText, isProbing, isScraping, failedLinks, backdropUrl, probingArtwork, logoUrl, title, activeShader, activeLazyVideoTrackUrl, activeLazyAudioTrackUrl, activeSkipInterval, skipIntervals, resolution, liveFileSize, plot, year, tags, contentRating, rating, imdbScore, tmdbScore, anilistScore, episodeScore, episodeRatingSource, activeSubtitleOverrideEnabled, subtitleSettingsVersion, isLive, isAudioOnlyStream, isAudioMode, actors, isAnime, isExhausted, exhaustionReason, exhaustionDiagnostics, watchHistoryList) {
         if (isUiReady) {
             val priorityKey = listOf(
                 isProbing,
@@ -535,6 +567,10 @@ fun ComposeNativeWebPlayer(
         )
     }
 
+    val currentInboundDispatcher by rememberUpdatedState(inboundDispatcher)
+    val webViewInitialized = remember { AtomicBoolean(false) }
+    val webViewPage = remember { AtomicReference<File?>(null) }
+
     BaseMpvPlayer(
         modifier = modifier,
         link = link,
@@ -565,6 +601,7 @@ fun ComposeNativeWebPlayer(
         },
         onPreInitialize = { handle, canvasWid, w, h ->
             NativePlayerBridge.shutdownWebView2Warmup()
+            webViewInitialized.set(true)
             val childHwnd = NativePlayerBridge.safeInitWebView(canvasWid, w, h)
             NativePlayerBridge.syncUiScale(globalUiScale)
             MpvLibrary.INSTANCE.mpv_set_option_string(handle, "wid", childHwnd.toString())
@@ -583,25 +620,7 @@ fun ComposeNativeWebPlayer(
         },
         onPostInitialize = { handle ->
             currentHandleValue = com.sun.jna.Pointer.nativeValue(handle)
-            val webView2DataDir = File(System.getProperty("java.io.tmpdir"), "CloudStreamWebView2")
-            webView2DataDir.mkdirs()
-            val tempFile = File(webView2DataDir, "cloudstream_controls.html")
-
-            val htmlTemplate = NativePlayerBridge.loadPlayerUiResource("/player-ui/player.html")
-            val cssContent = NativePlayerBridge.loadPlayerUiResource("/player-ui/player.css")
-            val jsContent = NativePlayerBridge.loadPlayerUiResource("/player-ui/player.js")
-
-            val rawInitialBackdrop = backdropUrl ?: (episodes.find { it.data == currentEpisodeId }?.posterUrl ?: "")
-            val initialBackdropUrl = com.lagradost.cloudstream3.desktop.utils.ImageUtils.getCachedDiskFileUri(rawInitialBackdrop, isBackdrop = true) ?: rawInitialBackdrop
-            val initialBackdropClass = if (initialBackdropUrl.isNotEmpty()) "loaded" else ""
-            val rawInitialLogo = logoUrl ?: ""
-            val initialLogoUrl = com.lagradost.cloudstream3.desktop.utils.ImageUtils.getCachedDiskFileUri(rawInitialLogo, isBackdrop = false) ?: rawInitialLogo
-            val hasLocalLogo = initialLogoUrl.isNotEmpty() && initialLogoUrl.startsWith("file:")
-            val initialLogoStyle = if (hasLocalLogo) "display: block;" else "display: none;"
-            val initialTitleStyle = if (hasLocalLogo) "display: none;" else "display: block;"
-
             val activeEp = episodes.find { it.data == currentEpisodeId }
-            val initialTitle = (title ?: "").replace("\"", "&quot;").replace("<", "&lt;").replace(">", "&gt;")
             val initialSubtitle = if (activeEp != null) {
                 val s = activeEp.season ?: 1
                 val ep = activeEp.episode
@@ -610,66 +629,35 @@ fun ComposeNativeWebPlayer(
             } else {
                 ""
             }
-            val initialSubtitleStyle = if (initialSubtitle.isNotEmpty()) "display: block;" else "display: none;"
-
-            val dynamicFontsCss = com.lagradost.cloudstream3.desktop.ui.theme.CustomFontManager.getDynamicFontFaceCss()
-            val finalCss = if (dynamicFontsCss.isNotEmpty()) "$dynamicFontsCss\n$cssContent" else cssContent
-            val initialTheme = com.lagradost.common.storage.DesktopDataStore.getKey<String>(PlayerConfig.PREF_PLAYER_UI_THEME) ?: "modern_default"
-            val initialButtonShape = com.lagradost.cloudstream3.desktop.ui.theme.AppearanceConfig.buttonShapeStyle.value.name.lowercase()
-            val initialAntiSpoiler = com.lagradost.cloudstream3.desktop.ui.theme.AppearanceConfig.antiSpoilerEnabled.value.toString()
-
-            val badgesBaseUrl = com.lagradost.cloudstream3.desktop.ui.badges.BadgeManager.getBadgesBaseUri()
-            val injectedJs = "window.__BADGES_BASE_URL__ = '$badgesBaseUrl';\n$jsContent"
-
-            val htmlContent = htmlTemplate
-                .replace("/* CSS_INJECT */", finalCss)
-                .replace("/* JS_INJECT */", injectedJs)
-                .replace("{{ACCENT_COLOR}}", accentColorHex)
-                .replace("{{ACCENT_COLOR_RGB}}", accentColorRgb)
-                .replace("{{INITIAL_BACKDROP_URL}}", initialBackdropUrl)
-                .replace("{{INITIAL_BACKDROP_CLASS}}", initialBackdropClass)
-                .replace("{{INITIAL_LOGO_URL}}", initialLogoUrl)
-                .replace("{{INITIAL_LOGO_STYLE}}", initialLogoStyle)
-                .replace("{{INITIAL_TITLE}}", initialTitle)
-                .replace("{{INITIAL_TITLE_STYLE}}", initialTitleStyle)
-                .replace("{{INITIAL_SUBTITLE}}", initialSubtitle)
-                .replace("{{INITIAL_SUBTITLE_STYLE}}", initialSubtitleStyle)
-                .replace("{{INITIAL_PLAYER_THEME}}", initialTheme)
-                .replace("{{INITIAL_BUTTON_SHAPE}}", initialButtonShape)
-                .replace("{{INITIAL_ANTI_SPOILER}}", initialAntiSpoiler)
-
-            if (htmlContent.isNotEmpty() && htmlTemplate.isNotEmpty()) {
-                tempFile.writeText(htmlContent, Charsets.UTF_8)
-            } else {
-                com.lagradost.common.logging.AppLogger.e("[NativePlayer] player-ui resources not found!")
-            }
+            val page = runCatching {
+                PlayerWebViewPage.prepare(
+                    artwork = probingArtwork,
+                    subtitle = initialSubtitle,
+                    accentColor = accentColorHex,
+                    accentRgb = accentColorRgb,
+                )
+            }.onFailure { e ->
+                com.lagradost.common.logging.AppLogger.e("Player:Web", "Failed to prepare player controls: ${e.message}", e)
+            }.getOrNull()
+            webViewPage.getAndSet(page)?.delete()
 
             NativePlayerBridge.setEventListener(object : NativePlayerBridge.NativePlayerEventListener {
                 override fun onPlayerEvent(type: String, value: String) {
-                    if (type != "message") return
+                    if (type != "message" || !webViewInitialized.get()) return
                     val rootNode = try {
                         playerObjectMapper.readTree(value)
                     } catch (t: Throwable) {
                         null
                     }
                     val event = PlayerInboundEvent.fromJson(rootNode, value)
-                    inboundDispatcher.dispatch(event)
+                    if (webViewInitialized.get()) currentInboundDispatcher.dispatch(event)
                 }
             })
 
-            if (tempFile.exists()) {
-                val uri = tempFile.absoluteFile.toURI().toString()
-                val validWebViewUrl = if (uri.startsWith("file:/") && !uri.startsWith("file:///")) {
-                    uri.replaceFirst("file:/", "file:///")
-                } else {
-                    uri
-                }
-                com.lagradost.common.logging.AppLogger.i("Player:Web", "Loading controls HTML in WebView2: $validWebViewUrl (size=${tempFile.length()} bytes)")
-                NativePlayerBridge.loadUrl(validWebViewUrl)
-            }
+            if (page != null) NativePlayerBridge.loadUrl(page.toPath().toUri().toString())
         },
         videoRenderer = { videoCanvas, _ ->
-            DisposableEffect(Unit) {
+            DisposableEffect(videoCanvas) {
                 val componentListener = object : ComponentAdapter() {
                     override fun componentResized(e: ComponentEvent) {
                         NativePlayerBridge.resizeWebViewForComponent(e.component)
@@ -691,11 +679,8 @@ fun ComposeNativeWebPlayer(
                     videoCanvas.removeComponentListener(componentListener)
                     videoCanvas.removePropertyChangeListener("graphicsConfiguration", propertyListener)
 
-                    if (isExiting) {
+                    if (webViewInitialized.getAndSet(false)) {
                         videoCanvas.isVisible = false
-                        videoCanvas.removeComponentListener(componentListener)
-                        videoCanvas.removePropertyChangeListener("graphicsConfiguration", propertyListener)
-                        NativePlayerBridge.resizeWebView(0, 0)
                         NativePlayerBridge.stopMpvSync()
                         NativePlayerBridge.setEventListener(null)
 
@@ -705,6 +690,7 @@ fun ComposeNativeWebPlayer(
 
                         NativePlayerBridge.safeDestroyWebView()
                     }
+                    webViewPage.getAndSet(null)?.delete()
                 }
             }
 

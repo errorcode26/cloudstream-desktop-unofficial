@@ -8,6 +8,17 @@ import java.net.URI
  * Handles variant discovery, URL resolution, and tag transformation.
  */
 object HlsRewriter {
+    internal enum class PlaylistKind { MASTER, OPEN_MEDIA, FINISHED_MEDIA }
+
+    internal fun classifyPlaylist(content: String): PlaylistKind {
+        var finished = false
+        for (line in content.lineSequence()) {
+            val tag = line.trim()
+            if (tag.startsWith("#EXT-X-STREAM-INF:")) return PlaylistKind.MASTER
+            if (tag == "#EXT-X-ENDLIST" || tag == "#EXT-X-PLAYLIST-TYPE:VOD") finished = true
+        }
+        return if (finished) PlaylistKind.FINISHED_MEDIA else PlaylistKind.OPEN_MEDIA
+    }
 
     private val BW_REGEX = Regex("""BANDWIDTH=(\d+)""")
     private val RES_REGEX = Regex("""RESOLUTION=(\d+)x(\d+)""")
@@ -77,9 +88,9 @@ object HlsRewriter {
         tracksListener: ProxyTracksListener? = LocalStreamProxyState,
     ): String {
         val lines = content.split("\n")
-        val isMaster = content.contains("#EXT-X-STREAM-INF")
+        val kind = classifyPlaylist(content)
 
-        if (isMaster) {
+        if (kind == PlaylistKind.MASTER) {
             val lazyAudios = mutableListOf<ProxyTrack>()
             val lazySubs = mutableListOf<ProxyTrack>()
             val lazyVideoTracks = mutableListOf<ProxyTrack>()
@@ -298,9 +309,8 @@ object HlsRewriter {
                 }
             }
 
-            val hasEndList = content.contains("#EXT-X-ENDLIST")
-            val isLiveStream = content.contains("#EXT-X-PLAYLIST-TYPE:EVENT") ||
-                (content.contains("#EXT-X-MEDIA-SEQUENCE") && !hasEndList && !content.contains("#EXT-X-PLAYLIST-TYPE:VOD"))
+            val hasEndList = lines.any { it.trim() == "#EXT-X-ENDLIST" }
+            val isLiveStream = kind == PlaylistKind.OPEN_MEDIA
             tracksListener?.onLiveStreamDetected(isLiveStream)
 
             // Guarantee #EXT-X-ENDLIST for VOD episodes/movies so MPV knows the exact duration and enables full seeking

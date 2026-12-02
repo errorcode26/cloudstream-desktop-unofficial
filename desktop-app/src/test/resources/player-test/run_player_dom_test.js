@@ -404,7 +404,7 @@ sprite.jpg#xywh=160,0,160,90
         ? mockWindow.renderTechTagsHtml(sampleLink, { compact: true, maxTags: 5 })
         : '';
     if (!probingTagsHtml.includes('srv-badge-img probing') || !probingTagsHtml.includes('torbox.png') || !probingTagsHtml.includes('hevc.png')) {
-        throw new Error('Probing card failed to render graphic badge images: ' + probingHtml);
+        throw new Error('Probing card failed to render graphic badge images: ' + probingTagsHtml);
     }
 
     const brandRatingsHtml = domElements.get('pauseInfoBrandRatings').innerHTML;
@@ -447,7 +447,7 @@ sprite.jpg#xywh=160,0,160,90
     const probingBadge = domElements.get('probingSourceCountBadge');
     const probingPlayBtn = domElements.get('probingPlayBtn');
     const probingStatus = domElements.get('linkProbingStatus');
-    if (probingBadge.style.display !== 'inline-flex' || probingBadge.textContent !== '1 source') {
+    if (probingBadge.style.display !== 'inline-flex' || probingBadge.textContent !== '1 source found') {
         throw new Error('Probing source badge missing on first link batch: ' + probingBadge.style.display + ' / ' + probingBadge.textContent);
     }
     if (probingPlayBtn.style.display !== 'inline-flex') {
@@ -473,7 +473,7 @@ sprite.jpg#xywh=160,0,160,90
             episodes: []
         }
     });
-    if (probingBadge.style.display !== 'inline-flex' || probingBadge.textContent !== '100 sources') {
+    if (probingBadge.style.display !== 'inline-flex' || probingBadge.textContent !== '100 sources found') {
         throw new Error('Probing source badge destabilized after title normalization: ' + probingBadge.style.display + ' / ' + probingBadge.textContent);
     }
     if (probingPlayBtn.style.display !== 'inline-flex') {

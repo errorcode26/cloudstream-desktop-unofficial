@@ -1,6 +1,7 @@
 package com.lagradost.cloudstream3.desktop.sandbox.protocol
 
 import com.fasterxml.jackson.core.JsonParser
+import com.fasterxml.jackson.core.JsonGenerator
 import com.fasterxml.jackson.databind.DeserializationContext
 import com.fasterxml.jackson.databind.DeserializationFeature
 import com.fasterxml.jackson.databind.JsonDeserializer
@@ -126,6 +127,7 @@ data class SerializableCookie(
     val expiresAt: Long? = null,
     val secure: Boolean = false,
     val httpOnly: Boolean = false,
+    val hostOnly: Boolean = true,
 )
 
 data class WorkerCallbackRequest(
@@ -250,6 +252,16 @@ object WorkerProtocolSerializer {
 
     fun serializeCallbackResponse(response: WorkerCallbackResponse): String {
         return mapper.writeValueAsString(response)
+    }
+
+    fun writeRequest(writer: java.io.Writer, request: WorkerRequest) = writeJson(writer, request)
+
+    fun writeCallbackResponse(writer: java.io.Writer, response: WorkerCallbackResponse) = writeJson(writer, response)
+
+    private fun writeJson(writer: java.io.Writer, message: Any) {
+        mapper.factory.createGenerator(writer).disable(JsonGenerator.Feature.AUTO_CLOSE_TARGET).use {
+            mapper.writeValue(it, message)
+        }
     }
 
     fun deserializeCallbackResponse(json: String): WorkerCallbackResponse {

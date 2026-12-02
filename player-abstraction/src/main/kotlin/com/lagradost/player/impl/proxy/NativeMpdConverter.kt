@@ -99,10 +99,17 @@ class NativeMpdConverter {
         mpdUrl: String,
         clearKey: String? = null,
         tracksListener: ProxyTracksListener? = null,
+    ): String = convertMasterPlaylist(parseManifest(mpdContent), port, sessionId, mpdUrl, clearKey, tracksListener)
+
+    internal fun convertMasterPlaylist(
+        mpd: Element,
+        port: Int,
+        sessionId: String,
+        mpdUrl: String,
+        clearKey: String?,
+        tracksListener: ProxyTracksListener?,
     ): String {
-        val doc = parseXml(mpdContent)
-        val mpd = doc.documentElement
-        val isDynamic = mpd.getAttribute("type").equals("dynamic", ignoreCase = true)
+        val isDynamic = isDynamicManifest(mpd)
         tracksListener?.onLiveStreamDetected(isDynamic)
         val baseUrl = getBaseUrl(mpdUrl)
 
@@ -271,11 +278,18 @@ class NativeMpdConverter {
         sessionId: String,
         mpdUrl: String,
         clearKey: String? = null,
+    ): String = convertMediaPlaylist(parseManifest(mpdContent), repId, port, sessionId, mpdUrl, clearKey)
+
+    internal fun convertMediaPlaylist(
+        mpd: Element,
+        repId: String,
+        port: Int,
+        sessionId: String,
+        mpdUrl: String,
+        clearKey: String?,
     ): String {
-        val doc = parseXml(mpdContent)
-        val mpd = doc.documentElement
         val baseUrl = getBaseUrl(mpdUrl)
-        val isLive = mpd.getAttribute("type") == "dynamic"
+        val isLive = isDynamicManifest(mpd)
         val availabilityStartTimeMs = if (isLive) parseIsoInstant(mpd.getAttribute("availabilityStartTime")) else null
 
         // Parse timeShiftBufferDepth for live DVR windowing (default to 180s)
@@ -670,6 +684,11 @@ class NativeMpdConverter {
             }
         }
     }
+
+    internal fun parseManifest(xml: String): Element = parseXml(xml).documentElement
+
+    internal fun isDynamicManifest(mpd: Element): Boolean =
+        mpd.getAttribute("type").equals("dynamic", ignoreCase = true)
 
     private fun parseXml(xml: String): Document {
         val factory = DocumentBuilderFactory.newInstance()

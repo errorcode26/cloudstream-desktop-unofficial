@@ -153,7 +153,7 @@ class PlayerCoreStateTest {
 
     @Test
     @Suppress("DEPRECATION_ERROR")
-    fun `buildPlayerUiSyncState maps links episodes history progress tracks and protocol urls`() = runBlocking {
+    fun `metadata update maps links episodes history progress tracks and protocol urls`() = runBlocking {
         val link0 = newExtractorLink("SrcA", "1080p", "https://cdn.example.invalid/1080.mp4", ExtractorLinkType.VIDEO)
         val link1 = newExtractorLink("SrcB", "720p", "https://cdn.example.invalid/720.mpd", ExtractorLinkType.DASH)
         val ep1 = Episode(data = "ep1", name = "Pilot", season = 1, episode = 1, posterUrl = "//cdn.example.invalid/ep1.jpg")
@@ -179,7 +179,7 @@ class PlayerCoreStateTest {
             ),
         )
 
-        val state = PlayerSyncStateBuilder.buildPlayerUiSyncState(
+        val message = PlayerSyncStateBuilder.buildMetadataUpdatePayload(
             plot = "Test plot",
             year = 2025,
             tags = listOf("Action", "Animation"),
@@ -229,6 +229,8 @@ class PlayerCoreStateTest {
             resolvedImdbId = "tt1234567",
         )
 
+        assertEquals("metadata_update", message.type)
+        val state = message.value
         assertEquals("Sample Show", state.title)
         assertEquals("https://cdn.example.invalid/backdrop.jpg", state.backdropUrl)
         assertEquals("https://cdn.example.invalid/logo.png", state.logoUrl)

@@ -6,10 +6,12 @@ import com.lagradost.common.platform.PlatformPaths
 import com.lagradost.common.storage.DesktopDataStore
 import java.io.File
 import java.nio.file.Files
+import java.sql.SQLException
 import java.util.Properties
 import kotlin.test.AfterTest
 import kotlin.test.BeforeTest
 import kotlin.test.Test
+import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertNotNull
@@ -176,30 +178,69 @@ class DatabaseFactoryTest {
     }
 
     @Test
-    fun `corrupt database is quarantined and rebuilt cleanly including live repair`() {
+    fun `startup reports corruption and leaves the database and WAL in place`() {
         val dataDir = PlatformPaths.dataDir
         val dbFile = File(dataDir, "cloudstream.db")
         val walFile = File(dataDir, "cloudstream.db-wal")
         dbFile.parentFile?.mkdirs()
-        dbFile.writeBytes("THIS_IS_NOT_A_VALID_SQLITE_FILE_HEADER".encodeToByteArray())
-        walFile.writeBytes("CORRUPT_WAL".encodeToByteArray())
+        val original = "THIS_IS_NOT_A_VALID_SQLITE_FILE_HEADER".encodeToByteArray()
+        val wal = "CORRUPT_WAL".encodeToByteArray()
+        dbFile.writeBytes(original)
+        walFile.writeBytes(wal)
 
-        val recoveredDb = DatabaseFactory.database
-        recoveredDb.cloudstreamDBQueries.insertKeyValue("after_quarantine", "healthy")
-        assertEquals("healthy", recoveredDb.cloudstreamDBQueries.selectKeyValue("after_quarantine").executeAsOneOrNull())
+        assertFailsWith<DatabaseCorruptionException> { DatabaseFactory.database }
 
-        val quarantinedBackups = dataDir.listFiles { _, name ->
-            name.startsWith("cloudstream.db.corrupt_") && name.endsWith(".bak")
-        }.orEmpty()
-        assertTrue(quarantinedBackups.isNotEmpty(), "Expected corrupt database to be quarantined as a .bak file")
+        assertContentEquals(original, dbFile.readBytes())
+        assertContentEquals(wal, walFile.readBytes())
+        assertEquals(null, DatabaseFactory.lastQuarantinedBackupFile)
+    }
 
-        // Live repair while connection is open must close the handle and rebuild cleanly on Windows
+    @Test
+    fun `explicit repair closes the live connection and rebuilds the database`() {
+        DatabaseFactory.database.cloudstreamDBQueries.insertKeyValue("before_repair", "stored")
         assertTrue(DatabaseFactory.repairDatabase())
         DatabaseFactory.database.cloudstreamDBQueries.insertKeyValue("after_live_repair", "ok")
         assertEquals(
             "ok",
             DatabaseFactory.database.cloudstreamDBQueries.selectKeyValue("after_live_repair").executeAsOneOrNull(),
         )
+    }
+
+    @Test
+    fun `a failed schema migration leaves existing settings and the schema version intact`() {
+        val dbFile = File(PlatformPaths.dataDir, "cloudstream.db")
+        val driver = JdbcSqliteDriver("jdbc:sqlite:${dbFile.absolutePath}")
+        try {
+            driver.execute(null, "CREATE TABLE KeyValueStore (key TEXT PRIMARY KEY, value TEXT NOT NULL);", 0)
+            driver.execute(null, "INSERT INTO KeyValueStore VALUES ('protected_key', 'intact');", 0)
+            driver.execute(null, "CREATE TABLE WatchHistory (placeholder INTEGER);", 0)
+            driver.execute(null, "PRAGMA user_version = 1;", 0)
+        } finally {
+            driver.close()
+        }
+
+        assertFailsWith<SQLException> { DatabaseFactory.database }
+        val verificationDriver = JdbcSqliteDriver("jdbc:sqlite:${dbFile.absolutePath}")
+        try {
+            assertEquals("intact", querySingleString(verificationDriver, "SELECT value FROM KeyValueStore WHERE key = 'protected_key';"))
+            assertEquals("1", querySingleString(verificationDriver, "PRAGMA user_version;"))
+            assertEquals("ok", querySingleString(verificationDriver, "PRAGMA quick_check(1);"))
+        } finally {
+            verificationDriver.close()
+        }
+    }
+
+    @Test
+    fun `a missing database with an existing WAL does not create an empty library`() {
+        val dbFile = File(PlatformPaths.dataDir, "cloudstream.db")
+        val walFile = File(dbFile.parentFile, "cloudstream.db-wal")
+        val original = "ORPHANED_WAL".encodeToByteArray()
+        walFile.writeBytes(original)
+
+        assertFailsWith<IllegalStateException> { DatabaseFactory.database }
+
+        assertTrue(!dbFile.exists())
+        assertContentEquals(original, walFile.readBytes())
     }
 
     @Test

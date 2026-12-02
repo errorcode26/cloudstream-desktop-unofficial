@@ -64,6 +64,14 @@ data class PlayerUiSyncState(
     val imdbId: String? = null,
     val badgesBaseUrl: String? = null,
     val ratingBadges: List<RatingBadgePayload> = emptyList(),
+    val probingArtwork: ProbingArtwork? = null,
+)
+
+data class ProbingArtwork(
+    val showKey: String,
+    val title: String,
+    val backdropCandidates: List<String>,
+    val logoCandidates: List<String>,
 )
 
 data class RatingBadgePayload(

@@ -162,6 +162,45 @@ class ProxyHandlersAndTransferE2ETest {
     }
 
     @Test
+    fun `prefetched live HLS rendition reloads from the origin after the first poll`() {
+        val renditionRequests = AtomicInteger()
+        val origin = HttpServer.create(InetSocketAddress(InetAddress.getLoopbackAddress(), 0), 0)
+        origin.createContext("/master.m3u8") { exchange ->
+            val playlist = "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1000000\nlive.m3u8\n"
+            val bytes = playlist.toByteArray()
+            exchange.sendResponseHeaders(200, bytes.size.toLong())
+            exchange.responseBody.use { it.write(bytes) }
+        }
+        origin.createContext("/live.m3u8") { exchange ->
+            val sequence = renditionRequests.incrementAndGet()
+            val playlist = "#EXTM3U\n#EXT-X-TARGETDURATION:6\n#EXT-X-MEDIA-SEQUENCE:$sequence\n#EXTINF:6,\nseg_$sequence.ts\n"
+            val bytes = playlist.toByteArray()
+            exchange.sendResponseHeaders(200, bytes.size.toLong())
+            exchange.responseBody.use { it.write(bytes) }
+        }
+        origin.start()
+        try {
+            val session = LocalStreamProxy.registerSession(emptyMap())
+            val masterUrl = "http://127.0.0.1:${origin.address.port}/master.m3u8"
+            val masterProxyUrl = LocalStreamProxy.buildProxyUrl(session, masterUrl)
+
+            fun fetch(url: String): String = client.newCall(Request.Builder().url(url).build()).execute().use { response ->
+                assertEquals(200, response.code)
+                response.body.string()
+            }
+
+            val renditionUrl = fetch(masterProxyUrl).lineSequence().first { it.startsWith("http://") }
+            val first = fetch(renditionUrl)
+            assertTrue(first.contains("#EXT-X-MEDIA-SEQUENCE:1\n"))
+            assertFalse(first.contains("#EXT-X-ENDLIST"))
+            assertTrue(fetch(renditionUrl).contains("#EXT-X-MEDIA-SEQUENCE:2\n"))
+            assertEquals(2, renditionRequests.get())
+        } finally {
+            origin.stop(0)
+        }
+    }
+
+    @Test
     fun `CENC init_decrypt and decrypt endpoints and streamingDecryptMediaSegment round-trip real AES-CTR payload`() {
         val keyHex = "00112233445566778899aabbccddeeff"
         val kidHex = "ffeeddccbbaa99887766554433221100"
@@ -259,6 +298,22 @@ class ProxyHandlersAndTransferE2ETest {
         } finally {
             origin.stop(0)
         }
+    }
+
+    @Test
+    fun `HlsSubtitleFlattener strips WebVTT header variants STYLE and NOTE blocks while preserving cue dialogue`() {
+        val raw = "\uFEFFWEBVTT - Segment 1\r\n" +
+            "X-TIMESTAMP-MAP=MPEGTS:900000,LOCAL:00:00:00.000\r\n\r\n" +
+            "STYLE\r\n::cue { color: white; }\r\n\r\n" +
+            "NOTE multiline comment\r\nsecond comment line\r\n\r\n" +
+            "00:00:01.000 --> 00:00:03.000\r\nNOTE: Stay quiet!\r\nSecond line\r\n"
+
+        val cleaned = HlsSubtitleFlattener.stripSegmentHeaderLines(raw)
+        assertFalse(cleaned.contains("WEBVTT"))
+        assertFalse(cleaned.contains("X-TIMESTAMP-MAP"))
+        assertFalse(cleaned.contains("::cue"))
+        assertFalse(cleaned.contains("multiline comment"))
+        assertTrue(cleaned.contains("00:00:01.000 --> 00:00:03.000\nNOTE: Stay quiet!\nSecond line"))
     }
 
     private fun box(type: String, payload: ByteArray): ByteArray {

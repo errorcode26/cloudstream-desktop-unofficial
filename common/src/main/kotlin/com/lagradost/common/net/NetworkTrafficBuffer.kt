@@ -120,6 +120,10 @@ object NetworkTrafficBuffer {
         }
     }
 
+    fun forgetPending(ids: Collection<Long>) {
+        synchronized(bufferLock) { ids.forEach { activeRequests.remove(it) } }
+    }
+
     fun clear() {
         synchronized(bufferLock) {
             buffer.clear()

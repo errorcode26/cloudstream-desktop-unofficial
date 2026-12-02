@@ -335,6 +335,16 @@
     let _probingPacerTimer = null;
     let _probingPacerPending = null;
     let _probingHasDiscoveredSources = false;
+    let probingDetailsExpanded = false;
+    let appLoadingDetail = '';
+    const probingSummary = {
+        discovering: 'Finding sources…',
+        selecting: 'Selecting a source…',
+        connecting: 'Testing a source…',
+        failover: 'Trying another source…',
+        buffering: 'Buffering playback…',
+        exhausted: 'Couldn’t start playback',
+    };
     let _scheduledProbingDismissTimer = null;
     let _dismissFadeOutTimer = null;
     let _dismissCleanupTimer = null;
@@ -353,18 +363,28 @@
         _dismissTransitionFn = null;
     }
 
-    function applyProbingStatusDirect(text, phase, isHtml = false) {
-        const pStatus = document.getElementById('linkProbingStatus');
-        if (!pStatus) return;
+    function probingDetailText(text) {
+        return text.replace(/(?:https?:\/\/|magnet:\?)[^\s<>"']+/gi, '[link]');
+    }
+
+    function renderProbingStatus() {
+        const summary = probingSummary[_probingPacerCurrentPhase] || probingSummary.discovering;
+        const text = probingDetailsExpanded && _probingPacerCurrentText
+            ? probingDetailText(_probingPacerCurrentText) : summary;
+        const status = document.getElementById('linkProbingStatus');
+        if (status && status.textContent !== text) status.textContent = text;
+        const activity = document.getElementById('probingActivity');
+        if (activity) activity.hidden = _probingPacerCurrentPhase === 'exhausted';
+        if (loadingStatus && appLoadingDetail) {
+            loadingStatus.textContent = probingDetailsExpanded ? probingDetailText(appLoadingDetail) : 'Preparing playback…';
+        }
+    }
+
+    function applyProbingStatusDirect(text, phase) {
         _probingPacerCurrentPhase = phase;
         _probingPacerCurrentText = text;
         _probingPacerNextChangeTime = Date.now() + 800;
-
-        if (isHtml) {
-            if (pStatus.innerHTML !== text) pStatus.innerHTML = text;
-        } else {
-            if (pStatus.textContent !== text) pStatus.textContent = text;
-        }
+        renderProbingStatus();
     }
 
     const setProbingStatus = (text, phase = '', immediate = false) => {
@@ -380,20 +400,20 @@
         if (immediate) {
             if (_probingPacerTimer) { clearTimeout(_probingPacerTimer); _probingPacerTimer = null; }
             _probingPacerPending = null;
-            applyProbingStatusDirect(text, phase, false);
+            applyProbingStatusDirect(text, phase);
             return;
         }
 
         const now = Date.now();
         if (now < _probingPacerNextChangeTime && _probingPacerCurrentText !== '') {
-            _probingPacerPending = { text, phase, isHtml: false };
+            _probingPacerPending = { text, phase };
             if (!_probingPacerTimer) {
                 _probingPacerTimer = setTimeout(() => {
                     _probingPacerTimer = null;
                     if (_probingPacerPending) {
                         const next = _probingPacerPending;
                         _probingPacerPending = null;
-                        applyProbingStatusDirect(next.text, next.phase, next.isHtml);
+                        applyProbingStatusDirect(next.text, next.phase);
                     }
                 }, Math.max(50, _probingPacerNextChangeTime - now));
             }
@@ -402,185 +422,92 @@
 
         if (_probingPacerTimer) { clearTimeout(_probingPacerTimer); _probingPacerTimer = null; }
         _probingPacerPending = null;
-        applyProbingStatusDirect(text, phase, false);
+        applyProbingStatusDirect(text, phase);
     };
 
     function applyProbingListVisibility(showDetails) {
+        probingDetailsExpanded = showDetails;
         const listEl = document.getElementById('linkProbingList');
-        const eyeBtn = document.getElementById('probingToggleDetailsBtn');
-        const iconOpen = document.getElementById('eyeIconOpen');
-        const iconClosed = document.getElementById('eyeIconClosed');
-
         if (listEl) {
-            if (showDetails) {
-                listEl.classList.remove('collapsed');
-            } else {
-                listEl.classList.add('collapsed');
-            }
+            listEl.classList.toggle('collapsed', !showDetails);
+            listEl.inert = !showDetails;
+            listEl.setAttribute('aria-hidden', String(!showDetails));
         }
-        if (eyeBtn) {
-            if (showDetails) {
-                eyeBtn.classList.add('active');
-                if (iconOpen) iconOpen.style.display = 'block';
-                if (iconClosed) iconClosed.style.display = 'none';
-            } else {
-                eyeBtn.classList.remove('active');
-                if (iconOpen) iconOpen.style.display = 'none';
-                if (iconClosed) iconClosed.style.display = 'block';
-            }
-        }
+        document.getElementById('probingToggleDetailsBtn')?.setAttribute('aria-expanded', String(showDetails));
+        renderProbingStatus();
     }
-    // Initialize probing list visibility (collapsed by default unless explicitly toggled on)
-    const savedProbingDetails = (() => { try { return window.localStorage?.getItem('cs3_show_probing_details') === 'true'; } catch (_) { return false; } })();
-    applyProbingListVisibility(savedProbingDetails);
 
-    const failedLogoUrls = window._failedLogoUrls || (window._failedLogoUrls = new Set());
+    document.getElementById('probingToggleDetailsBtn')?.addEventListener('click', (event) => {
+        event.stopPropagation();
+        applyProbingListVisibility(!probingDetailsExpanded);
+    });
+    applyProbingListVisibility(false);
 
-    function syncProbingHero(meta, fallbackTitle) {
-        const pLogo = document.getElementById('linkProbingLogo');
-        const pTitle = document.getElementById('linkProbingTitle');
-        const pBackdrop = document.getElementById('linkProbingBackdrop');
-        if (!meta) return;
+    let probingShowKey;
+    const probingArtworkRequests = new Map();
 
-        const logoUrl = (meta.logoUrl && typeof meta.logoUrl === 'string' && meta.logoUrl.trim().length > 0 && !failedLogoUrls.has(meta.logoUrl.trim()))
-            ? meta.logoUrl.trim() : null;
+    async function updateProbingImage(id, candidates, title) {
+        const key = JSON.stringify(candidates);
+        if (probingArtworkRequests.get(id)?.key === key) return;
+        const request = { key };
+        probingArtworkRequests.set(id, request);
 
-        // --- Logo / Title hero ---
-        if (logoUrl) {
-            if (pLogo && pLogo.getAttribute('data-src') !== logoUrl) {
-                pLogo.setAttribute('data-src', logoUrl);
-                // Show title as placeholder until logo decodes
-                if (pTitle) {
-                    pTitle.innerText = fallbackTitle || meta.title || '';
-                    pTitle.style.display = 'block';
-                    pTitle.classList.add('title-visible');
-                }
-                pLogo.style.display = 'block';
-                pLogo.classList.remove('logo-loaded');
-                pLogo.onload = () => {
-                    pLogo.classList.add('logo-loaded');
-                    if (pTitle) {
-                        pTitle.classList.remove('title-visible');
-                        setTimeout(() => {
-                            if (!pLogo.classList.contains('logo-loaded')) return;
-                            pTitle.style.display = 'none';
-                        }, 260);
-                    }
-                };
-                pLogo.onerror = () => {
-                    failedLogoUrls.add(logoUrl);
-                    pLogo.removeAttribute('data-src');
-                    pLogo.style.display = 'none';
-                    pLogo.classList.remove('logo-loaded');
-                    if (pTitle) {
-                        pTitle.innerText = fallbackTitle || meta.title || '';
-                        pTitle.style.display = 'block';
-                        pTitle.classList.add('title-visible');
-                    }
-                };
-                pLogo.src = logoUrl;
-                // If already decoded (disk cache hit)
-                if (pLogo.complete && pLogo.naturalWidth > 0) {
-                    pLogo.classList.add('logo-loaded');
-                    if (pTitle) {
-                        pTitle.classList.remove('title-visible');
-                        pTitle.style.display = 'none';
-                    }
-                }
-            } else if (pLogo && pLogo.getAttribute('data-src') === logoUrl) {
-                // Same URL — ensure correct visibility based on load state
-                if (pLogo.complete && pLogo.naturalWidth > 0) {
-                    pLogo.style.display = 'block';
-                    pLogo.classList.add('logo-loaded');
-                    if (pTitle) {
-                        pTitle.classList.remove('title-visible');
-                        pTitle.style.display = 'none';
-                    }
-                }
+        for (const url of candidates) {
+            const image = new Image();
+            image.src = url;
+            try {
+                await image.decode();
+            } catch (_) {
+                if (probingArtworkRequests.get(id) !== request) return;
+                continue;
             }
-        } else {
-            if (pLogo) {
-                pLogo.removeAttribute('data-src');
-                pLogo.style.display = 'none';
-                pLogo.classList.remove('logo-loaded');
-            }
-            if (pTitle) {
-                pTitle.innerText = fallbackTitle || meta.title || '';
-                pTitle.style.display = 'block';
-                pTitle.classList.add('title-visible');
-            }
-        }
+            if (probingArtworkRequests.get(id) !== request) return;
 
-        // --- Backdrop ---
-        const targetBackdrop = meta.backdropUrl || ((meta.episodes || []).find(e => e.isActive) || {}).posterUrl || '';
-        const currentBackdropSrc = pBackdrop ? (pBackdrop.getAttribute('data-src') || pBackdrop.getAttribute('src') || '') : '';
-        if (pBackdrop && targetBackdrop && currentBackdropSrc !== targetBackdrop) {
-            pBackdrop.setAttribute('data-src', targetBackdrop);
-            pBackdrop.classList.remove('loaded');
-            pBackdrop.onload = () => { pBackdrop.classList.add('loaded'); };
-            pBackdrop.onerror = () => { pBackdrop.classList.remove('loaded'); };
-            pBackdrop.src = targetBackdrop;
-            if (pBackdrop.complete && pBackdrop.naturalWidth > 0) pBackdrop.classList.add('loaded');
-        } else if (pBackdrop && targetBackdrop && currentBackdropSrc === targetBackdrop) {
-            if (!pBackdrop.getAttribute('data-src')) pBackdrop.setAttribute('data-src', targetBackdrop);
-            if (!pBackdrop.classList.contains('loaded') && pBackdrop.complete && pBackdrop.naturalWidth > 0) {
-                pBackdrop.classList.add('loaded');
+            const current = document.getElementById(id);
+            if (!current) return;
+            image.id = id;
+            if (id === 'linkProbingBackdrop') {
+                image.alt = '';
+                const isWide = image.naturalWidth >= image.naturalHeight * 1.4;
+                const fillsViewport = image.naturalWidth >= window.innerWidth &&
+                    image.naturalHeight >= window.innerHeight;
+                image.classList.add('loaded');
+                if (!isWide || !fillsViewport) image.classList.add('poster-blur');
+            } else {
+                image.alt = title;
             }
-        }
-    }
-    window.syncProbingHero = syncProbingHero;
-
-    function _deprecated_updateProbingHeroLogo(pLogo, pTitle, logoUrl, fallbackTitle) {
-        if (!pLogo && !pTitle) return;
-        const cleanLogo = (logoUrl && typeof logoUrl === 'string' && logoUrl.trim().length > 0 && !failedLogoUrls.has(logoUrl.trim())) ? logoUrl.trim() : null;
-
-        if (!cleanLogo) {
-            if (pLogo) {
-                pLogo.removeAttribute('data-src');
-                pLogo.style.display = 'none';
-            }
-            if (pTitle) {
-                pTitle.innerText = fallbackTitle || '';
-                pTitle.style.display = 'block';
+            current.replaceWith(image);
+            if (id === 'linkProbingLogo') {
+                document.getElementById('linkProbingHero')?.classList.add('has-logo');
             }
             return;
         }
-
-        if (pLogo) {
-            if (pLogo.getAttribute('data-src') !== cleanLogo) {
-                pLogo.setAttribute('data-src', cleanLogo);
-                pLogo.onload = () => { pLogo.style.display = 'block'; if (pTitle) pTitle.style.cssText = 'display: none !important;'; }; const _skipOnload = () => {
-                    pLogo.style.display = 'block';
-                    if (!failedLogoUrls.has(meta.logoUrl) && pLogo && pLogo.complete && pLogo.naturalWidth > 0 && pTitle) pTitle.style.display = 'none';
-                };
-                pLogo.onerror = () => {
-                    failedLogoUrls.add(cleanLogo);
-                    pLogo.removeAttribute('data-src');
-                    pLogo.style.display = 'none';
-                    if (pTitle) {
-                        pTitle.innerText = fallbackTitle || '';
-                        pTitle.style.display = 'block';
-                    }
-                };
-                pLogo.src = cleanLogo;
-                if (pLogo.complete && pLogo.naturalWidth > 0) { pLogo.style.display = 'block'; if (pTitle) pTitle.style.cssText = 'display: none !important;'; } else if (false) {
-                    pLogo.style.display = 'block';
-                    if (!failedLogoUrls.has(meta.logoUrl) && pLogo && pLogo.complete && pLogo.naturalWidth > 0 && pTitle) pTitle.style.display = 'none';
-                } else if (pTitle) {
-                    pTitle.innerText = fallbackTitle || '';
-                    pTitle.style.display = 'block';
-                }
-            } else if (pLogo.complete && pLogo.naturalWidth > 0) { pLogo.style.display = 'block'; if (pTitle) pTitle.style.cssText = 'display: none !important;'; } else if (false) {
-                pLogo.style.display = 'block';
-                if (pTitle) pTitle.style.display = 'none';
-            }
-        }
     }
 
-    // ── Hard-reset every overlay/timer atomically when a new playback session begins.
-    // This is the single source of truth that kills race conditions on re-entry.
+    function syncProbingArtwork(artwork) {
+        if (!artwork) return;
+        const title = document.getElementById('linkProbingTitle');
+        if (title && title.textContent !== artwork.title) title.textContent = artwork.title;
+
+        if (probingShowKey !== artwork.showKey) {
+            probingShowKey = artwork.showKey;
+            probingArtworkRequests.clear();
+            const backdrop = document.getElementById('linkProbingBackdrop');
+            backdrop?.classList.remove('loaded', 'poster-blur');
+            backdrop?.removeAttribute('src');
+            document.getElementById('linkProbingHero')?.classList.remove('has-logo');
+            const logo = document.getElementById('linkProbingLogo');
+            logo?.removeAttribute('src');
+            if (logo) logo.alt = '';
+        }
+
+        void updateProbingImage('linkProbingBackdrop', artwork.backdropCandidates, artwork.title);
+        void updateProbingImage('linkProbingLogo', artwork.logoCandidates, artwork.title);
+    }
+
+    syncProbingArtwork(window.initialProbingArtwork);
+
     function hardResetAllOverlays(options = {}) {
-        const preservePreloadedHero = !!options.preservePreloadedHero;
         const hasIncomingLinks = !!options.hasIncomingLinks;
         // Kill all pending timers that could fire from a stale session
         if (window.resumeDismissTimer) { clearTimeout(window.resumeDismissTimer); window.resumeDismissTimer = null; }
@@ -599,6 +526,8 @@
         _probingPacerCurrentText = '';
         _probingPacerCurrentPhase = '';
         _probingPacerNextChangeTime = 0;
+        appLoadingDetail = '';
+        renderProbingStatus();
         _probingHasDiscoveredSources = hasIncomingLinks;
         // New episode — treat as probing until first metadata_update arrives.
         // Prevents a racing state_update from dismissing the overlay before
@@ -633,8 +562,6 @@
         if (pContent)  { pContent.classList.remove('dismissing'); }
         const errActions = document.getElementById('linkProbingErrorActions');
         if (errActions) errActions.style.display = 'none';
-        const scanBar = document.querySelector('.probing-scan-bar');
-        if (scanBar) scanBar.style.display = '';
         const normActions = document.getElementById('linkProbingActions');
         if (normActions) normActions.style.display = '';
         const pPlayBtn = document.getElementById('probingPlayBtn');
@@ -693,24 +620,6 @@
         if (timeDisplay) timeDisplay.innerText = '0:00 / 0:00';
         chaptersBtn?.classList.add('hidden');
 
-        // Reset backdrop and logo on genuine session/episode switches, without blinking preloaded initial cold-boot art
-        if (!preservePreloadedHero) {
-            const pBackdropReset = document.getElementById('linkProbingBackdrop');
-            if (pBackdropReset) {
-                pBackdropReset.removeAttribute('data-src');
-                pBackdropReset.classList.remove('loaded');
-            }
-            const pLogoReset = document.getElementById('linkProbingLogo');
-            if (pLogoReset) {
-                pLogoReset.removeAttribute('data-src');
-                pLogoReset.classList.remove('logo-loaded');
-                pLogoReset.style.display = 'none';
-            }
-            const pTitleReset = document.getElementById('linkProbingTitle');
-            if (pTitleReset) {
-                pTitleReset.classList.remove('title-visible');
-            }
-        }
     }
 
     function updatePauseInfoBadge() {
@@ -2836,7 +2745,6 @@
                     userDismissedProbing = false;
                     // *** Atomically reset ALL state so stale timers/overlays can't race ***
                     hardResetAllOverlays({
-                        preservePreloadedHero: isInitialSession,
                         hasIncomingLinks,
                     });
                 }
@@ -2850,11 +2758,8 @@
 
                 // Immediately pre-fill the probing screen with the NEW episode's data
                 // so there is zero window where old/stale data is visible on screen.
-                const pTitle = document.getElementById('linkProbingTitle');
                 const pSubtitle = document.getElementById('linkProbingSubtitle');
-                const pLogo = document.getElementById('linkProbingLogo');
                 const pStatus = document.getElementById('linkProbingStatus');
-                const pBackdrop = document.getElementById('linkProbingBackdrop');
                 const pList = document.getElementById('linkProbingList');
 
                 // Clear stale link list only on genuine episode switch if no incoming links exist.
@@ -2869,11 +2774,6 @@
                 }
 
                 // Unified Probing Hero & Backdrop Sync
-                let showTitle = meta.title || '';
-                if (showTitle.includes(' - ')) {
-                    showTitle = showTitle.split(' - ')[0].trim();
-                }
-                syncProbingHero(meta, showTitle);
 
                 if (activeEp) {
                     const s = activeEp.season !== undefined && activeEp.season !== null ? activeEp.season : 1;
@@ -2885,59 +2785,6 @@
                     }
                 } else {
                     if (pSubtitle) pSubtitle.style.display = 'none';
-                }
-
-                if (false) { // Deprecated legacy probing hero block
-
-                // Update title, subtitle, and logo immediately
-                if (activeEp) {
-                    const s = activeEp.season !== undefined && activeEp.season !== null ? activeEp.season : 1;
-                    const ep = activeEp.episode;
-                    const epTitle = activeEp.title ? activeEp.title : `Episode ${ep}`;
-                    let showTitle = meta.title || '';
-                    if (showTitle.includes(' - ')) {
-                        showTitle = showTitle.split(' - ')[0].trim();
-                    }
-                    if (meta.logoUrl && meta.logoUrl.trim().length > 0) {
-                        if (pLogo) {
-                            pLogo.onerror = () => {
-                                pLogo.style.display = 'none';
-                                if (pTitle) { pTitle.innerText = showTitle; pTitle.style.display = 'block'; }
-                            };
-                            pLogo.onload = () => { pLogo.style.display = 'block'; if (pTitle) pTitle.style.display = 'none'; }; pLogo.onerror = () => { failedLogoUrls.add(meta.logoUrl); pLogo.style.display = 'none'; if (pTitle) { pTitle.innerText = (typeof showTitle !== 'undefined' ? showTitle : meta.title) || ''; pTitle.style.display = 'block'; } }; pLogo.src = meta.logoUrl;
-                            if (!failedLogoUrls.has(meta.logoUrl) && pLogo && pLogo.complete && pLogo.naturalWidth > 0) pLogo.style.display = 'block';
-                        }
-                        if (!failedLogoUrls.has(meta.logoUrl) && pLogo && pLogo.complete && pLogo.naturalWidth > 0 && pTitle) pTitle.style.display = 'none';
-                    } else {
-                        if (pLogo) pLogo.style.display = 'none';
-                        if (pTitle) { pTitle.innerText = showTitle; pTitle.style.display = 'block'; }
-                    }
-                    if (pSubtitle) {
-                        pSubtitle.innerText = `S${s}:E${ep} • ${epTitle}`;
-                        pSubtitle.style.display = 'block';
-                    }
-                } else {
-                    if (meta.logoUrl && meta.logoUrl.trim().length > 0) {
-                        if (pLogo) {
-                            pLogo.onerror = () => {
-                                pLogo.style.display = 'none';
-                                if (pTitle) { pTitle.innerText = meta.title || ''; pTitle.style.display = 'block'; }
-                            };
-                            pLogo.onload = () => { pLogo.style.display = 'block'; if (pTitle) pTitle.style.display = 'none'; }; pLogo.onerror = () => { failedLogoUrls.add(meta.logoUrl); pLogo.style.display = 'none'; if (pTitle) { pTitle.innerText = (typeof showTitle !== 'undefined' ? showTitle : meta.title) || ''; pTitle.style.display = 'block'; } }; pLogo.src = meta.logoUrl;
-                            if (!failedLogoUrls.has(meta.logoUrl) && pLogo && pLogo.complete && pLogo.naturalWidth > 0) pLogo.style.display = 'block';
-                        }
-                        if (!failedLogoUrls.has(meta.logoUrl) && pLogo && pLogo.complete && pLogo.naturalWidth > 0 && pTitle) pTitle.style.display = 'none';
-                    } else {
-                        if (pLogo) pLogo.style.display = 'none';
-                        if (pTitle) { pTitle.innerText = meta.title || ''; pTitle.style.display = 'block'; }
-                    }
-                    if (pSubtitle) pSubtitle.style.display = 'none';
-                }
-
-                // Update backdrop to the new episode's art directly without flashing
-                const newBackdrop = meta.backdropUrl || (activeEp ? activeEp.posterUrl : '');
-                if (pBackdrop && newBackdrop && pBackdrop.src !== newBackdrop) {
-                    pBackdrop.src = newBackdrop; }
                 }
             }
               let niceTitle = meta.title;
@@ -2958,6 +2805,8 @@
             pendingResumeMs = meta.startPositionMs;
             evaluateResumeOverlay();
         }
+
+        syncProbingArtwork(meta.probingArtwork);
 
         // Populate Pause Info Overlay
         const pauseLogo = document.getElementById('pauseInfoLogo');
@@ -3333,25 +3182,9 @@
             renderPauseCastOverlay();
             triggerMaturityAdvisory();
         }
-        const pBackdrop = document.getElementById('linkProbingBackdrop');
-        const pLogo = document.getElementById('linkProbingLogo');
-        const pTitle = document.getElementById('linkProbingTitle');
         const pList = document.getElementById('linkProbingList');
         const pContent = document.getElementById('linkProbingContent');
         const pStatus = document.getElementById('linkProbingStatus');
-        const pToggleBtn = document.getElementById('probingToggleDetailsBtn');
-
-        // Setup Persistent Eye Toggle if not already bound
-        if (pToggleBtn && !pToggleBtn.dataset.bound) {
-            pToggleBtn.dataset.bound = 'true';
-            pToggleBtn.addEventListener('click', (e) => {
-                e.stopPropagation();
-                const currState = localStorage.getItem('cs3_show_probing_details') === 'true';
-                const newState = !currState;
-                localStorage.setItem('cs3_show_probing_details', newState ? 'true' : 'false');
-                applyProbingListVisibility(newState);
-            });
-        }
 
         if (meta.isExhausted === true) {
             userDismissedProbing = false;
@@ -3365,8 +3198,6 @@
                     clearTimeout(hideTimer);
                     document.body.classList.remove('hidden-controls');
                     pOverlay.classList.add('active');
-                    const isDetailsVisible = localStorage.getItem('cs3_show_probing_details') === 'true';
-                    applyProbingListVisibility(isDetailsVisible);
                 }
             } else {
                 // Overlay is mid-dismiss but Kotlin says scraping is still live — abort the
@@ -3387,12 +3218,6 @@
             if (pContent.classList.contains('dismissing')) pContent.classList.remove('dismissing');
 
             const activeEpInfo = (meta.episodes || []).find(e => e.isActive);
-            // Unified Probing Hero & Backdrop Sync
-            let activeShowTitle = meta.title || '';
-            if (activeShowTitle.includes(' - ')) {
-                activeShowTitle = activeShowTitle.split(' - ')[0].trim();
-            }
-            syncProbingHero(meta, activeShowTitle);
 
             const pSubtitle = document.getElementById('linkProbingSubtitle');
             if (activeEpInfo) {
@@ -3406,67 +3231,6 @@
             } else {
                 if (pSubtitle) pSubtitle.style.display = 'none';
             }
-
-            if (false) { // Deprecated legacy sync block
-                const targetBackdropUrl = meta.backdropUrl || (activeEpInfo ? activeEpInfo.posterUrl : '');
-
-            // Backdrop: immediate display of cached backdrop
-            if (pBackdrop && targetBackdropUrl && pBackdrop.src !== targetBackdropUrl) {
-                pBackdrop.src = targetBackdropUrl;
-            }
-
-            // Logo or text hero (stable, fixed top position)
-            const pSubtitle = document.getElementById('linkProbingSubtitle');
-            if (activeEpInfo) {
-                const s = activeEpInfo.season !== undefined && activeEpInfo.season !== null ? activeEpInfo.season : 1;
-                const ep = activeEpInfo.episode;
-                const epTitle = activeEpInfo.title ? activeEpInfo.title : `Episode ${ep}`;
-                let showTitle = meta.title || '';
-                if (showTitle.includes(' - ')) {
-                    showTitle = showTitle.split(' - ')[0].trim();
-                }
-                if (meta.logoUrl) {
-                    if (pLogo) {
-                        if (pLogo.getAttribute('data-src') !== meta.logoUrl) {
-                            pLogo.setAttribute('data-src', meta.logoUrl);
-                            pLogo.onload = () => { pLogo.style.display = 'block'; if (pTitle) pTitle.style.display = 'none'; }; pLogo.onerror = () => { failedLogoUrls.add(meta.logoUrl); pLogo.style.display = 'none'; if (pTitle) { pTitle.innerText = (typeof showTitle !== 'undefined' ? showTitle : meta.title) || ''; pTitle.style.display = 'block'; } }; pLogo.src = meta.logoUrl;
-                        }
-                        if (!failedLogoUrls.has(meta.logoUrl) && pLogo && pLogo.complete && pLogo.naturalWidth > 0) pLogo.style.display = 'block';
-                    }
-                    if (!failedLogoUrls.has(meta.logoUrl) && pLogo && pLogo.complete && pLogo.naturalWidth > 0 && pTitle) pTitle.style.display = 'none';
-                } else {
-                    if (pLogo) {
-                        pLogo.removeAttribute('data-src');
-                        pLogo.style.display = 'none';
-                    }
-                    if (pTitle) { pTitle.innerText = showTitle; pTitle.style.display = 'block'; }
-                }
-                if (pSubtitle) {
-                    pSubtitle.innerText = `S${s}:E${ep} • ${epTitle}`;
-                    pSubtitle.style.display = 'inline-block';
-                }
-            } else {
-                if (meta.logoUrl) {
-                    if (pLogo) {
-                        if (pLogo.getAttribute('data-src') !== meta.logoUrl) {
-                            pLogo.setAttribute('data-src', meta.logoUrl);
-                            pLogo.onload = () => { pLogo.style.display = 'block'; if (pTitle) pTitle.style.display = 'none'; }; pLogo.onerror = () => { failedLogoUrls.add(meta.logoUrl); pLogo.style.display = 'none'; if (pTitle) { pTitle.innerText = (typeof showTitle !== 'undefined' ? showTitle : meta.title) || ''; pTitle.style.display = 'block'; } }; pLogo.src = meta.logoUrl;
-                        }
-                        if (!failedLogoUrls.has(meta.logoUrl) && pLogo && pLogo.complete && pLogo.naturalWidth > 0) pLogo.style.display = 'block';
-                    }
-                    if (!failedLogoUrls.has(meta.logoUrl) && pLogo && pLogo.complete && pLogo.naturalWidth > 0 && pTitle) pTitle.style.display = 'none';
-                } else {
-                    if (pLogo) {
-                        pLogo.removeAttribute('data-src');
-                        pLogo.style.display = 'none';
-                    }
-                    if (pTitle) { pTitle.innerText = meta.title || ''; pTitle.style.display = 'block'; }
-                }
-                if (pSubtitle) pSubtitle.style.display = 'none';
-            }
-
-            } // End deprecated legacy sync block
-
             // Steady Live Status label
             const totalLinks = (meta.links || []).length;
             if (totalLinks > 0) {
@@ -3483,7 +3247,7 @@
             const pBadge = document.getElementById('probingSourceCountBadge');
             if (pBadge) {
                 if (totalLinks > 0) {
-                    const badgeText = `${totalLinks} source${totalLinks === 1 ? '' : 's'}`;
+                    const badgeText = `${totalLinks} source${totalLinks === 1 ? '' : 's'} found`;
                     if (pBadge.textContent !== badgeText) {
                         pBadge.textContent = badgeText;
                     }
@@ -3572,10 +3336,11 @@
 
                     if (failedInfo) {
                         st = 'failed';
-                        const cleanReason = failedInfo.reason ? (failedInfo.reason.length > 25 ? failedInfo.reason.slice(0, 25) + '…' : failedInfo.reason) : 'FAILED';
-                        const err = `FAILED • ${cleanReason}`;
+                        const reason = probingDetailText(failedInfo.reason || '');
+                        const cleanReason = reason.length > 25 ? reason.slice(0, 25) + '…' : reason;
+                        const err = cleanReason ? `FAILED • ${cleanReason}` : 'FAILED';
                         statusKey = `failed:${err}`;
-                        statusBadgeHtml = `<span class="link-status-badge failed"><svg width="10" height="10" viewBox="0 0 24 24" fill="currentColor"><path d="M19 6.41L17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z"/></svg> ${err}</span>`;
+                        statusBadgeHtml = `<span class="link-status-badge failed"><svg width="10" height="10" viewBox="0 0 24 24" fill="currentColor"><path d="M19 6.41L17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z"/></svg> ${escapeHtml(err)}</span>`;
                     } else if (currIdx >= 0 && l.index === currIdx) {
                         st = 'active';
                         statusKey = 'active';
@@ -3586,7 +3351,7 @@
                         statusBadgeHtml = `<span class="link-status-badge queue">QUEUED</span>`;
                     }
 
-                    const rawProbingName = l.name || ('Source ' + (i + 1));
+                    const rawProbingName = probingDetailText(l.name || `Source ${i + 1}`);
                     let cleanProbingName = rawProbingName.replace(/^[⚡\s]+/, '').trim();
                     cleanProbingName = cleanProbingName.replace(/\[\s*0+(?:\.0+)?\s*(?:GB|MB|GiB|MiB|B|KB)\s*\]|\(\s*0+(?:\.0+)?\s*(?:GB|MB|GiB|MiB|B|KB)\s*\)|\b0+(?:\.0+)?\s*(?:GB|MB|GiB|MiB|B|KB)\b/gi, '').trim();
                     cleanProbingName = cleanProbingName.replace(/\[\s*\]|\(\s*\)/g, '').replace(/[\s\-_•/·:]+$/g, '').trim();
@@ -3651,12 +3416,14 @@
                         card._clickBound = true;
                         card.style.cursor = 'pointer';
                         card.onclick = () => { send('changeLink', card.dataset.url); };
+                        const provider = probingDetailText(l.source || '');
                         card.innerHTML = `
                             <div class="link-probing-main">
                                 <div class="link-title-wrap" style="display: flex; align-items: center; gap: 4px; min-width: 0;">
                                     <span style="font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 420px;">${escapeHtml(cleanProbingName)}</span>
                                     ${qualityHtml}
                                 </div>
+                                ${provider && !cleanProbingName.toLowerCase().includes(provider.toLowerCase()) ? `<span class="link-probing-provider">${escapeHtml(provider)}</span>` : ''}
                                 ${probingTagsHtml ? `<div class="link-probing-tags-row">${probingTagsHtml}</div>` : ''}
                             </div>
                             <div class="link-badge-container">${statusBadgeHtml}</div>
@@ -3738,7 +3505,6 @@
         // Handle Exhausted / Failure State
         const errActions = document.getElementById('linkProbingErrorActions');
         const normActions = document.getElementById('linkProbingActions');
-        const scanBar = document.querySelector('.probing-scan-bar');
         if (meta.isExhausted === true) {
             userDismissedProbing = false;
             cancelProbingDismissalAnimations();
@@ -3753,27 +3519,17 @@
             if (pContent) {
                 pContent.classList.remove('dismissing');
             }
-            if (scanBar && scanBar.style.display !== 'none') scanBar.style.display = 'none';
             if (normActions && normActions.style.display !== 'none') normActions.style.display = 'none';
             if (errActions) {
                 if (errActions.style.display !== 'flex') errActions.style.display = 'flex';
-                const errMsg = document.getElementById('probingErrorMessage');
-                if (errMsg) errMsg.innerText = meta.exhaustionReason || 'No stream sources found';
                 const retryBtn = document.getElementById('probingRetryBtn');
                 if (retryBtn) { retryBtn.style.opacity = ''; retryBtn.style.pointerEvents = ''; }
                 const serversBtn = document.getElementById('probingServersBtn');
                 if (serversBtn) serversBtn.style.display = (meta.links && meta.links.length > 0) ? 'inline-flex' : 'none';
             }
-            if (pStatus) {
-                applyProbingStatusDirect(meta.exhaustionReason || 'No streaming sources available', 'exhausted', false); } /*
-            }
-
-            }
-
-
-            }
+            applyProbingStatusDirect(meta.exhaustionReason || 'No streaming sources available', 'exhausted');
             const pList = document.getElementById('linkProbingList');
-            */ const pList = document.getElementById('linkProbingList'); if (pList && (!meta.links || meta.links.length === 0)) {
+            if (pList && (!meta.links || meta.links.length === 0)) {
                 pList.innerHTML = `
                     <div style="padding: 26px 16px; text-align: center; color: var(--text-secondary); font-size: 13.5px; line-height: 1.5;">
                         <svg viewBox="0 0 24 24" width="30" height="30" fill="rgba(255,255,255,0.3)" style="margin-bottom: 8px; display: block; margin-left: auto; margin-right: auto;"><path d="M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm1 15h-2v-2h2v2zm0-4h-2V7h2v6z"/></svg>
@@ -3783,7 +3539,6 @@
             }
         } else {
             if (errActions && errActions.style.display !== 'none') errActions.style.display = 'none';
-            if (scanBar && scanBar.style.display !== '') scanBar.style.display = '';
             if (normActions && meta.isProbing === true && normActions.style.display !== 'flex') normActions.style.display = 'flex';
         }
 
@@ -4357,27 +4112,6 @@
             chaptersBtn?.classList.remove('hidden');
         } else {
             chaptersBtn?.classList.add('hidden');
-            /*
-        } else {
-            chaptersBtn?.classList.add('hidden');
-
-        // Reset backdrop and logo so stale media from previous session does not persist
-        const pBackdropReset = document.getElementById('linkProbingBackdrop');
-        if (pBackdropReset) {
-            pBackdropReset.removeAttribute('data-src');
-            pBackdropReset.classList.remove('loaded');
-        }
-        const pLogoReset = document.getElementById('linkProbingLogo');
-        if (pLogoReset) {
-            pLogoReset.removeAttribute('data-src');
-            pLogoReset.classList.remove('logo-loaded');
-            pLogoReset.style.display = 'none';
-        }
-        const pTitleReset = document.getElementById('linkProbingTitle');
-        if (pTitleReset) {
-            pTitleReset.classList.remove('title-visible');
-        }
-            */
             if (document.getElementById('chaptersPanel')?.classList.contains('open')) {
                 closeAllPanels();
             }
@@ -5029,9 +4763,9 @@
         if (s.isAppLoading !== undefined) {
             isAppLoading = s.isAppLoading === true;
         }
-        if (s.loadingStatusText !== undefined && s.loadingStatusText !== null) {
-            const lStatus = document.getElementById('loadingStatus');
-            if (lStatus) lStatus.innerText = s.loadingStatusText;
+        if (typeof s.loadingStatusText === 'string') {
+            appLoadingDetail = s.loadingStatusText;
+            renderProbingStatus();
         }
 
         if (s.interpolationEnabled !== undefined) {
@@ -5239,8 +4973,8 @@
         return count > 0 ? `${count}ch` : '';
     };
 
-    const renderStatsForNerds = () => {
-        const st = _nerdStats;
+    const renderDiagnostics = ({ stats, fileSizeLabel, playbackSpeed, bufferEndMs, positionMs, viewportWidth, viewportHeight, devicePixelRatio }) => {
+        const st = stats;
         const setStatVal = (id, text, cls) => {
             const el = document.getElementById(id);
             if (!el) return;
@@ -5264,16 +4998,16 @@
         // Stream container, size, speed, protocol
         const containerParts = [];
         if (isStatStrValid(st.fileFormat)) containerParts.push(String(st.fileFormat).split(',')[0].trim());
-        const sizeLabel = formatByteCount(st.fileSizeBytes) || (isStatStrValid(window.currentFileSize) ? window.currentFileSize : '');
+        const sizeLabel = formatByteCount(st.fileSizeBytes) || (isStatStrValid(fileSizeLabel) ? fileSizeLabel : '');
         if (sizeLabel) containerParts.push(sizeLabel);
-        const spd = typeof st.playbackSpeed === 'number' && st.playbackSpeed > 0 ? st.playbackSpeed : (window.currentSpeed || 1.0);
+        const spd = typeof st.playbackSpeed === 'number' && st.playbackSpeed > 0 ? st.playbackSpeed : (playbackSpeed || 1.0);
         containerParts.push(`${spd.toFixed(2)}×`);
         if (isStatStrValid(st.streamProtocol)) containerParts.push(st.streamProtocol);
         setStatVal('sStreamContainer', containerParts.join(' · '));
 
         // Cache & network speed
-        const fallbackCacheSec = (typeof window._latestStateBufferMs === 'number' && window._latestStateBufferMs >= currentPosMs)
-            ? Math.max(0, (window._latestStateBufferMs - currentPosMs) / 1000)
+        const fallbackCacheSec = (typeof bufferEndMs === 'number' && bufferEndMs >= positionMs)
+            ? Math.max(0, (bufferEndMs - positionMs) / 1000)
             : null;
         const cacheSec = (typeof st.demuxerCacheDurationSec === 'number' && st.demuxerCacheDurationSec >= 0)
             ? st.demuxerCacheDurationSec
@@ -5288,9 +5022,9 @@
         setStatVal('sBuffer', cacheText, st.pausedForCache ? 'warn' : (cacheParts.length === 0 ? 'muted' : ''));
 
         // Viewport
-        const dprNum = window.devicePixelRatio || 1;
-        const vpW = Math.round(window.innerWidth * dprNum);
-        const vpH = Math.round(window.innerHeight * dprNum);
+        const dprNum = devicePixelRatio || 1;
+        const vpW = Math.round(viewportWidth * dprNum);
+        const vpH = Math.round(viewportHeight * dprNum);
         setStatVal('sViewport', `${vpW} × ${vpH} @ ${dprNum.toFixed(2)}× DPR`);
 
         // Video codec & pixel format
@@ -5407,6 +5141,16 @@
             }
         }
     };
+    const renderStatsForNerds = () => renderDiagnostics({
+        stats: _nerdStats,
+        fileSizeLabel: window.currentFileSize,
+        playbackSpeed: window.currentSpeed,
+        bufferEndMs: window._latestStateBufferMs,
+        positionMs: currentPosMs,
+        viewportWidth: window.innerWidth,
+        viewportHeight: window.innerHeight,
+        devicePixelRatio: window.devicePixelRatio,
+    });
     window.renderStatsForNerds = renderStatsForNerds;
 
     window.copyStatsForNerds = () => {
@@ -6347,8 +6091,7 @@
         btn.innerHTML = `<svg viewBox="0 0 24 24" fill="currentColor" width="16" height="16"><path d="M12 4V2A10 10 0 0 0 2 12h2a8 8 0 0 1 8-8z"><animateTransform attributeName="transform" type="rotate" from="0 12 12" to="360 12 12" dur="1s" repeatCount="indefinite"/></path></svg> Skipping...`;
         btn.style.opacity = '0.7';
         btn.style.pointerEvents = 'none';
-        const pStatus = document.getElementById('linkProbingStatus');
-        if (pStatus) pStatus.innerText = 'Skipping discovery • Connecting to best source…';
+        setProbingStatus('Skipping discovery • Connecting to best source…', 'connecting', true);
         dismissProbingOverlay(true);
         send('skipScraping'); 
     });
@@ -8128,7 +7871,7 @@
             speeds.forEach(sp => {
                 const isAct = Math.abs(currentSpeed - sp) < 0.05;
                 html += `
-                    <div class="ctx-sub-item ${isAct ? 'active' : ''}" onclick="currentSpeed=${sp};window.currentSpeed=${sp};window.syncSpeedBadge?.(${sp});send('setSpeed',${sp});showHudToast('Speed: ${sp}x');closeContextMenu();">
+                    <div class="ctx-sub-item ${isAct ? 'active' : ''}" onclick="window.applySpeed(${sp});showHudToast('Speed: ${sp}x');closeContextMenu();">
                         <span>${sp === 1.0 ? '1.0x (Normal)' : sp + 'x'}</span>
                         <span class="ctx-sub-check">${isAct ? SVGS.check : ''}</span>
                     </div>`;
@@ -8529,25 +8272,16 @@
                 }
                 break;
             case 'Equal': case 'NumpadAdd': case 'BracketRight':
-                currentSpeed = Math.min(4.0, Math.round((currentSpeed + 0.25) * 100) / 100);
-                window.currentSpeed = currentSpeed;
-                send('setSpeed', currentSpeed);
+                applySpeed(currentSpeed + 0.25);
                 showHudToast(`Speed: ${currentSpeed}x`);
-                syncSpeedBadge(currentSpeed);
                 break;
             case 'Minus': case 'NumpadSubtract': case 'BracketLeft':
-                currentSpeed = Math.max(0.25, Math.round((currentSpeed - 0.25) * 100) / 100);
-                window.currentSpeed = currentSpeed;
-                send('setSpeed', currentSpeed);
+                applySpeed(currentSpeed - 0.25);
                 showHudToast(`Speed: ${currentSpeed}x`);
-                syncSpeedBadge(currentSpeed);
                 break;
             case 'Backspace':
-                currentSpeed = 1.0;
-                window.currentSpeed = 1.0;
-                send('setSpeed', 1.0);
+                applySpeed(1.0);
                 showHudToast('Speed: 1.0x (Normal)');
-                syncSpeedBadge(1.0);
                 break;
             case 'KeyZ':
                 subDelaySec = Math.round((subDelaySec - 0.1) * 10) / 10;

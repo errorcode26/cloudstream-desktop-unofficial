@@ -16,6 +16,7 @@ import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -23,6 +24,8 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+import okio.buffer
+import okio.source
 import org.slf4j.LoggerFactory
 import java.io.BufferedWriter
 import java.io.Closeable
@@ -37,7 +40,7 @@ class SandboxProcessManager(
     val containerName: String = "CloudStream.PluginWorker.Sandbox.v2",
     val memoryLimitBytes: Long = 3072L * 1024L * 1024L,
     private val scope: CoroutineScope,
-    var onCallbackRequest: (suspend (WorkerCallbackRequest) -> Unit)? = null,
+    private val createCallbackHandler: (CoroutineScope, (WorkerCallbackResponse) -> Unit) -> SandboxHostCallbackHandler,
 ) : Closeable {
 
     companion object {
@@ -55,7 +58,8 @@ class SandboxProcessManager(
     private val processStateLock = Any()
     private val workerGeneration = AtomicLong(0L)
     private val pendingRequests = ConcurrentHashMap<Long, PendingWorkerRequest>()
-    private val activeWorkerNetworkRequests = ConcurrentHashMap<Long, Long>()
+    private val callbackSlots = SandboxCallbackSlots()
+    private var currentCallbackJob: Job? = null
 
     @Volatile
     private var currentJobObject: WindowsJobObject? = null
@@ -323,18 +327,33 @@ class SandboxProcessManager(
         }
 
         val generation = workerGeneration.incrementAndGet()
+        val writer = BufferedWriter(OutputStreamWriter(process.stdin, StandardCharsets.UTF_8), 8192)
+        val callbackJob = SupervisorJob(scope.coroutineContext[Job])
+        val callbackScope = CoroutineScope(scope.coroutineContext + callbackJob)
+        val reply: (WorkerCallbackResponse) -> Unit = { response ->
+            synchronized(writer) {
+                if (callbackJob.isActive) {
+                    WorkerProtocolSerializer.writeCallbackResponse(writer, response)
+                    writer.newLine()
+                    writer.flush()
+                }
+            }
+        }
+        val handler = createCallbackHandler(callbackScope, reply)
         synchronized(processStateLock) {
             this.currentProcess = process
             this.currentJobObject = job
-            this.processWriter = BufferedWriter(OutputStreamWriter(process.stdin, StandardCharsets.UTF_8), 65536)
+            this.processWriter = writer
+            this.currentCallbackJob = callbackJob
         }
 
         // Background stderr logger (launched before stdout reader so termination can join it deterministically)
         val stderrJob = scope.launch {
-            val errReader = process.stderr.bufferedReader(StandardCharsets.UTF_8)
+            val errReader = process.stderr.source().buffer()
+            val activeWorkerNetworkRequests = HashMap<Long, Long>()
             try {
                 while (isActive) {
-                    val errLine = errReader.readLine() ?: break
+                    val errLine = errReader.readWorkerLine(SandboxResourceLimits.LOG_LINE_BYTES) ?: break
                     val trimmed = errLine.trim()
                     if (trimmed.isEmpty()) continue
 
@@ -343,6 +362,8 @@ class SandboxProcessManager(
                         val parts = payload.split("|", limit = 5)
                         if (parts.size >= 5) {
                             val workerId = parts[0].toLongOrNull() ?: 0L
+                            if (workerId in activeWorkerNetworkRequests || activeWorkerNetworkRequests.size >=
+                                com.lagradost.common.net.NetworkTrafficBuffer.DEFAULT_MAX_CAPACITY) continue
                             val method = parts[1]
                             val host = parts[2]
                             val path = parts[3]
@@ -395,31 +416,43 @@ class SandboxProcessManager(
                         }
                     }
                 }
+            } catch (e: SandboxSizeLimit) {
+                logger.warn("Recycling worker after oversized diagnostic line: {}", e.message)
+                recycleWorker(expectedGeneration = generation)
             } catch (t: Throwable) {
                 logger.debug("Worker stderr reader stopped: ${t.message}")
+            } finally {
+                com.lagradost.common.net.NetworkTrafficBuffer.forgetPending(activeWorkerNetworkRequests.values)
             }
         }
 
         // Background stdout reader
         scope.launch {
-            val reader = java.io.BufferedReader(java.io.InputStreamReader(process.stdout, StandardCharsets.UTF_8), 65536)
+            val reader = process.stdout.source().buffer()
             try {
                 while (isActive) {
-                    val line = reader.readLine() ?: break
+                    val line = reader.readWorkerLine(SandboxResourceLimits.MESSAGE_BYTES) ?: break
                     val trimmed = line.trim()
                     if (!trimmed.startsWith("{") || !trimmed.endsWith("}")) {
-                        logger.debug("Ignoring non-JSON line from worker stdout: {}", trimmed)
+                        logger.debug("Ignoring non-JSON worker message ({} characters)", trimmed.length)
                         continue
                     }
 
                     if (trimmed.contains("\"type\":\"CALLBACK_REQUEST\"") || trimmed.contains("\"callbackId\"")) {
                         try {
                             val cbReq = WorkerProtocolSerializer.deserializeCallbackRequest(trimmed)
-                            scope.launch {
-                                onCallbackRequest?.invoke(cbReq)
+                            if (!callbackJob.isActive) break
+                            when (cbReq.action) {
+                                WorkerCallbackRequest.ACTION_PROXY_FETCH, WorkerCallbackRequest.ACTION_SOLVE_CLOUDFLARE -> {
+                                    if (!callbackSlots.tryLaunch(callbackScope) { handler.handleWorkerCallback(cbReq) }) {
+                                        reply(WorkerCallbackResponse(cbReq.callbackId, success = false, statusCode = 429,
+                                            error = "Sandbox callback capacity reached"))
+                                    }
+                                }
+                                else -> handler.handleWorkerCallback(cbReq)
                             }
                         } catch (e: Throwable) {
-                            logger.error("Failed to parse callback request from worker: $trimmed", e)
+                            logger.warn("Worker callback could not be processed ({})", e.javaClass.simpleName)
                         }
                         continue
                     }
@@ -432,12 +465,16 @@ class SandboxProcessManager(
                             pending.deferred.complete(resp)
                         }
                     } catch (e: Throwable) {
-                        logger.error("Failed to parse response JSON from worker: $line", e)
+                        logger.warn("Invalid worker response ({})", e.javaClass.simpleName)
                     }
                 }
+            } catch (e: SandboxSizeLimit) {
+                logger.warn("Recycling worker after oversized protocol frame: {}", e.message)
+                recycleWorker(expectedGeneration = generation)
             } catch (e: Throwable) {
                 logger.warn("Worker stdout reader stream closed: ${e.message}")
             } finally {
+                callbackJob.cancel()
                 handleWorkerTermination(process, job, generation, stderrJob)
             }
         }
@@ -468,7 +505,7 @@ class SandboxProcessManager(
                 currentProcess = null
                 processWriter = null
                 currentJobObject = null
-                activeWorkerNetworkRequests.clear()
+                currentCallbackJob = null
                 true
             } else {
                 false
@@ -577,19 +614,8 @@ class SandboxProcessManager(
 
     fun sendDirect(request: WorkerRequest) {
         val writer = processWriter ?: throw IOException("Process stdin writer is not available (worker exited: $lastExitCode)")
-        val json = WorkerProtocolSerializer.serializeRequest(request)
         synchronized(writer) {
-            writer.write(json)
-            writer.newLine()
-            writer.flush()
-        }
-    }
-
-    fun sendCallbackResponse(response: WorkerCallbackResponse) {
-        val writer = processWriter ?: return
-        val json = WorkerProtocolSerializer.serializeCallbackResponse(response)
-        synchronized(writer) {
-            writer.write(json)
+            WorkerProtocolSerializer.writeRequest(writer, request)
             writer.newLine()
             writer.flush()
         }
@@ -613,7 +639,8 @@ class SandboxProcessManager(
             processWriter = null
             currentJobObject = null
             activeStartupJob = null
-            activeWorkerNetworkRequests.clear()
+            currentCallbackJob?.cancel()
+            currentCallbackJob = null
         }
         oldStartup?.cancel()
         if (oldGen > 0L) {

@@ -27,7 +27,7 @@ object PlayerSyncStateBuilder {
         }
     }
 
-    fun buildPlayerUiSyncState(
+    fun buildMetadataUpdatePayload(
         plot: String?,
         year: Int?,
         tags: List<String>?,
@@ -80,7 +80,8 @@ object PlayerSyncStateBuilder {
         anilistScore: Double? = null,
         episodeScore: Double? = null,
         episodeRatingSource: RatingSource? = null,
-    ): PlayerUiSyncState {
+        probingArtwork: ProbingArtwork? = null,
+    ): MetadataUpdatePayloadWrapper {
         val rawBackdrop = backdropUrl?.let { raw -> if (raw.startsWith("//")) "https:$raw" else raw }
         val rawLogo = logoUrl?.let { raw -> if (raw.startsWith("//")) "https:$raw" else raw }
         val safeBackdrop = com.lagradost.cloudstream3.desktop.utils.ImageUtils.getCachedDiskFileUri(rawBackdrop, isBackdrop = true) ?: rawBackdrop
@@ -141,7 +142,7 @@ object PlayerSyncStateBuilder {
         val audioVolumeMax = com.lagradost.common.storage.DesktopDataStore.getKey<Boolean>(PlayerConfig.PREF_AUDIO_VOLUME_MAX) ?: false
         val audioDelay = com.lagradost.common.storage.DesktopDataStore.getKey<Float>(PlayerConfig.PREF_AUDIO_DELAY) ?: 0f
 
-        return PlayerUiSyncState(
+        val state = PlayerUiSyncState(
             plot = plot,
             year = year,
             tags = tags,
@@ -150,6 +151,7 @@ object PlayerSyncStateBuilder {
             isProbing = isProbing,
             isScraping = isScraping,
             backdropUrl = safeBackdrop,
+            probingArtwork = probingArtwork,
             logoUrl = safeLogo,
             currentLinkIndex = currentLinkIndex,
             failedLinks = failedLinks.map { FailedLinkPayload(it.key, it.value, links.getOrNull(it.key)?.url) },
@@ -336,6 +338,7 @@ object PlayerSyncStateBuilder {
                 episodeRatingSource = episodeRatingSource,
             ),
         )
+        return MetadataUpdatePayloadWrapper(value = state)
     }
 
     private fun buildPauseRatingBadges(

@@ -7,11 +7,7 @@ import io.ktor.server.application.ApplicationCall
 import io.ktor.server.response.header
 import io.ktor.server.response.respond
 import io.ktor.server.response.respondBytes
-import io.ktor.server.response.respondBytesWriter
-import io.ktor.utils.io.writeFully
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.async
-import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import okhttp3.CacheControl
@@ -32,6 +28,7 @@ internal object ProxyRequestHandler {
         resolveEffectiveUserAgent: (String?, String?, String?) -> String,
         tracksListener: ProxyTracksListener?,
     ) {
+        var stage = "request parsing"
         try {
             val sessionId = call.request.queryParameters["s"]
             val encodedUrl = call.request.queryParameters["u"]
@@ -51,8 +48,6 @@ internal object ProxyRequestHandler {
                 }
             }
 
-            AppLogger.i("Proxy:LocalStream", "Action=$action, rep=$rep, hasCk=${clearKey != null}, hasKid=${kid != null}, hasK=${k != null}, encodedUrl=$encodedUrl")
-
             if (sessionId == null || encodedUrl == null) {
                 call.respond(HttpStatusCode.NotFound)
                 return
@@ -66,12 +61,14 @@ internal object ProxyRequestHandler {
                 return
             }
 
+            stage = "cache lookup"
             val cachedDeferred = session.masterCache[url]
             if (cachedDeferred != null) {
-                val bytes = cachedDeferred.await()
-                if (bytes.isNotEmpty()) {
+                val cached = cachedDeferred.await()
+                val available = if (cached?.reusable == true) true else session.masterCache.remove(url, cachedDeferred)
+                if (available && cached != null && cached.bytes.isNotEmpty()) {
                     call.response.header("Content-Type", "application/vnd.apple.mpegurl")
-                    call.respondBytes(bytes, status = HttpStatusCode.OK)
+                    call.respondBytes(cached.bytes, status = HttpStatusCode.OK)
                     return
                 }
             }
@@ -100,9 +97,8 @@ internal object ProxyRequestHandler {
             if (action == "dash" && rep != null) {
                 val cachedEntry = session.mpdCache[url]
                 if (cachedEntry != null) {
-                    val isLive = cachedEntry.content.contains("type=\"dynamic\"") || cachedEntry.content.contains("type='dynamic'")
                     val age = System.currentTimeMillis() - cachedEntry.timestamp
-                    if (!isLive || age < 1000L) {
+                    if (!cachedEntry.isDynamic || age < 1000L) {
                         val m3u8 = NativeMpdConverter().convertMediaPlaylist(cachedEntry.content, rep, port, sessionId, url, clearKey)
                         call.response.header("Content-Type", "application/vnd.apple.mpegurl")
                         call.respondBytes(m3u8.toByteArray(Charsets.UTF_8), status = HttpStatusCode.OK)
@@ -111,6 +107,7 @@ internal object ProxyRequestHandler {
                 }
             }
 
+            stage = "local file lookup"
             // Local File Interception: bypass network stack for local subtitle paths
             val isLocalFilePath = (url.length >= 3 && url[1] == ':' && (url[2] == '\\' || url[2] == '/')) ||
                 url.startsWith("/")
@@ -134,6 +131,7 @@ internal object ProxyRequestHandler {
                 return
             }
 
+            stage = "upstream fetch"
             val mergedHeaders = session.headers.toMutableMap()
             val keysToRemove = mergedHeaders.keys.filter {
                 it.equals("Accept-Encoding", ignoreCase = true) ||
@@ -273,10 +271,10 @@ internal object ProxyRequestHandler {
             }
 
             if (action == "init_decrypt") {
+                stage = "initialization segment processing"
                 val rawBytes = withContext(Dispatchers.IO) {
-                    response.body?.source()?.readByteArray() ?: ByteArray(0)
+                    response.use { it.body.source().readByteArray() }
                 }
-                response.body?.close()
                 ProxyPrefetchEngine.rawInitSegmentCache[url] = InitCacheEntry(rawBytes, System.currentTimeMillis())
                 val cleaned = StreamDecryptor.cleanInitSegment(rawBytes)
                 ProxyPrefetchEngine.initSegmentCache[url] = InitCacheEntry(cleaned, System.currentTimeMillis())
@@ -287,10 +285,10 @@ internal object ProxyRequestHandler {
             }
 
             if (action == "decrypt") {
+                stage = "media segment processing"
                 val mediaBytes = withContext(Dispatchers.IO) {
-                    response.body?.source()?.readByteArray() ?: ByteArray(0)
+                    response.use { it.body.source().readByteArray() }
                 }
-                response.body?.close()
 
                 var rawInitBytes: ByteArray? = null
                 if (initUrl != null) {
@@ -299,18 +297,14 @@ internal object ProxyRequestHandler {
                         try {
                             val initReqBuilder = Request.Builder().url(initUrl)
                             mergedHeaders.forEach { (k, v) -> initReqBuilder.safeHeader(k, v) }
-                            val initResp = client.newCall(initReqBuilder.build()).await()
-                            if (initResp.isSuccessful) {
-                                val fetchedRaw = initResp.body?.source()?.readByteArray()
-                                initResp.body?.close()
-                                if (fetchedRaw != null && fetchedRaw.isNotEmpty()) {
-                                    rawInitBytes = fetchedRaw
-                                    ProxyPrefetchEngine.rawInitSegmentCache[initUrl] = InitCacheEntry(fetchedRaw, System.currentTimeMillis())
-                                    val cleaned = StreamDecryptor.cleanInitSegment(fetchedRaw)
-                                    ProxyPrefetchEngine.initSegmentCache[initUrl] = InitCacheEntry(cleaned, System.currentTimeMillis())
-                                }
-                            } else {
-                                initResp.body?.close()
+                            val fetchedRaw = client.newCall(initReqBuilder.build()).await().use { initResp ->
+                                if (initResp.isSuccessful) initResp.body.source().readByteArray() else null
+                            }
+                            if (fetchedRaw != null && fetchedRaw.isNotEmpty()) {
+                                rawInitBytes = fetchedRaw
+                                ProxyPrefetchEngine.rawInitSegmentCache[initUrl] = InitCacheEntry(fetchedRaw, System.currentTimeMillis())
+                                val cleaned = StreamDecryptor.cleanInitSegment(fetchedRaw)
+                                ProxyPrefetchEngine.initSegmentCache[initUrl] = InitCacheEntry(cleaned, System.currentTimeMillis())
                             }
                         } catch (e: Exception) {
                             AppLogger.w("Proxy:LocalStream", "Failed to fetch init segment: ${e.message}")
@@ -352,21 +346,22 @@ internal object ProxyRequestHandler {
             }
 
             if (action == "dash") {
-                val mpdContent = withContext(Dispatchers.IO) {
-                    response.body?.source()?.readUtf8() ?: ""
-                }
-                response.body?.close()
-                session.mpdCache[url] = LocalStreamProxy.MpdCacheEntry(mpdContent, System.currentTimeMillis())
-                val m3u8 = if (rep == null) {
-                    NativeMpdConverter().convertMasterPlaylist(mpdContent, port, sessionId, url, clearKey, tracksListener)
-                } else {
-                    NativeMpdConverter().convertMediaPlaylist(mpdContent, rep, port, sessionId, url, clearKey)
-                }
-                call.response.header("Content-Type", "application/vnd.apple.mpegurl")
-                call.respondBytes(m3u8.toByteArray(Charsets.UTF_8), status = HttpStatusCode.OK)
+                stage = "DASH playlist response"
+                DashPlaylistResponse.respond(
+                    call = call,
+                    response = response,
+                    session = session,
+                    port = port,
+                    sessionId = sessionId,
+                    url = url,
+                    representation = rep,
+                    clearKey = clearKey,
+                    tracksListener = tracksListener,
+                )
                 return
             }
 
+            stage = "upstream body detection"
             val upstreamContentType = response.header("Content-Type") ?: ""
             val rawContentType = upstreamContentType.ifBlank { "application/octet-stream" }
             val isNonMediaType = rawContentType.contains("javascript", ignoreCase = true) ||
@@ -389,96 +384,32 @@ internal object ProxyRequestHandler {
             }
 
             if (isM3u8) {
-                try {
-                    val m3u8Content = withContext(Dispatchers.IO) {
-                        response.body?.source()?.readUtf8() ?: ""
-                    }
-
-                    val finalUrl = response.request.url.toString()
-
-                    if (isFlatVtt) {
-                        if (m3u8Content.contains("#EXT-X-KEY") || m3u8Content.contains("#EXT-X-MAP")) {
-                            // Encrypted or fMP4 subtitles fallback to normal M3U8 proxying
-                        } else {
-                            call.response.header("Content-Type", "text/vtt")
-                            call.respondBytesWriter(status = HttpStatusCode.OK) {
-                                writeFully("WEBVTT\n\n".toByteArray(Charsets.UTF_8))
-                                val lines = m3u8Content.lines()
-                                val vttUrls = lines.filter { !it.startsWith("#") && it.trim().isNotEmpty() }.map { HlsRewriter.resolveUrl(finalUrl, it.trim()) }
-
-                                val headersMap = session.headers.toMutableMap()
-                                headersMap.remove("Accept-Encoding")
-                                headersMap.remove("Host")
-                                if (headersMap.keys.none { it.equals("User-Agent", ignoreCase = true) }) {
-                                    headersMap["User-Agent"] = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
-                                }
-
-                                val chunkedBatches = vttUrls.chunked(16)
-                                for (batch in chunkedBatches) {
-                                    val downloadedSegments: List<String> = coroutineScope {
-                                        val deferreds = batch.map { segUrl ->
-                                            async(Dispatchers.IO) {
-                                                val reqBuilder = Request.Builder().url(segUrl)
-                                                headersMap.forEach { (k, v) -> reqBuilder.safeHeader(k, v) }
-                                                var content = ""
-                                                for (attempt in 1..2) {
-                                                    try {
-                                                        val segResp = client.newCall(reqBuilder.build()).await()
-                                                        val segText = segResp.body?.source()?.readUtf8() ?: ""
-                                                        segResp.body?.close()
-                                                        if (segResp.isSuccessful && segText.isNotBlank()) {
-                                                            content = segText
-                                                            break
-                                                        }
-                                                    } catch (e: Exception) {
-                                                        AppLogger.d("Proxy:LocalStream", "VTT segment fetch attempt $attempt failed for $segUrl: ${e.message}")
-                                                    }
-                                                }
-                                                content
-                                            }
-                                        }
-                                        deferreds.map { it.await() }
-                                    }
-
-                                    for (result in downloadedSegments) {
-                                        if (result.isNotBlank()) {
-                                            val segmentLines = result.trimStart('\uFEFF').lines()
-                                            for (line in segmentLines) {
-                                                val trimmed = line.trim()
-                                                if (trimmed == "WEBVTT" || trimmed.startsWith("X-TIMESTAMP-MAP") || trimmed.startsWith("NOTE")) continue
-                                                writeFully((line + "\n").toByteArray(Charsets.UTF_8))
-                                            }
-                                            writeFully("\n".toByteArray(Charsets.UTF_8))
-                                        }
-                                    }
-                                    flush()
-                                }
-                            }
-                            return
-                        }
-                    }
-
-                    val rewritten = HlsRewriter.rewriteM3u8(m3u8Content, finalUrl, sessionId, tracksListener)
-                    val bytes = rewritten.toByteArray(Charsets.UTF_8)
-
-                    if (m3u8Content.contains("#EXT-X-STREAM-INF")) {
-                        session.masterCache[url] = kotlinx.coroutines.CompletableDeferred(bytes)
-                        ProxyPrefetchEngine.prefetchMasterRenditions(sessionId, session, m3u8Content, finalUrl, getClientForSession, resolveEffectiveUserAgent, tracksListener)
-                    }
-
-                    call.response.header("Content-Type", "application/vnd.apple.mpegurl")
-                    call.respondBytes(bytes, status = HttpStatusCode.OK)
-                } finally {
-                    withContext(Dispatchers.IO) {
-                        try {
-                            response.body?.close()
-                        } catch (e: Exception) {
-                            AppLogger.d("Proxy:LocalStream", "Failed to close M3U8 response body: ${e.message}")
-                        }
-                    }
+                stage = "HLS playlist response"
+                val (m3u8Content, finalUrl) = withContext(Dispatchers.IO) {
+                    response.use { it.body.source().readUtf8() to it.request.url.toString() }
                 }
+
+                if (isFlatVtt && HlsSubtitleFlattener.canFlatten(m3u8Content)) {
+                    stage = "HLS subtitle response"
+                    HlsSubtitleFlattener.respond(call, m3u8Content, finalUrl, session.headers, client)
+                    return
+                }
+
+                val rewritten = HlsRewriter.rewriteM3u8(m3u8Content, finalUrl, sessionId, tracksListener)
+                val bytes = rewritten.toByteArray(Charsets.UTF_8)
+
+                if (HlsRewriter.classifyPlaylist(m3u8Content) == HlsRewriter.PlaylistKind.MASTER) {
+                    session.masterCache[url] = kotlinx.coroutines.CompletableDeferred(
+                        LocalStreamProxy.PrefetchedPlaylist(bytes, reusable = true),
+                    )
+                    ProxyPrefetchEngine.prefetchMasterRenditions(sessionId, session, m3u8Content, finalUrl, getClientForSession, resolveEffectiveUserAgent, tracksListener)
+                }
+
+                call.response.header("Content-Type", "application/vnd.apple.mpegurl")
+                call.respondBytes(bytes, status = HttpStatusCode.OK)
                 return
             } else {
+                stage = "media transfer"
                 var finalCode = response.code
                 var skipBytes = 0L
                 val origRange = call.request.headers["Range"]
@@ -557,7 +488,7 @@ internal object ProxyRequestHandler {
             if (isChannelClosed) {
                 AppLogger.d("Proxy:LocalStream", "Client disconnected from stream (normal player seek or exit)")
             } else {
-                AppLogger.e("Proxy:LocalStream", "LocalStreamProxy error: ${e.message}", e)
+                AppLogger.e("Proxy:LocalStream", "Failed during $stage (${e.javaClass.simpleName})")
                 try {
                     call.respond(HttpStatusCode.InternalServerError)
                 } catch (ex: Exception) {

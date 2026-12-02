@@ -2,6 +2,7 @@ package com.lagradost.cloudstream3.desktop.sandbox
 
 import com.lagradost.cloudstream3.desktop.sandbox.host.ActiveLinkConsumer
 import com.lagradost.cloudstream3.desktop.sandbox.host.SandboxHostCallbackHandler
+import com.lagradost.cloudstream3.desktop.sandbox.protocol.SerializableCookie
 import com.lagradost.cloudstream3.desktop.sandbox.protocol.WorkerCallbackRequest
 import com.lagradost.cloudstream3.desktop.sandbox.protocol.WorkerCallbackResponse
 import com.lagradost.cloudstream3.desktop.sandbox.protocol.WorkerProtocolSerializer
@@ -95,19 +96,25 @@ class SandboxBridgeAndCallbackTest {
         val resolvedCallbackId = requireNotNull(callbackId)
 
         val pending = WorkerHostBridge.pendingCallbacks.remove(resolvedCallbackId)!!
-        pending.complete(
+        val wireResponse = WorkerProtocolSerializer.serializeCallbackResponse(
             WorkerCallbackResponse(
                 callbackId = resolvedCallbackId,
                 success = true,
-                cookies = emptyList(),
+                cookies = listOf(
+                    SerializableCookie("cf_clearance", "host", "example.invalid", hostOnly = true),
+                    SerializableCookie("cf_clearance", "domain", "example.invalid", path = "/challenge", hostOnly = false),
+                ),
                 userAgent = "SolvedUA/2.0",
             ),
         )
+        pending.complete(WorkerProtocolSerializer.deserializeCallbackResponse(wireResponse))
         job.join()
 
         val result = solveDeferred.await() as com.lagradost.cloudstream3.desktop.sandbox.worker.HostSolveResult?
         assertNotNull(result)
         assertEquals("SolvedUA/2.0", result!!.userAgent)
+        assertEquals(listOf(true, false), result.cookies.map { it.hostOnly })
+        assertFalse(result.cookies.first().persistent)
         assertTrue(written.toString().contains("solveCloudflare"))
     }
 
@@ -195,5 +202,39 @@ class SandboxBridgeAndCallbackTest {
         } finally {
             server.stop(0)
         }
+    }
+
+    @Test
+    fun `filterRedirectHeaders retains credentials on same-origin and strips them cross-origin`() {
+        val input = mapOf(
+            "Host" to "origin.example",
+            "Content-Length" to "12",
+            "Authorization" to "Bearer token",
+            "Proxy-Authorization" to "Basic abc",
+            "Cookie" to "sid=xyz",
+            "Accept" to "application/json",
+            "User-Agent" to "UA",
+        )
+
+        val sameOrigin = SandboxHostCallbackHandler.filterRedirectHeaders(
+            headers = input,
+            initialUrl = "https://origin.example/v1/a",
+            currentUrl = "https://origin.example:443/v2/b",
+        )
+        assertEquals(setOf("Authorization", "Proxy-Authorization", "Cookie", "Accept", "User-Agent"), sameOrigin.keys)
+
+        val crossHost = SandboxHostCallbackHandler.filterRedirectHeaders(
+            headers = input,
+            initialUrl = "https://origin.example/v1/a",
+            currentUrl = "https://other.example/steal",
+        )
+        assertEquals(setOf("Accept", "User-Agent"), crossHost.keys)
+
+        val crossPort = SandboxHostCallbackHandler.filterRedirectHeaders(
+            headers = input,
+            initialUrl = "https://origin.example/v1/a",
+            currentUrl = "https://origin.example:8443/other",
+        )
+        assertEquals(setOf("Accept", "User-Agent"), crossPort.keys)
     }
 }

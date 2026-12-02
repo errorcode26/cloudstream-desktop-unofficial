@@ -94,47 +94,38 @@ internal object ProxyPrefetchEngine {
                         lastError = e
                     }
                     if (attempt < 4) {
-                        response?.body?.close()
+                        response?.close()
+                        response = null
                         delay(200L * attempt)
                     }
                 }
 
-                if (response == null || !response.isSuccessful) {
-                    val code = response?.code
-                    response?.body?.close()
-                    throw Exception("Prefetch HTTP failed. Code: $code Error: ${lastError?.message}")
+                val currentResponse = response
+                    ?: throw Exception("Prefetch HTTP failed. Code: null Error: ${lastError?.message}")
+
+                val (m3u8Content, finalUrl) = currentResponse.use { resp ->
+                    if (!resp.isSuccessful) {
+                        throw Exception("Prefetch HTTP failed. Code: ${resp.code} Error: ${lastError?.message}")
+                    }
+                    resp.body.source().readUtf8() to resp.request.url.toString()
                 }
 
-                val m3u8Content = response.body?.source()?.readUtf8() ?: ""
-                val finalUrl = response.request.url.toString()
-                response.body?.close()
-
+                val kind = HlsRewriter.classifyPlaylist(m3u8Content)
                 val rewritten = HlsRewriter.rewriteM3u8(m3u8Content, finalUrl, sessionId, tracksListener)
-                rewritten.toByteArray(Charsets.UTF_8)
+                if (kind == HlsRewriter.PlaylistKind.MASTER) {
+                    prefetchMasterRenditions(sessionId, session, m3u8Content, finalUrl, getClientForSession, resolveEffectiveUserAgent, tracksListener)
+                }
+                LocalStreamProxy.PrefetchedPlaylist(
+                    rewritten.toByteArray(Charsets.UTF_8),
+                    reusable = kind != HlsRewriter.PlaylistKind.OPEN_MEDIA,
+                )
             } catch (e: Exception) {
                 AppLogger.e("Proxy:LocalStream", "Prefetch failed for $url", e)
-                ByteArray(0)
+                null
             }
         }
 
         session.masterCache[url] = deferred
-        scope.launch(Dispatchers.IO) {
-            try {
-                val bytes = deferred.await()
-                val content = String(bytes, Charsets.UTF_8)
-                val isLiveSlidingPlaylist = !content.contains("#EXT-X-STREAM-INF") &&
-                    !content.contains("#EXT-X-ENDLIST") &&
-                    !content.contains("#EXT-X-PLAYLIST-TYPE:VOD")
-                if (isLiveSlidingPlaylist) {
-                    session.masterCache.remove(url)
-                } else {
-                    prefetchMasterRenditions(sessionId, session, content, url, getClientForSession, resolveEffectiveUserAgent, tracksListener)
-                }
-            } catch (e: Exception) {
-                session.masterCache.remove(url)
-                AppLogger.w("Proxy:LocalStream", "Error analyzing prefetch payload for caching: ${e.message}", e)
-            }
-        }
     }
 
     fun prefetchMasterRenditions(
@@ -191,19 +182,19 @@ internal object ProxyPrefetchEngine {
                     mergedHeaders["User-Agent"] = effectiveUa
                     val client = getClientForSession(session)
                     mergedHeaders.forEach { (k, v) -> requestBuilder.safeHeader(k, v) }
-                    val response = client.newCall(requestBuilder.build()).await()
-                    if (!response.isSuccessful) {
-                        response.body?.close()
-                        return@async ByteArray(0)
+                    val (body, finalTargetUrl) = client.newCall(requestBuilder.build()).await().use { response ->
+                        if (!response.isSuccessful) return@async null
+                        response.body.source().readUtf8() to response.request.url.toString()
                     }
-                    val body = response.body?.source()?.readUtf8() ?: ""
-                    val finalTargetUrl = response.request.url.toString()
-                    response.body?.close()
+                    val kind = HlsRewriter.classifyPlaylist(body)
                     val rewritten = HlsRewriter.rewriteM3u8(body, finalTargetUrl, sessionId, tracksListener)
-                    rewritten.toByteArray(Charsets.UTF_8)
+                    LocalStreamProxy.PrefetchedPlaylist(
+                        rewritten.toByteArray(Charsets.UTF_8),
+                        reusable = kind != HlsRewriter.PlaylistKind.OPEN_MEDIA,
+                    )
                 } catch (e: Exception) {
                     AppLogger.d("Proxy:LocalStream", "Variant rendition prefetch note for $targetUrl: ${e.message}")
-                    ByteArray(0)
+                    null
                 }
             }
             session.masterCache[targetUrl] = variantDeferred
@@ -247,22 +238,18 @@ internal object ProxyPrefetchEngine {
                     val client = getClientForSession(session)
                     val reqBuilder = Request.Builder().url(nextUrl)
                     headers.forEach { (hKey, hVal) -> reqBuilder.safeHeader(hKey, hVal) }
-                    val resp = client.newCall(reqBuilder.build()).await()
-                    if (resp.isSuccessful) {
-                        val bytes = resp.body?.source()?.readByteArray()
-                        resp.body?.close()
-                        if (bytes != null && bytes.isNotEmpty()) {
-                            val decrypted = StreamDecryptor.decryptMediaSegment(
-                                mediaSegment = bytes,
-                                keyIdHex = kid,
-                                keyHex = k,
-                                initSegment = rawInitBytes,
-                            )
-                            decryptedSegmentCache[nextCacheKey] = SegmentCacheEntry(decrypted, System.currentTimeMillis())
-                            cleanupSegmentCache()
-                        }
-                    } else {
-                        resp.body?.close()
+                    val bytes = client.newCall(reqBuilder.build()).await().use { resp ->
+                        if (resp.isSuccessful) resp.body.source().readByteArray() else null
+                    }
+                    if (bytes != null && bytes.isNotEmpty()) {
+                        val decrypted = StreamDecryptor.decryptMediaSegment(
+                            mediaSegment = bytes,
+                            keyIdHex = kid,
+                            keyHex = k,
+                            initSegment = rawInitBytes,
+                        )
+                        decryptedSegmentCache[nextCacheKey] = SegmentCacheEntry(decrypted, System.currentTimeMillis())
+                        cleanupSegmentCache()
                     }
                 } catch (e: Exception) {
                     AppLogger.d("Proxy:LocalStream", "Segment prefetch failed for $nextUrl: ${e.message}")

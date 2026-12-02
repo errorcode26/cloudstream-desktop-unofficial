@@ -13,10 +13,16 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Properties
 
+class DatabaseCorruptionException(message: String, cause: Throwable? = null) : IllegalStateException(message, cause)
+
 object DatabaseFactory {
     const val CURRENT_SCHEMA_VERSION: Long = 3L
     private const val MAX_PRE_UPGRADE_SNAPSHOTS = 5
     private const val LOCK_RETRY_ATTEMPTS = 3
+    private const val SQLITE_PRIMARY_CODE_MASK = 0xff
+    private const val SQLITE_CORRUPT = 11
+    private const val SQLITE_NOTADB = 26
+    private val sqliteHeader = "SQLite format 3\u0000".encodeToByteArray()
 
     @Volatile
     private var instance: DesktopDatabase? = null
@@ -35,7 +41,7 @@ object DatabaseFactory {
             instance?.let { return it }
             synchronized(lock) {
                 instance?.let { return it }
-                val db = initDatabaseWithRecovery()
+                val db = openDatabase()
                 instance = db
                 return db
             }
@@ -50,7 +56,7 @@ object DatabaseFactory {
     fun getUpgradeSnapshotsDir(): File =
         File(PlatformPaths.backupsDir, "db_upgrades").also { it.mkdirs() }
 
-    private fun initDatabaseWithRecovery(): DesktopDatabase {
+    private fun openDatabase(): DesktopDatabase {
         if (System.getProperty("cloudstream.sandbox.worker") == "true") {
             throw IllegalStateException("Direct SQLite access is strictly forbidden in sandboxed worker mode.")
         }
@@ -64,7 +70,7 @@ object DatabaseFactory {
         for (attempt in 0 until LOCK_RETRY_ATTEMPTS) {
             try {
                 return createAndMigrateDatabase(dbFile)
-            } catch (t: Throwable) {
+            } catch (t: Exception) {
                 if (isTransientLockError(t)) {
                     lastLockError = t
                     AppLogger.w("DatabaseFactory: Transient SQLite lock on attempt ${attempt + 1}: ${t.message}")
@@ -75,12 +81,19 @@ object DatabaseFactory {
                     // Never quarantine a locked database as corrupt; fail closed so caller keeps original file intact.
                     throw IllegalStateException("Database temporarily locked by another process: ${t.message}", t)
                 }
-                AppLogger.e("DatabaseFactory: SQLite database corrupted or migration failed. Quarantining and rebuilding...", t)
-                return quarantineAndRebuildDatabase(dbFile)
+                if (t is DatabaseCorruptionException) throw t
+                if (isCorruptionError(t)) {
+                    throw DatabaseCorruptionException("SQLite reported database corruption. The database was preserved for recovery.", t)
+                }
+                throw t
             }
         }
         throw IllegalStateException("Database initialization exhausted lock retries", lastLockError)
     }
+
+    private fun isCorruptionError(error: Throwable): Boolean = generateSequence(error) { it.cause }
+        .filterIsInstance<SQLException>()
+        .any { (it.errorCode and SQLITE_PRIMARY_CODE_MASK) in setOf(SQLITE_CORRUPT, SQLITE_NOTADB) }
 
     private fun isTransientLockError(t: Throwable): Boolean {
         var cur: Throwable? = t
@@ -100,7 +113,20 @@ object DatabaseFactory {
     }
 
     private fun createAndMigrateDatabase(dbFile: File): DesktopDatabase {
-        val hadExistingContent = dbFile.exists() && dbFile.length() > 0L
+        val hadExistingContent = dbFile.exists()
+        if (!hadExistingContent && File(dbFile.parentFile, "${dbFile.name}-wal").exists()) {
+            throw IllegalStateException("Database file is missing while its write-ahead log still exists. The log was preserved for recovery.")
+        }
+        if (hadExistingContent && dbFile.isFile && dbFile.length() == 0L) {
+            throw IllegalStateException("The existing database is empty. Its files were preserved for recovery.")
+        }
+        if (hadExistingContent && dbFile.isFile) {
+            // Opening a malformed file with SQLite can remove its WAL before the integrity check runs.
+            val header = Files.newInputStream(dbFile.toPath()).use { it.readNBytes(sqliteHeader.size) }
+            if (!header.contentEquals(sqliteHeader)) {
+                throw DatabaseCorruptionException("The database header is invalid. Its files were preserved for recovery.")
+            }
+        }
         val timeoutStr = busyTimeoutMs.coerceAtLeast(10L).toString()
         val properties = Properties().apply {
             setProperty("journal_mode", "WAL")
@@ -123,6 +149,9 @@ object DatabaseFactory {
             }
 
             val currentVersion = queryUserVersion(driver)
+            check(currentVersion <= CURRENT_SCHEMA_VERSION) {
+                "Database schema $currentVersion requires a newer app version. This version supports up to $CURRENT_SCHEMA_VERSION."
+            }
             if (hadExistingContent && currentVersion < CURRENT_SCHEMA_VERSION) {
                 takePreUpgradeSnapshot(driver, currentVersion)
             }
@@ -153,8 +182,9 @@ object DatabaseFactory {
             },
             parameters = 0,
         ).value
+        checkNotNull(integrityResult) { "SQLite quick_check returned no result for $dbName" }
         if (!integrityResult.equals("ok", ignoreCase = true)) {
-            throw SQLException("SQLite quick_check reported corruption: $integrityResult on $dbName")
+            throw DatabaseCorruptionException("SQLite quick_check reported corruption in $dbName. The database was preserved for recovery.")
         }
     }
 
@@ -220,16 +250,16 @@ object DatabaseFactory {
     }
 
     private fun takePreUpgradeSnapshot(driver: JdbcSqliteDriver, fromVersion: Long) {
+        val dir = getUpgradeSnapshotsDir()
+        val stamp = SimpleDateFormat("yyyyMMdd_HHmmss_SSS").format(Date())
+        val snapshotFile = File(dir, "cloudstream.db.v${fromVersion}_pre_${stamp}.db")
         try {
-            val dir = getUpgradeSnapshotsDir()
-            val stamp = SimpleDateFormat("yyyyMMdd_HHmmss_SSS").format(Date())
-            val snapshotFile = File(dir, "cloudstream.db.v${fromVersion}_pre_${stamp}.db")
             writeSnapshotWithDriver(driver, snapshotFile)
-            pruneOldFiles(dir, prefix = "cloudstream.db.", maxKeep = MAX_PRE_UPGRADE_SNAPSHOTS)
-            AppLogger.i("DatabaseFactory: Saved pre-migration DB snapshot '${snapshotFile.name}'")
-        } catch (t: Throwable) {
-            AppLogger.w("DatabaseFactory: Pre-upgrade snapshot failed (${t.message}); continuing migration")
+        } catch (e: Exception) {
+            throw IllegalStateException("The pre-upgrade database snapshot could not be saved. Migration was skipped.", e)
         }
+        pruneOldFiles(dir, prefix = "cloudstream.db.", maxKeep = MAX_PRE_UPGRADE_SNAPSHOTS)
+        AppLogger.i("DatabaseFactory: Saved pre-migration DB snapshot '${snapshotFile.name}'")
     }
 
     private fun writeSnapshotWithDriver(driver: JdbcSqliteDriver, targetFile: File) {

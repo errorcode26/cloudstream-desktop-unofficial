@@ -62,20 +62,10 @@ class SandboxedPluginHost(
         containerName = containerName,
         memoryLimitBytes = memoryLimitBytes,
         scope = scope,
+        createCallbackHandler = { workerScope, reply ->
+            SandboxHostCallbackHandler(workerScope, activeLinkConsumers, loadedPluginPaths, reply)
+        },
     )
-
-    private val callbackHandler: SandboxHostCallbackHandler = SandboxHostCallbackHandler(
-        scope = scope,
-        activeLinkConsumers = activeLinkConsumers,
-        loadedPluginPaths = loadedPluginPaths,
-        sendCallbackResponse = { resp -> processManager.sendCallbackResponse(resp) }
-    )
-
-    init {
-        processManager.onCallbackRequest = { cbReq ->
-            callbackHandler.handleWorkerCallback(cbReq)
-        }
-    }
 
     val isHostAvailable: Boolean
         get() = processManager.isHostAvailable

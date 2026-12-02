@@ -91,6 +91,7 @@ class HlsRewriterTest {
         )
         val vodMedia = """
             #EXTM3U
+            #EXT-X-PLAYLIST-TYPE:VOD
             #EXT-X-TARGETDURATION:6
             #EXT-X-KEY:METHOD=AES-128,URI="keys/enc.key",IV=0x00000000000000000000000000000001
             #EXT-X-MAP:URI="init.mp4"
@@ -136,5 +137,20 @@ class HlsRewriterTest {
             tracksListener = null,
         )
         assertFalse(rewrittenLive.contains("#EXT-X-ENDLIST"))
+
+        val liveWithoutSequence = liveMedia.lineSequence()
+            .filterNot { it.startsWith("#EXT-X-MEDIA-SEQUENCE:") }
+            .joinToString("\n")
+        val rewrittenWithoutSequence = HlsRewriter.rewriteM3u8(
+            content = liveWithoutSequence,
+            baseUrl = "https://origin.example.invalid/live/media.m3u8",
+            sessionId = plainSession,
+            tracksListener = null,
+        )
+        assertFalse(rewrittenWithoutSequence.contains("#EXT-X-ENDLIST"))
+        assertEquals(
+            HlsRewriter.PlaylistKind.FINISHED_MEDIA,
+            HlsRewriter.classifyPlaylist("#EXTM3U\n#EXT-X-PLAYLIST-TYPE:EVENT\n#EXT-X-ENDLIST"),
+        )
     }
 }

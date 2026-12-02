@@ -72,7 +72,7 @@ class NativeMpdConverterTest {
             val sElements = times.joinToString("\n") { """<S t="$it" d="2000" r="0" />""" }
             return """
                 <?xml version="1.0" encoding="UTF-8"?>
-                <MPD xmlns="urn:mpeg:dash:schema:mpd:2011" type="dynamic">
+                <MPD xmlns="urn:mpeg:dash:schema:mpd:2011" type = "dynamic">
                     <Period id="0">
                         <AdaptationSet mimeType="video/mp4" contentType="video">
                             <Representation id="v1" bandwidth="2000000">
