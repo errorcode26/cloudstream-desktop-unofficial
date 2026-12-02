@@ -49,6 +49,22 @@ internal class MpvEventLoop(
             waitingForReset: Boolean,
             hasStartedCurrentFile: Boolean,
         ): Boolean = waitingForReset && !hasStartedCurrentFile
+
+        internal fun resolveRuntimeLiveState(
+            currentLive: Boolean,
+            hasStartedFile: Boolean,
+            hasEverPlayed: Boolean,
+            posSec: Double,
+            durSec: Double,
+            isSeekable: Boolean,
+            manifestLive: Boolean?,
+        ): Boolean {
+            if (manifestLive != null) return manifestLive
+            if (!hasStartedFile) return false
+            if (durSec > 0.0 || isSeekable) return false
+            if (hasEverPlayed && posSec > 1.0) return true
+            return currentLive
+        }
     }
 
     private fun isGenuineEndOfFile(posSec: Double, durSec: Double): Boolean {
@@ -109,6 +125,7 @@ internal class MpvEventLoop(
 
             var lastPositionPollMs = 0L
             var lastTrackPollMs = 0L
+            var lastStatsPollMs = 0L
             var lastUiPositionEmit = 0L
             var diagnosticLogged = false
             var playbackStartedAt = 0L
@@ -146,6 +163,27 @@ internal class MpvEventLoop(
                 return true
             }
 
+            fun evaluateRuntimeLive() {
+                val state = playerState ?: return
+                val manifestLive = com.lagradost.player.impl.proxy.LocalStreamProxyState.isManifestLive.value
+                val resolved = resolveRuntimeLiveState(
+                    currentLive = state._isLiveStream.value,
+                    hasStartedFile = !waitingForTimePosReset,
+                    hasEverPlayed = hasEverPlayed,
+                    posSec = lastPos,
+                    durSec = lastDur,
+                    isSeekable = state._isSeekable.value,
+                    manifestLive = manifestLive,
+                )
+                if (state._isLiveStream.value != resolved) {
+                    state._isLiveStream.value = resolved
+                    AppLogger.d(
+                        "DesktopMpvEngine",
+                        "Runtime live state -> $resolved (dur=${lastDur}s, seekable=${state._isSeekable.value}, manifest=$manifestLive)"
+                    )
+                }
+            }
+
             while (isActive && !isDestroyed.get()) {
                 try {
                     val eventPtr = lib.mpv_wait_event(handle, 0.05)
@@ -174,6 +212,7 @@ internal class MpvEventLoop(
                                 playerState?._durationMs?.value = 0L
                                 playerState?._isAudioOnlyStream?.value = false
                                 playerState?._fileSize?.value = 0L
+                                playerState?._isLiveStream?.value = false
                             }
                             7 -> { // MPV_EVENT_END_FILE
                                 val endFilePtr = event.data
@@ -263,6 +302,12 @@ internal class MpvEventLoop(
                                 if (seekableStr != null) {
                                     playerState?._isSeekable?.value = (seekableStr == "yes")
                                 }
+                                val initialDur = MpvLibrary.getPropertyString(handle, "duration")?.toDoubleOrNull()
+                                if (initialDur != null && initialDur > 0.0) {
+                                    lastDur = initialDur
+                                    playerState?._durationMs?.value = (initialDur * 1000).toLong()
+                                }
+                                evaluateRuntimeLive()
                             }
                             21 -> { // MPV_EVENT_PLAYBACK_RESTART
                                 if (shouldIgnoreSampleDuringTransition(waitingForTimePosReset, hasStartedCurrentFile)) continue
@@ -322,6 +367,7 @@ internal class MpvEventLoop(
                                                         val posMs = (lastPos * 1000).toLong()
                                                         playerState?.updatePositionFromPlayer(posMs)
                                                         onPositionChange(posMs, (lastDur * 1000).toLong())
+                                                        evaluateRuntimeLive()
                                                     }
                                                 }
                                             }
@@ -329,6 +375,7 @@ internal class MpvEventLoop(
                                                 if (prop.format == 5) {
                                                     lastDur = propData.getDouble(0)
                                                     playerState?._durationMs?.value = (lastDur * 1000).toLong()
+                                                    evaluateRuntimeLive()
                                                 }
                                             }
                                             "pause" -> {
@@ -382,6 +429,7 @@ internal class MpvEventLoop(
                                                 if (prop.format == 3) {
                                                     val isSeekable = propData.getInt(0) != 0
                                                     playerState?._isSeekable?.value = isSeekable
+                                                    evaluateRuntimeLive()
                                                 }
                                             }
                                             "eof-reached" -> {
@@ -431,6 +479,7 @@ internal class MpvEventLoop(
                                 val posMs = (lastPos * 1000).toLong()
                                 playerState?.updatePositionFromPlayer(posMs)
                                 onPositionChange(posMs, (lastDur * 1000).toLong())
+                                evaluateRuntimeLive()
                             }
                             MpvLibrary.getPropertyString(handle, "paused-for-cache")?.let { s ->
                                 val isBuf = (s == "yes")
@@ -478,13 +527,18 @@ internal class MpvEventLoop(
                         }
                     }
 
-                    // 2000ms periodic track & video stats poll
-                    if (now - lastTrackPollMs >= 2000L) {
-                        lastTrackPollMs = now
-                        trackManager.pollTracksAndChapters(handle)
+                    // 500ms stats poll when Stats for Nerds overlay is active
+                    if (playerState?._showStats?.value == true && now - lastStatsPollMs >= 500L) {
+                        lastStatsPollMs = now
                         playerState?.let { ps ->
                             trackManager.pollVideoStats(handle, ps)
                         }
+                    }
+
+                    // 2000ms periodic track & chapter poll
+                    if (now - lastTrackPollMs >= 2000L) {
+                        lastTrackPollMs = now
+                        trackManager.pollTracksAndChapters(handle)
                     }
                 } catch (e: CancellationException) {
                     break

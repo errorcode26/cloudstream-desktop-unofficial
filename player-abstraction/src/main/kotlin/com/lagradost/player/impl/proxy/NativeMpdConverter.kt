@@ -102,6 +102,8 @@ class NativeMpdConverter {
     ): String {
         val doc = parseXml(mpdContent)
         val mpd = doc.documentElement
+        val isDynamic = mpd.getAttribute("type").equals("dynamic", ignoreCase = true)
+        tracksListener?.onLiveStreamDetected(isDynamic)
         val baseUrl = getBaseUrl(mpdUrl)
 
         val sb = StringBuilder()

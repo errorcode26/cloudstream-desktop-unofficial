@@ -255,6 +255,10 @@ fun EmbeddedVideoPlayer(
                         else -> null
                     }
 
+                    val isMetadataLive = actualLaunchData.loadResponse?.type == com.lagradost.cloudstream3.TvType.Live
+                    val isRuntimeLive by playerState.isLiveStream.collectAsState()
+                    val effectiveIsLive = isMetadataLive || isRuntimeLive
+
                     ComposeNativeWebPlayer(
                         link = safeLink,
                         reloadKey = uiState.reloadNonce,
@@ -274,7 +278,7 @@ fun EmbeddedVideoPlayer(
                         isAnime = actualLaunchData.loadResponse?.type == com.lagradost.cloudstream3.TvType.Anime ||
                             actualLaunchData.loadResponse?.type == com.lagradost.cloudstream3.TvType.AnimeMovie ||
                             (actualLaunchData.enrichedActors ?: actualLaunchData.loadResponse?.actors)?.any { it.voiceActor != null } == true,
-                        isLive = actualLaunchData.loadResponse?.type == com.lagradost.cloudstream3.TvType.Live || safeLink?.name?.contains("Live", ignoreCase = true) == true || safeLink?.url?.contains("live", ignoreCase = true) == true,
+                        isLive = effectiveIsLive,
                         subtitles = actualLaunchData.subtitles,
                         isExiting = isExiting,
                         startPositionMs = computedStartPos,

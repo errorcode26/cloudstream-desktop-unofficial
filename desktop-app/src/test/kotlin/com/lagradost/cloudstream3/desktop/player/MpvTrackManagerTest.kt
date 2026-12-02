@@ -55,4 +55,14 @@ class MpvTrackManagerTest {
         assertEquals("Spanish", disambiguated[2].name)
         assertEquals("English #3", disambiguated[3].name)
     }
+
+    @Test
+    fun testSanitizeStreamProtocol_StripsTokensAndPaths() {
+        assertEquals("HTTPS · cdn.example.com", MpvTrackManager.sanitizeStreamProtocol("https://cdn.example.com/media/master.m3u8?token=secret123"))
+        assertEquals("Local Proxy", MpvTrackManager.sanitizeStreamProtocol("http://127.0.0.1:49152/stream?url=foo"))
+        assertEquals("Local File", MpvTrackManager.sanitizeStreamProtocol("C:\\Users\\demo\\Videos\\sample.mkv"))
+        assertEquals("Local File", MpvTrackManager.sanitizeStreamProtocol("file:///D:/Movies/sample.mp4"))
+        assertEquals(null, MpvTrackManager.sanitizeStreamProtocol(null))
+        assertEquals(null, MpvTrackManager.sanitizeStreamProtocol("N/A"))
+    }
 }

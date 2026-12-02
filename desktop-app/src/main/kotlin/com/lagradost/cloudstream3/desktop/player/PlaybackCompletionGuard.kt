@@ -157,6 +157,26 @@ class PlaybackCompletionGuard(
         return priorDurationSec > 0L && durSec > 0L && abs(priorDurationSec - durSec) <= 15L && priorPositionSec > 0L
     }
 
+    private fun hasSameMediaPriorProgress(durSec: Long): Boolean {
+        val durationToleranceSec = maxOf(90L, (maxOf(priorDurationSec, durSec) * 0.12f).toLong())
+        return priorDurationSec >= MIN_HISTORY_PERSIST_DURATION_SEC &&
+            priorPositionSec > 0L &&
+            abs(priorDurationSec - durSec) <= durationToleranceSec
+    }
+
+    private fun hasSubstantialPriorResume(): Boolean =
+        priorDurationSec >= MIN_HISTORY_PERSIST_DURATION_SEC &&
+            (priorPositionSec.toFloat() / priorDurationSec.toFloat()) >= MIN_PRIOR_RESUME_RATIO
+
+    private fun autoTrackActiveFloor(durSec: Long, minActiveWatchSec: Long = DEFAULT_MIN_AUTO_TRACK_ACTIVE_SEC): Long =
+        minOf(minActiveWatchSec, (durSec * 0.15f).toLong().coerceAtLeast(5L))
+
+    private fun substantialWatchFloor(durSec: Long): Long {
+        val activeWatchFloor = (durSec * 0.40f).toLong()
+        val fullWatchFloor = minOf(120L, activeWatchFloor.coerceAtLeast(10L))
+        return maxOf(fullWatchFloor, activeWatchFloor)
+    }
+
     fun canMarkCompleted(
         posSec: Long,
         durSec: Long,
@@ -183,17 +203,14 @@ class PlaybackCompletionGuard(
             return true
         }
 
-        val durationToleranceSec = maxOf(90L, (maxOf(priorDurationSec, durSec) * 0.12f).toLong())
-        val hasSameMediaPrior = priorDurationSec >= MIN_HISTORY_PERSIST_DURATION_SEC &&
-            priorPositionSec > 0L &&
-            abs(priorDurationSec - durSec) <= durationToleranceSec
+        val hasSameMediaPrior = hasSameMediaPriorProgress(durSec)
 
         if (allowNearEndNextTransition) {
             val isInPreRollTrailingWindow = durSec >= posSec &&
                 (durSec - posSec) <= PRE_ROLL_TRAILING_WINDOW_SEC &&
                 pct >= nearEndFloor
             if (pct >= completionThreshold || isInPreRollTrailingWindow) {
-                val activeFloor = minOf(DEFAULT_MIN_AUTO_TRACK_ACTIVE_SEC, (durSec * 0.15f).toLong().coerceAtLeast(5L))
+                val activeFloor = autoTrackActiveFloor(durSec)
                 if (activeSessionWatchedSec >= activeFloor) {
                     return true
                 }
@@ -244,27 +261,71 @@ class PlaybackCompletionGuard(
 
     /**
      * Evaluates completion eligibility for remote tracker auto-sync. Requires a valid stream duration,
-     * no fatal playback error, reaching [completionThreshold], and minimum active playback so
-     * skipping OP/ED or mid-episode scenes still syncs while instant accidental clicks do not.
+     * no fatal playback error, reaching [completionThreshold] (or verified EOF / trailing Next-Episode
+     * completion), and minimum active playback so skipping OP/ED, padded EOFs, or short final resumes
+     * still sync while instant accidental edge clicks do not.
      */
     fun canAutoTrackCompleted(
         posSec: Long,
         durSec: Long,
         completionThreshold: Float = 0.80f,
         minActiveWatchSec: Long = DEFAULT_MIN_AUTO_TRACK_ACTIVE_SEC,
+        atEof: Boolean = false,
+        allowNearEndNextTransition: Boolean = false,
     ): Boolean {
         if (sessionEndedWithError) return false
         if (!isDurationValidForCompletion(durSec)) return false
         if (posSec < 0L || durSec <= 0L) return false
 
         val pct = posSec.toFloat() / durSec.toFloat()
+        val activeFloor = autoTrackActiveFloor(durSec, minActiveWatchSec)
+        val nearEndFloor = minOf(MIN_NEAR_END_RATIO, completionThreshold)
+        val effectiveThreshold = if (atEof || allowNearEndNextTransition) {
+            minOf(0.85f, completionThreshold)
+        } else {
+            completionThreshold
+        }
+        val hasSameMediaPrior = hasSameMediaPriorProgress(durSec)
+        val wasSubstantialResume = hasSubstantialPriorResume()
+
+        if (atEof) {
+            val eofMinActiveSec = minOf(activeFloor, 5L)
+            if (pct >= effectiveThreshold) {
+                if (activeSessionWatchedSec >= eofMinActiveSec) return true
+                if ((hasSameMediaPrior || wasSubstantialResume) &&
+                    (activeSessionWatchedSec >= 3L || posSec >= priorPositionSec)
+                ) {
+                    return true
+                }
+            }
+            if (pct >= nearEndFloor) {
+                if (activeSessionWatchedSec >= substantialWatchFloor(durSec)) return true
+                if (hasSameMediaPrior &&
+                    (posSec > priorPositionSec || (wasSubstantialResume && activeSessionWatchedSec >= 3L))
+                ) {
+                    return true
+                }
+            }
+            return false
+        }
+
+        if (allowNearEndNextTransition) {
+            val isInPreRollTrailingWindow = durSec >= posSec &&
+                (durSec - posSec) <= PRE_ROLL_TRAILING_WINDOW_SEC &&
+                pct >= nearEndFloor
+            if (pct >= effectiveThreshold || isInPreRollTrailingWindow) {
+                if (activeSessionWatchedSec >= activeFloor) return true
+                if (hasSameMediaPrior &&
+                    activeSessionWatchedSec >= 3L &&
+                    (posSec > priorPositionSec || isInPreRollTrailingWindow)
+                ) {
+                    return true
+                }
+            }
+        }
+
         if (pct < completionThreshold) return false
-
-        val activeFloor = minOf(minActiveWatchSec, (durSec * 0.15f).toLong().coerceAtLeast(5L))
         if (activeSessionWatchedSec >= activeFloor) return true
-
-        val wasSubstantialResume = priorDurationSec >= MIN_HISTORY_PERSIST_DURATION_SEC &&
-            (priorPositionSec.toFloat() / priorDurationSec.toFloat()) >= MIN_PRIOR_RESUME_RATIO
         return wasSubstantialResume && activeSessionWatchedSec >= 5L && posSec > priorPositionSec
     }
 

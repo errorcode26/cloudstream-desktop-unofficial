@@ -254,6 +254,9 @@ object PlayerSyncStateBuilder {
                     isSeen = isWatched,
                     isLocked = isLocked,
                     releaseDateText = releaseText,
+                    isUnreleased = releaseStatus.isUnreleased,
+                    isMissingFromProvider = releaseStatus.isMissingFromProvider || !hasPlayableData,
+                    formattedReleaseDate = releaseStatus.formattedDate,
                 )
             },
             audioTracks = audioTracks.map {

@@ -52,6 +52,11 @@ class PlayerInboundDispatcher(
             is PlayerInboundEvent.UiReady -> {
                 onUiReady()
             }
+            is PlayerInboundEvent.ToggleStats -> {
+                scope.launch(Dispatchers.IO) {
+                    playerState?.setShowStats(event.enabled)
+                }
+            }
             is PlayerInboundEvent.SelectShader -> {
                 playerState?.setShader(event.name)
             }

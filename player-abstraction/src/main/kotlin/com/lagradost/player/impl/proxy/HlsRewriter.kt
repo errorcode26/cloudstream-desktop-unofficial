@@ -301,6 +301,7 @@ object HlsRewriter {
             val hasEndList = content.contains("#EXT-X-ENDLIST")
             val isLiveStream = content.contains("#EXT-X-PLAYLIST-TYPE:EVENT") ||
                 (content.contains("#EXT-X-MEDIA-SEQUENCE") && !hasEndList && !content.contains("#EXT-X-PLAYLIST-TYPE:VOD"))
+            tracksListener?.onLiveStreamDetected(isLiveStream)
 
             // Guarantee #EXT-X-ENDLIST for VOD episodes/movies so MPV knows the exact duration and enables full seeking
             if (!hasEndList && !isLiveStream) {

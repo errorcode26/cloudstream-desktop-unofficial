@@ -658,4 +658,102 @@ class TrackerWireAndSyncE2ETest {
         )
         assertFalse(rejected)
     }
+
+    @Test
+    fun `connected tracker batch callback distinguishes transient failure from settled retry`() = runBlocking {
+        repository.updateAccounts(
+            TrackerIds.ANILIST,
+            arrayOf(
+                AuthData(
+                    user = AuthUser(id = 777, name = "BatchUser"),
+                    token = AuthToken(accessToken = "anilist_batch_token", accessTokenLifetime = Long.MAX_VALUE),
+                ),
+            ),
+        )
+        repository.setAutoSyncEnabled(true, TrackerIds.ANILIST)
+        repository.setConfirmBeforeSync(false, TrackerIds.ANILIST)
+
+        val showKey = buildTrackerShowKey("AnimeProvider", "https://example.org/shows/batch-test")
+        repository.saveBinding(
+            TrackerBinding(
+                profileId = DesktopDataStore.activeProfileId.toLong(),
+                trackerId = TrackerIds.ANILIST,
+                showKey = showKey,
+                mappedSeason = 1L,
+                remoteMediaId = "154587",
+                remoteTitle = "Frieren: Beyond Journey's End",
+                bindMode = BindMode.USER_PINNED,
+                episodeOffset = 0L,
+                expectedTotalEpisodes = 28L,
+                updatedAt = 1_700_000_000_000L,
+            ),
+        )
+
+        val mockServer = server!!
+        val failMutation = java.util.concurrent.atomic.AtomicBoolean(true)
+        mockServer.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                val body = request.body.readUtf8()
+                return if (body.contains("SaveMediaListEntry")) {
+                    if (failMutation.get()) {
+                        MockResponse().setResponseCode(500).setBody("""{"errors":[{"message":"Internal Server Error"}]}""")
+                    } else {
+                        MockResponse().setResponseCode(200).setBody("""{"data":{"SaveMediaListEntry":{"id":999}}}""")
+                    }
+                } else {
+                    MockResponse().setResponseCode(200).setBody(
+                        """
+                        {
+                          "data": {
+                            "Media": {
+                              "isFavourite": false,
+                              "episodes": 28,
+                              "format": "TV",
+                              "status": "FINISHED",
+                              "seasonYear": 2023,
+                              "title": { "userPreferred": "Frieren: Beyond Journey's End" },
+                              "mediaListEntry": { "status": "CURRENT", "progress": 2, "score": 0 }
+                            }
+                          }
+                        }
+                        """.trimIndent(),
+                    )
+                }
+            }
+        }
+
+        val engine = TrackerSyncEngine(
+            repository = repository,
+            scope = engineScope!!,
+            graceDelayMs = 0L,
+            onGlobalToast = { _, _, _, _ -> },
+        )
+
+        val request = SyncCompletionRequest(
+            profileId = DesktopDataStore.activeProfileId.toLong(),
+            apiName = "AnimeProvider",
+            showUrl = "https://example.org/shows/batch-test",
+            showTitle = "Frieren: Beyond Journey's End",
+            mappedSeason = 1,
+            episodeNum = 3,
+            tvType = TvType.Anime,
+            completionVerified = true,
+        )
+
+        val firstBatch = kotlinx.coroutines.CompletableDeferred<Map<String, SyncExecutionResult>>()
+        engine.enqueueCompletionForConnectedTrackers(request) { results ->
+            firstBatch.complete(results)
+        }.join()
+        val firstResults = firstBatch.await()
+        assertIs<SyncExecutionResult.Failed>(firstResults[TrackerIds.ANILIST])
+
+        failMutation.set(false)
+        val secondBatch = kotlinx.coroutines.CompletableDeferred<Map<String, SyncExecutionResult>>()
+        engine.enqueueCompletionForConnectedTrackers(request) { results ->
+            secondBatch.complete(results)
+        }.join()
+        val secondResults = secondBatch.await()
+        val synced = assertIs<SyncExecutionResult.Synced>(secondResults[TrackerIds.ANILIST])
+        assertEquals(3, synced.newProgress)
+    }
 }

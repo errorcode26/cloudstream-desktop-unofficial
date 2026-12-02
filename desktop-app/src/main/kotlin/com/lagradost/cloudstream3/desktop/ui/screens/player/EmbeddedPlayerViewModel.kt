@@ -13,6 +13,7 @@ import com.lagradost.cloudstream3.desktop.player.webview.NativePlayerBridge
 import com.lagradost.cloudstream3.desktop.torrent.DesktopTorrentEngine
 import com.lagradost.cloudstream3.desktop.domain.tracking.repository.TrackingRepository
 import com.lagradost.cloudstream3.desktop.tracking.SyncCompletionRequest
+import com.lagradost.cloudstream3.desktop.tracking.SyncExecutionResult
 import com.lagradost.cloudstream3.desktop.tracking.TrackerSyncEngine
 import com.lagradost.cloudstream3.desktop.ui.VideoLaunchData
 import com.lagradost.cloudstream3.desktop.ui.base.BaseMviViewModel
@@ -60,8 +61,14 @@ class EmbeddedPlayerViewModel(
     private val scraper = PlayerStreamScraper(viewModelScope)
 
     private val linkRetries = mutableMapOf<String, Int>()
+    private enum class AutoSyncAttemptState {
+        IN_FLIGHT,
+        RETRYABLE,
+        SETTLED,
+    }
+
     private val completionGuard = PlaybackCompletionGuard(clockMs)
-    private val autoSyncedEpisodeKeys = ConcurrentHashMap.newKeySet<String>()
+    private val autoSyncStates = ConcurrentHashMap<String, AutoSyncAttemptState>()
     private val completedEpisodeKeysInSession = ConcurrentHashMap.newKeySet<String>()
     private val hasShownNowPlayingToast = AtomicBoolean(false)
     @Volatile
@@ -234,7 +241,12 @@ class EmbeddedPlayerViewModel(
         val isValidName = showName.isNotBlank() && !showName.equals("Unknown Channel", ignoreCase = true) && !showName.equals("Unknown", ignoreCase = true)
         val pendingFlushJob = flushJob
         if (currentData != null && isValidName && currentDurSec > 0 && currentPosSec > 0) {
-            dispatchAutoTrackerCompletionIfEligible(currentData, currentPosSec, currentDurSec)
+            dispatchAutoTrackerCompletionIfEligible(
+                data = currentData,
+                posSec = currentPosSec,
+                durSec = currentDurSec,
+                isMilestone = true,
+            )
             val screenshotPath = "${com.lagradost.common.platform.PlatformPaths.appDataDir.absolutePath}/screenshots/history_${currentData.history.parentId}.jpg"
             val hasNextEpisode = uiState.value.hasNextEpisode
             val nextEpisodeData = uiState.value.nextEpisodeData
@@ -490,7 +502,13 @@ class EmbeddedPlayerViewModel(
             completionThresholdOverride = effectiveThreshold,
         )
         state.launchData?.let { data ->
-            dispatchAutoTrackerCompletionIfEligible(data, posSec, durSec)
+            dispatchAutoTrackerCompletionIfEligible(
+                data = data,
+                posSec = posSec,
+                durSec = durSec,
+                atEof = true,
+                isMilestone = true,
+            )
         }
         if (!isVerifiedCompletion) {
             AppLogger.i(
@@ -818,6 +836,7 @@ class EmbeddedPlayerViewModel(
         val durSec = if (currentDurSec > 0) currentDurSec else currentData.history.duration
         val posSec = if (currentPosSec > 0) currentPosSec else currentData.history.position
         val threshold = completionThresholdOverride ?: if (markCompletedIfNearEnd) 0.80f else 0.85f
+        val isTerminalMilestone = atEof || allowNearEndNextTransition
         val (updatedHistory, allowCompletion) = buildSafeProgressUpdate(
             baseHistory = currentData.history,
             posSec = posSec,
@@ -825,10 +844,29 @@ class EmbeddedPlayerViewModel(
             completionThreshold = threshold,
             atEof = atEof,
             allowNearEndNextTransition = allowNearEndNextTransition,
-        ) ?: return
+        ) ?: run {
+            if (isTerminalMilestone) {
+                dispatchAutoTrackerCompletionIfEligible(
+                    data = currentData,
+                    posSec = posSec,
+                    durSec = durSec,
+                    atEof = atEof,
+                    allowNearEndNextTransition = allowNearEndNextTransition,
+                    isMilestone = true,
+                )
+            }
+            return
+        }
         val epKey = episodeSessionKey(updatedHistory)
         if (!allowCompletion && completedEpisodeKeysInSession.contains(epKey)) {
-            dispatchAutoTrackerCompletionIfEligible(currentData, posSec, durSec)
+            dispatchAutoTrackerCompletionIfEligible(
+                data = currentData,
+                posSec = posSec,
+                durSec = durSec,
+                atEof = atEof,
+                allowNearEndNextTransition = allowNearEndNextTransition,
+                isMilestone = isTerminalMilestone,
+            )
             return
         }
         if (allowCompletion) {
@@ -853,7 +891,14 @@ class EmbeddedPlayerViewModel(
                 )
             }
         }
-        dispatchAutoTrackerCompletionIfEligible(currentData, posSec, durSec)
+        dispatchAutoTrackerCompletionIfEligible(
+            data = currentData,
+            posSec = posSec,
+            durSec = durSec,
+            atEof = atEof,
+            allowNearEndNextTransition = allowNearEndNextTransition,
+            isMilestone = isTerminalMilestone,
+        )
     }
 
     private fun autoSyncThresholdRatio(): Float =
@@ -863,10 +908,22 @@ class EmbeddedPlayerViewModel(
         data: VideoLaunchData,
         posSec: Long,
         durSec: Long,
+        atEof: Boolean = false,
+        allowNearEndNextTransition: Boolean = false,
+        isMilestone: Boolean = atEof || allowNearEndNextTransition,
     ) {
         val engine = trackerSyncEngine ?: return
         val thresholdPct = autoSyncThresholdRatio()
-        if (!completionGuard.canAutoTrackCompleted(posSec, durSec, thresholdPct)) return
+        if (!completionGuard.canAutoTrackCompleted(
+                posSec = posSec,
+                durSec = durSec,
+                completionThreshold = thresholdPct,
+                atEof = atEof,
+                allowNearEndNextTransition = allowNearEndNextTransition,
+            )
+        ) {
+            return
+        }
 
         val showUrl = data.loadResponse?.url?.takeIf { it.isNotBlank() } ?: data.history.showUrl
         val cachedState = if (showUrl.isNotBlank()) EnrichedDetailsCache.get(showUrl) else null
@@ -877,14 +934,24 @@ class EmbeddedPlayerViewModel(
 
         val seasonNum = (data.history.season ?: cachedState?.selectedSeason ?: 1).coerceAtLeast(1)
         val sessionKey = "${data.history.parentId}:$seasonNum:$epNum"
-        if (!autoSyncedEpisodeKeys.add(sessionKey)) return
+        var claimedDispatch = false
+        autoSyncStates.compute(sessionKey) { _, existing ->
+            val canClaim = existing == null || (isMilestone && existing == AutoSyncAttemptState.RETRYABLE)
+            if (canClaim) {
+                claimedDispatch = true
+                AutoSyncAttemptState.IN_FLIGHT
+            } else {
+                existing
+            }
+        }
+        if (!claimedDispatch) return
 
         val tvType = data.loadResponse?.type
             ?: cachedState?.response?.type
             ?: if (isMovieType) TvType.Movie else TvType.Anime
 
         engine.enqueueCompletionForConnectedTrackers(
-            SyncCompletionRequest(
+            baseRequest = SyncCompletionRequest(
                 apiName = data.loadResponse?.apiName?.takeIf { it.isNotBlank() } ?: data.history.apiName,
                 showUrl = showUrl,
                 showTitle = data.loadResponse?.name?.takeIf { it.isNotBlank() } ?: data.history.showName,
@@ -900,6 +967,23 @@ class EmbeddedPlayerViewModel(
                 resolvedImdbId = cachedState?.imdbId,
                 hasMultipleSeasons = data.hasMultipleSeasons,
             ),
+            onBatchComplete = { batchResults ->
+                val anyFailed = batchResults.values.any { it is SyncExecutionResult.Failed }
+                val anyTerminalOutcome = batchResults.values.any {
+                    it is SyncExecutionResult.Synced ||
+                        it is SyncExecutionResult.AlreadySynced ||
+                        it is SyncExecutionResult.Cancelled ||
+                        it is SyncExecutionResult.Blocked
+                }
+                val nextState = if (anyFailed || batchResults.isEmpty() || !anyTerminalOutcome) {
+                    AutoSyncAttemptState.RETRYABLE
+                } else {
+                    AutoSyncAttemptState.SETTLED
+                }
+                autoSyncStates.compute(sessionKey) { _, current ->
+                    if (current == AutoSyncAttemptState.IN_FLIGHT) nextState else current
+                }
+            },
         )
     }
 

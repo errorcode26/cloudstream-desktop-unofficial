@@ -20,6 +20,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -151,29 +152,40 @@ class TrackerSyncEngine(
     }
 
     /** Dispatches completion checks across every connected, media-eligible tracker concurrently. */
-    fun enqueueCompletionForConnectedTrackers(baseRequest: SyncCompletionRequest): Job {
+    fun enqueueCompletionForConnectedTrackers(
+        baseRequest: SyncCompletionRequest,
+        onBatchComplete: ((Map<String, SyncExecutionResult>) -> Unit)? = null,
+    ): Job {
         return scope.launch(Dispatchers.IO) {
-            val showKey = buildTrackerShowKey(baseRequest.apiName, baseRequest.showUrl)
-            val hasAnimeSeed = baseRequest.tvType in setOf(TvType.Anime, TvType.AnimeMovie, TvType.OVA) ||
-                baseRequest.canonicalSeed?.anilistId != null ||
-                baseRequest.canonicalSeed?.malId != null ||
-                baseRequest.resolvedAnilistId != null ||
-                baseRequest.resolvedMalId != null
-            val mappedSeason = baseRequest.mappedSeason.coerceAtLeast(1)
+            val results = ConcurrentHashMap<String, SyncExecutionResult>()
+            try {
+                val showKey = buildTrackerShowKey(baseRequest.apiName, baseRequest.showUrl)
+                val hasAnimeSeed = baseRequest.tvType in setOf(TvType.Anime, TvType.AnimeMovie, TvType.OVA) ||
+                    baseRequest.canonicalSeed?.anilistId != null ||
+                    baseRequest.canonicalSeed?.malId != null ||
+                    baseRequest.resolvedAnilistId != null ||
+                    baseRequest.resolvedMalId != null
+                val mappedSeason = baseRequest.mappedSeason.coerceAtLeast(1)
 
-            val providers = registry.allConnected(repository)
-            for (provider in providers) {
-                val existing = repository.getBinding(showKey, mappedSeason, provider.id)
-                val eligible = provider.isEligibleForMedia(
-                    tvType = baseRequest.tvType,
-                    hasAnimeSeed = hasAnimeSeed,
-                    hasExistingBinding = existing != null,
-                )
-                if (eligible) {
-                    launch {
-                        onEpisodeCompleted(baseRequest.copy(trackerId = provider.id))
+                val providers = registry.allConnected(repository)
+                coroutineScope {
+                    for (provider in providers) {
+                        val existing = repository.getBinding(showKey, mappedSeason, provider.id)
+                        val eligible = provider.isEligibleForMedia(
+                            tvType = baseRequest.tvType,
+                            hasAnimeSeed = hasAnimeSeed,
+                            hasExistingBinding = existing != null,
+                        )
+                        if (eligible) {
+                            launch {
+                                val res = onEpisodeCompleted(baseRequest.copy(trackerId = provider.id))
+                                results[provider.id] = res
+                            }
+                        }
                     }
                 }
+            } finally {
+                onBatchComplete?.invoke(results.toMap())
             }
         }
     }

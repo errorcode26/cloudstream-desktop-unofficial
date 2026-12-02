@@ -243,9 +243,10 @@ public:
                     }
                 }
             } else if (evType == L"toggleStats") {
-                // Flip the stats-visible flag — no MPV command needed, just controls
-                // whether the timer sends stats_update messages each tick.
-                g_statsVisible = !g_statsVisible;
+                std::wstring wval = extractStr(L"value");
+                if (wval == L"true") g_statsVisible = true;
+                else if (wval == L"false") g_statsVisible = false;
+                else g_statsVisible = !g_statsVisible;
             } else if (evType == L"setVolume" && g_mpv_command_string) {
                 std::wstring wval = extractNum(L"value");
                 if (!wval.empty()) {
@@ -671,50 +672,57 @@ LRESULT CALLBACK MessageWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
                             };
 
                             double vbitrate = 0.0, abitrate = 0.0, vfps = 0.0, dispfps = 0.0, avsync = 0.0;
-                            int64_t vw = 0, vh = 0, drop = 0, vodrop = 0, asamprate = 0;
-                            get_prop(g_mpvHandle, "width",              MPV_FORMAT_INT64,  &vw);
-                            get_prop(g_mpvHandle, "height",             MPV_FORMAT_INT64,  &vh);
-                            get_prop(g_mpvHandle, "video-bitrate",      MPV_FORMAT_DOUBLE, &vbitrate);
-                            get_prop(g_mpvHandle, "audio-bitrate",      MPV_FORMAT_DOUBLE, &abitrate);
-                            get_prop(g_mpvHandle, "estimated-vf-fps",   MPV_FORMAT_DOUBLE, &vfps);
-                            get_prop(g_mpvHandle, "display-fps",        MPV_FORMAT_DOUBLE, &dispfps);
-                            get_prop(g_mpvHandle, "avsync",             MPV_FORMAT_DOUBLE, &avsync);
-                            get_prop(g_mpvHandle, "drop-frame-count",   MPV_FORMAT_INT64,  &drop);
-                            get_prop(g_mpvHandle, "vo-drop-frame-count",MPV_FORMAT_INT64,  &vodrop);
-                            get_prop(g_mpvHandle, "audio-params/samplerate", MPV_FORMAT_INT64, &asamprate);
+                            int64_t vw = 0, vh = 0, drop = 0, vodrop = 0, decdrop = 0, asamprate = 0;
+                            get_prop(g_mpvHandle, "width",                   MPV_FORMAT_INT64,  &vw);
+                            get_prop(g_mpvHandle, "height",                  MPV_FORMAT_INT64,  &vh);
+                            get_prop(g_mpvHandle, "video-bitrate",           MPV_FORMAT_DOUBLE, &vbitrate);
+                            get_prop(g_mpvHandle, "audio-bitrate",           MPV_FORMAT_DOUBLE, &abitrate);
+                            get_prop(g_mpvHandle, "estimated-vf-fps",        MPV_FORMAT_DOUBLE, &vfps);
+                            get_prop(g_mpvHandle, "display-fps",             MPV_FORMAT_DOUBLE, &dispfps);
+                            get_prop(g_mpvHandle, "avsync",                  MPV_FORMAT_DOUBLE, &avsync);
+                            get_prop(g_mpvHandle, "drop-frame-count",        MPV_FORMAT_INT64,  &drop);
+                            get_prop(g_mpvHandle, "vo-drop-frame-count",     MPV_FORMAT_INT64,  &vodrop);
+                            get_prop(g_mpvHandle, "decoder-frame-drop-count",MPV_FORMAT_INT64,  &decdrop);
+                            get_prop(g_mpvHandle, "audio-params/samplerate", MPV_FORMAT_INT64,  &asamprate);
 
                             std::string vcodec   = readStrFree("video-codec");
                             std::string acodec   = readStrFree("audio-codec");
                             std::string hwdec    = readStrFree("hwdec-current");
-                            std::string achans   = readStrFree("audio-channels");
+                            std::string achans   = readStrFree("audio-params/channels");
                             std::string fmt      = readStrFree("file-format");
-                            std::string path     = readStrFree("path");
                             std::string vformat  = readStrFree("video-format");
+                            std::string pixfmt   = readStrFree("video-params/pixelformat");
+                            std::string curvo    = readStrFree("current-vo");
+                            std::string curao    = readStrFree("current-ao");
                             std::string cmatrix  = readStrFree("video-params/colormatrix");
                             std::string cprim    = readStrFree("video-params/primaries");
                             std::string clevels  = readStrFree("video-params/colorlevels");
 
                             std::string statsStr = "{\"type\":\"stats_update\""
-                                ",\"videoCodec\":" + vcodec + 
+                                ",\"videoCodec\":" + vcodec +
                                 ",\"audioCodec\":" + acodec +
-                                ",\"width\":" + std::to_string(vw) + 
+                                ",\"width\":" + std::to_string(vw) +
                                 ",\"height\":" + std::to_string(vh) +
-                                ",\"videoBitrate\":" + std::to_string((long long)vbitrate) + 
+                                ",\"videoBitrate\":" + std::to_string((long long)vbitrate) +
                                 ",\"audioBitrate\":" + std::to_string((long long)abitrate) +
                                 ",\"fps\":" + std::to_string(vfps) +
                                 ",\"displayFps\":" + std::to_string(dispfps) +
                                 ",\"avsync\":" + std::to_string(avsync) +
-                                ",\"droppedFrames\":" + std::to_string(drop) + 
+                                ",\"droppedFrames\":" + std::to_string(drop) +
                                 ",\"voDroppedFrames\":" + std::to_string(vodrop) +
-                                ",\"hwdec\":" + hwdec + 
+                                ",\"decoderDroppedFrames\":" + std::to_string(decdrop) +
+                                ",\"hwdec\":" + hwdec +
                                 ",\"audioChannels\":" + achans +
                                 ",\"audioSampleRate\":" + std::to_string(asamprate) +
                                 ",\"videoFormat\":" + vformat +
+                                ",\"pixelFormat\":" + pixfmt +
+                                ",\"currentVo\":" + curvo +
+                                ",\"currentAo\":" + curao +
                                 ",\"colorMatrix\":" + cmatrix +
                                 ",\"colorPrimaries\":" + cprim +
                                 ",\"colorLevels\":" + clevels +
-                                ",\"format\":" + fmt + 
-                                ",\"path\":" + path + "}";
+                                ",\"format\":" + fmt +
+                                ",\"demuxerCacheDurationSec\":" + std::to_string(demuxer_cache) + "}";
 
                             int sz = MultiByteToWideChar(CP_UTF8, 0, statsStr.c_str(), -1, nullptr, 0);
                             if (sz > 0) {

@@ -290,14 +290,7 @@ object QualityDataHelper {
         }
     }
 
-    fun isLiveStreamLink(link: ExtractorLink): Boolean {
-        return link.name.contains("Live", ignoreCase = true) || link.url.contains("live", ignoreCase = true)
-    }
-
     fun getSeekabilityRank(link: ExtractorLink): Int {
-        if (isLiveStreamLink(link)) {
-            return 2
-        }
         if (link.isM3u8 || link.type == com.lagradost.cloudstream3.utils.ExtractorLinkType.M3U8 ||
             link.isDash || link.type == com.lagradost.cloudstream3.utils.ExtractorLinkType.DASH
         ) {
@@ -337,10 +330,6 @@ object QualityDataHelper {
 
     suspend fun probeRangeSeekability(link: ExtractorLink): Boolean = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
         val url = link.url.trim()
-        if (isLiveStreamLink(link)) {
-            seekabilityCache[url] = true
-            return@withContext true
-        }
         if (link.isM3u8 || link.isDash || link.type == com.lagradost.cloudstream3.utils.ExtractorLinkType.M3U8 || link.type == com.lagradost.cloudstream3.utils.ExtractorLinkType.DASH) {
             return@withContext true
         }

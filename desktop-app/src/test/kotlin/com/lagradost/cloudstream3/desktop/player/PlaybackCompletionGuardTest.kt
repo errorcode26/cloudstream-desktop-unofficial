@@ -408,4 +408,96 @@ class PlaybackCompletionGuardTest {
             ),
         )
     }
+
+    @Test
+    fun `auto track allows genuine EOF at 86 percent even when configured threshold is 90 percent`() {
+        var fakeNow = 1000L
+        val guard = PlaybackCompletionGuard(clockMs = { fakeNow })
+        guard.reset(isMovie = false, expectedDurationMinutes = 24, priorPositionSec = 0L, priorDurationSec = 0L)
+
+        for (sec in 0L..1240L) {
+            guard.recordTick(posSec = sec, durSec = 1440L, isPaused = false, isBuffering = false, isPlayingPhase = true)
+            fakeNow += 1000L
+        }
+
+        // Mid-playback respects 90% threshold, while verified EOF completes both local history and auto-track at 86%
+        assertFalse(guard.canAutoTrackCompleted(posSec = 1240L, durSec = 1440L, completionThreshold = 0.90f, atEof = false))
+        assertTrue(guard.canMarkCompleted(posSec = 1240L, durSec = 1440L, completionThreshold = 0.85f, atEof = true))
+        assertTrue(guard.canAutoTrackCompleted(posSec = 1240L, durSec = 1440L, completionThreshold = 0.90f, atEof = true))
+    }
+
+    @Test
+    fun `auto track allows padded EOF at 78 percent when local history completes and still rejects unseen edge clicks`() {
+        var fakeNow = 1000L
+        val resumed = PlaybackCompletionGuard(clockMs = { fakeNow })
+        resumed.reset(isMovie = false, expectedDurationMinutes = 24, priorPositionSec = 864L, priorDurationSec = 1440L)
+        for (sec in 864L..1123L) {
+            resumed.recordTick(posSec = sec, durSec = 1440L, isPaused = false, isBuffering = false, isPlayingPhase = true)
+            fakeNow += 1000L
+        }
+        assertTrue(resumed.canMarkCompleted(posSec = 1123L, durSec = 1440L, completionThreshold = 0.80f, atEof = true))
+        assertTrue(resumed.canAutoTrackCompleted(posSec = 1123L, durSec = 1440L, completionThreshold = 0.80f, atEof = true))
+
+        val unseenSubstantial = PlaybackCompletionGuard(clockMs = { fakeNow })
+        unseenSubstantial.reset(isMovie = false, expectedDurationMinutes = 24, priorPositionSec = 0L, priorDurationSec = 0L)
+        for (sec in 0L..200L) {
+            unseenSubstantial.recordTick(posSec = sec, durSec = 1440L, isPaused = false, isBuffering = false, isPlayingPhase = true)
+            fakeNow += 1000L
+        }
+        for (sec in 730L..1123L) {
+            unseenSubstantial.recordTick(posSec = sec, durSec = 1440L, isPaused = false, isBuffering = false, isPlayingPhase = true)
+            fakeNow += 1000L
+        }
+        assertTrue(unseenSubstantial.canMarkCompleted(posSec = 1123L, durSec = 1440L, completionThreshold = 0.80f, atEof = true))
+        assertTrue(unseenSubstantial.canAutoTrackCompleted(posSec = 1123L, durSec = 1440L, completionThreshold = 0.80f, atEof = true))
+
+        // Unseen 2-second edge click straight to EOF must still not auto-sync remote trackers
+        val edgeClick = PlaybackCompletionGuard(clockMs = { fakeNow })
+        edgeClick.reset(isMovie = false, expectedDurationMinutes = 24, priorPositionSec = 0L, priorDurationSec = 0L)
+        for (sec in 1437L..1439L) {
+            edgeClick.recordTick(posSec = sec, durSec = 1440L, isPaused = false, isBuffering = false, isPlayingPhase = true)
+            fakeNow += 1000L
+        }
+        assertFalse(edgeClick.canAutoTrackCompleted(posSec = 1439L, durSec = 1440L, completionThreshold = 0.80f, atEof = true))
+    }
+
+    @Test
+    fun `auto track allows trailing pre-roll next-episode transition matching local completion`() {
+        var fakeNow = 1000L
+        val guard = PlaybackCompletionGuard(clockMs = { fakeNow })
+        guard.reset(isMovie = false, expectedDurationMinutes = 24, priorPositionSec = 0L, priorDurationSec = 0L)
+
+        // Watch 60s near the end and click Next Episode at 87.5% (1260/1440s) with 90% auto-sync configured
+        for (sec in 1200L..1260L) {
+            guard.recordTick(posSec = sec, durSec = 1440L, isPaused = false, isBuffering = false, isPlayingPhase = true)
+            fakeNow += 1000L
+        }
+
+        assertTrue(
+            guard.canMarkCompleted(
+                posSec = 1260L,
+                durSec = 1440L,
+                completionThreshold = 0.85f,
+                allowNearEndNextTransition = true,
+            ),
+        )
+        assertTrue(
+            guard.canAutoTrackCompleted(
+                posSec = 1260L,
+                durSec = 1440L,
+                completionThreshold = 0.90f,
+                allowNearEndNextTransition = true,
+            ),
+        )
+
+        // Pre-roll trailing 30s window on a short padded stream (92/120 = 76.7%, 28s remaining)
+        val trailing = PlaybackCompletionGuard(clockMs = { fakeNow })
+        trailing.reset(isMovie = false, expectedDurationMinutes = 2, priorPositionSec = 0L, priorDurationSec = 0L)
+        for (sec in 72L..92L) {
+            trailing.recordTick(posSec = sec, durSec = 120L, isPaused = false, isBuffering = false, isPlayingPhase = true)
+            fakeNow += 1000L
+        }
+        assertTrue(trailing.canMarkCompleted(posSec = 92L, durSec = 120L, completionThreshold = 0.85f, allowNearEndNextTransition = true))
+        assertTrue(trailing.canAutoTrackCompleted(posSec = 92L, durSec = 120L, completionThreshold = 0.90f, allowNearEndNextTransition = true))
+    }
 }

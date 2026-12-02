@@ -259,8 +259,7 @@ class PlayerStreamScraper(
             val ytUrl = if (targetEpisodeId.startsWith("http")) targetEpisodeId else "https://www.youtube.com/watch?v=$targetEpisodeId"
             AppLogger.i("PlayerStreamScraper", "Routing YouTube episode to yt-dlp resolver: $ytUrl")
             val isLiveStream = currentLaunchData.loadResponse?.type == com.lagradost.cloudstream3.TvType.Live ||
-                currentLaunchData.loadResponse?.tags?.contains("Live") == true ||
-                targetEpisodeData?.name?.contains("Live", ignoreCase = true) == true
+                currentLaunchData.loadResponse?.tags?.contains("Live") == true
             val ytQualities = if (isLiveStream) {
                 listOf(
                     Pair(0, "Live (Auto)"),

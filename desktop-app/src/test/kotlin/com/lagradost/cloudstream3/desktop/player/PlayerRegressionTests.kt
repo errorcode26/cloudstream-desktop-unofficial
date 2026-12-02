@@ -27,6 +27,8 @@ import com.lagradost.cloudstream3.utils.Qualities
 import com.lagradost.cloudstream3.utils.newExtractorLink
 import com.lagradost.common.storage.DesktopDataStore
 import com.lagradost.common.storage.WatchHistory
+import com.lagradost.player.impl.proxy.HlsRewriter
+import com.lagradost.player.impl.proxy.LocalStreamProxyState
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -895,6 +897,161 @@ class PlayerRegressionTests {
             assertEquals(420L, savedEp2!!.position, "Unnumbered series episode (episode == null) under 900s must not use movie min duration floor")
         } finally {
             vm.dispose()
+        }
+    }
+
+    @Test
+    fun `MpvEventLoop resolveRuntimeLiveState rejects VOD heuristics and follows protocol truth`() {
+        assertFalse(
+            MpvEventLoop.resolveRuntimeLiveState(
+                currentLive = false,
+                hasStartedFile = false,
+                hasEverPlayed = false,
+                posSec = 0.0,
+                durSec = 0.0,
+                isSeekable = false,
+                manifestLive = null,
+            ),
+            "Initial probing before file starts must not be flagged live",
+        )
+        assertFalse(
+            MpvEventLoop.resolveRuntimeLiveState(
+                currentLive = false,
+                hasStartedFile = true,
+                hasEverPlayed = true,
+                posSec = 0.5,
+                durSec = 0.0,
+                isSeekable = false,
+                manifestLive = null,
+            ),
+            "Early playback <= 1s with transient duration=0 must not be flagged live",
+        )
+        assertFalse(
+            MpvEventLoop.resolveRuntimeLiveState(
+                currentLive = false,
+                hasStartedFile = true,
+                hasEverPlayed = true,
+                posSec = 10.0,
+                durSec = 3337.0,
+                isSeekable = true,
+                manifestLive = null,
+            ),
+            "Finite-duration seekable VOD must remain VOD",
+        )
+        assertFalse(
+            MpvEventLoop.resolveRuntimeLiveState(
+                currentLive = false,
+                hasStartedFile = true,
+                hasEverPlayed = true,
+                posSec = 10.0,
+                durSec = 3337.0,
+                isSeekable = false,
+                manifestLive = null,
+            ),
+            "Unseekable finite MKV must remain VOD",
+        )
+        assertTrue(
+            MpvEventLoop.resolveRuntimeLiveState(
+                currentLive = false,
+                hasStartedFile = true,
+                hasEverPlayed = true,
+                posSec = 2.5,
+                durSec = 0.0,
+                isSeekable = false,
+                manifestLive = null,
+            ),
+            "Active unseekable stream with no duration past 1s must be detected as live",
+        )
+        assertFalse(
+            MpvEventLoop.resolveRuntimeLiveState(
+                currentLive = true,
+                hasStartedFile = true,
+                hasEverPlayed = true,
+                posSec = 3.0,
+                durSec = 1800.0,
+                isSeekable = false,
+                manifestLive = null,
+            ),
+            "Live state must clear once demuxer reports finite duration",
+        )
+        assertFalse(
+            MpvEventLoop.resolveRuntimeLiveState(
+                currentLive = true,
+                hasStartedFile = true,
+                hasEverPlayed = true,
+                posSec = 5.0,
+                durSec = 0.0,
+                isSeekable = false,
+                manifestLive = false,
+            ),
+            "VOD HLS manifest flag must override runtime fallback",
+        )
+        assertTrue(
+            MpvEventLoop.resolveRuntimeLiveState(
+                currentLive = false,
+                hasStartedFile = true,
+                hasEverPlayed = true,
+                posSec = 5.0,
+                durSec = 120.0,
+                isSeekable = true,
+                manifestLive = true,
+            ),
+            "Live HLS manifest flag must take precedence even with DVR window",
+        )
+    }
+
+    @Test
+    @Suppress("DEPRECATION_ERROR")
+    fun `episode titles containing Live do not skew seekability rank or falsify HLS live state`(): Unit = runBlocking {
+        val vodWithLiveInTitle = newExtractorLink(
+            source = "TestSource",
+            name = "2160p | Live Free and Die",
+            url = "https://cdn.example.invalid/Example.Show.S02E03.Live.Free.and.Die.2160p.mkv?response-content-disposition=attachment%3B%20filename%3D%22Live.Free.and.Die.mkv%22",
+            type = ExtractorLinkType.VIDEO,
+        ) {
+            this.quality = Qualities.P2160.value
+        }
+        assertEquals(
+            1,
+            QualityDataHelper.getSeekabilityRank(vodWithLiveInTitle),
+            "Progressive MKV containing 'Live' in title/URL must keep VOD rank 1",
+        )
+
+        LocalStreamProxyState.reset()
+        try {
+            val vodPlaylist = """
+                #EXTM3U
+                #EXT-X-VERSION:3
+                #EXT-X-TARGETDURATION:6
+                #EXTINF:6.0,
+                seg0.ts
+                #EXT-X-ENDLIST
+            """.trimIndent()
+            HlsRewriter.rewriteM3u8(
+                content = vodPlaylist,
+                baseUrl = "https://cdn.example.invalid/live_free_and_die/index.m3u8",
+                sessionId = "sess-vod",
+                tracksListener = LocalStreamProxyState,
+            )
+            assertEquals(false, LocalStreamProxyState.isManifestLive.value)
+
+            val eventPlaylist = """
+                #EXTM3U
+                #EXT-X-VERSION:3
+                #EXT-X-PLAYLIST-TYPE:EVENT
+                #EXT-X-TARGETDURATION:6
+                #EXTINF:6.0,
+                seg0.ts
+            """.trimIndent()
+            HlsRewriter.rewriteM3u8(
+                content = eventPlaylist,
+                baseUrl = "https://cdn.example.invalid/stream/event.m3u8",
+                sessionId = "sess-live",
+                tracksListener = LocalStreamProxyState,
+            )
+            assertEquals(true, LocalStreamProxyState.isManifestLive.value)
+        } finally {
+            LocalStreamProxyState.reset()
         }
     }
 }

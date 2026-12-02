@@ -27,11 +27,14 @@ class DesktopMpvEngine(
     var onFinished: () -> Unit = {},
     var onPositionChange: (positionMs: Long, durationMs: Long) -> Unit = { _, _ -> },
     var onEventLoopReady: ((handle: Pointer) -> Unit)? = null,
+    @Volatile
     var isLive: Boolean = false,
 ) {
     @Volatile
     private var mpvHandle: Pointer? = null
     private val isDestroyed = AtomicBoolean(false)
+
+    private fun isEffectiveLive(): Boolean = isLive || (playerState?._isLiveStream?.value == true)
 
     val nativeHandleValue: Long?
         get() = mpvHandle?.let { Pointer.nativeValue(it) }
@@ -61,7 +64,7 @@ class DesktopMpvEngine(
         onFinished = { onFinished() },
         onPositionChange = { pos, dur -> onPositionChange(pos, dur) },
         onEventLoopReady = onEventLoopReady,
-        isLiveProvider = { isLive },
+        isLiveProvider = { isEffectiveLive() },
         isPausedFlow = _isPaused,
         volumeFlow = _volume,
         speedFlow = _speed,
@@ -81,6 +84,13 @@ class DesktopMpvEngine(
         val handle = mpvHandle ?: return
         if (isDestroyed.get()) return
         trackManager.pollTracksAndChapters(handle)
+    }
+
+    fun refreshStatsNow() {
+        val handle = mpvHandle ?: return
+        if (isDestroyed.get()) return
+        val ps = playerState ?: return
+        trackManager.pollVideoStats(handle, ps)
     }
 
     /**
@@ -302,7 +312,7 @@ class DesktopMpvEngine(
         val handle = mpvHandle ?: return
         if (isDestroyed.get()) return
         scope.launch(Dispatchers.IO) {
-            val target = if (isLive) liveTarget(positionMs / 1000.0) else positionMs / 1000.0
+            val target = if (isEffectiveLive()) liveTarget(positionMs / 1000.0) else positionMs / 1000.0
             val sec = String.format(Locale.ROOT, "%.3f", target)
             MpvLibrary.INSTANCE.mpv_command_string(handle, "seek $sec absolute")
         }
@@ -312,7 +322,7 @@ class DesktopMpvEngine(
         val handle = mpvHandle ?: return
         if (isDestroyed.get()) return
         scope.launch(Dispatchers.IO) {
-            if (isLive) {
+            if (isEffectiveLive()) {
                 val target = liveTarget(eventLoop.lastPos + offsetMs / 1000.0)
                 val sec = String.format(Locale.ROOT, "%.3f", target)
                 MpvLibrary.INSTANCE.mpv_command_string(handle, "seek $sec absolute")

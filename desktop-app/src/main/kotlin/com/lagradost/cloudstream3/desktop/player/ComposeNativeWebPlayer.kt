@@ -126,9 +126,34 @@ fun ComposeNativeWebPlayer(
     var isUiReady by remember { mutableStateOf(false) }
     var currentHandleValue by remember { mutableStateOf(0L) }
     val globalUiScale by com.lagradost.cloudstream3.desktop.ui.theme.AppearanceConfig.globalUiScale.collectAsState()
+    val buttonShapeStyle by com.lagradost.cloudstream3.desktop.ui.theme.AppearanceConfig.buttonShapeStyle.collectAsState()
+    val antiSpoilerEnabled by com.lagradost.cloudstream3.desktop.ui.theme.AppearanceConfig.antiSpoilerEnabled.collectAsState()
+    val buttonShapeCssValue = buttonShapeStyle.name.lowercase()
     LaunchedEffect(globalUiScale, isUiReady) {
         if (isUiReady) {
             NativePlayerBridge.syncUiScale(globalUiScale)
+        }
+    }
+    LaunchedEffect(buttonShapeCssValue, isUiReady) {
+        if (isUiReady) {
+            runCatching {
+                val payload = mapOf(
+                    "type" to "button_shape_update",
+                    "style" to buttonShapeCssValue,
+                )
+                NativePlayerBridge.postMessage(playerObjectMapper.writeValueAsString(payload))
+            }
+        }
+    }
+    LaunchedEffect(antiSpoilerEnabled, isUiReady) {
+        if (isUiReady) {
+            runCatching {
+                val payload = mapOf(
+                    "type" to "anti_spoiler_update",
+                    "enabled" to antiSpoilerEnabled,
+                )
+                NativePlayerBridge.postMessage(playerObjectMapper.writeValueAsString(payload))
+            }
         }
     }
     val audioTracks by (playerState?.audioTracks ?: EMPTY_LIST_FLOW).collectAsState(emptyList())
@@ -590,6 +615,8 @@ fun ComposeNativeWebPlayer(
             val dynamicFontsCss = com.lagradost.cloudstream3.desktop.ui.theme.CustomFontManager.getDynamicFontFaceCss()
             val finalCss = if (dynamicFontsCss.isNotEmpty()) "$dynamicFontsCss\n$cssContent" else cssContent
             val initialTheme = com.lagradost.common.storage.DesktopDataStore.getKey<String>(PlayerConfig.PREF_PLAYER_UI_THEME) ?: "modern_default"
+            val initialButtonShape = com.lagradost.cloudstream3.desktop.ui.theme.AppearanceConfig.buttonShapeStyle.value.name.lowercase()
+            val initialAntiSpoiler = com.lagradost.cloudstream3.desktop.ui.theme.AppearanceConfig.antiSpoilerEnabled.value.toString()
 
             val badgesBaseUrl = com.lagradost.cloudstream3.desktop.ui.badges.BadgeManager.getBadgesBaseUri()
             val injectedJs = "window.__BADGES_BASE_URL__ = '$badgesBaseUrl';\n$jsContent"
@@ -608,6 +635,8 @@ fun ComposeNativeWebPlayer(
                 .replace("{{INITIAL_SUBTITLE}}", initialSubtitle)
                 .replace("{{INITIAL_SUBTITLE_STYLE}}", initialSubtitleStyle)
                 .replace("{{INITIAL_PLAYER_THEME}}", initialTheme)
+                .replace("{{INITIAL_BUTTON_SHAPE}}", initialButtonShape)
+                .replace("{{INITIAL_ANTI_SPOILER}}", initialAntiSpoiler)
 
             if (htmlContent.isNotEmpty() && htmlTemplate.isNotEmpty()) {
                 tempFile.writeText(htmlContent, Charsets.UTF_8)

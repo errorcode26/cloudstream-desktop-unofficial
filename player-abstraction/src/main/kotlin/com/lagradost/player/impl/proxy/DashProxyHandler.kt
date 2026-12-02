@@ -250,6 +250,7 @@ internal object DashProxyHandler {
                     entry.live = true
                     AppLogger.i("Proxy:LocalStream", "Dynamic live DASH manifest detected: duplicate segment filtering active")
                 }
+                LocalStreamProxy.tracksListener?.onLiveStreamDetected(entry.live)
                 if (entry.live) {
                     learnTimeline(entry, bytes, response.header("Date"))
                 }

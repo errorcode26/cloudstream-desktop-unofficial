@@ -23,6 +23,7 @@ interface ProxyTracksListener {
         videoTracks: List<ProxyTrack>,
     )
     fun onLoadingComplete()
+    fun onLiveStreamDetected(isLive: Boolean) {}
 }
 
 /**
@@ -34,6 +35,7 @@ object LocalStreamProxyState : ProxyTracksListener {
     val lazyAudioTracks = MutableStateFlow<List<ProxyTrack>>(emptyList())
     val lazySubtitleTracks = MutableStateFlow<List<ProxyTrack>>(emptyList())
     val lazyVideoTracks = MutableStateFlow<List<ProxyTrack>>(emptyList())
+    val isManifestLive = MutableStateFlow<Boolean?>(null)
 
     override fun onTracksDiscovered(
         audioTracks: List<ProxyTrack>,
@@ -50,10 +52,15 @@ object LocalStreamProxyState : ProxyTracksListener {
         loadingStatus.value = null
     }
 
+    override fun onLiveStreamDetected(isLive: Boolean) {
+        isManifestLive.value = isLive
+    }
+
     fun reset() {
         lazyAudioTracks.value = emptyList()
         lazySubtitleTracks.value = emptyList()
         lazyVideoTracks.value = emptyList()
         loadingStatus.value = null
+        isManifestLive.value = null
     }
 }

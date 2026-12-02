@@ -105,6 +105,7 @@ sealed interface PlayerInboundEvent {
     data class RequestSeekThumbnail(val timeMs: Long) : PlayerInboundEvent
     data class ClientError(val message: String) : PlayerInboundEvent
     data class ClientLog(val message: String) : PlayerInboundEvent
+    data class ToggleStats(val enabled: Boolean?) : PlayerInboundEvent
 
     // Fallback for unmapped or malformed events
     data class Unknown(val type: String, val rawValue: String) : PlayerInboundEvent
@@ -130,6 +131,7 @@ sealed interface PlayerInboundEvent {
                 "togglePip" -> TogglePip
                 "retryPlayback", "retry" -> RetryPlayback
                 "copyDiagnostics" -> CopyDiagnostics(eventValue)
+                "toggleStats" -> ToggleStats(eventValue.toBooleanStrictOrNull())
                 "client_error" -> ClientError(rootNode.get("message")?.asText() ?: eventValue)
                 "clientLog" -> ClientLog(rootNode.get("message")?.asText() ?: eventValue)
 

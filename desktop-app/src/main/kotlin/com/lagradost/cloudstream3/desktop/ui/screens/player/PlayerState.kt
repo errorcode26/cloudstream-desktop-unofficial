@@ -41,6 +41,9 @@ class PlayerState {
     internal val _isSeekable = MutableStateFlow(true)
     val isSeekable: StateFlow<Boolean> = _isSeekable.asStateFlow()
 
+    internal val _isLiveStream = MutableStateFlow(false)
+    val isLiveStream: StateFlow<Boolean> = _isLiveStream.asStateFlow()
+
     internal val _toastMessage = MutableStateFlow<String?>(null)
     val toastMessage: StateFlow<String?> = _toastMessage.asStateFlow()
 
@@ -147,6 +150,14 @@ class PlayerState {
         engine?.refreshTracksNow()
     }
 
+    fun setShowStats(visible: Boolean?) {
+        val next = visible ?: !_showStats.value
+        _showStats.value = next
+        if (next) {
+            engine?.refreshStatsNow()
+        }
+    }
+
     fun attachMpv(handle: com.sun.jna.Pointer) {
         // Kept for backward compatibility during migration
     }
@@ -184,6 +195,7 @@ class PlayerState {
             com.lagradost.cloudstream3.desktop.player.PlayerConfig.PREF_AUDIO_MUTED,
         ) ?: _isMuted.value
         _isSeekable.value = true
+        _isLiveStream.value = false
         lastSeekTime = 0L
         targetSeekMs = -1L
         processedAutoSkipIntervals.clear()

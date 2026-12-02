@@ -1597,6 +1597,7 @@
                 }
                 
                 if (typeof s.bufferMs === 'number') {
+                    window._latestStateBufferMs = s.bufferMs;
                     let bufPct = (s.bufferMs / durationMs) * 100;
                     bufPct = Math.max(0, Math.min(100, bufPct));
                     if (Math.abs(bufPct - lastRenderedBufferPct) >= 0.1) {
@@ -1607,6 +1608,9 @@
                     }
                 }
             }
+        }
+        if (typeof s.bufferMs === 'number') {
+            window._latestStateBufferMs = s.bufferMs;
         }
         if (window.isLiveStream) {
             const liveFormatted = currentPosMs > 0 ? `${fmt(currentPosMs)}` : 'LIVE';
@@ -2510,7 +2514,7 @@
                     const start = cIdx * EPISODE_CHUNK_SIZE + 1;
                     const end = Math.min((cIdx + 1) * EPISODE_CHUNK_SIZE, filtered.length);
                     const isChunkActive = cIdx === currentSelectedChunk;
-                    return `<button class="chunk-chip ${isChunkActive ? 'active' : ''}" onclick="renderFilteredEpisodes(${selectedSeason}, ${cIdx}, false)">
+                    return `<button class="chunk-chip ${isChunkActive ? 'active' : ''}" onclick="onChunkChipClick(${selectedSeason}, ${cIdx})">
                         ${start}–${end}
                     </button>`;
                 }).join('');
@@ -2530,7 +2534,9 @@
         const listEl = document.getElementById('episodesList');
         if (listEl) {
             const isAudioActive = !!(document.body.classList.contains('audio-mode-active') || (window.lastMeta && window.lastMeta.isAudioMode));
-            const epSignature = `${selectedSeason}:${currentSelectedChunk}:${isAudioActive}:${episodesToRender.map(e => `${e.id}:${e.isActive}:${e.isSeen}:${Math.round(e.watchedPercentage || 0)}`).join('|')}`;
+            const spoilerActive = typeof antiSpoilerEnabled !== 'undefined' ? antiSpoilerEnabled : true;
+            const spoilerRevealed = typeof isEpisodesSpoilerRevealed !== 'undefined' ? isEpisodesSpoilerRevealed : false;
+            const epSignature = `${selectedSeason}:${currentSelectedChunk}:${isAudioActive}:${spoilerActive}:${spoilerRevealed}:${episodesToRender.map(e => `${e.id}:${e.isActive}:${e.isSeen}:${Math.round(e.watchedPercentage || 0)}:${!!e.isLocked}:${!!e.isUnreleased}:${!!e.isMissingFromProvider}:${e.formattedReleaseDate || ''}:${e.releaseDateText || ''}`).join('|')}`;
             if (listEl._lastEpSignature === epSignature && listEl.children.length === episodesToRender.length) {
                 // Update active episode progress fill in-place without destroying DOM under hover cursor
                 const activeEp = episodesToRender.find(e => e.isActive);
@@ -2589,35 +2595,68 @@
                 }
 
                 const isLocked = !!(ep.isLocked || (ep.id && (ep.id.startsWith('unreleased_') || ep.id.startsWith('synthetic_') || ep.id === 'null' || ep.id === '{}' || ep.id === '[]' || !ep.id.trim())));
-                const lockText = ep.releaseDateText || 'Upcoming';
-                const lockedTagText = (lockText && (lockText.includes('Missing') || lockText.includes('Unavailable') || lockText.includes('Not on'))) ? 'UNAVAILABLE' : 'UNRELEASED';
-                const toastMsg = (lockText.includes('Missing') || lockText.includes('Unavailable') || lockText.includes('Not on'))
-                    ? lockText
-                    : `Episode is unreleased (${lockText})`;
+                const rawLockText = (ep.releaseDateText || '').trim();
+                const formattedDate = (ep.formattedReleaseDate || '').trim();
+                const looksUnavailable = /missing|unavailable|not on/i.test(rawLockText);
+                const isUnreleasedEp = ep.isUnreleased === true && !looksUnavailable;
+                let lockText = 'Unavailable';
+                let toastMsg = 'Episode is currently unavailable';
+                let lockStatusClass = 'unavailable';
 
-                const thumbOverlay = isLocked
-                    ? `<div class="ep-card-locked-badge"><svg viewBox="0 0 24 24" width="11" height="11" fill="currentColor"><path d="M18 8h-1V6c0-2.76-2.24-5-5-5S7 3.24 7 6v2H6c-1.1 0-2 .9-2 2v10c0 1.1.9 2 2 2h12c1.1 0 2-.9 2-2V10c0-1.1-.9-2-2-2zm-6 9c-1.1 0-2-.9-2-2s.9-2 2-2 2 .9 2 2-.9 2-2 2zm3.1-9H8.9V6c0-1.71 1.39-3.1 3.1-3.1 1.71 0 3.1 1.39 3.1 3.1v2z"/></svg> ${lockText}</div>`
-                    : (!ep.isActive ? `<div class="ep-card-play-hover"><svg viewBox="0 0 24 24" width="18" height="18" fill="currentColor"><path d="M8 5v14l11-7z"/></svg></div>` : '');
+                if (isUnreleasedEp) {
+                    lockStatusClass = 'unreleased';
+                    if (formattedDate) {
+                        lockText = `Not yet released · Releases ${formattedDate}`;
+                        toastMsg = `Not yet released — releases ${formattedDate}`;
+                    } else if (rawLockText && !/^upcoming$/i.test(rawLockText)) {
+                        lockText = `Not yet released · ${rawLockText}`;
+                        toastMsg = `Not yet released (${rawLockText})`;
+                    } else {
+                        lockText = 'Not yet released';
+                        toastMsg = 'Episode is not yet released';
+                    }
+                } else if (formattedDate) {
+                    lockText = `Unavailable · ${formattedDate}`;
+                    toastMsg = `Episode is currently unavailable (${formattedDate})`;
+                }
+
+                const hasStartedPlayback = progressPercent > 0;
+                const shouldHideSpoilers = !!(
+                    typeof antiSpoilerEnabled !== 'undefined' &&
+                    antiSpoilerEnabled &&
+                    !isEpisodesSpoilerRevealed &&
+                    !ep.isActive &&
+                    !hasStartedPlayback &&
+                    !isCompletedWatched
+                );
+
+                const thumbOverlay = (!isLocked && !ep.isActive)
+                    ? `<div class="ep-card-play-hover"><svg viewBox="0 0 24 24" width="18" height="18" fill="currentColor"><path d="M8 5v14l11-7z"/></svg></div>`
+                    : '';
 
                 const progBar = (!isLocked && (ep.isActive || progressPercent > 0 || isCompletedWatched))
                     ? `<div class="ep-row-prog-bar"><div class="ep-row-prog-fill ${isCompletedWatched ? 'completed' : ''}" style="width: ${isCompletedWatched ? 100 : progressPercent}%;"></div></div>`
                     : '';
 
+                const safeToastAttr = toastMsg.replace(/\\/g, '\\\\').replace(/'/g, "\\'").replace(/"/g, '&quot;');
                 const cardClickHandler = isLocked
-                    ? `showHudToast('${toastMsg.replace(/'/g, "\\\'")}')`
+                    ? `showHudToast('${safeToastAttr}')`
                     : `send('loadEpisode', decodeURIComponent('${epIdEncoded}'));closeAllPanels();`;
 
-                let metaRight = '';
+                const metaParts = [];
                 if (ep.isActive) {
-                    metaRight = `<span class="ep-row-now-playing">NOW PLAYING</span>`;
+                    metaParts.push(`<span class="ep-row-now-playing">Now playing</span>`);
                 } else if (isLocked) {
-                    metaRight = `<span class="ep-card-locked-tag"><svg viewBox="0 0 24 24" width="10" height="10" fill="currentColor"><path d="M18 8h-1V6c0-2.76-2.24-5-5-5S7 3.24 7 6v2H6c-1.1 0-2 .9-2 2v10c0 1.1.9 2 2 2h12c1.1 0 2-.9 2-2V10c0-1.1-.9-2-2-2zm-6 9c-1.1 0-2-.9-2-2s.9-2 2-2 2 .9 2 2-.9 2-2 2zm3.1-9H8.9V6c0-1.71 1.39-3.1 3.1-3.1 1.71 0 3.1 1.39 3.1 3.1v2z"/></svg> ${lockedTagText}</span>`;
-                } else if (ep.runTime) {
-                    metaRight = `<span class="ep-row-duration">${ep.runTime} MIN</span>`;
+                    metaParts.push(`<span class="ep-row-status-tag ${lockStatusClass}">${escapeHtml(lockText)}</span>`);
+                } else if (isCompletedWatched) {
+                    metaParts.push(`<span class="ep-row-watched-badge">${SVGS.check}<span>Watched</span></span>`);
                 }
+                if (ep.runTime) {
+                    metaParts.push(`<span class="ep-row-duration">${ep.runTime} min</span>`);
+                }
+                const metaRight = metaParts.join('<span class="ep-row-meta-sep">·</span>');
 
-                return `<div class="ep-row-desk ${ep.isActive ? 'active' : ''} ${isCompletedWatched ? 'watched' : ''} ${isLocked ? 'locked' : ''}" onclick="${cardClickHandler}">
-                    <div class="ep-row-num">${padNum}</div>
+                return `<div class="ep-row-desk ${ep.isActive ? 'active' : ''} ${isCompletedWatched ? 'watched' : ''} ${isLocked ? 'locked' : ''} ${shouldHideSpoilers ? 'spoiler-blurred' : ''}" onclick="${cardClickHandler}">
                     <div class="ep-row-thumb-wrap">
                         <svg class="ep-card-desk-thumb-fallback" viewBox="0 0 24 24" fill="currentColor"><path d="M8 5v14l11-7z"/></svg>
                         ${thumbImg}
@@ -2626,9 +2665,10 @@
                     </div>
                     <div class="ep-row-info">
                         <div class="ep-row-title-line">
+                            <span class="ep-row-num-inline">${padNum}</span>
                             <span class="ep-row-title">${epTitleEscaped}</span>
-                            ${metaRight}
                         </div>
+                        ${metaRight ? `<div class="ep-row-meta-line">${metaRight}</div>` : ''}
                         ${descEscaped ? `<div class="ep-row-desc">${descEscaped}</div>` : ''}
                     </div>
                 </div>`;
@@ -2637,12 +2677,32 @@
 
         if (shouldScroll) {
             setTimeout(() => {
+                const activeSeasonBtn = document.querySelector('#seasonChipsBar .ep-season-btn.active');
+                if (activeSeasonBtn) activeSeasonBtn.scrollIntoView({ inline: 'nearest', block: 'nearest' });
+                const activeChunkBtn = document.querySelector('#chunkChipsBar .chunk-chip.active');
+                if (activeChunkBtn) activeChunkBtn.scrollIntoView({ inline: 'nearest', block: 'nearest' });
                 const active = document.querySelector('#episodesList .ep-row-desk.active') || document.querySelector('#episodesList .ep-card-desk.active') || document.querySelector('#episodesList .ep-card.active');
                 if (active) active.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
             }, 80);
         }
     };
     window.renderFilteredEpisodes = renderFilteredEpisodes;
+
+    const enableHorizontalWheelScroll = (el) => {
+        if (!el || el.dataset.wheelBound) return;
+        el.dataset.wheelBound = 'true';
+        el.addEventListener('wheel', (e) => {
+            if (el.scrollWidth <= el.clientWidth) return;
+            const delta = Math.abs(e.deltaY) >= Math.abs(e.deltaX) ? e.deltaY : e.deltaX;
+            if (delta !== 0) {
+                e.preventDefault();
+                e.stopPropagation();
+                el.scrollLeft += delta;
+            }
+        }, { passive: false });
+    };
+    enableHorizontalWheelScroll(document.getElementById('seasonChipsBar'));
+    enableHorizontalWheelScroll(document.getElementById('chunkSelectWrap'));
 
     const onSeasonChipClick = (s) => {
         const seasonNum = parseInt(s, 10);
@@ -2656,10 +2716,23 @@
             if (listEl) listEl.scrollTop = 0;
             const contentEl = document.querySelector('.ep-drawer-content');
             if (contentEl) contentEl.scrollTop = 0;
-            renderFilteredEpisodes(seasonNum, 0);
+            renderFilteredEpisodes(seasonNum, 0, false);
+            const activeSeasonBtn = document.querySelector('#seasonChipsBar .ep-season-btn.active');
+            if (activeSeasonBtn) activeSeasonBtn.scrollIntoView({ inline: 'nearest', block: 'nearest', behavior: 'smooth' });
         });
     };
     window.onSeasonChipClick = onSeasonChipClick;
+
+    const onChunkChipClick = (seasonNum, chunkIdx) => {
+        requestAnimationFrame(() => {
+            const listEl = document.getElementById('episodesList');
+            if (listEl) listEl.scrollTop = 0;
+            renderFilteredEpisodes(seasonNum, chunkIdx, false);
+            const activeChunkBtn = document.querySelector('#chunkChipsBar .chunk-chip.active');
+            if (activeChunkBtn) activeChunkBtn.scrollIntoView({ inline: 'nearest', block: 'nearest', behavior: 'smooth' });
+        });
+    };
+    window.onChunkChipClick = onChunkChipClick;
 
     const triggerMaturityAdvisory = () => {
         if (hasShownMaturityAdvisoryThisSession) return;
@@ -2935,7 +3008,7 @@
         if (pauseRating) {
             if (meta.contentRating && meta.contentRating.trim().length > 0) {
                 pauseRating.innerText = meta.contentRating.trim().toUpperCase();
-                pauseRating.style.display = 'inline-block';
+                pauseRating.style.display = 'inline-flex';
                 hasMeta = true;
             } else {
                 pauseRating.style.display = 'none';
@@ -2979,7 +3052,7 @@
 
         if (meta.year) {
             pauseYear.innerText = meta.year;
-            pauseYear.style.display = 'inline-block';
+            pauseYear.style.display = 'inline-flex';
             hasMeta = true;
         } else {
             pauseYear.style.display = 'none';
@@ -3737,23 +3810,33 @@
             if (epSeriesTitle) {
                 epSeriesTitle.innerText = showTitle || meta.title || '';
             }
-            const epDrawerHeaderLogo = document.getElementById('epDrawerHeaderLogo');
+            const drawerHeading = isAudiobookOrTrack ? (isParts ? 'Parts' : 'Chapters') : 'Episodes';
             const epDrawerHeaderTitle = document.getElementById('epDrawerHeaderTitle');
-            if (epDrawerHeaderLogo && epDrawerHeaderTitle) {
-                if (meta.logoUrl && meta.logoUrl.trim().length > 0) {
-                    epDrawerHeaderLogo.onerror = () => {
-                        epDrawerHeaderLogo.style.display = 'none';
-                        epDrawerHeaderTitle.innerText = showTitle || meta.title || '';
-                        epDrawerHeaderTitle.style.display = 'block';
-                    };
-                    epDrawerHeaderLogo.src = meta.logoUrl;
-                    epDrawerHeaderLogo.style.display = 'block';
-                    epDrawerHeaderTitle.style.display = 'none';
-                } else {
-                    epDrawerHeaderLogo.style.display = 'none';
-                    epDrawerHeaderTitle.innerText = showTitle || meta.title || '';
-                    epDrawerHeaderTitle.style.display = 'block';
+            if (epDrawerHeaderTitle) {
+                epDrawerHeaderTitle.innerText = drawerHeading;
+                epDrawerHeaderTitle.style.display = 'block';
+            }
+            const episodesBtnTitle = episodesBtn ? episodesBtn.querySelector('.capsule-title') : null;
+            if (episodesBtnTitle) {
+                episodesBtnTitle.innerText = drawerHeading;
+            }
+            if (episodesBtn) {
+                episodesBtn.title = `Browse ${drawerHeading} (Hotkey: E)`;
+            }
+            const spoilerMediaKey = showTitle || meta.title || '';
+            if (window._lastSpoilerMediaKey !== undefined && window._lastSpoilerMediaKey !== spoilerMediaKey) {
+                if (typeof isEpisodesSpoilerRevealed !== 'undefined') {
+                    isEpisodesSpoilerRevealed = false;
                 }
+            }
+            window._lastSpoilerMediaKey = spoilerMediaKey;
+            const nerdStatsKey = `${meta.title || ''}:${meta.currentLinkIndex ?? ''}`;
+            if (window._lastNerdStatsKey !== undefined && window._lastNerdStatsKey !== nerdStatsKey) {
+                if (typeof window.resetNerdStats === 'function') window.resetNerdStats();
+            }
+            window._lastNerdStatsKey = nerdStatsKey;
+            if (typeof syncSpoilerButtonUi === 'function') {
+                syncSpoilerButtonUi();
             }
             const epPanelSub = document.getElementById('epPanelSub');
             if (epPanelSub) {
@@ -4531,8 +4614,9 @@
         if (!chapters || chapters.length <= 1 || durationMs <= 0) return;
         
         chapters.forEach((ch, idx) => {
-            if (idx === 0 && ch.timeMs === 0) return; // Skip zero start position
+            if (idx === 0 && ch.timeMs < 5000) return; // Skip start position & muxer jitter
             const pct = Math.max(0, Math.min(100, (ch.timeMs / durationMs) * 100));
+            if (pct <= 0.5 || pct >= 99.5) return; // Avoid tiny edge slivers near 0% / 100%
             const notch = document.createElement('div');
             notch.className = 'chapter-notch';
             notch.style.left = `${pct}%`;
@@ -4912,14 +4996,14 @@
         if (typeof s.seekDurationMs === 'number') {
             window.seekDurationMs = s.seekDurationMs;
             const seekSec = Math.round(s.seekDurationMs / 1000);
-            const bBtn = document.getElementById('skipBackwardBtn');
-            if (bBtn) bBtn.title = `Rewind (${seekSec}s)`;
-            const fBtn = document.getElementById('skipForwardBtn');
-            if (fBtn) fBtn.title = `Forward (${seekSec}s)`;
-            const abBtn = document.getElementById('audioStationSeekBackBtn');
-            if (abBtn) abBtn.title = `Rewind (${seekSec}s)`;
-            const afBtn = document.getElementById('audioStationSeekFwdBtn');
-            if (afBtn) afBtn.title = `Forward (${seekSec}s)`;
+            ['skipBackwardBtn', 'audioStationSeekBackBtn', 'pipRewindBtn'].forEach(id => {
+                const el = document.getElementById(id);
+                if (el) el.title = `Rewind (${seekSec}s)`;
+            });
+            ['skipForwardBtn', 'audioStationSeekFwdBtn', 'pipForwardBtn'].forEach(id => {
+                const el = document.getElementById(id);
+                if (el) el.title = `Forward (${seekSec}s)`;
+            });
         }
 
         if (s.fileSize !== undefined) {
@@ -5055,134 +5139,348 @@
         evaluateResumeOverlay();
     };
 
-    // Handles live MPV stats sent by C++ when stats HUD is open
-    const handleStatsUpdate = (s) => {
-        const fmtBitrate = (bps) => {
-            if (!bps || bps <= 0) return 'N/A';
-            if (bps >= 1e6) return (bps / 1e6).toFixed(2) + ' Mbps';
-            return (bps / 1e3).toFixed(0) + ' Kbps';
-        };
+    // Unified telemetry cache combining C++ fast ticks with Kotlin libmpv polls
+    const _nerdStats = {};
+    window.resetNerdStats = () => {
+        Object.keys(_nerdStats).forEach(k => delete _nerdStats[k]);
+        window._latestStateBufferMs = null;
+    };
 
-        const fps = s.fps || 0;
-        const dropped = (s.droppedFrames || 0) + (s.voDroppedFrames || 0);
+    const isStatStrValid = (v) => v !== undefined && v !== null && String(v).trim() !== '' && String(v).trim().toUpperCase() !== 'N/A';
 
-        // Header FPS badge
-        const badgeFps = document.getElementById('statsBadgeFps');
-        if (badgeFps) badgeFps.innerText = fps > 0 ? fps.toFixed(1) + ' fps' : '-- fps';
+    const inferQualityTier = (w, h) => {
+        if (!(w > 0 && h > 0)) return '';
+        if (h >= 2160 || w >= 3840) return '2160p';
+        if (h >= 1440 || w >= 2560) return '1440p';
+        if (h >= 1080 || w >= 1920) return '1080p';
+        if (h >= 720 || w >= 1280) return '720p';
+        if (h >= 480 || w >= 854) return '480p';
+        return `${h}p`;
+    };
 
-        const setVal = (id, v, cls) => {
+    const formatContainerShort = (raw) => {
+        if (!isStatStrValid(raw)) return '';
+        const lower = String(raw).toLowerCase();
+        if (lower.includes('matroska')) return 'MKV';
+        if (lower.includes('mp4') || lower.includes('mov')) return 'MP4';
+        if (lower.includes('hls')) return 'HLS';
+        if (lower.includes('dash')) return 'DASH';
+        if (lower.includes('mpegts')) return 'TS';
+        return String(raw).split(',')[0].trim().toUpperCase();
+    };
+
+    const cleanVideoCodecName = (raw) => {
+        if (!isStatStrValid(raw)) return 'Unknown';
+        const lower = String(raw).toLowerCase();
+        if (lower.includes('hevc') || lower.includes('h265') || lower.includes('h.265')) return 'HEVC (H.265)';
+        if (lower.includes('avc') || lower.includes('h264') || lower.includes('h.264')) return 'AVC (H.264)';
+        if (lower.includes('av01') || lower.includes('av1')) return 'AV1';
+        if (lower.includes('vp9')) return 'VP9';
+        if (lower.includes('vp8')) return 'VP8';
+        if (lower.includes('vc1')) return 'VC-1';
+        if (lower.includes('mpeg2')) return 'MPEG-2';
+        return String(raw);
+    };
+
+    const cleanAudioCodecName = (raw) => {
+        if (!isStatStrValid(raw)) return 'Unknown';
+        const lower = String(raw).toLowerCase();
+        if (lower.includes('eac3') || lower.includes('e-ac-3')) return 'EAC-3 (DD+)';
+        if (lower.includes('ac3') || lower.includes('ac-3')) return 'AC-3 (DD)';
+        if (lower.includes('truehd')) return 'TrueHD';
+        if (lower.includes('dts-hd')) return 'DTS-HD';
+        if (lower.includes('dts')) return 'DTS';
+        if (lower.includes('aac')) return 'AAC';
+        if (lower.includes('flac')) return 'FLAC';
+        if (lower.includes('opus')) return 'Opus';
+        if (lower.includes('mp3')) return 'MP3';
+        if (lower.includes('vorbis')) return 'Vorbis';
+        return String(raw);
+    };
+
+    const formatBitrateRate = (bps) => {
+        if (!bps || bps <= 0) return '';
+        if (bps >= 1e6) return `${(bps / 1e6).toFixed(2)} Mbps`;
+        if (bps >= 1e3) return `${(bps / 1e3).toFixed(0)} Kbps`;
+        return `${bps} bps`;
+    };
+
+    const formatByteCount = (bytes) => {
+        if (!bytes || bytes <= 0) return '';
+        if (bytes >= 1073741824) return `${(bytes / 1073741824).toFixed(2)} GiB`;
+        if (bytes >= 1048576) return `${(bytes / 1048576).toFixed(1)} MiB`;
+        if (bytes >= 1024) return `${(bytes / 1024).toFixed(0)} KiB`;
+        return `${bytes} B`;
+    };
+
+    const formatTransferRate = (bps) => {
+        if (!bps || bps <= 0) return '';
+        if (bps >= 1048576) return `${(bps / 1048576).toFixed(2)} MB/s`;
+        if (bps >= 1024) return `${(bps / 1024).toFixed(0)} KB/s`;
+        return `${Math.round(bps)} B/s`;
+    };
+
+    const formatFpsPrecise = (fps) => {
+        if (!fps || fps <= 0) return '';
+        return (Math.round(fps * 1000) / 1000).toFixed(3).replace(/0$/, '');
+    };
+
+    const formatChannelLabel = (rawLayout, count) => {
+        if (isStatStrValid(rawLayout)) {
+            const trimmed = String(rawLayout).trim();
+            if (!/^auto(?:-safe)?$/i.test(trimmed)) {
+                return count > 0 && !trimmed.includes('ch') ? `${trimmed} (${count}ch)` : trimmed;
+            }
+        }
+        if (count === 2) return 'stereo (2ch)';
+        if (count === 6) return '5.1 (6ch)';
+        if (count === 8) return '7.1 (8ch)';
+        if (count === 1) return 'mono (1ch)';
+        return count > 0 ? `${count}ch` : '';
+    };
+
+    const renderStatsForNerds = () => {
+        const st = _nerdStats;
+        const setStatVal = (id, text, cls) => {
             const el = document.getElementById(id);
             if (!el) return;
-            el.innerText = (v !== undefined && v !== null && v !== 'N/A' && v !== '') ? v : 'N/A';
-            el.className = 'stats-val' + (cls ? ' ' + cls : '');
+            const cleanText = isStatStrValid(text) ? String(text) : '--';
+            el.innerText = cleanText;
+            el.className = 'stats-val' + (cls ? ' ' + cls : (cleanText === '--' ? ' muted' : ''));
         };
 
-        // 1. Quality Badge & Resolution
-        const vWidth = s.width || 0;
-        const vHeight = s.height || 0;
-        let qualityBadgeText = '--';
-        let resolutionText = '--';
+        const vW = st.videoWidth || 0;
+        const vH = st.videoHeight || 0;
+        const qualityTier = inferQualityTier(vW, vH);
+        const shortFmt = formatContainerShort(st.fileFormat);
+        const isHw = isStatStrValid(st.hwdec) && String(st.hwdec).toLowerCase() !== 'no';
 
-        if (vWidth > 0 && vHeight > 0) {
-            const ar = (vWidth / vHeight).toFixed(2) + ':1';
-            resolutionText = `${vWidth} × ${vHeight} (${ar})`;
-
-            if (vHeight >= 2160 || vWidth >= 3840) qualityBadgeText = '4K UHD';
-            else if (vHeight >= 1440) qualityBadgeText = '1440p QHD';
-            else if (vHeight >= 1080) qualityBadgeText = '1080p FHD';
-            else if (vHeight >= 720) qualityBadgeText = '720p HD';
-            else qualityBadgeText = `${vHeight}p SD`;
+        const headerSummary = document.getElementById('statsHeaderSummary');
+        if (headerSummary) {
+            const parts = [shortFmt, qualityTier, isStatStrValid(st.hwdec) ? (isHw ? 'HW' : 'SW') : ''].filter(Boolean);
+            headerSummary.innerText = parts.join(' · ') || '--';
         }
-        const badgeQuality = document.getElementById('statsBadgeQuality');
-        if (badgeQuality) badgeQuality.innerText = qualityBadgeText;
-        setVal('sResolution', resolutionText);
 
-        // 2. Video Codec & Format
-        const cleanVideoCodec = (raw) => {
-            if (!raw || raw === 'N/A') return 'Unknown';
-            const lower = raw.toLowerCase();
-            if (lower.includes('hevc') || lower.includes('h265') || lower.includes('h.265')) return 'HEVC (H.265)';
-            if (lower.includes('avc') || lower.includes('h264') || lower.includes('h.264')) return 'AVC (H.264)';
-            if (lower.includes('av01') || lower.includes('av1')) return 'AV1';
-            if (lower.includes('vp9')) return 'VP9';
-            if (lower.includes('vp8')) return 'VP8';
-            if (lower.includes('vc1')) return 'VC-1';
-            if (lower.includes('mpeg2')) return 'MPEG-2';
-            return raw;
-        };
-        const vCodec = cleanVideoCodec(s.videoCodec);
-        const vFormat = s.videoFormat ? ` (${s.videoFormat})` : '';
-        setVal('sVideoCodec', `${vCodec}${vFormat}`);
+        // Stream container, size, speed, protocol
+        const containerParts = [];
+        if (isStatStrValid(st.fileFormat)) containerParts.push(String(st.fileFormat).split(',')[0].trim());
+        const sizeLabel = formatByteCount(st.fileSizeBytes) || (isStatStrValid(window.currentFileSize) ? window.currentFileSize : '');
+        if (sizeLabel) containerParts.push(sizeLabel);
+        const spd = typeof st.playbackSpeed === 'number' && st.playbackSpeed > 0 ? st.playbackSpeed : (window.currentSpeed || 1.0);
+        containerParts.push(`${spd.toFixed(2)}×`);
+        if (isStatStrValid(st.streamProtocol)) containerParts.push(st.streamProtocol);
+        setStatVal('sStreamContainer', containerParts.join(' · '));
 
-        // 3. Hardware Decoder
-        const isHw = (s.hwdec && s.hwdec !== 'no' && s.hwdec !== 'N/A');
-        const badgeHw = document.getElementById('statsBadgeHw');
-        if (badgeHw) {
-            badgeHw.innerText = isHw ? 'HW' : 'SW';
-            badgeHw.className = 'stats-badge-hw' + (isHw ? '' : ' sw');
+        // Cache & network speed
+        const fallbackCacheSec = (typeof window._latestStateBufferMs === 'number' && window._latestStateBufferMs >= currentPosMs)
+            ? Math.max(0, (window._latestStateBufferMs - currentPosMs) / 1000)
+            : null;
+        const cacheSec = (typeof st.demuxerCacheDurationSec === 'number' && st.demuxerCacheDurationSec >= 0)
+            ? st.demuxerCacheDurationSec
+            : fallbackCacheSec;
+        const cacheParts = [];
+        if (cacheSec !== null) cacheParts.push(`${cacheSec.toFixed(1)} s`);
+        const cacheBytesLabel = formatByteCount(st.demuxerCacheBytes);
+        if (cacheBytesLabel) cacheParts.push(cacheBytesLabel);
+        const cacheRateLabel = formatTransferRate(st.cacheSpeedBytesPerSec);
+        if (cacheRateLabel) cacheParts.push(cacheRateLabel);
+        const cacheText = (st.pausedForCache ? '[BUFFERING] ' : '') + (cacheParts.join(' · ') || '--');
+        setStatVal('sBuffer', cacheText, st.pausedForCache ? 'warn' : (cacheParts.length === 0 ? 'muted' : ''));
+
+        // Viewport
+        const dprNum = window.devicePixelRatio || 1;
+        const vpW = Math.round(window.innerWidth * dprNum);
+        const vpH = Math.round(window.innerHeight * dprNum);
+        setStatVal('sViewport', `${vpW} × ${vpH} @ ${dprNum.toFixed(2)}× DPR`);
+
+        // Video codec & pixel format
+        const vCodecLabel = cleanVideoCodecName(st.videoCodec);
+        const fmtDetail = isStatStrValid(st.pixelFormat)
+            ? st.pixelFormat
+            : (isStatStrValid(st.videoFormat) && !vCodecLabel.toLowerCase().includes(String(st.videoFormat).toLowerCase()) ? st.videoFormat : '');
+        setStatVal('sVideoCodec', [vCodecLabel, fmtDetail].filter(Boolean).join(' · '));
+
+        // Frames & scaling
+        if (vW > 0 && vH > 0) {
+            const ar = isStatStrValid(st.aspectName) ? st.aspectName : `${(vW / vH).toFixed(2)}:1`;
+            let frameText = `${vW} × ${vH} (${ar})`;
+            if (st.scaledWidth > 0 && st.scaledHeight > 0) {
+                const isScaled = Math.abs(st.scaledWidth - vW) > 2 || Math.abs(st.scaledHeight - vH) > 2;
+                frameText += isScaled ? `  →  ${st.scaledWidth} × ${st.scaledHeight}` : ' (1:1)';
+            }
+            setStatVal('sResolution', frameText);
+        } else {
+            setStatVal('sResolution', '--', 'muted');
         }
-        setVal('sHwdec', isHw ? `${s.hwdec} [Hardware]` : 'Software (CPU)', isHw ? 'good' : 'muted');
 
-        // 4. Framerate & Dropped Frames
-        setVal('sFramerate', fps > 0 ? `${fps.toFixed(2)} fps` : 'N/A');
-        setVal('sDroppedFrames', `${dropped} frames`, dropped > 0 ? 'warn' : 'good');
+        // Decoder & VO pipeline
+        const decParts = [];
+        if (isStatStrValid(st.hwdec)) {
+            decParts.push(isHw ? `${st.hwdec} (HW)` : 'software (CPU)');
+        }
+        if (isStatStrValid(st.currentVo)) {
+            const voLabel = isStatStrValid(st.gpuApi) ? `${st.currentVo} (${st.gpuApi})` : st.currentVo;
+            decParts.push(voLabel);
+        }
+        setStatVal('sHwdec', decParts.join(' · '), (!isHw && isStatStrValid(st.hwdec)) ? 'warn' : '');
 
-        // 5. Color Matrix / Space
-        const colorMatrix = s.colorMatrix && s.colorMatrix !== 'N/A' ? s.colorMatrix : '';
-        const colorPrimaries = s.colorPrimaries && s.colorPrimaries !== 'N/A' ? s.colorPrimaries : '';
-        const colorLevels = s.colorLevels && s.colorLevels !== 'N/A' ? s.colorLevels : '';
-        const colorInfo = [colorMatrix, colorPrimaries, colorLevels].filter(x => x).join(' / ') || 'BT.709';
-        setVal('sColorInfo', colorInfo);
+        // Framerate
+        const fpsParts = [];
+        const srcFps = formatFpsPrecise(st.containerFps);
+        const actFps = formatFpsPrecise(st.vfFps);
+        if (srcFps) fpsParts.push(`${srcFps} src`);
+        if (actFps && actFps !== srcFps) fpsParts.push(`${actFps} vf`);
+        else if (!srcFps && actFps) fpsParts.push(`${actFps} fps`);
+        if (st.displayFps > 0) fpsParts.push(`${st.displayFps.toFixed(2)} Hz`);
+        setStatVal('sFramerate', fpsParts.join(' · '));
 
-        // 6. Audio Codec & Channels
-        const cleanAudioCodec = (raw) => {
-            if (!raw || raw === 'N/A') return 'Unknown';
-            const lower = raw.toLowerCase();
-            if (lower.includes('eac3') || lower.includes('e-ac-3')) return 'Dolby Digital+ (E-AC-3)';
-            if (lower.includes('ac3') || lower.includes('ac-3')) return 'Dolby Digital (AC-3)';
-            if (lower.includes('truehd')) return 'Dolby TrueHD';
-            if (lower.includes('dts-hd')) return 'DTS-HD';
-            if (lower.includes('dts')) return 'DTS';
-            if (lower.includes('aac')) return 'AAC';
-            if (lower.includes('flac')) return 'FLAC';
-            if (lower.includes('opus')) return 'Opus';
-            if (lower.includes('mp3')) return 'MP3';
-            if (lower.includes('vorbis')) return 'Vorbis';
-            return raw;
-        };
-        const formatChannels = (ch) => {
-            if (!ch) return '2 ch';
-            if (ch === 6 || ch === '6' || ch === '5.1') return '5.1 (6 ch)';
-            if (ch === 8 || ch === '8' || ch === '7.1') return '7.1 (8 ch)';
-            if (ch === 2 || ch === '2' || ch === 'stereo') return 'Stereo (2 ch)';
-            if (ch === 1 || ch === '1' || ch === 'mono') return 'Mono (1 ch)';
-            return `${ch} ch`;
-        };
-        const aCodec = cleanAudioCodec(s.audioCodec);
-        const aChannels = formatChannels(s.audioChannels);
-        setVal('sAudioCodec', `${aCodec} • ${aChannels}`);
+        // Dropped frames
+        const decDrop = st.decoderDroppedFrames || 0;
+        const voDrop = st.voDroppedFrames || 0;
+        const legacyTotalDrop = st.droppedFrames || 0;
+        const totalDrops = Math.max(decDrop + voDrop, legacyTotalDrop);
+        const dropText = (typeof st.decoderDroppedFrames === 'number' || typeof st.voDroppedFrames === 'number')
+            ? `${decDrop} dec / ${voDrop} vo`
+            : `${totalDrops} total`;
+        setStatVal('sDroppedFrames', dropText, totalDrops >= 10 ? 'crit' : (totalDrops > 0 ? 'warn' : ''));
 
-        // 7. Audio Sample Rate
-        const sRate = s.audioSampleRate || 0;
-        setVal('sAudioSampleRate', sRate > 0 ? `${(sRate / 1000).toFixed(1)} kHz` : 'N/A');
+        // Video bitrate
+        const vBr = formatBitrateRate(st.videoBitrateBps);
+        const aBr = formatBitrateRate(st.audioBitrateBps);
+        let brText = vBr || (aBr ? `Audio ${aBr}` : '');
+        if (vBr && aBr) {
+            const totBr = formatBitrateRate((st.videoBitrateBps || 0) + (st.audioBitrateBps || 0));
+            brText = `${vBr} (total ${totBr})`;
+        }
+        setStatVal('sBitrate', brText);
 
-        // 8. A/V Sync Offset
-        const sync = s.avsync !== undefined && s.avsync !== null ? s.avsync : 0;
-        setVal('sAvSync', sync !== 0 ? `${(sync * 1000).toFixed(1)} ms` : '0.0 ms', Math.abs(sync) > 0.05 ? 'warn' : 'good');
+        // Color space + gamma
+        const colorFields = [st.colorMatrix, st.colorPrimaries, st.colorGamma, st.colorLevels].filter(isStatStrValid);
+        setStatVal('sColorInfo', colorFields.join(' / '));
 
-        // 9. Active Bitrate
-        const totalBitrate = (s.videoBitrate || 0) + (s.audioBitrate || 0);
-        setVal('sBitrate', fmtBitrate(totalBitrate));
+        // Pipeline options
+        const pipeParts = [`sync: ${isStatStrValid(st.videoSync) ? st.videoSync : 'audio'}`];
+        pipeParts.push(`interp: ${st.interpolation ? 'on' : 'off'}`);
+        pipeParts.push(`deband: ${st.deband ? 'on' : 'off'}`);
+        if (isStatStrValid(st.activeShader)) pipeParts.push(`shader: ${st.activeShader}`);
+        setStatVal('sVideoPipeline', pipeParts.join(' · '));
 
-        // 10. Forward Cache
-        const bufAhead = (durationMs > 0 && s.bufferMs > 0) ? Math.max(0, (s.bufferMs - currentPosMs) / 1000) : null;
-        setVal('sBuffer', bufAhead !== null ? `${bufAhead.toFixed(1)} s forward` : 'Direct Stream', bufAhead !== null && bufAhead >= 10 ? 'good' : '');
+        // Audio codec & backend
+        const aCodecParts = [cleanAudioCodecName(st.audioCodec)];
+        if (aBr) aCodecParts.push(aBr);
+        if (isStatStrValid(st.currentAo)) aCodecParts.push(st.currentAo);
+        setStatVal('sAudioCodec', aCodecParts.join(' · '));
 
-        // 11. Viewport Display
-        const vpW = Math.round(window.innerWidth * window.devicePixelRatio);
-        const vpH = Math.round(window.innerHeight * window.devicePixelRatio);
-        const dpr = window.devicePixelRatio ? window.devicePixelRatio.toFixed(2) : '1.00';
-        setVal('sViewport', `${vpW} × ${vpH} (${dpr}x DPI)`);
+        // Audio decoded output channels, sample rate, format
+        const outParts = [];
+        const inChan = formatChannelLabel(st.audioChannels, st.audioChannelCount || 0);
+        const outChan = formatChannelLabel(st.audioOutChannels, 0);
+        if (inChan && outChan && inChan !== outChan && !inChan.startsWith(outChan)) {
+            outParts.push(`${inChan} → ${outChan}`);
+        } else if (inChan || outChan) {
+            outParts.push(inChan || outChan);
+        }
+        if (st.audioSampleRateHz > 0) outParts.push(`${(st.audioSampleRateHz / 1000).toFixed(1)} kHz`);
+        if (isStatStrValid(st.audioFormat)) outParts.push(st.audioFormat);
+        setStatVal('sAudioOutput', outParts.join(' · '));
+
+        // A/V Sync
+        const syncMs = (st.avSyncSec || 0) * 1000;
+        const absSync = Math.abs(syncMs);
+        let syncText = `${syncMs >= 0 ? '+' : ''}${syncMs.toFixed(1)} ms`;
+        if (typeof st.audioDelaySec === 'number' && Math.abs(st.audioDelaySec) >= 0.001) {
+            syncText += ` · delay: ${Math.round(st.audioDelaySec * 1000)} ms`;
+        }
+        setStatVal('sAvSync', syncText, absSync >= 150 ? 'crit' : (absSync >= 50 ? 'warn' : ''));
+
+        // Subtitle section
+        const subSection = document.getElementById('statsSubSection');
+        if (subSection) {
+            const hasSubDelay = typeof st.subDelaySec === 'number' && Math.abs(st.subDelaySec) >= 0.001;
+            if (isStatStrValid(st.subCodec) || hasSubDelay) {
+                const subParts = [isStatStrValid(st.subCodec) ? st.subCodec : 'active'];
+                if (hasSubDelay) subParts.push(`delay: ${Math.round(st.subDelaySec * 1000)} ms`);
+                setStatVal('sSubTrack', subParts.join(' · '));
+                subSection.style.display = 'block';
+            } else {
+                subSection.style.display = 'none';
+            }
+        }
+    };
+    window.renderStatsForNerds = renderStatsForNerds;
+
+    window.copyStatsForNerds = () => {
+        const lines = [];
+        const summary = document.getElementById('statsHeaderSummary')?.innerText || '';
+        lines.push(`Stats for Nerds${summary && summary !== '--' ? ` (${summary})` : ''}`);
+        document.querySelectorAll('#statsOverlay .stats-hud-section').forEach(sec => {
+            if (sec.style.display === 'none') return;
+            const title = sec.querySelector('.stats-section-title')?.innerText || '';
+            if (title) lines.push(`\n[${title}]`);
+            const keys = sec.querySelectorAll('.stats-key');
+            const vals = sec.querySelectorAll('.stats-val');
+            for (let i = 0; i < keys.length; i++) {
+                lines.push(`${(keys[i].innerText + ':').padEnd(13)} ${vals[i]?.innerText || '--'}`);
+            }
+        });
+        send('copyDiagnostics', lines.join('\n'));
+    };
+
+    const handleStatsUpdate = (s) => {
+        if (!s) return;
+        if (isStatStrValid(s.videoCodec)) _nerdStats.videoCodec = s.videoCodec;
+        if (isStatStrValid(s.videoFormat)) _nerdStats.videoFormat = s.videoFormat;
+        if (isStatStrValid(s.pixelFormat)) _nerdStats.pixelFormat = s.pixelFormat;
+        if (s.width > 0 && s.height > 0) {
+            _nerdStats.videoWidth = s.width;
+            _nerdStats.videoHeight = s.height;
+        }
+        if (typeof s.videoBitrate === 'number' && s.videoBitrate >= 0) _nerdStats.videoBitrateBps = s.videoBitrate;
+        if (typeof s.audioBitrate === 'number' && s.audioBitrate >= 0) _nerdStats.audioBitrateBps = s.audioBitrate;
+        if (typeof s.fps === 'number' && s.fps > 0) _nerdStats.vfFps = s.fps;
+        if (typeof s.displayFps === 'number' && s.displayFps > 0) _nerdStats.displayFps = s.displayFps;
+        if (typeof s.avsync === 'number') _nerdStats.avSyncSec = s.avsync;
+        if (typeof s.voDroppedFrames === 'number') _nerdStats.voDroppedFrames = s.voDroppedFrames;
+        if (typeof s.decoderDroppedFrames === 'number') _nerdStats.decoderDroppedFrames = s.decoderDroppedFrames;
+        if (typeof s.droppedFrames === 'number') _nerdStats.droppedFrames = s.droppedFrames;
+        if (isStatStrValid(s.hwdec)) _nerdStats.hwdec = s.hwdec;
+        if (isStatStrValid(s.currentVo)) _nerdStats.currentVo = s.currentVo;
+        if (isStatStrValid(s.currentAo)) _nerdStats.currentAo = s.currentAo;
+        if (isStatStrValid(s.audioCodec)) _nerdStats.audioCodec = s.audioCodec;
+        if (isStatStrValid(s.audioChannels) && !/^auto(?:-safe)?$/i.test(String(s.audioChannels).trim())) {
+            _nerdStats.audioChannels = s.audioChannels;
+        }
+        if (typeof s.audioSampleRate === 'number' && s.audioSampleRate > 0) _nerdStats.audioSampleRateHz = s.audioSampleRate;
+        if (isStatStrValid(s.colorMatrix)) _nerdStats.colorMatrix = s.colorMatrix;
+        if (isStatStrValid(s.colorPrimaries)) _nerdStats.colorPrimaries = s.colorPrimaries;
+        if (isStatStrValid(s.colorLevels)) _nerdStats.colorLevels = s.colorLevels;
+        if (isStatStrValid(s.format)) _nerdStats.fileFormat = s.format;
+        if (typeof s.demuxerCacheDurationSec === 'number') _nerdStats.demuxerCacheDurationSec = s.demuxerCacheDurationSec;
+        renderStatsForNerds();
+    };
+
+    const handleNerdStatsUpdate = (s) => {
+        if (!s) return;
+        const fields = [
+            'fileFormat', 'fileSizeBytes', 'streamProtocol', 'demuxerCacheDurationSec',
+            'demuxerCacheBytes', 'cacheSpeedBytesPerSec', 'pausedForCache', 'playbackSpeed',
+            'videoCodec', 'videoFormat', 'pixelFormat', 'videoWidth', 'videoHeight',
+            'scaledWidth', 'scaledHeight', 'aspectName', 'containerFps', 'vfFps',
+            'displayFps', 'decoderDroppedFrames', 'voDroppedFrames', 'videoBitrateBps',
+            'hwdec', 'currentVo', 'gpuApi', 'colorMatrix', 'colorPrimaries', 'colorGamma',
+            'colorLevels', 'videoSync', 'interpolation', 'deband', 'activeShader',
+            'audioCodec', 'audioChannels', 'audioChannelCount', 'audioOutChannels',
+            'audioSampleRateHz', 'audioFormat', 'audioBitrateBps', 'currentAo',
+            'avSyncSec', 'audioDelaySec', 'subCodec', 'subDelaySec'
+        ];
+        for (const key of fields) {
+            if (s[key] !== undefined && s[key] !== null) {
+                _nerdStats[key] = s[key];
+            }
+        }
+        if (!s.activeShader) _nerdStats.activeShader = '';
+        if (!s.subCodec) _nerdStats.subCodec = '';
+        renderStatsForNerds();
     };
 
     const formatP2pSpeed = (bytesPerSec) => {
@@ -5247,6 +5545,7 @@
             if (p.type === 'state_update') handleStateUpdate(p);
             else if (p.type === 'app_state_update') handleAppStateUpdate(p);
             else if (p.type === 'stats_update') handleStatsUpdate(p);
+            else if (p.type === 'nerd_stats_update') handleNerdStatsUpdate(p);
             else if (p.type === 'p2p_stats_update') handleP2pStatsUpdate(p);
             else if (p.type === 'metadata_update') handleMetadataUpdate(p.value);
             else if (p.type === 'dismiss_probing') dismissProbingOverlay(true);
@@ -5255,6 +5554,8 @@
             else if (p.type === 'show_inactivity_prompt') showInactivityPrompt();
             else if (p.type === 'hide_inactivity_prompt') hideInactivityPrompt();
             else if (p.type === 'sync_sleep_timer') syncSleepTimerUI(p.value);
+            else if (p.type === 'button_shape_update') applyButtonShapeStyle(p.style);
+            else if (p.type === 'anti_spoiler_update') applyAntiSpoilerState(p.enabled);
             else if (p.type === 'letterbox_crop_state') syncCropChipsUI(p.mode);
             else if (p.type === 'seek_thumbnail_response') {
                 if (p.dataUri && typeof p.timeMs === 'number') {
@@ -7326,15 +7627,6 @@
             centerGroup.appendChild(skipBackBtn);
             centerGroup.appendChild(playBtn);
             centerGroup.appendChild(skipFwdBtn);
-            // Move episodes button to the right group before the utility pill dock
-            if (episodesBtn && rightGroup) {
-                const utilityGroup = document.getElementById('bottomUtilityGroup');
-                if (utilityGroup) {
-                    rightGroup.insertBefore(episodesBtn, utilityGroup);
-                } else {
-                    rightGroup.prepend(episodesBtn);
-                }
-            }
         } else {
             const volGroup = leftGroup.querySelector('.vol-group');
             if (volGroup) {
@@ -7346,8 +7638,17 @@
                 leftGroup.prepend(skipBackBtn);
                 leftGroup.prepend(playBtn);
             }
-            if (episodesBtn && centerGroup) {
-                centerGroup.appendChild(episodesBtn);
+        }
+
+        // Keep episodes button anchored on the right before utility icons across all themes
+        if (episodesBtn && rightGroup) {
+            const anchor = document.getElementById('episodesUtilityDivider') || document.getElementById('bottomUtilityGroup');
+            if (anchor && anchor.parentElement === rightGroup) {
+                if (episodesBtn.nextElementSibling !== anchor) {
+                    rightGroup.insertBefore(episodesBtn, anchor);
+                }
+            } else if (episodesBtn.parentElement !== rightGroup) {
+                rightGroup.prepend(episodesBtn);
             }
         }
     }
@@ -7380,6 +7681,82 @@
         });
     });
 
+    function applyButtonShapeStyle(style) {
+        const normalized = String(style || 'rounded').toLowerCase().trim();
+        const valid = ['rounded', 'soft', 'pill', 'sharp'].includes(normalized) ? normalized : 'rounded';
+        document.body.dataset.buttonShape = valid;
+    }
+    window.applyButtonShapeStyle = applyButtonShapeStyle;
+
+    if (!document.body.dataset.buttonShape || document.body.dataset.buttonShape.includes('{{')) {
+        applyButtonShapeStyle('rounded');
+    }
+
+    var antiSpoilerEnabled = (() => {
+        const raw = document.body.dataset.antiSpoiler;
+        if (!raw || raw.includes('{{')) return true;
+        return String(raw).toLowerCase().trim() === 'true';
+    })();
+    var isEpisodesSpoilerRevealed = false;
+
+    function hasSpoilerProtectedEpisodes() {
+        if (typeof episodesData === 'undefined' || !Array.isArray(episodesData) || episodesData.length === 0) {
+            return false;
+        }
+        return episodesData.some(ep => {
+            if (!ep || ep.isActive || ep.isSeen) return false;
+            const pct = typeof ep.watchedPercentage === 'number' ? Math.round(ep.watchedPercentage) : 0;
+            return pct <= 0;
+        });
+    }
+
+    function syncSpoilerButtonUi() {
+        const btn = document.getElementById('epSpoilerBtn');
+        const eyeOpen = document.getElementById('epSpoilerEyeOpen');
+        const eyeClosed = document.getElementById('epSpoilerEyeClosed');
+        if (!btn) return;
+        const shouldShow = !!antiSpoilerEnabled && hasSpoilerProtectedEpisodes();
+        btn.style.display = shouldShow ? 'inline-flex' : 'none';
+        btn.classList.toggle('active', !!isEpisodesSpoilerRevealed);
+        btn.setAttribute('aria-pressed', isEpisodesSpoilerRevealed ? 'true' : 'false');
+        btn.title = isEpisodesSpoilerRevealed ? 'Hide unwatched episode spoilers' : 'Reveal unwatched episodes';
+        if (eyeOpen) eyeOpen.style.display = isEpisodesSpoilerRevealed ? 'block' : 'none';
+        if (eyeClosed) eyeClosed.style.display = isEpisodesSpoilerRevealed ? 'none' : 'block';
+    }
+    window.syncSpoilerButtonUi = syncSpoilerButtonUi;
+
+    function refreshEpisodesKeepingScroll() {
+        if (typeof renderFilteredEpisodes !== 'function') return;
+        const listEl = document.getElementById('episodesList');
+        const prevScroll = listEl ? listEl.scrollTop : 0;
+        renderFilteredEpisodes();
+        if (listEl) listEl.scrollTop = prevScroll;
+    }
+
+    function applyAntiSpoilerState(enabled) {
+        const nextEnabled = !!enabled;
+        if (antiSpoilerEnabled !== nextEnabled) {
+            isEpisodesSpoilerRevealed = false;
+        }
+        antiSpoilerEnabled = nextEnabled;
+        document.body.dataset.antiSpoiler = nextEnabled ? 'true' : 'false';
+        syncSpoilerButtonUi();
+        refreshEpisodesKeepingScroll();
+    }
+    window.applyAntiSpoilerState = applyAntiSpoilerState;
+
+    const epSpoilerBtnEl = document.getElementById('epSpoilerBtn');
+    if (epSpoilerBtnEl && !epSpoilerBtnEl.dataset.boundSpoiler) {
+        epSpoilerBtnEl.dataset.boundSpoiler = '1';
+        epSpoilerBtnEl.addEventListener('click', (e) => {
+            e.stopPropagation();
+            isEpisodesSpoilerRevealed = !isEpisodesSpoilerRevealed;
+            syncSpoilerButtonUi();
+            refreshEpisodesKeepingScroll();
+        });
+    }
+    syncSpoilerButtonUi();
+
     if (document.body.dataset.playerTheme) {
         selectPlayerTheme(document.body.dataset.playerTheme);
     }
@@ -7388,20 +7765,19 @@
     let statsVisible = false;
     const statsOverlay = document.getElementById('statsOverlay');
     const toggleStatsForNerds = (forcedState) => {
-        if (typeof forcedState === 'boolean') {
-            statsVisible = forcedState;
-        } else {
-            statsVisible = !statsVisible;
-        }
+        const nextVisible = (typeof forcedState === 'boolean') ? forcedState : !statsVisible;
+        if (nextVisible === statsVisible) return;
+        statsVisible = nextVisible;
         const btn = document.getElementById('btnToggleStats');
         if (statsVisible) {
             if (btn) btn.classList.add('active');
             if (statsOverlay) statsOverlay.classList.add('show');
+            if (typeof window.renderStatsForNerds === 'function') window.renderStatsForNerds();
         } else {
             if (btn) btn.classList.remove('active');
             if (statsOverlay) statsOverlay.classList.remove('show');
         }
-        send('toggleStats');
+        send('toggleStats', statsVisible ? 'true' : 'false');
     };
     window.toggleStatsForNerds = toggleStatsForNerds;
     window.toggleStats = toggleStatsForNerds;
@@ -7835,7 +8211,7 @@
     }
 
     window.showContextMenu = (x, y) => {
-        if (!ctxMenu) return;
+        if (!ctxMenu || document.body.classList.contains('is-pip')) return;
         closeAllPanels();
         closeAllSubmenus();
 
@@ -7995,6 +8371,10 @@
 
     // Context Menu Event Listeners
     document.addEventListener('contextmenu', e => {
+        if (document.body.classList.contains('is-pip')) {
+            e.preventDefault();
+            return;
+        }
         if (e.target.closest('input,textarea,select')) return;
         e.preventDefault();
         showContextMenu(e.clientX, e.clientY);
@@ -8541,7 +8921,9 @@
         const volIcon = document.getElementById('pipVolIcon');
         const muteIcon = document.getElementById('pipMuteIcon');
         if (slider) {
-            slider.value = muted ? 0 : vol;
+            const effectiveVol = muted ? 0 : Math.max(0, Math.min(100, Number(vol) || 0));
+            slider.value = effectiveVol;
+            slider.style.setProperty('--pip-vol-pct', `${effectiveVol}%`);
         }
         if (volIcon && muteIcon) {
             volIcon.style.display = (muted || vol === 0) ? 'none' : 'block';
@@ -8566,6 +8948,7 @@
     window.setPipUi = (active) => {
         if (active) {
             document.body.classList.add('is-pip');
+            if (typeof closeContextMenu === 'function') closeContextMenu();
             updatePipPlayPauseIcon();
             updatePipTitle();
             updatePipVolumeUI(currentVolume, isMuted);
@@ -8592,7 +8975,6 @@
     // PiP overlay button listeners
     const pipPlayPauseBtn = document.getElementById('pipPlayPauseBtn');
     const pipRestoreBtn = document.getElementById('pipRestoreBtn');
-    const pipCloseBtn = document.getElementById('pipCloseBtn');
     if (pipPlayPauseBtn) {
         pipPlayPauseBtn.addEventListener('click', (e) => {
             e.stopPropagation();
@@ -8604,12 +8986,6 @@
         pipRestoreBtn.addEventListener('click', (e) => {
             e.stopPropagation();
             send('togglePip');
-        });
-    }
-    if (pipCloseBtn) {
-        pipCloseBtn.addEventListener('click', (e) => {
-            e.stopPropagation();
-            send('close');
         });
     }
 
@@ -8748,77 +9124,6 @@
             send('togglePlay');
         });
     }
-    /*
-    const pipPlayIcon = document.getElementById('pipPlayIcon');
-    const pipPauseIcon = document.getElementById('pipPauseIcon');
-    const updatePipPlayPauseIcon = () => {
-        if (pipPlayIcon && pipPauseIcon) {
-            if (globalIsPlaying) {
-                pipPlayIcon.style.display = 'none';
-                pipPauseIcon.style.display = 'block';
-            } else {
-                pipPlayIcon.style.display = 'block';
-                pipPauseIcon.style.display = 'none';
-            }
-        }
-    };
-    window.updatePipPlayPauseIcon = updatePipPlayPauseIcon;
-
-    window.setPipUi = (active) => {
-        if (active) {
-            document.body.classList.add('is-pip');
-            updatePipPlayPauseIcon();
-        } else {
-            document.body.classList.remove('is-pip');
-        }
-    };
-
-    // PiP overlay button listeners
-    const pipPlayPauseBtn = document.getElementById('pipPlayPauseBtn');
-    const pipRestoreBtn = document.getElementById('pipRestoreBtn');
-    if (pipPlayPauseBtn) {
-        pipPlayPauseBtn.addEventListener('click', (e) => {
-            e.stopPropagation();
-            send('togglePlay');
-        });
-    }
-    if (pipRestoreBtn) {
-        pipRestoreBtn.addEventListener('click', (e) => {
-            e.stopPropagation();
-            send('togglePip'); // Restores normal mode
-        });
-    }
-
-    const pipRewindBtn = document.getElementById('pipRewindBtn');
-    const pipForwardBtn = document.getElementById('pipForwardBtn');
-    if (pipRewindBtn) {
-        pipRewindBtn.addEventListener('click', (e) => {
-            e.stopPropagation();
-            const seekMs = window.seekDurationMs || 10000;
-            doRelativeSeek(-seekMs);
-        });
-    }
-    if (pipForwardBtn) {
-        pipForwardBtn.addEventListener('click', (e) => {
-            e.stopPropagation();
-            const seekMs = window.seekDurationMs || 10000;
-            doRelativeSeek(seekMs);
-        });
-    }
-
-    // ── Window Dragging via IPC ──────────────────────────────────────────
-    const pipOverlay = document.getElementById('pipOverlay');
-    if (pipOverlay) {
-        pipOverlay.addEventListener('mousedown', (e) => {
-            // Do not start drag if clicking on a button or an edge
-            if (e.target.closest('button')) return;
-            if (e.target.closest('.pip-resize-edge')) return;
-            // Tell the backend to natively start dragging the window
-            send('startWindowDrag');
-        });
-    }
-
-    */
     document.querySelectorAll('.pip-resize-edge').forEach(edge => {
         edge.addEventListener('mousedown', (e) => {
             e.stopPropagation();

@@ -125,4 +125,36 @@ class PlayerInboundEventTest {
         assertEquals("unsupported_dummy_action", event.type)
         assertEquals("payload", event.rawValue)
     }
+
+    @Test
+    fun testParse_ToggleStats() {
+        val eventTrue = parseEvent("""{"type":"toggleStats","value":"true"}""")
+        assertIs<PlayerInboundEvent.ToggleStats>(eventTrue)
+        assertEquals(true, eventTrue.enabled)
+
+        val eventFalse = parseEvent("""{"type":"toggleStats","value":"false"}""")
+        assertIs<PlayerInboundEvent.ToggleStats>(eventFalse)
+        assertEquals(false, eventFalse.enabled)
+
+        val eventToggle = parseEvent("""{"type":"toggleStats","value":""}""")
+        assertIs<PlayerInboundEvent.ToggleStats>(eventToggle)
+        assertEquals(null, eventToggle.enabled)
+    }
+
+    @Test
+    fun testNerdStatsUpdatePayload_Serialization() {
+        val payload = NerdStatsUpdatePayload(
+            fileFormat = "matroska,webm",
+            videoWidth = 1920,
+            videoHeight = 802,
+            audioChannels = "stereo",
+            demuxerCacheDurationSec = 42.5,
+        )
+        val tree = mapper.readTree(mapper.writeValueAsString(payload))
+        assertEquals("nerd_stats_update", tree.get("type").asText())
+        assertEquals(1920, tree.get("videoWidth").asInt())
+        assertEquals(802, tree.get("videoHeight").asInt())
+        assertEquals("stereo", tree.get("audioChannels").asText())
+        assertEquals(42.5, tree.get("demuxerCacheDurationSec").asDouble(), 0.01)
+    }
 }

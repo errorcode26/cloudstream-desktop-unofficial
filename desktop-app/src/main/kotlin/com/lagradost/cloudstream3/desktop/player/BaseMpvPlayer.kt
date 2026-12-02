@@ -280,31 +280,31 @@ fun BaseMpvPlayer(
             } else {
                 engine.configureYtDlpIfInstalled()
             }
-            val isLiveStream = isLive || resolvedLink.name.contains("Live", ignoreCase = true) || resolvedLink.url.contains("live", ignoreCase = true)
             val ytdlFormat = when {
-                isLiveStream -> "best[protocol^=m3u8]/best"
+                isLive -> "best[protocol^=m3u8]/best"
                 resolvedLink.quality > 0 -> "bestvideo[height<=${resolvedLink.quality}][vcodec^=avc1]+bestaudio/bestvideo[height<=${resolvedLink.quality}][vcodec!*=?av01]+bestaudio/best[height<=${resolvedLink.quality}]/best"
                 else -> "bestvideo[vcodec^=avc1]+bestaudio/bestvideo[vcodec!*=?av01]+bestaudio/best"
             }
             engine.setPropertyString("ytdl-format", ytdlFormat)
-            com.lagradost.common.logging.AppLogger.i("BaseMpvPlayer", "Configured yt-dlp format: $ytdlFormat for quality ${resolvedLink.quality} (isLive=$isLiveStream)")
+            com.lagradost.common.logging.AppLogger.i("BaseMpvPlayer", "Configured yt-dlp format: $ytdlFormat for quality ${resolvedLink.quality} (isLive=$isLive)")
         } else {
             engine.setPropertyString("ytdl-format", "bestvideo+bestaudio/best")
             engine.setPropertyString("ytdl-raw-options", "")
         }
 
+        playerState?.reset()
         val validated = PlayerLinkHandler.validate(resolvedLink, title).getOrElse {
             currentOnPlaybackError(it.message ?: "Validation failed")
             return@LaunchedEffect
         }
 
-        playerState?.reset()
-
         // Clear previous lavf options to prevent bleeding across stream loads
         engine.setPropertyString("demuxer-lavf-o", "")
         engine.setPropertyString("stream-lavf-o", "")
 
-        val isLiveStream = isLive || resolvedLink.name.contains("Live", ignoreCase = true) || resolvedLink.url.contains("live", ignoreCase = true)
+        val isLiveStream = isLive ||
+            com.lagradost.player.impl.proxy.LocalStreamProxy.isDashLive(validated.url) ||
+            (com.lagradost.player.impl.proxy.LocalStreamProxyState.isManifestLive.value == true)
         val userBufferBytes = PlayerConfig.getVideoBufferBytes()
         val userBufferSecs = PlayerConfig.getVideoBufferSecs()
         val userBackBufferBytes = (userBufferBytes * 0.5).toLong().coerceAtLeast(120_000_000L)

@@ -38,7 +38,7 @@
 /* CSS_INJECT */
     </style>
 </head>
-<body class="hidden-controls" data-player-theme="{{INITIAL_PLAYER_THEME}}" style="background: transparent; margin: 0; padding: 0;">
+<body class="hidden-controls" data-player-theme="{{INITIAL_PLAYER_THEME}}" data-button-shape="{{INITIAL_BUTTON_SHAPE}}" data-anti-spoiler="{{INITIAL_ANTI_SPOILER}}" style="background: transparent; margin: 0; padding: 0;">
 
 <!-- ── PiP Overlay ───────────────────────────────────────────── -->
 <div id="pipOverlay" class="pip-overlay" style="display: none;">
@@ -50,10 +50,7 @@
         </div>
         <div class="pip-top-actions">
             <button id="pipRestoreBtn" class="pip-icon-btn" title="Back to full screen">
-                <svg viewBox="0 0 24 24" fill="currentColor" width="16" height="16"><path d="M19 11h-8v6h8v-6zm4 8V4.98C23 3.88 22.1 3 21 3H3c-1.1 0-2 .88-2 1.98V19c0 1.1.9 2 2 2h18c1.1 0 2-.9 2-2zm-2 .02H3V4.97h18v14.05z"/></svg>
-            </button>
-            <button id="pipCloseBtn" class="pip-icon-btn pip-close-btn" title="Close">
-                <svg viewBox="0 0 24 24" fill="currentColor" width="16" height="16"><path d="M19 6.41L17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z"/></svg>
+                <svg viewBox="0 0 24 24" fill="currentColor" width="18" height="18"><path d="M19 11h-8v6h8v-6zm4 8V4.98C23 3.88 22.1 3 21 3H3c-1.1 0-2 .88-2 1.98V19c0 1.1.9 2 2 2h18c1.1 0 2-.9 2-2zm-2 .02H3V4.97h18v14.05z"/></svg>
             </button>
         </div>
     </div>
@@ -74,14 +71,14 @@
         <div class="pip-controls-row">
             <div class="pip-controls-left">
                 <button id="pipPlayPauseBtn" class="pip-ctrl-btn pip-play-btn" title="Play/Pause">
-                    <svg id="pipPlayIcon" viewBox="0 0 24 24" fill="currentColor" width="18" height="18"><path d="M8 5v14l11-7z"/></svg>
-                    <svg id="pipPauseIcon" viewBox="0 0 24 24" fill="currentColor" width="18" height="18" style="display: none;"><path d="M6 19h4V5H6v14zm8-14v14h4V5h-4z"/></svg>
+                    <svg id="pipPlayIcon" viewBox="0 0 24 24" fill="currentColor" width="20" height="20"><path d="M8 5v14l11-7z"/></svg>
+                    <svg id="pipPauseIcon" viewBox="0 0 24 24" fill="currentColor" width="20" height="20" style="display: none;"><path d="M6 19h4V5H6v14zm8-14v14h4V5h-4z"/></svg>
                 </button>
-                <button id="pipRewindBtn" class="pip-ctrl-btn" title="Rewind 10s">
-                    <svg viewBox="0 0 24 24" fill="currentColor" width="16" height="16"><path d="M11.99 5V1l-5 5 5 5V7c3.31 0 6 2.69 6 6s-2.69 6-6 6-6-2.69-6-6h-2c0 4.42 3.58 8 8 8s8-3.58 8-8-3.58-8-8-8z"/><path d="M10.89 16h-.85v-3.26l-1.01.31v-.69l1.77-.63h.09V16zm4.28-1.76c0 .32-.03.6-.1.82s-.17.42-.29.57-.28.26-.45.33-.37.1-.59.1-.41-.03-.59-.1-.33-.18-.46-.33-.23-.34-.3-.57-.11-.5-.11-.82v-.74c0-.32.03-.6.1-.82s.17-.42.29-.57.28-.26.45-.33.37-.1.59-.1.41.03.59.1.33.18.46.33.23.34.3.57.11.5.11.82zm-.85-.86c0-.19-.01-.35-.04-.48s-.07-.23-.12-.31-.11-.14-.19-.17-.16-.05-.25-.05-.18.02-.25.05-.14.09-.19.17-.09.18-.12.31-.04.29-.04.48v.97c0 .19.01.35.04.48s.07.24.12.32.11.14.19.17.16.05.25.05.18-.02.25-.05.14-.09.19-.17.09-.19.11-.32.04-.29.04-.48v-.97z"/></svg>
+                <button id="pipRewindBtn" class="pip-ctrl-btn" title="Rewind">
+                    <svg viewBox="0 0 24 24" fill="currentColor" width="18" height="18"><path d="M12 5V1L7 6l5 5V7c3.31 0 6 2.69 6 6s-2.69 6-6 6-6-2.69-6-6H4c0 4.42 3.58 8 8 8s8-3.58 8-8-3.58-8-8-8z"/></svg>
                 </button>
-                <button id="pipForwardBtn" class="pip-ctrl-btn" title="Forward 10s">
-                    <svg viewBox="0 0 24 24" fill="currentColor" width="16" height="16"><path d="M18 13c0 3.31-2.69 6-6 6s-6-2.69-6-6 2.69-6 6-6v4l5-5-5-5v4c-4.42 0-8 3.58-8 8s3.58 8 8 8 8-3.58 8-8h-2z"/><polygon points="10.86 15.94 10.86 11.67 10.77 11.67 9 12.3 9 12.99 10.01 12.68 10.01 15.94"/><path d="M14.28 14.24c0 .32-.03.6-.1.82s-.17.42-.29.57-.28.26-.45.33-.37.1-.59.1-.41-.03-.59-.1-.33-.18-.46-.33-.23-.34-.3-.57-.11-.5-.11-.82v-.74c0-.32.03-.6.1-.82s.17-.42.29-.57.28-.26.45-.33.37-.1.59-.1.41.03.59.1.33.18.46.33.23.34.3.57.11.5.11.82zm-.85-.86c0-.19-.01-.35-.04-.48s-.07-.23-.12-.31-.11-.14-.19-.17-.16-.05-.25-.05-.18.02-.25.05-.14.09-.19.17-.09.18-.12.31-.04.29-.04.48v.97c0 .19.01.35.04.48s.07.24.12.32.11.14.19.17.16.05.25.05.18-.02.25-.05.14-.09.19-.17.09-.19.11-.32.04-.29.04-.48v-.97z"/></svg>
+                <button id="pipForwardBtn" class="pip-ctrl-btn" title="Forward">
+                    <svg viewBox="0 0 24 24" fill="currentColor" width="18" height="18"><path d="M12 5V1l5 5-5 5V7c-3.31 0-6 2.69-6 6s2.69 6 6 6 6-2.69 6-6h2c0 4.42-3.58 8-8 8s-8-3.58-8-8 8-8 8-8z"/></svg>
                 </button>
                 <span id="pipTimeDisplay" class="pip-time-display">0:00 / 0:00</span>
             </div>
@@ -89,10 +86,10 @@
             <div class="pip-controls-right">
                 <div class="pip-vol-group" id="pipVolGroup">
                     <button id="pipMuteBtn" class="pip-ctrl-btn pip-vol-btn" title="Mute">
-                        <svg id="pipVolIcon" viewBox="0 0 24 24" width="16" height="16" fill="currentColor">
+                        <svg id="pipVolIcon" viewBox="0 0 24 24" width="18" height="18" fill="currentColor">
                             <path d="M3 9v6h4l5 5V4L7 9H3zm13.5 3c0-1.77-1.02-3.29-2.5-4.03v8.05c1.48-.73 2.5-2.25 2.5-4.02zM14 3.23v2.06c2.89.86 5 3.54 5 6.71s-2.11 5.85-5 6.71v2.06c4.01-.91 7-4.49 7-8.77s-2.99-7.86-7-8.77z"/>
                         </svg>
-                        <svg id="pipMuteIcon" viewBox="0 0 24 24" width="16" height="16" fill="currentColor" style="display: none;">
+                        <svg id="pipMuteIcon" viewBox="0 0 24 24" width="18" height="18" fill="currentColor" style="display: none;">
                             <path d="M16.5 12c0-1.77-1.02-3.29-2.5-4.03v2.21l2.45 2.45c.03-.2.05-.41.05-.63zm2.5 0c0 .94-.2 1.82-.54 2.64l1.51 1.51C20.63 14.91 21 13.5 21 12c0-4.28-2.99-7.86-7-8.77v2.06c2.89.86 5 3.54 5 6.71zM4.27 3L3 4.27 7.73 9H3v6h4l5 5v-6.73l4.25 4.25c-.67.52-1.42.93-2.25 1.18v2.06c1.38-.31 2.63-.95 3.69-1.81L19.73 21 21 19.73l-9-9L4.27 3zM12 4L9.91 6.09 12 8.18V4z"/>
                         </svg>
                     </button>
@@ -103,36 +100,15 @@
             </div>
         </div>
     </div>
-    <!--
-        <button id="pipRewindBtn" class="icon-btn" title="Rewind 10s" style="width: 48px; height: 48px; background: rgba(255,255,255,0.1); border-radius: 50%;">
-            <svg viewBox="0 0 24 24" fill="currentColor" width="24" height="24"><path d="M11.99 5V1l-5 5 5 5V7c3.31 0 6 2.69 6 6s-2.69 6-6 6-6-2.69-6-6h-2c0 4.42 3.58 8 8 8s8-3.58 8-8-3.58-8-8-8z"/><path d="M10.89 16h-.85v-3.26l-1.01.31v-.69l1.77-.63h.09V16zm4.28-1.76c0 .32-.03.6-.1.82s-.17.42-.29.57-.28.26-.45.33-.37.1-.59.1-.41-.03-.59-.1-.33-.18-.46-.33-.23-.34-.3-.57-.11-.5-.11-.82v-.74c0-.32.03-.6.1-.82s.17-.42.29-.57.28-.26.45-.33.37-.1.59-.1.41.03.59.1.33.18.46.33.23.34.3.57.11.5.11.82zm-.85-.86c0-.19-.01-.35-.04-.48s-.07-.23-.12-.31-.11-.14-.19-.17-.16-.05-.25-.05-.18.02-.25.05-.14.09-.19.17-.09.18-.12.31-.04.29-.04.48v.97c0 .19.01.35.04.48s.07.24.12.32.11.14.19.17.16.05.25.05.18-.02.25-.05.14-.09.19-.17.09-.19.11-.32.04-.29.04-.48v-.97z"/></svg>
-        </button>
-        <button id="pipPlayPauseBtn" class="icon-btn" style="width: 48px; height: 48px; background: rgba(255,255,255,0.1); border-radius: 50%;">
-            <svg id="pipPlayIcon" viewBox="0 0 24 24" fill="currentColor" width="32" height="32" style="display: none;"><path d="M8 5v14l11-7z"/></svg>
-            <svg id="pipPauseIcon" viewBox="0 0 24 24" fill="currentColor" width="32" height="32"><path d="M6 19h4V5H6v14zm8-14v14h4V5h-4z"/></svg>
-        </button>
-        <button id="pipForwardBtn" class="icon-btn" title="Forward 10s" style="width: 48px; height: 48px; background: rgba(255,255,255,0.1); border-radius: 50%;">
-            <svg viewBox="0 0 24 24" fill="currentColor" width="24" height="24"><path d="M18 13c0 3.31-2.69 6-6 6s-6-2.69-6-6 2.69-6 6-6v4l5-5-5-5v4c-4.42 0-8 3.58-8 8s3.58 8 8 8 8-3.58 8-8h-2z"/><polygon points="10.86 15.94 10.86 11.67 10.77 11.67 9 12.3 9 12.99 10.01 12.68 10.01 15.94"/><path d="M14.28 14.24c0 .32-.03.6-.1.82s-.17.42-.29.57-.28.26-.45.33-.37.1-.59.1-.41-.03-.59-.1-.33-.18-.46-.33-.23-.34-.3-.57-.11-.5-.11-.82v-.74c0-.32.03-.6.1-.82s.17-.42.29-.57.28-.26.45-.33.37-.1.59-.1.41.03.59.1.33.18.46.33.23.34.3.57.11.5.11.82zm-.85-.86c0-.19-.01-.35-.04-.48s-.07-.23-.12-.31-.11-.14-.19-.17-.16-.05-.25-.05-.18.02-.25.05-.14.09-.19.17-.09.18-.12.31-.04.29-.04.48v.97c0 .19.01.35.04.48s.07.24.12.32.11.14.19.17.16.05.25.05.18-.02.25-.05.14-.09.19-.17.09-.19.11-.32.04-.29.04-.48v-.97z"/></svg>
-        </button>
-        <button id="pipRestoreBtn" class="icon-btn" title="Back to full screen" style="position: absolute; top: 16px; right: 16px; width: 40px; height: 40px; background: rgba(255,255,255,0.1); border-radius: 50%;">
-            <svg viewBox="0 0 24 24" fill="currentColor" width="24" height="24"><path d="M19 11h-8v6h8v-6zm4 8V4.98C23 3.88 22.1 3 21 3H3c-1.1 0-2 .88-2 1.98V19c0 1.1.9 2 2 2h18c1.1 0 2-.9 2-2zm-2 .02H3V4.97h18v14.05z"/></svg>
-        </button>
-        <div style="position: absolute; bottom: 10px; left: 10%; right: 10%; height: 4px; background: rgba(255,255,255,0.3); border-radius: 2px; pointer-events: none;">
-            <div id="pipProgressFill" style="width: 0%; height: 100%; background: white; border-radius: 2px; transition: width 0.1s linear;"></div>
-        </div>
-        <div style="position: absolute; right: 10px; top: 25%; bottom: 25%; width: 4px; background: rgba(255,255,255,0.3); border-radius: 2px; pointer-events: none;"></div>
-    --><div><div>
-        </div>
-    </div>
-    <div class="pip-resize-edge" data-edge="top" style="position: absolute; top: 0; left: 8px; right: 8px; height: 8px; cursor: n-resize; z-index: 30;"></div>
-    <div class="pip-resize-edge" data-edge="bottom" style="position: absolute; bottom: 0; left: 8px; right: 8px; height: 8px; cursor: s-resize; z-index: 30;"></div>
-    <div class="pip-resize-edge" data-edge="left" style="position: absolute; top: 8px; bottom: 8px; left: 0; width: 8px; cursor: w-resize; z-index: 30;"></div>
-    <div class="pip-resize-edge" data-edge="right" style="position: absolute; top: 8px; bottom: 8px; right: 0; width: 8px; cursor: e-resize; z-index: 30;"></div>
-    
-    <div class="pip-resize-edge" data-edge="top-left" style="position: absolute; top: 0; left: 0; width: 12px; height: 12px; cursor: nw-resize; z-index: 35;"></div>
-    <div class="pip-resize-edge" data-edge="top-right" style="position: absolute; top: 0; right: 0; width: 12px; height: 12px; cursor: ne-resize; z-index: 35;"></div>
-    <div class="pip-resize-edge" data-edge="bottom-left" style="position: absolute; bottom: 0; left: 0; width: 12px; height: 12px; cursor: sw-resize; z-index: 35;"></div>
-    <div class="pip-resize-edge" data-edge="bottom-right" style="position: absolute; bottom: 0; right: 0; width: 12px; height: 12px; cursor: se-resize; z-index: 35;"></div>
+
+    <div class="pip-resize-edge" data-edge="top"></div>
+    <div class="pip-resize-edge" data-edge="bottom"></div>
+    <div class="pip-resize-edge" data-edge="left"></div>
+    <div class="pip-resize-edge" data-edge="right"></div>
+    <div class="pip-resize-edge" data-edge="top-left"></div>
+    <div class="pip-resize-edge" data-edge="top-right"></div>
+    <div class="pip-resize-edge" data-edge="bottom-left"></div>
+    <div class="pip-resize-edge" data-edge="bottom-right"></div>
 </div>
 
 <!-- ── Link Probing Overlay ───────────────────────────────────────────── -->
@@ -275,10 +251,13 @@
 <div id="episodesPanel" class="panel ep-fullscreen-drawer">
     <div class="ep-drawer-header">
         <div class="ep-drawer-title-group">
-            <img id="epDrawerHeaderLogo" alt="Show Logo">
-            <div id="epDrawerHeaderTitle"></div>
+            <div id="epDrawerHeaderTitle">Episodes</div>
         </div>
         <div class="ep-drawer-header-actions">
+            <button class="ep-spoiler-btn" id="epSpoilerBtn" title="Reveal unwatched episodes" style="display: none;" aria-pressed="false">
+                <svg id="epSpoilerEyeOpen" viewBox="0 0 24 24" width="15" height="15" fill="currentColor" style="display: none;"><path d="M12 4.5C7 4.5 2.73 7.61 1 12c1.73 4.39 6 7.5 11 7.5s9.27-3.11 11-7.5c-1.73-4.39-6-7.5-11-7.5zM12 17c-2.76 0-5-2.24-5-5s2.24-5 5-5 5 2.24 5 5-2.24 5-5 5zm0-8c-1.66 0-3 1.34-3 3s1.34 3 3 3 3-1.34 3-3-1.34-3-3-3z"/></svg>
+                <svg id="epSpoilerEyeClosed" viewBox="0 0 24 24" width="15" height="15" fill="currentColor"><path d="M12 7c2.76 0 5 2.24 5 5 0 .65-.13 1.26-.36 1.83l2.92 2.92c1.51-1.26 2.7-2.89 3.43-4.75-1.73-4.39-6-7.5-11-7.5-1.4 0-2.74.25-3.98.7l2.16 2.16C10.74 7.13 11.35 7 12 7zM2 4.27l2.28 2.28.46.46C3.08 8.3 1.78 10.02 1 12c1.73 4.39 6 7.5 11 7.5 1.55 0 3.03-.3 4.38-.84l.42.42L19.73 22 21 20.73 3.27 3 2 4.27zM7.53 9.8l1.55 1.55c-.05.21-.08.43-.08.65 0 1.66 1.34 3 3 3 .22 0 .44-.03.65-.08l1.55 1.55c-.67.33-1.41.53-2.2.53-2.76 0-5-2.24-5-5 0-.79.2-1.53.53-2.2zm4.31-.78l3.15 3.15.02-.16c0-1.66-1.34-3-3-3l-.17.01z"/></svg>
+            </button>
             <!-- Autoplay Next Episode Toggle Button -->
             <div class="ep-autoplay-btn" id="epAutoPlayBtn" title="Auto play next episode">
                 <span>Auto next</span>
@@ -1086,48 +1065,56 @@
 </div>
 
 
-<!-- ── Playback Diagnostics HUD (Shift+I) ────────────────────────────── -->
+<!-- ── Stats for Nerds OSD (Shift+I) ─────────────────────────────────── -->
 <div id="statsOverlay">
     <div class="stats-hud">
         <div class="stats-hud-header">
             <div class="stats-hud-title-wrap">
-                <span class="stats-hud-title">Playback Diagnostics</span>
-                <span class="stats-hud-badge" id="statsBadgeQuality">--</span>
+                <span class="stats-hud-title">Stats for Nerds</span>
+                <span class="stats-hud-summary" id="statsHeaderSummary">--</span>
             </div>
             <div class="stats-hud-header-right">
-                <span class="stats-badge-hw" id="statsBadgeHw">HW</span>
-                <span class="stats-badge-fps" id="statsBadgeFps">-- fps</span>
-                <button id="statsCloseBtn" class="stats-hud-close" title="Close Diagnostics (Shift+I)" onclick="toggleStats(false);">✕</button>
+                <button id="statsCopyBtn" class="stats-hud-action" title="Copy stats to clipboard" onclick="window.copyStatsForNerds && window.copyStatsForNerds();">Copy</button>
+                <button id="statsCloseBtn" class="stats-hud-close" title="Close (Shift+I)" onclick="toggleStats(false);">✕</button>
             </div>
         </div>
 
         <div class="stats-hud-section">
-            <div class="stats-section-title">Video Engine</div>
+            <div class="stats-section-title">Stream</div>
             <div class="stats-grid">
-                <div class="stats-key">Resolution</div><div class="stats-val" id="sResolution">--</div>
-                <div class="stats-key">Codec & Format</div><div class="stats-val" id="sVideoCodec">--</div>
-                <div class="stats-key">Hardware Decoder</div><div class="stats-val" id="sHwdec">--</div>
+                <div class="stats-key">Container</div><div class="stats-val" id="sStreamContainer">--</div>
+                <div class="stats-key">Cache / Net</div><div class="stats-val" id="sBuffer">--</div>
+                <div class="stats-key">Viewport</div><div class="stats-val" id="sViewport">--</div>
+            </div>
+        </div>
+
+        <div class="stats-hud-section">
+            <div class="stats-section-title">Video</div>
+            <div class="stats-grid">
+                <div class="stats-key">Codec</div><div class="stats-val" id="sVideoCodec">--</div>
+                <div class="stats-key">Frames</div><div class="stats-val" id="sResolution">--</div>
+                <div class="stats-key">Decoder / VO</div><div class="stats-val" id="sHwdec">--</div>
                 <div class="stats-key">Framerate</div><div class="stats-val" id="sFramerate">--</div>
-                <div class="stats-key">Dropped Frames</div><div class="stats-val" id="sDroppedFrames">0</div>
-                <div class="stats-key">Color Matrix</div><div class="stats-val" id="sColorInfo">--</div>
+                <div class="stats-key">Dropped</div><div class="stats-val" id="sDroppedFrames">0 dec / 0 vo</div>
+                <div class="stats-key">Bitrate</div><div class="stats-val" id="sBitrate">--</div>
+                <div class="stats-key">Color</div><div class="stats-val" id="sColorInfo">--</div>
+                <div class="stats-key">Pipeline</div><div class="stats-val" id="sVideoPipeline">--</div>
             </div>
         </div>
 
         <div class="stats-hud-section">
-            <div class="stats-section-title">Audio Engine</div>
+            <div class="stats-section-title">Audio</div>
             <div class="stats-grid">
-                <div class="stats-key">Codec & Channels</div><div class="stats-val" id="sAudioCodec">--</div>
-                <div class="stats-key">Sample Rate</div><div class="stats-val" id="sAudioSampleRate">--</div>
-                <div class="stats-key">A/V Sync Offset</div><div class="stats-val" id="sAvSync">-- ms</div>
+                <div class="stats-key">Codec</div><div class="stats-val" id="sAudioCodec">--</div>
+                <div class="stats-key">Output</div><div class="stats-val" id="sAudioOutput">--</div>
+                <div class="stats-key">A/V Sync</div><div class="stats-val" id="sAvSync">0.0 ms</div>
             </div>
         </div>
 
-        <div class="stats-hud-section">
-            <div class="stats-section-title">Stream & Pipeline</div>
+        <div class="stats-hud-section" id="statsSubSection" style="display: none;">
+            <div class="stats-section-title">Subtitle</div>
             <div class="stats-grid">
-                <div class="stats-key">Active Bitrate</div><div class="stats-val" id="sBitrate">--</div>
-                <div class="stats-key">Forward Cache</div><div class="stats-val" id="sBuffer">--</div>
-                <div class="stats-key">Viewport Display</div><div class="stats-val" id="sViewport">--</div>
+                <div class="stats-key">Track</div><div class="stats-val" id="sSubTrack">--</div>
             </div>
         </div>
     </div>
@@ -1343,8 +1330,11 @@
                 <span id="timeDisplay" style="margin-left: 12px; font-variant-numeric: tabular-nums; font-weight: 500;">0:00 / 0:00</span>
             </div>
 
-            <!-- Center: Episodes Navigation -->
-            <div class="ctrl-group center" id="bottomCenterGroup">
+            <!-- Center: Playback Cockpit (horizon_cinema theme) -->
+            <div class="ctrl-group center" id="bottomCenterGroup"></div>
+
+            <!-- Right: episodes action + utility buttons (PiP, Speed, Aspect, Settings, Fullscreen) -->
+            <div class="ctrl-group right">
                 <button id="episodesBtn" class="ctrl-capsule-btn episodes-center-btn hidden" title="Browse Episodes (Hotkey: E)">
                     <span class="capsule-icon">
                         <svg viewBox="0 0 24 24" fill="currentColor" width="16" height="16">
@@ -1353,10 +1343,7 @@
                     </span>
                     <span class="capsule-title">Episodes</span>
                 </button>
-            </div>
-
-            <!-- Right: utility buttons (PiP, Speed, Settings, Fullscreen) -->
-            <div class="ctrl-group right">
+                <div id="episodesUtilityDivider" class="ctrl-divider"></div>
                 <div id="bottomUtilityGroup" class="ctrl-pill-group">
                     <button id="pipBtn" class="icon-btn" title="Picture-in-Picture (Hotkey: P)">
                         <svg viewBox="0 0 24 24" fill="currentColor">
