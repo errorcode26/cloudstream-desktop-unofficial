@@ -79,6 +79,8 @@ object SandboxedPluginManager : Closeable {
         }
     }
 
+    internal suspend fun captureWorkerMemory() = activeHost?.captureWorkerMemory()
+
     suspend fun loadPlugin(jarFile: File, forceRetry: Boolean = false): List<MainAPI> {
         val host = getHost()
 

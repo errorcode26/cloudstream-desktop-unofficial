@@ -40,11 +40,9 @@ import androidx.compose.ui.input.pointer.PointerButton
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
-import coil3.request.crossfade
 import com.lagradost.cloudstream3.*
 import com.lagradost.cloudstream3.desktop.ui.components.CloudstreamCustomDialog
 import com.lagradost.cloudstream3.desktop.ui.components.DesktopBackButton
@@ -60,10 +58,10 @@ import com.lagradost.cloudstream3.desktop.ui.screens.details.*
 import com.lagradost.cloudstream3.desktop.ui.screens.details.contract.DetailsUiEffect
 import com.lagradost.cloudstream3.desktop.ui.screens.details.contract.DetailsUiEvent
 import com.lagradost.cloudstream3.desktop.ui.theme.AppearanceConfig
+import com.lagradost.cloudstream3.desktop.utils.ImageUtils
 import dev.chrisbanes.haze.HazeState
 import dev.chrisbanes.haze.hazeEffect
 import dev.chrisbanes.haze.hazeSource
-import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalMaterial3Api::class, androidx.compose.ui.ExperimentalComposeUiApi::class)
@@ -95,7 +93,6 @@ fun ComposeDetailsScreen(
     val isLoading = uiState.isLoading
     val error = uiState.error
     val isPanelOpen = uiState.isPanelOpen
-    val enrichmentPhase = uiState.enrichmentPhase
     val activeLinkData = uiState.activeLinkData
     val screenshots = uiState.screenshots
     val heroBackgroundBlurEnabled by AppearanceConfig.heroBackgroundBlurEnabled.collectAsState()
@@ -165,38 +162,8 @@ fun ComposeDetailsScreen(
             }
         }
         val screensaverEnabled by AppearanceConfig.screensaverEnabled.collectAsState()
-        val screenshotsList = screenshots ?: emptyList()
-        var currentScreenshotIndex by remember { mutableStateOf(-1) }
-
-        LaunchedEffect(screensaverEnabled, screenshotsList) {
-            if (screenshotsList.isEmpty()) {
-                currentScreenshotIndex = -1
-                return@LaunchedEffect
-            }
-            if (currentScreenshotIndex < 0) {
-                currentScreenshotIndex = 0
-            }
-            if (screensaverEnabled) {
-                while (isActive) {
-                    kotlinx.coroutines.delay(10_000)
-                    currentScreenshotIndex = (currentScreenshotIndex + 1) % screenshotsList.size
-                }
-            }
-        }
-
-        val baseBgUrl = remember(response?.backgroundPosterUrl, response?.posterUrl, uiState.enrichedBackdropUrl, provider, viewModel.preloadedBg, viewModel.preloadedPoster) {
-            uiState.enrichedBackdropUrl?.takeIf { it.isNotBlank() }
-                ?: provider.fixUrlNull(response?.backgroundPosterUrl)?.takeIf { it.isNotBlank() }
-                ?: provider.fixUrlNull(response?.posterUrl)?.takeIf { it.isNotBlank() }
-                ?: viewModel.preloadedBg?.takeIf { it.isNotBlank() }
-                ?: viewModel.preloadedPoster?.takeIf { it.isNotBlank() }
-        }
-
-        val activeBgUrl = if (currentScreenshotIndex >= 0 && screenshotsList.isNotEmpty()) {
-            screenshotsList[currentScreenshotIndex]
-        } else {
-            baseBgUrl
-        }
+        val screenshot = rememberDetailsScreenshot(viewModel, screensaverEnabled, screenshots.orEmpty())
+        val scrollState = key(viewModel) { rememberLazyListState() }
 
         val hazeState = remember { HazeState() }
         val isAmoled = LocalDesktopTheme.current.isAmoled
@@ -228,30 +195,52 @@ fun ComposeDetailsScreen(
                     .fillMaxSize()
                     .hazeSource(state = hazeState),
             ) {
-                if (heroBackgroundBlurEnabled && !performanceModeEnabled && activeBgUrl != null) {
-                    androidx.compose.animation.Crossfade(
-                        targetState = activeBgUrl,
-                        animationSpec = androidx.compose.animation.core.tween(2000),
-                        label = "global_backdrop_crossfade",
-                        modifier = Modifier.fillMaxSize(),
-                    ) { targetBgUrl ->
-                        Box(modifier = Modifier.fillMaxSize()) {
-                            coil3.compose.AsyncImage(
-                                model = coil3.request.ImageRequest.Builder(coil3.compose.LocalPlatformContext.current)
-                                    .data(targetBgUrl)
-                                    .size(640, 360)
-                                    .crossfade(true)
-                                    .build(),
-                                contentDescription = null,
-                                contentScale = androidx.compose.ui.layout.ContentScale.Crop,
-                                modifier = Modifier
-                                    .fillMaxSize()
-                                    .blur(heroBackdropBlurRadius.dp, edgeTreatment = androidx.compose.ui.draw.BlurredEdgeTreatment.Unbounded),
-                            )
-                            Box(modifier = Modifier.fillMaxSize().background(androidx.compose.ui.graphics.Color.Black.copy(alpha = heroBackdropDarkening)))
-                        }
-                    }
+                if (currentStage != com.lagradost.cloudstream3.desktop.ui.components.ScreenStage.ERROR) {
+                    val providerPoster = provider.fixUrlNull(response?.posterUrl)
+                    val preloadedPoster = provider.fixUrlNull(viewModel.preloadedPoster)
+                    val backdrop = rememberDetailsArtwork(
+                        owner = viewModel,
+                        candidates = listOfNotNull(
+                            provider.fixUrlNull(uiState.enrichedBackdropUrl),
+                            provider.fixUrlNull(response?.backgroundPosterUrl),
+                            providerPoster,
+                            provider.fixUrlNull(viewModel.preloadedBg),
+                            preloadedPoster,
+                        )
+                            .mapNotNull { url ->
+                                ImageUtils.enhanceBackdropUrl(url)
+                                    ?.let { ArtworkCandidate(it, isPoster = url == providerPoster || url == preloadedPoster) }
+                            }
+                            .distinctBy { it.url },
+                        width = 1600,
+                        height = 900,
+                    )
+                    val screenshotArtwork = if (screenshot != null) {
+                        rememberDetailsArtwork(
+                            owner = viewModel,
+                            candidates = listOfNotNull(ImageUtils.enhanceBackdropUrl(screenshot)?.let { ArtworkCandidate(it) }),
+                            width = 1600,
+                            height = 900,
+                        )
+                    } else null
+                    DetailsBackdrop(
+                        artwork = screenshotArtwork ?: backdrop,
+                        scrollState = scrollState,
+                        showAmbient = heroBackgroundBlurEnabled && !performanceModeEnabled,
+                        ambientBlur = heroBackdropBlurRadius.dp,
+                        ambientDarkening = heroBackdropDarkening,
+                    )
                 }
+                val logo = rememberDetailsArtwork(
+                    owner = viewModel,
+                    candidates = listOfNotNull(uiState.enrichedLogoUrl, response?.logoUrl)
+                        .mapNotNull { provider.fixUrlNull(it)?.takeIf(String::isNotBlank) }
+                        .distinct()
+                        .map { ArtworkCandidate(it) },
+                    width = 1600,
+                    height = 800,
+                    logo = true,
+                )
                 val enableDownloadButtons = com.lagradost.common.storage.DesktopDataStore.getKey<Boolean>(com.lagradost.common.storage.DesktopDataStore.PREF_ENABLE_DOWNLOAD_BUTTONS) ?: true
 
                 com.lagradost.cloudstream3.desktop.ui.components.ScreenStateCrossfade(
@@ -261,8 +250,6 @@ fun ComposeDetailsScreen(
                         com.lagradost.cloudstream3.desktop.ui.screens.details.DetailsLoadingView(
                             onBack = onBack,
                             preloadedName = viewModel.preloadedName,
-                            preloadedPoster = viewModel.preloadedPoster,
-                            preloadedBg = viewModel.preloadedBg,
                             providerName = provider.name,
                         )
                     },
@@ -284,7 +271,6 @@ fun ComposeDetailsScreen(
                                 provider = provider,
                                 data = activeData,
                                 screenshots = screenshots,
-                                enrichmentPhase = enrichmentPhase,
                                 isLoading = false,
                                 onPlay = handlePlay,
                                 onDownload = handleDownload,
@@ -294,10 +280,10 @@ fun ComposeDetailsScreen(
                                 onRemoveEpisodeWatched = handleRemoveEpisodeWatched,
                                 onToggleEpisodesStackedView = handleToggleEpisodesStackedView,
                                 onSetEpisodeViewMode = handleSetEpisodeViewMode,
-                                dynamicColorEnabled = heroBackgroundBlurEnabled,
                                 uiState = uiState,
                                 showHistory = showHistory,
-                                activeBgUrl = activeBgUrl,
+                                scrollState = scrollState,
+                                logo = logo,
                                 onEvent = viewModel::onEvent,
                                 topActionsRequester = topActionsRequester,
                                 detailsContentRequester = detailsContentRequester,
@@ -441,13 +427,12 @@ fun ComposeDetailsScreen(
 
 @OptIn(androidx.compose.ui.ExperimentalComposeUiApi::class)
 @Composable
-fun DetailsContent(
+internal fun DetailsContent(
     onNavigate: (Config) -> Unit,
     onBack: () -> Unit,
     provider: MainAPI,
     data: LoadResponse,
     screenshots: List<String>?,
-    enrichmentPhase: com.lagradost.cloudstream3.desktop.ui.screens.details.contract.EnrichmentPhase,
     isLoading: Boolean = false,
     onPlay: (com.lagradost.cloudstream3.Episode) -> Unit,
     onDownload: ((com.lagradost.cloudstream3.Episode) -> Unit)? = null,
@@ -457,15 +442,14 @@ fun DetailsContent(
     onRemoveEpisodeWatched: (com.lagradost.cloudstream3.Episode) -> Unit,
     onToggleEpisodesStackedView: (Boolean) -> Unit,
     onSetEpisodeViewMode: ((Int) -> Unit)? = null,
-    dynamicColorEnabled: Boolean = false,
     uiState: com.lagradost.cloudstream3.desktop.ui.screens.details.contract.DetailsUiState? = null,
     showHistory: Map<String, com.lagradost.common.storage.WatchHistory> = emptyMap(),
-    activeBgUrl: String? = null,
+    scrollState: androidx.compose.foundation.lazy.LazyListState,
+    logo: DetailsArtwork?,
     onEvent: (DetailsUiEvent) -> Unit = {},
     topActionsRequester: FocusRequester = remember { FocusRequester() },
     detailsContentRequester: FocusRequester = remember { FocusRequester() },
 ) {
-    val scrollState = androidx.compose.foundation.lazy.rememberLazyListState()
     val coroutineScope = rememberCoroutineScope()
 
     val latestHistory = remember(data.url, uiState?.watchHistory) {
@@ -517,17 +501,6 @@ fun DetailsContent(
             up = topActionsRequester,
             modifier = Modifier.fillMaxSize(),
         ) {
-        DetailsBackdrop(
-            provider = provider,
-            data = data,
-            scrollState = scrollState,
-            enrichmentPhase = enrichmentPhase,
-            modifier = Modifier.fillMaxSize(),
-            dynamicColorEnabled = dynamicColorEnabled,
-            uiState = uiState,
-            activeBgUrl = activeBgUrl,
-        )
-
         val remoteIcons by com.lagradost.cloudstream3.desktop.repo.DesktopRepositoryManager.remotePluginIcons.collectAsState()
 
         val heroAction: @Composable (Modifier) -> Unit = { modifier ->
@@ -589,9 +562,9 @@ fun DetailsContent(
                     DetailsMetadata(
                         provider = provider,
                         data = data,
+                        logo = logo,
                         heroAction = heroAction,
                         downloadAction = downloadAction,
-                        enrichmentPhase = enrichmentPhase,
                         isLoading = isLoading,
                         uiState = uiState,
                         screenshots = screenshots,

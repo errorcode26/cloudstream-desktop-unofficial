@@ -22,6 +22,7 @@ sealed interface LibraryUiEvent : UiEvent {
     data class OnDeleteBookmark(val bookmarkId: String) : LibraryUiEvent
     data class OnChangeWatchType(val bookmarkId: String, val newType: DesktopWatchType) : LibraryUiEvent
     data class OnStartReLink(val bookmark: DesktopBookmark) : LibraryUiEvent
+    data object OnRefreshStreamPicker : LibraryUiEvent
     data class OnOpenTrackerEntry(val entry: UnifiedLibraryEntry) : LibraryUiEvent
     data class OnFindStreamForTracker(val entry: UnifiedLibraryEntry) : LibraryUiEvent
     data class OnIncrementTrackerEpisode(val entry: UnifiedLibraryEntry) : LibraryUiEvent

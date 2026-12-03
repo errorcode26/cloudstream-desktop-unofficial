@@ -497,6 +497,7 @@ fun ExploreScreen(
             item = uiState.selectedItemForMatch,
             matches = uiState.providerMatches,
             isSearching = uiState.isSearchingProviders,
+            onRefresh = { uiState.selectedItemForMatch?.let { viewModel.onEvent(ExploreUiEvent.OpenProviderPicker(it)) } },
             watchHistory = selectedWatchHistory,
             onDismissRequest = { viewModel.onEvent(ExploreUiEvent.CloseProviderPicker) },
             onSelectMatch = { match ->

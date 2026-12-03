@@ -1,6 +1,7 @@
 package com.lagradost.cloudstream3.desktop.ui.screens.library
 
 import com.lagradost.cloudstream3.APIHolder
+import com.lagradost.cloudstream3.desktop.explore.viewmodel.PickerSearchThrottle
 import com.lagradost.cloudstream3.desktop.di.AppContainerHolder
 import com.lagradost.cloudstream3.desktop.domain.bookmarks.interactor.GetBookmarks
 import com.lagradost.cloudstream3.desktop.domain.bookmarks.interactor.RemoveBookmark
@@ -232,6 +233,7 @@ class LibraryViewModel(
             is LibraryUiEvent.OnDeleteBookmark -> deleteBookmark(event.bookmarkId)
             is LibraryUiEvent.OnChangeWatchType -> changeWatchType(event.bookmarkId, event.newType)
             is LibraryUiEvent.OnStartReLink -> startBookmarkReLink(event.bookmark)
+            LibraryUiEvent.OnRefreshStreamPicker -> uiState.value.streamLookupTarget?.let(::startStreamLookup)
             is LibraryUiEvent.OnOpenTrackerEntry -> openTrackerEntry(event.entry)
             is LibraryUiEvent.OnFindStreamForTracker -> startTrackerStreamLookup(event.entry)
             is LibraryUiEvent.OnIncrementTrackerEpisode -> incrementTrackerEpisode(event.entry)
@@ -666,6 +668,9 @@ class LibraryViewModel(
     }
 
     private fun startStreamLookup(target: LibraryStreamTarget) {
+        val sameTitle = uiState.value.run { streamLookupTarget == target }
+        val previousSearch = streamLookupJob
+        if (sameTitle && previousSearch?.isActive == true) return
         val seed = target.canonicalSeed
         val initialExplore = ExploreItem(
             id = target.bookmark?.id ?: target.trackerEntry?.uniqueKey ?: target.title,
@@ -679,14 +684,16 @@ class LibraryViewModel(
         updateState {
             copy(
                 streamLookupTarget = target,
-                streamExploreItem = initialExplore,
+                streamExploreItem = if (sameTitle) streamExploreItem ?: initialExplore else initialExplore,
                 isSearchingMatches = true,
-                matchedResults = emptyList(),
+                matchedResults = if (sameTitle) matchedResults else emptyList(),
             )
         }
-        streamLookupJob?.cancel()
+        previousSearch?.cancel()
         streamLookupJob = viewModelScope.launch(Dispatchers.IO) {
-            launch {
+            previousSearch?.join()
+            PickerSearchThrottle.awaitStart()
+            if (!sameTitle) launch {
                 try {
                     val enriched = ReLinkSearchCoordinator.resolveExploreItem(
                         rawTitle = target.title,
@@ -701,6 +708,7 @@ class LibraryViewModel(
             try {
                 ReLinkSearchCoordinator.searchRealProvidersProgressive(
                     searchTitle = target.title,
+                    refresh = sameTitle,
                     onUpdate = { matches ->
                         updateState { copy(matchedResults = matches) }
                     },
@@ -708,7 +716,9 @@ class LibraryViewModel(
             } catch (e: Exception) {
                 AppLogger.e("Library: provider search failed", e)
             } finally {
-                updateState { copy(isSearchingMatches = false) }
+                if (coroutineContext[kotlinx.coroutines.Job]?.isActive == true) {
+                    updateState { copy(isSearchingMatches = false) }
+                }
             }
         }
     }

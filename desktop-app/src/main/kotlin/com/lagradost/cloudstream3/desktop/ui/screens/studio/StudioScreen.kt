@@ -87,12 +87,14 @@ fun StudioScreen(
                         releaseYear = selectedItem.releaseYear,
                         description = selectedItem.overview,
                         rating = selectedItem.voteAverage,
+                        tmdbId = selectedItem.tmdbId,
                     )
                 }
                 ExploreProviderDialog(
                     item = exploreItem,
                     matches = uiState.providerMatches,
                     isSearching = uiState.isSearchingProviders,
+                    onRefresh = { viewModel.onEvent(StudioUiEvent.SelectItemForMatch(selectedItem)) },
                     onDismissRequest = { viewModel.onEvent(StudioUiEvent.CloseProviderPicker) },
                     onOpenAddonMode = { item ->
                         viewModel.onEvent(StudioUiEvent.CloseProviderPicker)

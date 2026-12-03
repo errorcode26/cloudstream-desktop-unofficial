@@ -1,6 +1,7 @@
 package com.lagradost.cloudstream3.desktop.ui.screens.studio
 
 import com.lagradost.cloudstream3.APIHolder
+import com.lagradost.cloudstream3.desktop.explore.viewmodel.PickerSearchThrottle
 import com.lagradost.cloudstream3.MainAPI
 import com.lagradost.cloudstream3.desktop.explore.models.ProviderMatch
 import com.lagradost.cloudstream3.desktop.ui.badges.CardTitleSanitizer
@@ -113,16 +114,21 @@ class StudioViewModel : BaseMviViewModel<StudioUiState, StudioUiEvent, StudioUiE
     }
 
     private fun selectItemForMatch(item: StudioMediaItem) {
-        providerSearchJob?.cancel()
+        val sameTitle = uiState.value.run { selectedItemForMatch == item }
+        val previousSearch = providerSearchJob
+        if (sameTitle && previousSearch?.isActive == true) return
+        previousSearch?.cancel()
         updateState {
             copy(
                 selectedItemForMatch = item,
-                providerMatches = emptyList(),
+                providerMatches = if (sameTitle) providerMatches else emptyList(),
                 isSearchingProviders = true,
             )
         }
 
         providerSearchJob = viewModelScope.launch(Dispatchers.IO) {
+            previousSearch?.join()
+            PickerSearchThrottle.awaitStart()
             try {
                 val activeApis: List<MainAPI> = APIHolder.apis
                 val activeProviders = activeApis.filter { it.isRealProvider() }
@@ -163,7 +169,7 @@ class StudioViewModel : BaseMviViewModel<StudioUiState, StudioUiEvent, StudioUiE
                                             )
                                         }
                                     }
-                                    updateState { copy(providerMatches = aggregatedMatches.distinctBy { "${it.providerName}-${it.searchResponse.url}" }) }
+                                    if (!sameTitle) updateState { copy(providerMatches = aggregatedMatches.distinctBy { "${it.providerName}-${it.searchResponse.url}" }) }
                                 }
                             } catch (e: Exception) {
                                 if (e is CancellationException) throw e

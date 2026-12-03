@@ -15,7 +15,6 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -24,17 +23,13 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.input.pointer.PointerIcon
 import androidx.compose.ui.input.pointer.pointerHoverIcon
-import coil3.compose.SubcomposeAsyncImage
-import coil3.request.crossfade
 import com.lagradost.cloudstream3.*
 import com.lagradost.cloudstream3.desktop.ui.badges.RatingBadgeUrlResolver
 import com.lagradost.cloudstream3.desktop.ui.components.CloudstreamAlertDialog
 import com.lagradost.cloudstream3.desktop.ui.components.LocalDesktopTheme
 import com.lagradost.cloudstream3.desktop.ui.screens.details.contract.DetailsUiEvent
 import com.lagradost.cloudstream3.desktop.ui.screens.details.contract.DetailsUiState
-import com.lagradost.cloudstream3.desktop.ui.screens.details.contract.EnrichmentPhase
 import com.lagradost.cloudstream3.desktop.utils.ExternalLinkHandler
-import com.lagradost.cloudstream3.desktop.utils.ImageUtils
 import com.lagradost.cloudstream3.desktop.utils.TitleUtils
 import com.lagradost.common.storage.DesktopBookmark
 import com.lagradost.common.storage.DesktopWatchType
@@ -45,8 +40,7 @@ internal fun DetailsMetadataCompact(
     provider: MainAPI,
     data: LoadResponse,
     uiState: DetailsUiState?,
-    isLoading: Boolean,
-    enrichmentPhase: EnrichmentPhase,
+    logo: DetailsArtwork?,
     heroAction: @Composable (Modifier) -> Unit,
     downloadAction: (@Composable (Modifier) -> Unit)?,
     onPhotosClick: () -> Unit,
@@ -55,11 +49,6 @@ internal fun DetailsMetadataCompact(
     onTrailerClick: ((String) -> Unit)?,
     onEvent: (DetailsUiEvent) -> Unit,
 ) {
-    val activeLogoUrl = remember(data, enrichmentPhase, uiState) {
-        uiState?.enrichedLogoUrl?.takeIf { it.isNotBlank() }
-            ?: data.logoUrl?.takeIf { it.isNotBlank() }
-            ?: provider.fixUrlNull(data.logoUrl)
-    }
     val displayName = data.name.takeIf { it.isNotBlank() } ?: uiState?.preloadedName ?: ""
 
     val bookmarkId = com.lagradost.common.storage.DesktopDataStore.bookmarkId(provider.name, data.url)
@@ -94,60 +83,11 @@ internal fun DetailsMetadataCompact(
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        // 1. Logo or Title Text
-        if (!activeLogoUrl.isNullOrBlank()) {
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth(0.85f)
-                    .heightIn(min = 60.dp, max = 95.dp),
-                contentAlignment = Alignment.Center,
-            ) {
-                var isDarkLogo by remember(activeLogoUrl) {
-                    mutableStateOf(ImageUtils.isDarkLogoCached(activeLogoUrl) ?: false)
-                }
-                val platformContext = coil3.compose.LocalPlatformContext.current
-                val logoRequest = remember(activeLogoUrl, platformContext) {
-                    coil3.request.ImageRequest.Builder(platformContext)
-                        .data(activeLogoUrl)
-                        .size(1200, 600)
-                        .crossfade(true)
-                        .listener(
-                            onSuccess = { _, result ->
-                                val dark = ImageUtils.isDarkImage(result.image)
-                                ImageUtils.cacheDarkLogo(activeLogoUrl, dark)
-                                isDarkLogo = dark
-                            },
-                        )
-                        .build()
-                }
-                SubcomposeAsyncImage(
-                    model = logoRequest,
-                    contentDescription = displayName,
-                    contentScale = ContentScale.Fit,
-                    modifier = Modifier.fillMaxSize(),
-                    alignment = Alignment.Center,
-                    colorFilter = if (isDarkLogo) androidx.compose.ui.graphics.ColorFilter.colorMatrix(ImageUtils.InvertColorMatrix) else null,
-                    error = {
-                        Text(
-                            text = displayName,
-                            style = MaterialTheme.typography.titleLarge.copy(
-                                fontSize = 22.sp,
-                                fontWeight = FontWeight.Black,
-                                shadow = androidx.compose.ui.graphics.Shadow(
-                                    color = Color.Black.copy(alpha = 0.85f),
-                                    offset = androidx.compose.ui.geometry.Offset(0f, 2f),
-                                    blurRadius = 12f,
-                                ),
-                            ),
-                            color = Color.White,
-                            textAlign = TextAlign.Center,
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    },
-                )
-            }
-        } else {
+        DetailsTitleArtwork(
+            title = displayName,
+            logo = logo,
+            modifier = Modifier.fillMaxWidth(0.85f).height(95.dp),
+        ) {
             Text(
                 text = displayName,
                 style = MaterialTheme.typography.titleLarge.copy(

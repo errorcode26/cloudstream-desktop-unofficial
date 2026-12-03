@@ -387,6 +387,8 @@ class SandboxedPluginHost(
         )
     }
 
+    internal suspend fun captureWorkerMemory() = processManager.captureWorkerMemory(nextRequestId.getAndIncrement())
+
     suspend fun syncClonedSites(clonedSitesJson: String): List<SandboxedProviderMetadata>? = processManager.mutex.withLock {
         processManager.ensureStartedLocked { onWorkerStarted() }
         val req = WorkerRequest(

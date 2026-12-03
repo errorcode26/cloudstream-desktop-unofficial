@@ -3,6 +3,7 @@ package com.lagradost.cloudstream3.desktop.sandbox.worker
 import com.lagradost.cloudstream3.APIHolder
 import com.lagradost.cloudstream3.MainPageRequest
 import com.lagradost.cloudstream3.SearchResponse
+import com.lagradost.cloudstream3.desktop.sandbox.protocol.JvmMemorySnapshot
 import com.lagradost.cloudstream3.desktop.sandbox.protocol.SandboxAuditReport
 
 import com.lagradost.cloudstream3.desktop.sandbox.protocol.SandboxedMainPageData
@@ -227,6 +228,8 @@ object PluginWorkerMain {
             WorkerRequest.ACTION_PING -> {
                 WorkerResponse(id = req.id, success = true, payloadJson = "\"pong\"")
             }
+
+            WorkerRequest.ACTION_MEMORY_SNAPSHOT -> memorySnapshotResponse(req.id)
 
             WorkerRequest.ACTION_SYNC_COOKIES -> {
                 val serializableCookies = req.cookies.orEmpty()
@@ -737,6 +740,12 @@ object PluginWorkerMain {
         } catch (t: Throwable) {
             logger.warn("Error loading cloned sites in worker: ${t.message}")
         }
+    }
+
+    internal fun memorySnapshotResponse(requestId: Long): WorkerResponse {
+        val pluginCount = ExtensionLoader.plugins.values.toSet().size
+        val snapshot = JvmMemorySnapshot.capture(pluginCount)
+        return WorkerResponse(requestId, success = true, payloadJson = WorkerProtocolSerializer.mapper.writeValueAsString(snapshot))
     }
 
     private fun sendResponse(writer: BufferedWriter, resp: WorkerResponse) {

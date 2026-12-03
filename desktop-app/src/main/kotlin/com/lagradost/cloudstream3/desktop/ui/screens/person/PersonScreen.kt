@@ -20,7 +20,11 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.graphics.BlendMode
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
@@ -77,12 +81,14 @@ fun PersonScreen(
                         releaseYear = selectedCredit.releaseYear,
                         description = selectedCredit.overview,
                         rating = selectedCredit.voteAverage,
+                        tmdbId = selectedCredit.tmdbId,
                     )
                 }
                 ExploreProviderDialog(
                     item = exploreItem,
                     matches = uiState.providerMatches,
                     isSearching = uiState.isSearchingProviders,
+                    onRefresh = { viewModel.onEvent(PersonUiEvent.SelectCreditForMatch(selectedCredit)) },
                     characterOrJob = selectedCredit.characterOrJob,
                     onDismissRequest = { viewModel.onEvent(PersonUiEvent.CloseProviderPicker) },
                     onOpenDetails = { providerName, url, title ->
@@ -249,10 +255,37 @@ private fun PersonHeroSidebar(
     )
 
     Box(modifier = modifier) {
+        val scrollingModifier = if (isScrollable) {
+            Modifier
+                .graphicsLayer {
+                    compositingStrategy = if (scrollState.canScrollForward) {
+                        CompositingStrategy.Offscreen
+                    } else {
+                        CompositingStrategy.Auto
+                    }
+                }
+                .drawWithCache {
+                    val fadeHeight = minOf(56.dp.toPx(), size.height / 3f)
+                    val fadeStart = size.height - fadeHeight
+                    val fade = Brush.verticalGradient(
+                        colors = listOf(Color.Black, Color.Transparent),
+                        startY = fadeStart,
+                        endY = size.height,
+                    )
+                    onDrawWithContent {
+                        drawContent()
+                        if (scrollState.canScrollForward && fadeHeight > 0f) {
+                            drawRect(brush = fade, blendMode = BlendMode.DstIn)
+                        }
+                    }
+                }
+                .verticalScroll(scrollState)
+        } else Modifier
+
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .then(if (isScrollable) Modifier.verticalScroll(scrollState) else Modifier)
+                .then(scrollingModifier)
                 .padding(end = if (isScrollable) 14.dp else 0.dp, bottom = 24.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {

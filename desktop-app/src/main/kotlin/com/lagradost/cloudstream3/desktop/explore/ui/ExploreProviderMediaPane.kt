@@ -4,17 +4,14 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.hoverable
 import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowForward
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Settings
@@ -30,6 +27,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil3.compose.AsyncImage
+import com.lagradost.cloudstream3.desktop.ui.components.DesktopButton
 import com.lagradost.cloudstream3.desktop.explore.models.ExploreItem
 import com.lagradost.cloudstream3.desktop.stremio.ManagedStremioAddon
 import com.lagradost.cloudstream3.desktop.stremio.StremioAddonManager
@@ -38,326 +36,195 @@ import com.lagradost.cloudstream3.desktop.stremio.matchesType
 import com.lagradost.cloudstream3.desktop.ui.PremiumIcons
 import com.lagradost.cloudstream3.desktop.ui.badges.DesktopBadgeComponents
 import com.lagradost.cloudstream3.desktop.ui.components.LocalDesktopTheme
-import com.lagradost.cloudstream3.desktop.ui.components.collectIsKeyboardFocusedAsState
 import com.lagradost.cloudstream3.desktop.ui.components.desktopInteractiveFocus
 import com.lagradost.common.storage.WatchHistory
 import com.lagradost.player.impl.PlayerLinkHandler
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun ExploreProviderMediaPane(
     item: ExploreItem,
     watchHistory: WatchHistory?,
     characterOrJob: String?,
     onOpenAddonMode: ((ExploreItem) -> Unit)?,
-    onNavigateToExtensions: ((initialTab: Int) -> Unit)?,
+    onNavigateToExtensions: ((Int) -> Unit)?,
     onDismissRequest: () -> Unit,
     modifier: Modifier = Modifier,
+    compact: Boolean = false,
+    rating: Double? = null,
 ) {
     val theme = LocalDesktopTheme.current
-    val stremioAddons by StremioAddonManager.addons.collectAsState()
-    val enabledAddons = remember(stremioAddons) { stremioAddons.filter { it.enabled } }
-    val streamAddons = remember(enabledAddons) { enabledAddons.filter { it.providesStreams } }
+    val addons by StremioAddonManager.addons.collectAsState()
+    val enabled = remember(addons) { addons.filter { it.enabled } }
+    val streams = remember(enabled) { enabled.filter { it.providesStreams } }
+    var synopsisExpanded by remember(item.id) { mutableStateOf(false) }
+    var synopsisOverflows by remember(item.id, item.description) { mutableStateOf(false) }
+    var showAddons by remember(item.id) { mutableStateOf(false) }
 
-    val addonButtonText = remember(watchHistory) {
-        if (watchHistory != null && watchHistory.duration > 0L) {
-            val isCompleted = PlayerLinkHandler.isCompleted(watchHistory.position, watchHistory.duration)
-            if (isCompleted) {
-                "Watch Again"
-            } else {
-                val percent = ((watchHistory.position.toFloat() / watchHistory.duration.toFloat()) * 100).toInt().coerceIn(1, 99)
-                val isSeries = watchHistory.season != null || watchHistory.episode != null
-                if (isSeries) {
-                    val se = listOfNotNull(
-                        watchHistory.season?.let { "S$it" },
-                        watchHistory.episode?.let { "E$it" },
-                    ).joinToString("")
-                    if (se.isNotBlank()) "Resume $se ($percent%)" else "Resume ($percent%)"
-                } else {
-                    "Resume ($percent%)"
-                }
-            }
-        } else {
-            "Play with Addon"
-        }
-    }
-
-    Surface(
-        modifier = modifier,
-        shape = RoundedCornerShape(20.dp),
-        color = if (theme.isAmoled) Color(0xFF0C0E12) else theme.SurfaceCard,
-        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.10f)),
-    ) {
+    Column(modifier, verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(20.dp),
-            verticalArrangement = Arrangement.SpaceBetween,
+            Modifier.fillMaxWidth().weight(1f, fill = !compact).verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
-            // Top & Middle content group
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .weight(1f, fill = false)
-                    .verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(16.dp),
-            ) {
-                ExploreProviderHeaderRow(
-                    item = item,
-                    characterOrJob = characterOrJob,
-                    watchHistory = watchHistory,
-                )
-
-                if (item.genres.isNotEmpty()) {
-                    ExploreProviderGenreShelf(genres = item.genres)
+            ExploreProviderHero(item, characterOrJob, watchHistory, compact, rating)
+            if (!compact && item.genres.isNotEmpty()) {
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(7.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    item.genres.filter(String::isNotBlank).distinct().take(4).forEach { genre ->
+                        Surface(
+                            color = theme.TextPrimary.copy(alpha = 0.08f),
+                            shape = RoundedCornerShape(8.dp),
+                        ) {
+                            Text(
+                                genre,
+                                modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
+                                style = MaterialTheme.typography.labelMedium,
+                                color = theme.TextPrimary,
+                            )
+                        }
+                    }
                 }
-
-                HorizontalDivider(
-                    color = Color.White.copy(alpha = 0.08f),
-                    thickness = 1.dp,
-                )
-
-                // Synopsis
-                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text(
-                        text = "SYNOPSIS",
-                        fontSize = 10.5.sp,
-                        fontWeight = FontWeight.Bold,
-                        letterSpacing = 1.sp,
-                        color = theme.TextMuted,
-                    )
-                    Text(
-                        text = item.description?.takeIf { it.isNotBlank() }
-                            ?: "No synopsis provided for this title. Explore available extension sources to stream or view additional details.",
-                        fontSize = 12.5.sp,
-                        lineHeight = 19.sp,
-                        color = theme.TextPrimary.copy(alpha = 0.88f),
-                        maxLines = 4,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
-
-                HorizontalDivider(color = Color.White.copy(alpha = 0.08f), thickness = 1.dp)
-
-                ExploreProviderAddonSection(
-                    enabledAddons = enabledAddons,
-                    streamAddons = streamAddons,
-                )
             }
+            item.description?.takeIf(String::isNotBlank)?.let { synopsis ->
+                Text(
+                    text = synopsis,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = theme.TextMuted,
+                    maxLines = if (synopsisExpanded) Int.MAX_VALUE else if (compact) 2 else 7,
+                    overflow = TextOverflow.Ellipsis,
+                    onTextLayout = { if (!synopsisExpanded) synopsisOverflows = it.hasVisualOverflow },
+                )
+                if (synopsisExpanded || synopsisOverflows) {
+                    TextButton(onClick = { synopsisExpanded = !synopsisExpanded }) {
+                        Text(if (synopsisExpanded) "Read less" else "Read more")
+                    }
+                }
+            }
+            if (enabled.isNotEmpty()) {
+                TextButton(onClick = { showAddons = !showAddons }) {
+                    Text(if (showAddons) "Hide installed add-ons" else "Installed add-ons (${enabled.size})")
+                }
+                if (showAddons) ExploreProviderAddonSection(enabled, streams)
+            }
+        }
 
-            // CTA button — fixed at bottom
-            ExploreProviderAddonCta(
-                item = item,
-                hasStreamAddons = streamAddons.isNotEmpty(),
-                addonButtonText = addonButtonText,
-                onOpenAddonMode = onOpenAddonMode,
-                onNavigateToExtensions = onNavigateToExtensions,
-                onDismissRequest = onDismissRequest,
-            )
+        val openAddon = streams.isNotEmpty() && onOpenAddonMode != null
+        val setupAddon = streams.isEmpty() && onNavigateToExtensions != null
+        if (openAddon || setupAddon) {
+            if (!compact) HorizontalDivider(color = theme.TextPrimary.copy(alpha = 0.16f))
+            DesktopButton(
+                onClick = {
+                    if (openAddon) onOpenAddonMode.invoke(item)
+                    else {
+                        onDismissRequest()
+                        onNavigateToExtensions?.invoke(3)
+                    }
+                },
+                modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = theme.TextPrimary,
+                    contentColor = theme.Background,
+                ),
+            ) {
+                Icon(
+                    if (openAddon) Icons.Default.PlayArrow else Icons.Default.Settings,
+                    contentDescription = null,
+                    modifier = Modifier.size(18.dp),
+                )
+                Spacer(Modifier.width(8.dp))
+                Text(if (openAddon) addonActionLabel(watchHistory) else "Set up add-ons")
+            }
         }
     }
 }
 
+private fun addonActionLabel(history: WatchHistory?): String {
+    if (history == null || history.duration <= 0L) return "Play with add-ons"
+    if (PlayerLinkHandler.isCompleted(history.position, history.duration)) return "Watch again with add-ons"
+    val episode = listOfNotNull(history.season?.let { "S$it" }, history.episode?.let { "E$it" }).joinToString("")
+    val progress = (history.position.toDouble() * 100 / history.duration).toInt().coerceIn(1, 99)
+    val label = if (episode.isEmpty()) "Resume with add-ons" else "Resume $episode"
+    return "$label ($progress%)"
+}
+
 @Composable
-private fun ExploreProviderHeaderRow(
+private fun ExploreProviderHero(
     item: ExploreItem,
     characterOrJob: String?,
     watchHistory: WatchHistory?,
+    compact: Boolean,
+    rating: Double?,
 ) {
     val theme = LocalDesktopTheme.current
-
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(16.dp),
-        verticalAlignment = Alignment.Top,
-    ) {
-        // Large 2:3 Portrait Poster (145dp)
-        Box(
-            modifier = Modifier
-                .width(145.dp)
-                .aspectRatio(2f / 3f)
-                .clip(RoundedCornerShape(14.dp))
-                .background(Color.White.copy(alpha = 0.05f))
-                .border(1.dp, Color.White.copy(alpha = 0.20f), RoundedCornerShape(14.dp)),
-        ) {
+    val typeLabel = when (item.type.lowercase()) {
+        "movie" -> "Movie"
+        "series" -> "TV series"
+        "anime" -> "Anime"
+        else -> item.type.replaceFirstChar { it.titlecase() }
+    }
+    val metadata = listOfNotNull(item.releaseYear, typeLabel.takeIf(String::isNotBlank)).joinToString("  ·  ")
+    val posterContent: @Composable () -> Unit = {
+        val poster = item.posterUrl?.takeIf(String::isNotBlank)
+        if (poster != null) {
             AsyncImage(
-                model = item.posterUrl ?: item.backgroundUrl,
-                contentDescription = item.name,
+                model = poster,
+                contentDescription = null,
                 contentScale = ContentScale.Crop,
-                modifier = Modifier.fillMaxSize(),
+                modifier = Modifier.width(if (compact) 54.dp else 152.dp)
+                    .aspectRatio(2f / 3f)
+                    .clip(RoundedCornerShape(12.dp))
+                    .border(1.dp, theme.TextPrimary.copy(alpha = 0.17f), RoundedCornerShape(12.dp)),
             )
-
-            item.rating?.let { rating ->
-                if (rating > 0.0) {
-                    Box(
-                        modifier = Modifier
-                            .align(Alignment.TopStart)
-                            .padding(6.dp),
-                    ) {
-                        DesktopBadgeComponents.RatingGoldBadge(rating = rating)
-                    }
-                }
-            }
         }
-
-        // Title Column beside thumbnail
-        Column(
-            modifier = Modifier.weight(1f),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
+    }
+    val titleContent: @Composable (Modifier) -> Unit = { modifier ->
+        Column(modifier, verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Text(
                 text = item.name,
-                fontSize = 22.sp,
-                fontWeight = FontWeight.Black,
+                style = if (compact) MaterialTheme.typography.headlineSmall else MaterialTheme.typography.displaySmall,
+                fontWeight = FontWeight.Bold,
                 color = theme.TextPrimary,
                 maxLines = 3,
                 overflow = TextOverflow.Ellipsis,
-                letterSpacing = (-0.4).sp,
-                lineHeight = 28.sp,
             )
-
-            // Dedicated Metadata Strip (Type, Year)
             Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                val typeLabel = when (item.type.lowercase(java.util.Locale.US)) {
-                    "movie" -> "Movie"
-                    "series" -> "TV Series"
-                    "anime" -> "Anime"
-                    else -> item.type.replaceFirstChar { if (it.isLowerCase()) it.titlecase(java.util.Locale.US) else it.toString() }
+                if (metadata.isNotEmpty()) {
+                    Text(metadata, style = MaterialTheme.typography.labelLarge, color = theme.TextMuted)
                 }
-                Surface(
-                    shape = RoundedCornerShape(6.dp),
-                    color = MaterialTheme.colorScheme.primary.copy(alpha = 0.18f),
-                    border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)),
-                ) {
-                    Text(
-                        text = typeLabel,
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
-                    )
-                }
-
-                item.releaseYear?.let { year ->
-                    Surface(
-                        shape = RoundedCornerShape(6.dp),
-                        color = Color.White.copy(alpha = 0.10f),
-                        border = BorderStroke(0.5.dp, Color.White.copy(alpha = 0.20f)),
-                    ) {
-                        Text(
-                            text = year,
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = theme.TextPrimary,
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
-                        )
-                    }
-                }
+                rating?.let { DesktopBadgeComponents.RatingGoldBadge(it) }
             }
-
             if (!characterOrJob.isNullOrBlank()) {
-                Surface(
-                    shape = RoundedCornerShape(6.dp),
-                    color = MaterialTheme.colorScheme.primary.copy(alpha = 0.14f),
-                    border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)),
-                ) {
-                    val roleText = if (characterOrJob.startsWith("as ", ignoreCase = true)) characterOrJob else "as $characterOrJob"
-                    Text(
-                        text = roleText,
-                        fontSize = 10.5.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        color = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.5.dp),
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
+                Text(
+                    text = if (characterOrJob.startsWith("as ", ignoreCase = true)) characterOrJob else "as $characterOrJob",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = theme.TextMuted,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
             }
-
-            // Watch progress bar if available
             if (watchHistory != null && watchHistory.duration > 0L) {
-                val percent = ((watchHistory.position.toFloat() / watchHistory.duration.toFloat()) * 100).toInt().coerceIn(0, 100)
-                Column(
-                    modifier = Modifier.padding(top = 4.dp),
-                    verticalArrangement = Arrangement.spacedBy(4.dp),
-                ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Text(
-                            text = "Watched $percent%",
-                            fontSize = 10.5.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            color = MaterialTheme.colorScheme.primary,
-                        )
-                        watchHistory.season?.let { s ->
-                            watchHistory.episode?.let { e ->
-                                Text(
-                                    text = "S$s:E$e",
-                                    fontSize = 10.5.sp,
-                                    fontWeight = FontWeight.Medium,
-                                    color = theme.TextMuted,
-                                )
-                            }
-                        }
-                    }
-                    LinearProgressIndicator(
-                        progress = { watchHistory.position.toFloat() / watchHistory.duration.toFloat() },
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(3.dp)
-                            .clip(RoundedCornerShape(2.dp)),
-                        color = MaterialTheme.colorScheme.primary,
-                        trackColor = Color.White.copy(alpha = 0.15f),
-                    )
-                }
+                LinearProgressIndicator(
+                    progress = { (watchHistory.position.toFloat() / watchHistory.duration).coerceIn(0f, 1f) },
+                    modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
+                )
             }
         }
     }
-}
-
-@Composable
-private fun ExploreProviderGenreShelf(genres: List<String>) {
-    val theme = LocalDesktopTheme.current
-
-    Column(
-        modifier = Modifier.fillMaxWidth(),
-        verticalArrangement = Arrangement.spacedBy(6.dp),
-    ) {
-        Text(
-            text = "GENRES",
-            fontSize = 10.5.sp,
-            fontWeight = FontWeight.Bold,
-            letterSpacing = 1.sp,
-            color = theme.TextMuted,
-        )
+    if (compact) {
         Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .horizontalScroll(rememberScrollState()),
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            genres.forEach { genre ->
-                Surface(
-                    shape = RoundedCornerShape(8.dp),
-                    color = Color.White.copy(alpha = 0.05f),
-                    border = BorderStroke(0.5.dp, Color.White.copy(alpha = 0.12f)),
-                ) {
-                    Text(
-                        text = genre,
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.Medium,
-                        color = theme.TextPrimary.copy(alpha = 0.85f),
-                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
-                    )
-                }
-            }
+            posterContent()
+            titleContent(Modifier.weight(1f))
+        }
+    } else {
+        Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+            posterContent()
+            titleContent(Modifier.fillMaxWidth())
         }
     }
 }
@@ -657,162 +524,6 @@ private fun ExploreProviderAddonSection(
                         color = theme.TextMuted.copy(alpha = 0.7f),
                         modifier = Modifier.padding(start = 4.dp),
                     )
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun ExploreProviderAddonCta(
-    item: ExploreItem,
-    hasStreamAddons: Boolean,
-    addonButtonText: String,
-    onOpenAddonMode: ((ExploreItem) -> Unit)?,
-    onNavigateToExtensions: ((initialTab: Int) -> Unit)?,
-    onDismissRequest: () -> Unit,
-) {
-    val theme = LocalDesktopTheme.current
-    val buttonInteractionSource = remember { MutableInteractionSource() }
-    val isButtonHovered by buttonInteractionSource.collectIsHoveredAsState()
-    val isButtonFocused by buttonInteractionSource.collectIsKeyboardFocusedAsState()
-    val isActiveVisual = isButtonHovered || isButtonFocused
-    val ctaShape = RoundedCornerShape(14.dp)
-
-    val cardBg = if (!hasStreamAddons) {
-        if (isActiveVisual) {
-            if (theme.isAmoled) Color(0xFF1E170A) else Color(0xFF2A2112)
-        } else {
-            if (theme.isAmoled) Color(0xFF141006) else Color(0xFF1F1A10)
-        }
-    } else if (isActiveVisual) {
-        if (theme.isAmoled) Color(0xFF1C1F28) else Color(0xFF242733)
-    } else {
-        if (theme.isAmoled) Color(0xFF12141A) else Color(0xFF181A22)
-    }
-
-    val cardBorder = if (!hasStreamAddons) {
-        if (isActiveVisual) Color(0xFFF59E0B).copy(alpha = 0.55f) else Color(0xFFF59E0B).copy(alpha = 0.30f)
-    } else if (isActiveVisual) {
-        MaterialTheme.colorScheme.primary.copy(alpha = 0.65f)
-    } else {
-        Color.White.copy(alpha = 0.14f)
-    }
-
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(top = 14.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp),
-    ) {
-        Surface(
-            shape = ctaShape,
-            color = cardBg,
-            border = BorderStroke(1.dp, cardBorder),
-            shadowElevation = if (isActiveVisual) 6.dp else 0.dp,
-            modifier = Modifier
-                .fillMaxWidth()
-                .clip(ctaShape)
-                .hoverable(buttonInteractionSource)
-                .desktopInteractiveFocus(interactionSource = buttonInteractionSource, shape = ctaShape)
-                .clickable(
-                    enabled = true,
-                    interactionSource = buttonInteractionSource,
-                    indication = null,
-                    onClick = {
-                        if (hasStreamAddons) {
-                            onOpenAddonMode?.invoke(item)
-                        } else {
-                            if (onNavigateToExtensions != null) {
-                                onDismissRequest()
-                                onNavigateToExtensions.invoke(3)
-                            } else {
-                                onDismissRequest()
-                            }
-                        }
-                    },
-                ),
-        ) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 14.dp, vertical = 10.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
-            ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                    modifier = Modifier.weight(1f),
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .size(32.dp)
-                            .clip(CircleShape)
-                            .background(
-                                if (!hasStreamAddons) {
-                                    if (isButtonHovered) Color(0xFFF59E0B).copy(alpha = 0.30f) else Color(0xFFF59E0B).copy(alpha = 0.18f)
-                                } else if (isButtonHovered) {
-                                    MaterialTheme.colorScheme.primary
-                                } else {
-                                    MaterialTheme.colorScheme.primary.copy(alpha = 0.18f)
-                                },
-                            ),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Icon(
-                            imageVector = if (hasStreamAddons) Icons.Default.PlayArrow else Icons.Default.Settings,
-                            contentDescription = null,
-                            tint = if (!hasStreamAddons) Color(0xFFF59E0B) else if (isButtonHovered) Color.Black else MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(17.dp),
-                        )
-                    }
-                    Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
-                        Text(
-                            text = if (hasStreamAddons) addonButtonText else "No streaming addon is available. Setup?",
-                            fontSize = 13.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = if (hasStreamAddons) Color.White else Color(0xFFFCD34D),
-                            letterSpacing = (-0.2).sp,
-                        )
-                        if (!hasStreamAddons) {
-                            Text(
-                                text = "Configure stream providers in Extensions",
-                                fontSize = 10.5.sp,
-                                color = theme.TextMuted,
-                            )
-                        }
-                    }
-                }
-                Surface(
-                    shape = CircleShape,
-                    color = if (!hasStreamAddons) {
-                        if (isButtonHovered) Color(0xFFF59E0B).copy(alpha = 0.25f) else Color(0xFFF59E0B).copy(alpha = 0.12f)
-                    } else if (isButtonHovered) {
-                        MaterialTheme.colorScheme.primary.copy(alpha = 0.20f)
-                    } else {
-                        Color.White.copy(alpha = 0.06f)
-                    },
-                    border = BorderStroke(
-                        0.5.dp,
-                        if (!hasStreamAddons) {
-                            Color(0xFFF59E0B).copy(alpha = 0.40f)
-                        } else if (isButtonHovered) {
-                            MaterialTheme.colorScheme.primary.copy(alpha = 0.40f)
-                        } else {
-                            Color.White.copy(alpha = 0.12f)
-                        },
-                    ),
-                    modifier = Modifier.size(26.dp),
-                ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Filled.ArrowForward,
-                            contentDescription = null,
-                            tint = if (!hasStreamAddons) Color(0xFFF59E0B) else if (isButtonHovered) MaterialTheme.colorScheme.primary else Color.White.copy(alpha = 0.70f),
-                            modifier = Modifier.size(12.dp),
-                        )
-                    }
                 }
             }
         }

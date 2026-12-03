@@ -4,6 +4,7 @@ import com.lagradost.cloudstream3.desktop.ui.base.UiEffect
 import com.lagradost.cloudstream3.desktop.ui.base.UiEvent
 import com.lagradost.cloudstream3.desktop.ui.base.UiState
 import com.lagradost.cloudstream3.desktop.ui.screens.player.LivePlayerDiagnostics
+import com.lagradost.cloudstream3.desktop.sandbox.JvmMemoryReport
 import com.lagradost.common.logging.LogEntry
 import com.lagradost.common.logging.LogLevel
 import com.lagradost.common.logging.LogSubsystem
@@ -58,6 +59,8 @@ data class DevStudioUiState(
 
     // Provider Health & Circuit Breakers State
     val pluginHealth: Map<String, PluginHealthStats> = emptyMap(),
+    val memoryReports: List<JvmMemoryReport> = emptyList(),
+    val isCapturingMemory: Boolean = false,
 ) : UiState
 
 sealed interface DevStudioUiEvent : UiEvent {
@@ -100,6 +103,8 @@ sealed interface DevStudioUiEvent : UiEvent {
     // Circuit Breaker Events
     data class ResetCircuit(val providerName: String) : DevStudioUiEvent
     data object ResetAllCircuits : DevStudioUiEvent
+    data object CaptureMemory : DevStudioUiEvent
+    data object CopyMemoryReports : DevStudioUiEvent
 
     // Visual Focus HUD Events
     data class ShowHudToast(val message: String) : DevStudioUiEvent

@@ -1,5 +1,6 @@
 package com.lagradost.cloudstream3.desktop.ui.screens.dev
 
+import com.lagradost.cloudstream3.desktop.sandbox.JvmMemoryReport
 import com.lagradost.cloudstream3.desktop.ui.base.BaseMviViewModel
 import com.lagradost.cloudstream3.desktop.ui.screens.player.PlayerDiagnosticsHolder
 import com.lagradost.common.logging.LogBuffer
@@ -8,6 +9,7 @@ import com.lagradost.common.net.NetworkTrafficBuffer
 import com.lagradost.common.storage.DesktopDataStore
 import com.lagradost.runtime.executor.PluginCircuitBreaker
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
@@ -351,6 +353,13 @@ class DevStudioViewModel : BaseMviViewModel<DevStudioUiState, DevStudioUiEvent, 
             }
 
             // Provider Health Handlers
+            is DevStudioUiEvent.CaptureMemory -> captureMemory()
+            is DevStudioUiEvent.CopyMemoryReports -> {
+                val reports = uiState.value.memoryReports
+                if (reports.isNotEmpty()) {
+                    sendEffect(DevStudioUiEffect.CopyToClipboard(reports.joinToString("\n\n") { it.format() }, "JVM memory snapshots"))
+                }
+            }
             is DevStudioUiEvent.ResetCircuit -> {
                 PluginCircuitBreaker.resetProvider(event.providerName)
                 sendEffect(DevStudioUiEffect.ShowToast("Reset circuit breaker for '${event.providerName}'"))
@@ -361,6 +370,23 @@ class DevStudioViewModel : BaseMviViewModel<DevStudioUiState, DevStudioUiEvent, 
             }
             is DevStudioUiEvent.ShowHudToast -> {
                 sendEffect(DevStudioUiEffect.ShowToast(event.message))
+            }
+        }
+    }
+
+    private fun captureMemory() {
+        if (uiState.value.isCapturingMemory) return
+        updateState { copy(isCapturingMemory = true) }
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                val report = JvmMemoryReport.capture()
+                updateState { copy(memoryReports = (memoryReports + report).takeLast(8)) }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                sendEffect(DevStudioUiEffect.ShowToast("Memory snapshot unavailable"))
+            } finally {
+                updateState { copy(isCapturingMemory = false) }
             }
         }
     }

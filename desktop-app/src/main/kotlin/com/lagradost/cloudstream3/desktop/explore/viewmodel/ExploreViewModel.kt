@@ -956,16 +956,21 @@ class ExploreViewModel(
     }
 
     private fun openProviderPicker(item: ExploreItem) {
+        val sameTitle = uiState.value.run { selectedItemForMatch?.id == item.id && selectedItemForMatch?.type == item.type }
+        val previousSearch = providerSearchJob
+        if (sameTitle && previousSearch?.isActive == true) return
         updateState {
             copy(
-                selectedItemForMatch = item,
-                providerMatches = emptyList(),
+                selectedItemForMatch = if (sameTitle) selectedItemForMatch ?: item else item,
+                providerMatches = if (sameTitle) providerMatches else emptyList(),
                 isSearchingProviders = true,
             )
         }
 
-        providerSearchJob?.cancel()
+        previousSearch?.cancel()
         providerSearchJob = viewModelScope.launch(Dispatchers.IO) {
+            previousSearch?.join()
+            PickerSearchThrottle.awaitStart()
             try {
                 ExploreProviderMatcher.resolveProviderMatches(
                     item = item,
@@ -976,6 +981,7 @@ class ExploreViewModel(
                     onMatchesUpdated = { matches ->
                         updateState { copy(providerMatches = matches) }
                     },
+                    refresh = sameTitle,
                 )
                 updateState { copy(isSearchingProviders = false) }
             } catch (e: CancellationException) {

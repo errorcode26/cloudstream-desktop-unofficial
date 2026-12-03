@@ -390,6 +390,10 @@ object WindowsAppContainerLauncher {
             exitCode.value == STILL_ACTIVE
         }
 
+        internal fun memorySnapshot(): ProcessMemorySnapshot? = synchronized(closeLock) {
+            if (closed.get()) null else WindowsProcessMemory.capture(processHandle)
+        }
+
         fun waitFor(timeoutMs: Long = WinBase.INFINITE.toLong()): Boolean {
             if (closed.get()) return false
             val result = Kernel32.INSTANCE.WaitForSingleObject(processHandle, timeoutMs.toInt())

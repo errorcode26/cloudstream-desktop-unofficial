@@ -606,6 +606,7 @@ fun ComposeSearchScreen(
                 item = uiState.selectedItemForMatch,
                 matches = uiState.providerMatches,
                 isSearching = uiState.isSearchingProviders,
+                onRefresh = { uiState.selectedItemForMatch?.let { viewModel.onEvent(SearchUiEvent.OnOpenProviderPicker(it)) } },
                 watchHistory = null,
                 onDismissRequest = { viewModel.onEvent(SearchUiEvent.OnCloseProviderPicker) },
                 onNavigateToExtensions = { tab ->

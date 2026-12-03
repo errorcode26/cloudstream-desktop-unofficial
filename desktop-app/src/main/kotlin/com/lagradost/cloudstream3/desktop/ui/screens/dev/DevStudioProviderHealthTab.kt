@@ -14,6 +14,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.lagradost.cloudstream3.desktop.ui.components.DesktopButton
+import com.lagradost.cloudstream3.desktop.ui.components.DesktopOutlinedButton
 import com.lagradost.runtime.executor.PluginHealthStats
 import com.lagradost.runtime.executor.PluginHealthStatus
 
@@ -32,6 +33,28 @@ internal fun ProviderHealthTabContent(
             .padding(16.dp)
             .verticalScroll(rememberScrollState()),
     ) {
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text("JVM memory", style = MaterialTheme.typography.titleSmall)
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                DesktopOutlinedButton(
+                    enabled = !state.isCapturingMemory,
+                    onClick = { onEvent(DevStudioUiEvent.CaptureMemory) },
+                ) {
+                    Text(if (state.isCapturingMemory) "Capturing…" else "Capture memory")
+                }
+                if (state.memoryReports.isNotEmpty()) {
+                    DesktopOutlinedButton(onClick = { onEvent(DevStudioUiEvent.CopyMemoryReports) }) {
+                        Text("Copy snapshots")
+                    }
+                }
+            }
+            state.memoryReports.lastOrNull()?.let {
+                Surface(shape = RoundedCornerShape(8.dp), color = DevCardDark, modifier = Modifier.fillMaxWidth()) {
+                    Text(it.format(), modifier = Modifier.padding(12.dp), style = MaterialTheme.typography.bodySmall)
+                }
+            }
+        }
+        Spacer(Modifier.height(20.dp))
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,

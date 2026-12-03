@@ -30,7 +30,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.PointerIcon
 import androidx.compose.ui.input.pointer.pointerHoverIcon
@@ -42,13 +41,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import coil3.compose.AsyncImage
-import coil3.compose.LocalPlatformContext
-import coil3.compose.SubcomposeAsyncImage
 import com.lagradost.cloudstream3.desktop.ui.components.desktopInteractiveFocus
 import com.lagradost.cloudstream3.desktop.ui.components.nonFocusableTap
-import coil3.request.ImageRequest
-import coil3.request.crossfade
 import com.lagradost.cloudstream3.ActorData
 import com.lagradost.cloudstream3.LoadResponse
 import com.lagradost.cloudstream3.MainAPI
@@ -61,11 +55,8 @@ import com.lagradost.cloudstream3.desktop.ui.components.CinematicTitle
 import com.lagradost.cloudstream3.desktop.ui.components.shimmerBackground
 import com.lagradost.cloudstream3.desktop.ui.screens.details.contract.DetailsUiEvent
 import com.lagradost.cloudstream3.desktop.ui.screens.details.contract.DetailsUiState
-import com.lagradost.cloudstream3.desktop.ui.screens.details.contract.EnrichmentPhase
 import com.lagradost.cloudstream3.desktop.utils.ExternalLinkHandler
-import com.lagradost.cloudstream3.desktop.utils.ImageUtils
 import com.lagradost.cloudstream3.desktop.utils.TitleUtils
-import com.lagradost.cloudstream3.fixUrlNull
 import com.lagradost.common.storage.DesktopBookmark
 import com.lagradost.common.storage.DesktopDataStore
 import com.lagradost.common.storage.DesktopWatchType
@@ -102,12 +93,12 @@ fun AdaptiveMetadataLayout(
 }
 
 @Composable
-fun DetailsMetadata(
+internal fun DetailsMetadata(
     provider: MainAPI,
     data: LoadResponse,
+    logo: DetailsArtwork?,
     heroAction: @Composable (Modifier) -> Unit = {},
     downloadAction: (@Composable (Modifier) -> Unit)? = null,
-    enrichmentPhase: EnrichmentPhase,
     isLoading: Boolean = false,
     uiState: DetailsUiState? = null,
     screenshots: List<String>? = null,
@@ -133,8 +124,7 @@ fun DetailsMetadata(
                 provider = provider,
                 data = data,
                 uiState = uiState,
-                isLoading = isLoading,
-                enrichmentPhase = enrichmentPhase,
+                logo = logo,
                 heroAction = heroAction,
                 downloadAction = downloadAction,
                 onPhotosClick = onPhotosClick,
@@ -208,110 +198,36 @@ fun DetailsMetadata(
                                     Box(modifier = Modifier.fillMaxWidth(0.55f).height(14.dp).clip(RoundedCornerShape(4.dp)).shimmerBackground())
                                 }
                             } else {
-                                val currentPhase = enrichmentPhase
-                                val activeLogoUrl = remember(data, currentPhase, uiState) {
-                                    uiState?.enrichedLogoUrl?.takeIf { it.isNotBlank() }
-                                        ?: data.logoUrl?.takeIf { it.isNotBlank() }
-                                        ?: provider.fixUrlNull(data.logoUrl)
-                                }
                                 val displayName = data.name.takeIf { it.isNotBlank() } ?: uiState?.preloadedName ?: ""
-                                val hasLogo = !activeLogoUrl.isNullOrBlank()
-                                val titleContainerMinHeight = when {
-                                    isCompactHeight -> 80.dp
-                                    isNarrow -> 80.dp
-                                    else -> 110.dp
-                                }
-
-                                Box(
+                                val titleContainerMinHeight = if (isCompactHeight || isNarrow) 80.dp else 110.dp
+                                val titleAlignment = if (isNarrow) Alignment.Center else Alignment.BottomStart
+                                DetailsTitleArtwork(
+                                    title = displayName,
+                                    logo = logo,
                                     modifier = Modifier
                                         .widthIn(min = DesktopDimens.HeroLogoMinWidth, max = responsiveLogoMaxWidth)
                                         .heightIn(min = titleContainerMinHeight, max = responsiveLogoMaxHeight),
-                                    contentAlignment = if (isNarrow) Alignment.Center else Alignment.BottomStart,
+                                    alignment = titleAlignment,
+                                    shadow = { artwork ->
+                                        DetailsArtworkImage(
+                                            artwork = artwork,
+                                            contentDescription = null,
+                                            modifier = Modifier
+                                                .fillMaxSize()
+                                                .offset(DesktopDimens.LogoShadowOffsetX, DesktopDimens.LogoShadowOffsetY)
+                                                .blur(DesktopDimens.LogoShadowBlur, edgeTreatment = androidx.compose.ui.draw.BlurredEdgeTreatment.Unbounded),
+                                            contentScale = ContentScale.Fit,
+                                            alignment = titleAlignment,
+                                            colorFilter = DesktopDimens.LogoShadowFilter,
+                                        )
+                                    },
                                 ) {
-                                    Crossfade(
-                                        targetState = hasLogo,
-                                        animationSpec = tween(350),
-                                        label = "title_logo_crossfade",
-                                        modifier = Modifier.fillMaxSize(),
-                                    ) { showLogo ->
-                                        if (showLogo) {
-                                            Box(
-                                                modifier = Modifier.fillMaxSize(),
-                                                contentAlignment = if (isNarrow) Alignment.Center else Alignment.BottomStart,
-                                            ) {
-                                                var isDarkLogo by remember(activeLogoUrl) {
-                                                    mutableStateOf(ImageUtils.isDarkLogoCached(activeLogoUrl) ?: false)
-                                                }
-                                                val platformContext = LocalPlatformContext.current
-
-                                                val logoRequest = remember(activeLogoUrl, platformContext) {
-                                                    ImageRequest.Builder(platformContext)
-                                                        .data(activeLogoUrl)
-                                                        .size(1600, 800)
-                                                        .crossfade(true)
-                                                        .listener(
-                                                            onSuccess = { _, result ->
-                                                                val dark = ImageUtils.isDarkImage(result.image)
-                                                                ImageUtils.cacheDarkLogo(activeLogoUrl, dark)
-                                                                isDarkLogo = dark
-                                                            },
-                                                        )
-                                                        .build()
-                                                }
-                                                AsyncImage(
-                                                    model = logoRequest,
-                                                    contentDescription = null,
-                                                    modifier = Modifier
-                                                        .fillMaxSize()
-                                                        .offset(
-                                                            x = DesktopDimens.LogoShadowOffsetX,
-                                                            y = DesktopDimens.LogoShadowOffsetY,
-                                                        )
-                                                        .blur(
-                                                            DesktopDimens.LogoShadowBlur,
-                                                            edgeTreatment = androidx.compose.ui.draw.BlurredEdgeTreatment.Unbounded,
-                                                        ),
-                                                    contentScale = ContentScale.Fit,
-                                                    filterQuality = androidx.compose.ui.graphics.FilterQuality.High,
-                                                    alignment = if (isNarrow) Alignment.Center else Alignment.BottomStart,
-                                                    colorFilter = DesktopDimens.LogoShadowFilter,
-                                                )
-                                                SubcomposeAsyncImage(
-                                                    model = logoRequest,
-                                                    contentDescription = displayName,
-                                                    contentScale = ContentScale.Fit,
-                                                    filterQuality = androidx.compose.ui.graphics.FilterQuality.High,
-                                                    modifier = Modifier.fillMaxSize(),
-                                                    alignment = if (isNarrow) Alignment.Center else Alignment.BottomStart,
-                                                    colorFilter = if (isDarkLogo) ColorFilter.colorMatrix(ImageUtils.InvertColorMatrix) else null,
-                                                    error = {
-                                                        CinematicTitle(
-                                                            text = displayName,
-                                                            fontSize = if (displayName.length > 28) 34.sp else 42.sp,
-                                                            textAlign = if (isNarrow) TextAlign.Center else TextAlign.Start,
-                                                            modifier = Modifier
-                                                                .widthIn(max = responsivePlotMaxWidth)
-                                                                .padding(bottom = 2.dp),
-                                                        )
-                                                    },
-                                                )
-                                            }
-                                        } else {
-                                            Box(
-                                                modifier = Modifier.fillMaxSize(),
-                                                contentAlignment = if (isNarrow) Alignment.Center else Alignment.BottomStart,
-                                            ) {
-                                                CinematicTitle(
-                                                    text = displayName,
-                                                    fontSize = if (displayName.length > 28) 34.sp else 42.sp,
-                                                    textAlign = if (isNarrow) TextAlign.Center else TextAlign.Start,
-                                                    modifier = Modifier
-                                                        .widthIn(max = responsivePlotMaxWidth)
-                                                        .padding(bottom = 2.dp),
-                                                )
-                                            }
-                                        }
-                                    }
+                                    CinematicTitle(
+                                        text = displayName,
+                                        fontSize = if (displayName.length > 28) 34.sp else 42.sp,
+                                        textAlign = if (isNarrow) TextAlign.Center else TextAlign.Start,
+                                        modifier = Modifier.widthIn(max = responsivePlotMaxWidth).padding(bottom = 2.dp),
+                                    )
                                 }
                             }
                         }

@@ -216,6 +216,7 @@ fun ComposeHistoryScreen(
                     item = exploreItem,
                     matches = uiState.matchedResults,
                     isSearching = uiState.isSearchingMatches,
+                    onRefresh = { viewModel.onEvent(HistoryUiEvent.OnStartReLink(orphan)) },
                     watchHistory = orphan,
                     onDismissRequest = {
                         viewModel.onEvent(HistoryUiEvent.OnDismissRecoveryModal)

@@ -1,6 +1,7 @@
 package com.lagradost.cloudstream3.desktop.ui.screens.search
 
 import com.lagradost.cloudstream3.SearchResponse
+import com.lagradost.cloudstream3.desktop.explore.viewmodel.PickerSearchThrottle
 import com.lagradost.cloudstream3.desktop.DesktopErrorReporter
 import com.lagradost.cloudstream3.desktop.core.preference.PreferenceKeys
 import com.lagradost.cloudstream3.desktop.data.providers.LazyPluginProvider
@@ -499,19 +500,24 @@ class SearchViewModel(
     }
 
     private fun openProviderPicker(item: ExploreItem) {
+        val sameTitle = uiState.value.run { selectedItemForMatch?.id == item.id && selectedItemForMatch?.type == item.type }
+        val previousSearch = providerSearchJob
+        if (sameTitle && previousSearch?.isActive == true) return
         updateState {
             copy(
-                selectedItemForMatch = item,
-                providerMatches = emptyList(),
+                selectedItemForMatch = if (sameTitle) selectedItemForMatch ?: item else item,
+                providerMatches = if (sameTitle) providerMatches else emptyList(),
                 isSearchingProviders = true,
             )
         }
 
-        providerSearchJob?.cancel()
+        previousSearch?.cancel()
         providerSearchJob = viewModelScope.launch(Dispatchers.IO) {
+            previousSearch?.join()
+            PickerSearchThrottle.awaitStart()
             try {
                 // Enrich metadata in background
-                launch {
+                if (!sameTitle) launch {
                     try {
                         val meta = com.lagradost.cloudstream3.desktop.metadata.stremio.StremioAddonClient.getMeta(item.id, item.type)
                         if (meta != null) {
@@ -617,7 +623,7 @@ class SearchViewModel(
                                     }
                                     if (validMatches.isNotEmpty()) {
                                         aggregatedMatches.addAll(validMatches)
-                                        updateState { copy(providerMatches = aggregatedMatches.toList()) }
+                                        if (!sameTitle) updateState { copy(providerMatches = aggregatedMatches.toList()) }
                                     }
                                 }
                             } catch (e: Throwable) {

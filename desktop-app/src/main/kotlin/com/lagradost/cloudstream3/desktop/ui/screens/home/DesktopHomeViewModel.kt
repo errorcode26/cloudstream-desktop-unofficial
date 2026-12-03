@@ -1,6 +1,7 @@
 package com.lagradost.cloudstream3.desktop.ui.screens.home
 
 import com.lagradost.cloudstream3.APIHolder
+import com.lagradost.cloudstream3.desktop.explore.viewmodel.PickerSearchThrottle
 import com.lagradost.cloudstream3.MainAPI
 import com.lagradost.cloudstream3.MainPageData
 import com.lagradost.cloudstream3.MainPageRequest
@@ -378,6 +379,9 @@ class DesktopHomeViewModel(
     }
 
     private fun startReLink(history: WatchHistory) {
+        val sameTitle = uiState.value.run { orphanRecoveryHistory == history }
+        val previousSearch = reLinkSearchJob
+        if (sameTitle && previousSearch?.isActive == true) return
         val isSeries = history.season != null || history.episode != null
         val initialExplore = ExploreItem(
             id = history.showName,
@@ -388,14 +392,16 @@ class DesktopHomeViewModel(
         updateState {
             copy(
                 orphanRecoveryHistory = history,
-                orphanExploreItem = initialExplore,
+                orphanExploreItem = if (sameTitle) orphanExploreItem ?: initialExplore else initialExplore,
                 isSearchingMatches = true,
-                matchedResults = emptyList(),
+                matchedResults = if (sameTitle) matchedResults else emptyList(),
             )
         }
-        reLinkSearchJob?.cancel()
+        previousSearch?.cancel()
         reLinkSearchJob = viewModelScope.launch(Dispatchers.IO) {
-            launch {
+            previousSearch?.join()
+            PickerSearchThrottle.awaitStart()
+            if (!sameTitle) launch {
                 try {
                     val enriched = ReLinkSearchCoordinator.resolveExploreItem(
                         rawTitle = history.showName,
@@ -411,6 +417,7 @@ class DesktopHomeViewModel(
             try {
                 ReLinkSearchCoordinator.searchRealProvidersProgressive(
                     searchTitle = history.showName,
+                    refresh = sameTitle,
                     onUpdate = { matches ->
                         updateState { copy(matchedResults = matches) }
                     },
@@ -418,7 +425,9 @@ class DesktopHomeViewModel(
             } catch (e: Exception) {
                 AppLogger.e("Home: ReLink provider search failed", e)
             } finally {
-                updateState { copy(isSearchingMatches = false) }
+                if (coroutineContext[kotlinx.coroutines.Job]?.isActive == true) {
+                    updateState { copy(isSearchingMatches = false) }
+                }
             }
         }
     }

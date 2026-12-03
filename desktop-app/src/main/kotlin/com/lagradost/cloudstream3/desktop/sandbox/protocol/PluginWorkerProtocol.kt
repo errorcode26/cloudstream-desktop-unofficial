@@ -54,6 +54,7 @@ data class WorkerRequest(
         const val ACTION_SYNC_CLONED_SITES = "syncClonedSites"
         const val ACTION_UNLOAD_PLUGIN = "unloadPlugin"
         const val ACTION_SECURITY_AUDIT = "securityAudit"
+        const val ACTION_MEMORY_SNAPSHOT = "memorySnapshot"
     }
 }
 

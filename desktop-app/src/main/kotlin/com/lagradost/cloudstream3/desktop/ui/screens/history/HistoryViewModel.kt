@@ -1,6 +1,7 @@
 package com.lagradost.cloudstream3.desktop.ui.screens.history
 
 import com.lagradost.cloudstream3.desktop.data.history.WatchHistoryRepositoryImpl
+import com.lagradost.cloudstream3.desktop.explore.viewmodel.PickerSearchThrottle
 import com.lagradost.cloudstream3.desktop.domain.history.interactor.GetContinueWatching
 import com.lagradost.cloudstream3.desktop.domain.history.interactor.RemoveWatchHistory
 import com.lagradost.cloudstream3.desktop.domain.history.repository.WatchHistoryRepository
@@ -55,6 +56,9 @@ class HistoryViewModel(
     }
 
     private fun startReLink(history: WatchHistory) {
+        val sameTitle = uiState.value.run { orphanRecoveryHistory == history }
+        val previousSearch = reLinkSearchJob
+        if (sameTitle && previousSearch?.isActive == true) return
         val isSeries = history.season != null || history.episode != null
         val initialExplore = ExploreItem(
             id = history.showName,
@@ -65,14 +69,16 @@ class HistoryViewModel(
         updateState {
             copy(
                 orphanRecoveryHistory = history,
-                orphanExploreItem = initialExplore,
+                orphanExploreItem = if (sameTitle) orphanExploreItem ?: initialExplore else initialExplore,
                 isSearchingMatches = true,
-                matchedResults = emptyList(),
+                matchedResults = if (sameTitle) matchedResults else emptyList(),
             )
         }
-        reLinkSearchJob?.cancel()
+        previousSearch?.cancel()
         reLinkSearchJob = viewModelScope.launch(Dispatchers.IO) {
-            launch {
+            previousSearch?.join()
+            PickerSearchThrottle.awaitStart()
+            if (!sameTitle) launch {
                 try {
                     val enriched = ReLinkSearchCoordinator.resolveExploreItem(
                         rawTitle = history.showName,
@@ -88,6 +94,7 @@ class HistoryViewModel(
             try {
                 ReLinkSearchCoordinator.searchRealProvidersProgressive(
                     searchTitle = history.showName,
+                    refresh = sameTitle,
                     onUpdate = { matches ->
                         updateState { copy(matchedResults = matches) }
                     },
@@ -95,7 +102,9 @@ class HistoryViewModel(
             } catch (e: Exception) {
                 com.lagradost.common.logging.AppLogger.e("History: ReLink provider search failed", e)
             } finally {
-                updateState { copy(isSearchingMatches = false) }
+                if (coroutineContext[kotlinx.coroutines.Job]?.isActive == true) {
+                    updateState { copy(isSearchingMatches = false) }
+                }
             }
         }
     }

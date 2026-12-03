@@ -112,9 +112,10 @@ internal object ExploreProviderMatcher {
         searchSemaphore: Semaphore,
         onEnrichmentUpdated: (ExploreItem) -> Unit,
         onMatchesUpdated: (List<ProviderMatch>) -> Unit,
+        refresh: Boolean = false,
     ) = coroutineScope {
         // 1. Asynchronously enrich metadata (logo, backdrop, etc.)
-        launch {
+        if (!refresh) launch {
             try {
                 val meta = StremioAddonClient.getMeta(item.id, item.type)
                 if (meta != null) {
@@ -137,6 +138,7 @@ internal object ExploreProviderMatcher {
         // 2. Query active content providers
         val activeProviders = getResolvedRealProviders()
         if (activeProviders.isEmpty()) {
+            onMatchesUpdated(emptyList())
             return@coroutineScope
         }
 
@@ -175,7 +177,7 @@ internal object ExploreProviderMatcher {
                             }
                             if (validMatches.isNotEmpty()) {
                                 aggregatedMatches.addAll(validMatches)
-                                onMatchesUpdated(aggregatedMatches.toList())
+                                if (!refresh) onMatchesUpdated(aggregatedMatches.toList())
                             }
                         }
                     } catch (e: Exception) {

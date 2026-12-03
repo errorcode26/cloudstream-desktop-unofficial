@@ -12,27 +12,44 @@ import org.jetbrains.skia.Rect
 import org.jetbrains.skia.Shader
 import org.jetbrains.skia.Surface
 
-private const val MAX_BAKED_EPISODE_CACHE_SIZE = 150
+internal class EpisodeArtworkCache(private val maxBytes: Long) {
+    private val images = LinkedHashMap<String, ImageBitmap>(32, 0.75f, true)
+    private var bytes = 0L
+
+    // The baker renders N32 raster surfaces (four bytes per pixel).
+    private fun ImageBitmap.pixelBytes() = width.toLong() * height * 4
+
+    @Synchronized
+    operator fun get(key: String): ImageBitmap? = images[key]
+
+    @Synchronized
+    fun retain(key: String, image: ImageBitmap): ImageBitmap {
+        images[key]?.let { return it }
+        val size = image.pixelBytes()
+        if (size > maxBytes) return image
+        val oldest = images.values.iterator()
+        while (bytes + size > maxBytes) {
+            bytes -= oldest.next().pixelBytes()
+            oldest.remove()
+        }
+        images[key] = image
+        bytes += size
+        return image
+    }
+}
 
 /**
  * Caches and renders extended card backgrounds for episode thumbnails.
  */
 object EpisodeCardBaker {
-    private val memoryCache = object : java.util.LinkedHashMap<String, ImageBitmap>(64, 0.75f, true) {
-        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, ImageBitmap>?): Boolean {
-            return size > MAX_BAKED_EPISODE_CACHE_SIZE
-        }
-    }
-    private val lock = Any()
+    private val memoryCache = EpisodeArtworkCache(24L * 1024 * 1024)
 
     fun getFromCache(
         key: String,
         shouldHideSpoilers: Boolean,
     ): ImageBitmap? {
         val cacheKey = "$key-$shouldHideSpoilers"
-        synchronized(lock) {
-            return memoryCache[cacheKey]
-        }
+        return memoryCache[cacheKey]
     }
 
     fun getOrBake(
@@ -47,10 +64,7 @@ object EpisodeCardBaker {
         // Skip CPU Skia raster baking in performance mode; caller uses lightweight gradient fallback.
         if (performanceMode) return null
         val cacheKey = "$key-$shouldHideSpoilers"
-        synchronized(lock) {
-            val cached = memoryCache[cacheKey]
-            if (cached != null) return cached
-        }
+        memoryCache[cacheKey]?.let { return it }
 
         val surface = Surface.makeRasterN32Premul(width, height)
         val canvas = surface.canvas
@@ -141,9 +155,6 @@ object EpisodeCardBaker {
         canvas.drawRect(Rect.makeLTRB(0f, height * 0.50f, width.toFloat(), height.toFloat()), textScrimPaint)
 
         val result = surface.makeImageSnapshot().toComposeImageBitmap()
-        synchronized(lock) {
-            memoryCache[cacheKey] = result
-        }
-        return result
+        return memoryCache.retain(cacheKey, result)
     }
 }

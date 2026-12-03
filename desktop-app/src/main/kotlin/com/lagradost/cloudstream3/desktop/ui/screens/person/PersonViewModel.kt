@@ -1,6 +1,7 @@
 package com.lagradost.cloudstream3.desktop.ui.screens.person
 
 import com.lagradost.cloudstream3.APIHolder
+import com.lagradost.cloudstream3.desktop.explore.viewmodel.PickerSearchThrottle
 import com.lagradost.cloudstream3.MainAPI
 import com.lagradost.cloudstream3.desktop.explore.models.ProviderMatch
 import com.lagradost.cloudstream3.desktop.ui.badges.CardTitleSanitizer
@@ -108,16 +109,21 @@ class PersonViewModel : BaseMviViewModel<PersonUiState, PersonUiEvent, PersonUiE
     }
 
     private fun selectCreditForMatch(credit: PersonMediaCredit) {
-        providerSearchJob?.cancel()
+        val sameTitle = uiState.value.run { selectedCreditForMatch == credit }
+        val previousSearch = providerSearchJob
+        if (sameTitle && previousSearch?.isActive == true) return
+        previousSearch?.cancel()
         updateState {
             copy(
                 selectedCreditForMatch = credit,
-                providerMatches = emptyList(),
+                providerMatches = if (sameTitle) providerMatches else emptyList(),
                 isSearchingProviders = true,
             )
         }
 
         providerSearchJob = viewModelScope.launch(Dispatchers.IO) {
+            previousSearch?.join()
+            PickerSearchThrottle.awaitStart()
             try {
                 val activeApis: List<MainAPI> = APIHolder.apis
                 val activeProviders = activeApis.filter { it.isRealProvider() }
@@ -158,7 +164,7 @@ class PersonViewModel : BaseMviViewModel<PersonUiState, PersonUiEvent, PersonUiE
                                             )
                                         }
                                     }
-                                    updateState { copy(providerMatches = aggregatedMatches.distinctBy { "${it.providerName}-${it.searchResponse.url}" }) }
+                                    if (!sameTitle) updateState { copy(providerMatches = aggregatedMatches.distinctBy { "${it.providerName}-${it.searchResponse.url}" }) }
                                 }
                             } catch (_: Exception) {
                                 // Ignored per provider failure

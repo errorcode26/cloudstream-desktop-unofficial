@@ -273,6 +273,7 @@ fun ComposeLibraryScreen(
                     item = exploreItem,
                     matches = uiState.matchedResults,
                     isSearching = uiState.isSearchingMatches,
+                    onRefresh = { viewModel.onEvent(LibraryUiEvent.OnRefreshStreamPicker) },
                     onDismissRequest = { viewModel.onEvent(LibraryUiEvent.OnDismissStreamPicker) },
                     onSelectMatch = { match ->
                         viewModel.onEvent(

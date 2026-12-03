@@ -93,12 +93,11 @@ object ReLinkSearchCoordinator {
     suspend fun searchRealProvidersProgressive(
         searchTitle: String,
         onUpdate: (List<ProviderMatch>) -> Unit,
+        refresh: Boolean = false,
     ) = coroutineScope {
         val cleanTitle = CardTitleSanitizer.sanitize(searchTitle, autoClean = true).displayTitle.ifBlank { searchTitle }
         val activeProviders: List<MainAPI> = ActiveProviderRepository.allRealProviders.value
             .ifEmpty { APIHolder.allProviders.filter { ActiveProviderRepository.isRealContentProvider(it) } }
-
-        if (activeProviders.isEmpty()) return@coroutineScope
 
         val aggregatedMatches = CopyOnWriteArrayList<ProviderMatch>()
 
@@ -127,12 +126,13 @@ object ReLinkSearchCoordinator {
                         }
                         if (valid.isNotEmpty()) {
                             aggregatedMatches.addAll(valid)
-                            onUpdate(aggregatedMatches.toList())
+                            if (!refresh) onUpdate(aggregatedMatches.toList())
                         }
                     }
                 } catch (e: Exception) { com.lagradost.common.logging.AppLogger.d("ReLinkSearchCoordinator", "Provider search error for ${provider.name}: ${e.message}") }
             }
         }
         jobs.forEach { it.join() }
+        onUpdate(aggregatedMatches.toList())
     }
 }

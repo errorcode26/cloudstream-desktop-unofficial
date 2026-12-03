@@ -612,6 +612,37 @@ class SandboxProcessManager(
         return awaitRegisteredResponse(request, pending, timeoutMs)
     }
 
+    internal suspend fun captureWorkerMemory(requestId: Long): com.lagradost.cloudstream3.desktop.sandbox.WorkerMemorySample? {
+        val process = currentProcess?.takeIf { it.isAlive() } ?: return null
+        val request = WorkerRequest(requestId, WorkerRequest.ACTION_MEMORY_SNAPSHOT)
+        val response = try {
+            withTimeoutOrNull(2_500L) {
+                val pending = mutex.withLock {
+                    if (currentProcess !== process) return@withTimeoutOrNull null
+                    registerAndWriteLocked(request)
+                }
+                try {
+                    pending.deferred.await()
+                } finally {
+                    pendingRequests.remove(request.id, pending)
+                }
+            }
+        } catch (_: IOException) {
+            null
+        }
+        if (currentProcess !== process || !process.isAlive()) return null
+        val jvm = response?.takeIf { it.success }?.payloadJson?.let { payload ->
+            try {
+                WorkerProtocolSerializer.mapper.readValue(
+                    payload, com.lagradost.cloudstream3.desktop.sandbox.protocol.JvmMemorySnapshot::class.java,
+                )
+            } catch (_: IOException) {
+                null
+            }
+        }
+        return com.lagradost.cloudstream3.desktop.sandbox.WorkerMemorySample(process.pid, process.memorySnapshot(), jvm)
+    }
+
     fun sendDirect(request: WorkerRequest) {
         val writer = processWriter ?: throw IOException("Process stdin writer is not available (worker exited: $lastExitCode)")
         synchronized(writer) {

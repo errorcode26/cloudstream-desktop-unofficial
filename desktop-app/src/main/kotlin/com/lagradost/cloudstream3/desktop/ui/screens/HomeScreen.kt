@@ -138,6 +138,7 @@ fun ComposeHomeScreen(
                     item = exploreItem,
                     matches = uiState.matchedResults,
                     isSearching = uiState.isSearchingMatches,
+                    onRefresh = { viewModel.onEvent(HomeUiEvent.OnStartReLink(orphan)) },
                     watchHistory = orphan,
                     onDismissRequest = { viewModel.onEvent(HomeUiEvent.OnDismissRecoveryModal) },
                     onSelectMatch = { match ->
