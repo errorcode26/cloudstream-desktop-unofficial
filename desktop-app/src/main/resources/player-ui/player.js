@@ -335,6 +335,9 @@
     let _probingPacerTimer = null;
     let _probingPacerPending = null;
     let _probingHasDiscoveredSources = false;
+    let _probingLivePhase = 'discovering';
+    let _probingTotalLinks = 0;
+    let _probingFailedCount = 0;
     let probingDetailsExpanded = false;
     let appLoadingDetail = '';
     const probingSummary = {
@@ -345,17 +348,12 @@
         buffering: 'Buffering playback…',
         exhausted: 'Couldn’t start playback',
     };
-    let _scheduledProbingDismissTimer = null;
-    let _dismissFadeOutTimer = null;
     let _dismissCleanupTimer = null;
     let _dismissTransitionEl = null;
     let _dismissTransitionFn = null;
 
     function cancelProbingDismissalAnimations() {
-        if (_scheduledProbingDismissTimer) { clearTimeout(_scheduledProbingDismissTimer); _scheduledProbingDismissTimer = null; }
-        if (_dismissFadeOutTimer) { clearTimeout(_dismissFadeOutTimer); _dismissFadeOutTimer = null; }
         if (_dismissCleanupTimer) { clearTimeout(_dismissCleanupTimer); _dismissCleanupTimer = null; }
-        if (window.probingDismissTimer) { clearTimeout(window.probingDismissTimer); window.probingDismissTimer = null; }
         if (_dismissTransitionEl && _dismissTransitionFn) {
             _dismissTransitionEl.removeEventListener('transitionend', _dismissTransitionFn);
         }
@@ -367,20 +365,58 @@
         return text.replace(/(?:https?:\/\/|magnet:\?)[^\s<>"']+/gi, '[link]');
     }
 
+    function computeProbingProgressPct(phase) {
+        if (phase === 'exhausted') return 100;
+        if (phase === 'buffering') return 94;
+        if (phase === 'failover') {
+            if (_probingTotalLinks <= 0 || _probingFailedCount <= 0) return 64;
+            const windowSize = Math.max(1, Math.min(_probingTotalLinks, 8));
+            const ratio = Math.min(1, _probingFailedCount / windowSize);
+            return Math.round(54 + ratio * 26);
+        }
+        if (phase === 'connecting') {
+            return _probingFailedCount > 0 ? computeProbingProgressPct('failover') : 54;
+        }
+        if (phase === 'selecting') return 36;
+        return 18;
+    }
+
+    function syncProbingWaveBar(statusText = '') {
+        const phase = _probingLivePhase || _probingPacerCurrentPhase || 'discovering';
+        const progressPct = computeProbingProgressPct(phase);
+        const container = document.getElementById('probingStatusContainer');
+        if (container) {
+            container.classList.toggle('details-open', !!probingDetailsExpanded);
+            container.classList.toggle('is-discovering', phase === 'discovering');
+            container.classList.toggle('is-buffering', phase === 'buffering');
+            container.classList.toggle('is-exhausted', phase === 'exhausted');
+        }
+        const waveBar = document.getElementById('probingWaveBar');
+        if (waveBar) {
+            waveBar.setAttribute('aria-valuenow', String(progressPct));
+            if (statusText) waveBar.setAttribute('aria-valuetext', statusText);
+        }
+        const waveFill = document.getElementById('probingWaveFill');
+        if (waveFill) {
+            waveFill.style.setProperty('--probing-progress', `${progressPct}%`);
+        }
+    }
+
     function renderProbingStatus() {
-        const summary = probingSummary[_probingPacerCurrentPhase] || probingSummary.discovering;
+        const phase = _probingPacerCurrentPhase || 'discovering';
+        const summary = probingSummary[phase] || probingSummary.discovering;
         const text = probingDetailsExpanded && _probingPacerCurrentText
             ? probingDetailText(_probingPacerCurrentText) : summary;
         const status = document.getElementById('linkProbingStatus');
         if (status && status.textContent !== text) status.textContent = text;
-        const activity = document.getElementById('probingActivity');
-        if (activity) activity.hidden = _probingPacerCurrentPhase === 'exhausted';
+        syncProbingWaveBar(text);
         if (loadingStatus && appLoadingDetail) {
             loadingStatus.textContent = probingDetailsExpanded ? probingDetailText(appLoadingDetail) : 'Preparing playback…';
         }
     }
 
     function applyProbingStatusDirect(text, phase) {
+        _probingLivePhase = phase || _probingLivePhase || 'discovering';
         _probingPacerCurrentPhase = phase;
         _probingPacerCurrentText = text;
         _probingPacerNextChangeTime = Date.now() + 800;
@@ -390,6 +426,10 @@
     const setProbingStatus = (text, phase = '', immediate = false) => {
         if (!text) return;
         if (phase === 'discovering' && _probingHasDiscoveredSources && !immediate) return;
+        if (phase) {
+            _probingLivePhase = phase;
+            syncProbingWaveBar();
+        }
 
         if (phase && _probingPacerCurrentPhase === phase && _probingPacerCurrentText === text) {
             if (_probingPacerTimer) { clearTimeout(_probingPacerTimer); _probingPacerTimer = null; }
@@ -446,25 +486,52 @@
     let probingShowKey;
     const probingArtworkRequests = new Map();
 
+    async function decodeProbingImage(url) {
+        const image = new Image();
+        image.src = url;
+        let timeout;
+        try {
+            await Promise.race([
+                image.decode(),
+                new Promise((_, reject) => {
+                    timeout = setTimeout(() => reject(new Error('Artwork timed out')), 900);
+                }),
+            ]);
+            return image;
+        } catch (_) {
+            image.removeAttribute('src');
+            return null;
+        } finally {
+            clearTimeout(timeout);
+        }
+    }
+
     async function updateProbingImage(id, candidates, title) {
         const key = JSON.stringify(candidates);
         if (probingArtworkRequests.get(id)?.key === key) return;
         const request = { key };
         probingArtworkRequests.set(id, request);
+        const hero = id === 'linkProbingLogo' ? document.getElementById('linkProbingHero') : null;
+        hero?.classList.toggle('logo-pending', candidates.length > 0);
 
-        for (const url of candidates) {
-            const image = new Image();
-            image.src = url;
-            try {
-                await image.decode();
-            } catch (_) {
-                if (probingArtworkRequests.get(id) !== request) return;
-                continue;
-            }
+        // A cached poster can cover the screen while a higher-ranked backdrop is fetching.
+        const order = candidates.map((url, rank) => ({ url, rank }));
+        const cachedIndex = order.findIndex(({ url }) => url.startsWith('file:'));
+        if (cachedIndex > 0) order.unshift(order.splice(cachedIndex, 1)[0]);
+        let bestRank = candidates.length;
+        for (const { url, rank } of order) {
+            if (rank >= bestRank) continue;
+            const image = await decodeProbingImage(url);
             if (probingArtworkRequests.get(id) !== request) return;
+            if (!image) continue;
 
             const current = document.getElementById(id);
             if (!current) return;
+            bestRank = rank;
+            if (current.src === image.src && current.hasAttribute('src')) {
+                if (hero) break;
+                continue;
+            }
             image.id = id;
             if (id === 'linkProbingBackdrop') {
                 image.alt = '';
@@ -476,12 +543,25 @@
             } else {
                 image.alt = title;
             }
-            current.replaceWith(image);
-            if (id === 'linkProbingLogo') {
-                document.getElementById('linkProbingHero')?.classList.add('has-logo');
+            const canFade = id === 'linkProbingBackdrop' && typeof image.animate === 'function' &&
+                !window.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches;
+            if (canFade && current.classList.contains('loaded')) {
+                document.querySelector('.probing-backdrop-fading')?.remove();
+                current.removeAttribute('id');
+                current.classList.add('probing-backdrop-fading');
+                current.after(image);
+                image.animate({ opacity: [0, 1] }, { duration: 180, easing: 'ease-out' })
+                    .finished.then(() => current.remove(), () => current.remove());
+            } else {
+                current.replaceWith(image);
+                if (canFade) image.animate({ opacity: [0, 1] }, { duration: 180, easing: 'ease-out' });
             }
-            return;
+            if (hero) {
+                hero.classList.add('has-logo');
+                break;
+            }
         }
+        hero?.classList.remove('logo-pending');
     }
 
     function syncProbingArtwork(artwork) {
@@ -492,6 +572,7 @@
         if (probingShowKey !== artwork.showKey) {
             probingShowKey = artwork.showKey;
             probingArtworkRequests.clear();
+            document.querySelector('.probing-backdrop-fading')?.remove();
             const backdrop = document.getElementById('linkProbingBackdrop');
             backdrop?.classList.remove('loaded', 'poster-blur');
             backdrop?.removeAttribute('src');
@@ -525,14 +606,13 @@
         _probingPacerPending = null;
         _probingPacerCurrentText = '';
         _probingPacerCurrentPhase = '';
+        _probingLivePhase = 'discovering';
         _probingPacerNextChangeTime = 0;
+        _probingTotalLinks = 0;
+        _probingFailedCount = 0;
         appLoadingDetail = '';
         renderProbingStatus();
         _probingHasDiscoveredSources = hasIncomingLinks;
-        // New episode — treat as probing until first metadata_update arrives.
-        // Prevents a racing state_update from dismissing the overlay before
-        // handleMetadataUpdate has had a chance to set _kotlinIsProbing = true.
-        window._kotlinIsProbing = true;
         if (!hasIncomingLinks) {
             const pBadge = document.getElementById('probingSourceCountBadge');
             if (pBadge && pBadge.style.display !== 'none') pBadge.style.display = 'none';
@@ -548,18 +628,14 @@
         isCurrentlyLoading = false;
         globalIsLoading = false;
         globalIsPlaying = false;
-        window.sessionStartTime = Date.now();
 
         // Force all overlays to their correct initial state.
         // Link probing overlay is displayed as the atomic central status card for every new session/episode.
         const pOverlay = document.getElementById('linkProbingOverlay');
-        const pContent = document.getElementById('linkProbingContent');
         if (pOverlay) {
             pOverlay.classList.add('active');
             pOverlay.classList.remove('dismissing');
-            delete pOverlay.dataset.dismissing;
         }
-        if (pContent)  { pContent.classList.remove('dismissing'); }
         const errActions = document.getElementById('linkProbingErrorActions');
         if (errActions) errActions.style.display = 'none';
         const normActions = document.getElementById('linkProbingActions');
@@ -1874,20 +1950,6 @@
             globalIsLoading = s.isLoading;
         }
 
-        // Guard: only auto-dismiss if Kotlin has confirmed scraping is done.
-        // window._kotlinIsProbing is set synchronously by handleMetadataUpdate, making it
-        // authoritative vs. the one-tick-stale window.lastMeta read that caused false dismissals.
-        const pOverlay = document.getElementById('linkProbingOverlay');
-        if (pOverlay && pOverlay.classList.contains('active') && !pOverlay.classList.contains('dismissing')) {
-            const isKotlinProbing = window._kotlinIsProbing === true;
-            const forwardBufferMs = (typeof s.bufferMs === 'number' && typeof s.positionMs === 'number') ? (s.bufferMs - s.positionMs) : 0;
-            const isBufferHealthy = forwardBufferMs >= 3000 || (typeof s.positionMs === 'number' && s.positionMs >= 400);
-            const isActivelyPlaying = globalIsPlaying || (typeof s.positionMs === 'number' && s.positionMs > 200);
-            if (!isKotlinProbing && !isAppLoading && (!s.isLoading || isBufferHealthy || isActivelyPlaying)) {
-                dismissProbingOverlay(true);
-            }
-        }
-
         if (wasPlaying !== globalIsPlaying || wasLoading !== globalIsLoading) {
             evaluateUIStates();
         }
@@ -2474,13 +2536,9 @@
                 const padNum = String(num).padStart(2, '0');
                 const epIdEncoded = encodeURIComponent(ep.id || '');
                 const epTitleEscaped = (ep.title || ('Episode ' + num)).replace(/</g, "&lt;").replace(/>/g, "&gt;");
-                const cleanDesc = (ep.description || '')
-                    .replace(/\|\|DATE:[^|]*\|\|/gi, '')
-                    .trim();
-                const descEscaped = cleanDesc ? cleanDesc.replace(/</g, "&lt;").replace(/>/g, "&gt;") : '';
 
                 const thumbImg = ep.posterUrl
-                    ? `<img src="${ep.posterUrl}" class="ep-row-thumb" alt="${epTitleEscaped}" decoding="async" onerror="this.style.display='none'">`
+                    ? `<img src="${ep.posterUrl}" class="ep-row-thumb" alt="${epTitleEscaped}" loading="lazy" decoding="async" onerror="this.style.display='none'">`
                     : '';
 
                 let progressPercent = 0;
@@ -2515,13 +2573,13 @@
                 if (isUnreleasedEp) {
                     lockStatusClass = 'unreleased';
                     if (formattedDate) {
-                        lockText = `Not yet released · Releases ${formattedDate}`;
+                        lockText = `Releases ${formattedDate}`;
                         toastMsg = `Not yet released — releases ${formattedDate}`;
                     } else if (rawLockText && !/^upcoming$/i.test(rawLockText)) {
-                        lockText = `Not yet released · ${rawLockText}`;
+                        lockText = rawLockText;
                         toastMsg = `Not yet released (${rawLockText})`;
                     } else {
-                        lockText = 'Not yet released';
+                        lockText = 'Unreleased';
                         toastMsg = 'Episode is not yet released';
                     }
                 } else if (formattedDate) {
@@ -2539,6 +2597,14 @@
                     !isCompletedWatched
                 );
 
+                const playingEq = ep.isActive
+                    ? `<span class="ep-playing-bars" aria-hidden="true"><span></span><span></span><span></span></span>`
+                    : '';
+
+                const watchedBadge = (!ep.isActive && !isLocked && isCompletedWatched)
+                    ? `<div class="ep-thumb-watched-badge" title="Watched">${SVGS.check}</div>`
+                    : '';
+
                 const thumbOverlay = (!isLocked && !ep.isActive)
                     ? `<div class="ep-card-play-hover"><svg viewBox="0 0 24 24" width="18" height="18" fill="currentColor"><path d="M8 5v14l11-7z"/></svg></div>`
                     : '';
@@ -2552,33 +2618,34 @@
                     ? `showHudToast('${safeToastAttr}')`
                     : `send('loadEpisode', decodeURIComponent('${epIdEncoded}'));closeAllPanels();`;
 
-                const metaParts = [];
-                if (ep.isActive) {
-                    metaParts.push(`<span class="ep-row-now-playing">Now playing</span>`);
-                } else if (isLocked) {
-                    metaParts.push(`<span class="ep-row-status-tag ${lockStatusClass}">${escapeHtml(lockText)}</span>`);
-                } else if (isCompletedWatched) {
-                    metaParts.push(`<span class="ep-row-watched-badge">${SVGS.check}<span>Watched</span></span>`);
+                const subParts = [];
+                if (isLocked) {
+                    subParts.push(`<span class="ep-row-status-tag ${lockStatusClass}">${escapeHtml(lockText)}</span>`);
                 }
                 if (ep.runTime) {
-                    metaParts.push(`<span class="ep-row-duration">${ep.runTime} min</span>`);
+                    subParts.push(`<span class="ep-row-duration">${ep.runTime} min</span>`);
                 }
-                const metaRight = metaParts.join('<span class="ep-row-meta-sep">·</span>');
+                const sublineHtml = subParts.length > 0
+                    ? `<div class="ep-row-meta-line">${subParts.join('')}</div>`
+                    : '';
 
                 return `<div class="ep-row-desk ${ep.isActive ? 'active' : ''} ${isCompletedWatched ? 'watched' : ''} ${isLocked ? 'locked' : ''} ${shouldHideSpoilers ? 'spoiler-blurred' : ''}" onclick="${cardClickHandler}">
                     <div class="ep-row-thumb-wrap">
                         <svg class="ep-card-desk-thumb-fallback" viewBox="0 0 24 24" fill="currentColor"><path d="M8 5v14l11-7z"/></svg>
                         ${thumbImg}
+                        ${watchedBadge}
                         ${thumbOverlay}
                         ${progBar}
                     </div>
                     <div class="ep-row-info">
-                        <div class="ep-row-title-line">
-                            <span class="ep-row-num-inline">${padNum}</span>
-                            <span class="ep-row-title">${epTitleEscaped}</span>
+                        <div class="ep-row-header-line">
+                            <div class="ep-row-title-line">
+                                <span class="ep-row-num-inline">${padNum}</span>
+                                <span class="ep-row-title">${epTitleEscaped}</span>
+                            </div>
+                            ${playingEq}
                         </div>
-                        ${metaRight ? `<div class="ep-row-meta-line">${metaRight}</div>` : ''}
-                        ${descEscaped ? `<div class="ep-row-desc">${descEscaped}</div>` : ''}
+                        ${sublineHtml}
                     </div>
                 </div>`;
             }).join('');
@@ -2695,9 +2762,6 @@
 
     const handleMetadataUpdate = (meta) => {
         window.lastMeta = meta;
-        // Single authoritative flag — updated before any state_update can race us.
-        // handleStateUpdate reads this instead of the one-tick-stale window.lastMeta.
-        window._kotlinIsProbing = !!(meta && (meta.isProbing === true || meta.isExhausted === true));
         if (meta && meta.badgesBaseUrl) {
             window.__BADGES_BASE_URL__ = meta.badgesBaseUrl;
         }
@@ -2729,17 +2793,16 @@
             const isEpisodeChange = (currentEpisodeId !== '' && activeId !== '' && currentEpisodeId !== activeId) ||
                 hasBaseTitleSwitch;
             const isNewSession = isInitialSession || isEpisodeChange;
-            const isAlreadyPlaying = globalIsPlaying || currentPosMs > 50 || window.hasDismissedInitialProbing;
             const hasIncomingLinks = Array.isArray(meta.links) && meta.links.length > 0;
 
             if (isNewSession) {
                 lastKnownQualityLabel = 'Auto';
                 window._lastKnownQualityLabel = 'Auto';
                 _trickplayThumbCache.clear();
-                if (isAlreadyPlaying && isInitialSession) {
+                if (window.hasDismissedInitialProbing && isInitialSession) {
                     userDismissedProbing = true;
                     window.hasDismissedInitialProbing = true;
-                    dismissProbingOverlay(true);
+                    dismissProbingOverlay();
                 } else {
                     window.hasDismissedInitialProbing = false;
                     userDismissedProbing = false;
@@ -3183,7 +3246,6 @@
             triggerMaturityAdvisory();
         }
         const pList = document.getElementById('linkProbingList');
-        const pContent = document.getElementById('linkProbingContent');
         const pStatus = document.getElementById('linkProbingStatus');
 
         if (meta.isExhausted === true) {
@@ -3193,7 +3255,6 @@
         if ((meta.isProbing === true || meta.isExhausted === true) && !userDismissedProbing) {
             // Only re-show the overlay if it isn't already mid-dismiss or dismissed.
             if (!pOverlay.classList.contains('dismissing')) {
-                if (window.probingDismissTimer) clearTimeout(window.probingDismissTimer);
                 if (!pOverlay.classList.contains('active')) {
                     clearTimeout(hideTimer);
                     document.body.classList.remove('hidden-controls');
@@ -3203,19 +3264,13 @@
                 // Overlay is mid-dismiss but Kotlin says scraping is still live — abort the
                 // dismissal and snap back to active so the overlay never disappears and re-appears.
                 cancelProbingDismissalAnimations();
-                delete pOverlay.dataset.dismissing;
                 pOverlay.classList.remove('dismissing');
                 pOverlay.classList.add('active');
-                if (pContent) pContent.classList.remove('dismissing');
                 userDismissedProbing = false;
             }
 
             const resumeOvl = document.getElementById('resumeOverlay');
             if (resumeOvl) resumeOvl.style.display = 'none';
-
-            // Guard: only remove 'dismissing' if actually present — avoids re-sampling the
-            // opacity+transform transition timeline on frames where the class isn't there.
-            if (pContent.classList.contains('dismissing')) pContent.classList.remove('dismissing');
 
             const activeEpInfo = (meta.episodes || []).find(e => e.isActive);
 
@@ -3238,6 +3293,8 @@
             }
             const failedArr = meta.failedLinks || [];
             const failedCount = failedArr.length;
+            _probingTotalLinks = totalLinks;
+            _probingFailedCount = failedCount;
             const lastFailed = failedArr[failedArr.length - 1];
             const currIdx = typeof meta.currentLinkIndex === 'number' ? meta.currentLinkIndex : -1;
             const currentLinkObj = currIdx >= 0 ? ((meta.links || []).find(l => l.index === currIdx) || (meta.links || [])[currIdx]) : null;
@@ -3268,9 +3325,7 @@
                 } else if (failedCount > 0 && lastFailed) {
                     cancelProbingDismissalAnimations();
                     userDismissedProbing = false;
-                    delete pOverlay.dataset.dismissing;
                     pOverlay.classList.remove('dismissing');
-                    pContent.classList.remove('dismissing');
                     const failedLinkObj = (meta.links || []).find(l => (lastFailed.url && l.url === lastFailed.url) || l.index === lastFailed.index) || (meta.links || [])[lastFailed.index];
                     const failedName = failedLinkObj ? failedLinkObj.name : `Source ${failedCount}`;
                     const currName = currentLinkObj ? currentLinkObj.name : `Source ${currIdx + 1}`;
@@ -3479,12 +3534,6 @@
             // Audio mode dismisses immediately since there are no video frames
             if (meta.isAudioMode) {
                 dismissProbingOverlay();
-            } else if (!window.probingDismissTimer) {
-                // Safety watchdog: ensure overlay dismisses after 8s even if forward cache property isn't emitted
-                window.probingDismissTimer = setTimeout(() => {
-                    dismissProbingOverlay(true);
-                    window.probingDismissTimer = null;
-                }, 8000);
             }
             
             // Highlight the successfully resolved link
@@ -3515,9 +3564,6 @@
             if (pOverlay) {
                 pOverlay.classList.remove('dismissing');
                 pOverlay.classList.add('active');
-            }
-            if (pContent) {
-                pContent.classList.remove('dismissing');
             }
             if (normActions && normActions.style.display !== 'none') normActions.style.display = 'none';
             if (errActions) {
@@ -3668,7 +3714,7 @@
                     const epCount = meta.episodes.filter(ep => (ep.season !== undefined && ep.season !== null ? ep.season : 1) === s).length;
                     return `<button class="ep-season-btn ${isSActive ? 'active' : ''}" data-season="${s}" onclick="onSeasonChipClick(${s})">
                         <span class="ep-season-title">Season ${s}</span>
-                        <span class="ep-season-count">${epCount} EPS</span>
+                        <span class="ep-season-count">${epCount}</span>
                     </button>`;
                 }).join('');
                 if (sChipsBar._lastSeasonsHtml !== seasonsHtml) {
@@ -4618,102 +4664,38 @@
         });
     }
 
-    const dismissProbingOverlay = (userInitiated = false) => {
+    const dismissProbingOverlay = () => {
         const pOverlay = document.getElementById('linkProbingOverlay');
-        const pContent = document.getElementById('linkProbingContent');
         if (!pOverlay || !pOverlay.classList.contains('active')) return;
-
-        // If already mid-fadeout, ignore redundant triggers
         if (pOverlay.classList.contains('dismissing')) return;
 
-        // If a timed dismissal is already scheduled and user clicks skip, cancel timer and fire immediately!
-        if (_scheduledProbingDismissTimer) {
-            if (userInitiated) {
-                clearTimeout(_scheduledProbingDismissTimer);
-                _scheduledProbingDismissTimer = null;
-            } else {
-                return; // already scheduled
-            }
-        } else if (pOverlay.dataset.dismissing === 'true' && !userInitiated) {
-            return;
-        }
-
-        // Once dismissed (by user click OR by onPlaybackReady), it stays dismissed
-        // for the entire session. Only hardResetAllOverlays() on a new episode can bring it back.
         userDismissedProbing = true;
         window.hasDismissedInitialProbing = true;
-        const lContainer = document.getElementById('loadingContainer');
-        if (lContainer) lContainer.classList.remove('show');
-        if (window.probingDismissTimer) {
-            clearTimeout(window.probingDismissTimer);
-            window.probingDismissTimer = null;
-        }
-        
-        pOverlay.dataset.dismissing = 'true';
-        
-        // Ensure brief smooth runway (200ms) so fast links don't flash jarringly
-        const elapsed = Date.now() - (window.sessionStartTime || 0);
-        const minBufferWait = userInitiated ? 0 : Math.max(0, 200 - elapsed);
+        document.getElementById('loadingContainer')?.classList.remove('show');
+        pOverlay.classList.add('dismissing');
+        pOverlay.classList.remove('active');
 
-        const executeDismissal = () => {
-            _scheduledProbingDismissTimer = null;
-            // Fade content out first
-            if (pContent) pContent.classList.add('dismissing');
-            
-            _dismissFadeOutTimer = setTimeout(() => {
-                _dismissFadeOutTimer = null;
-                // Crossfade the dark backdrop out and disable overlay
-                pOverlay.classList.add('dismissing');
-                pOverlay.classList.remove('active');
-                delete pOverlay.dataset.dismissing;
-
-                const onTransitionEnd = (e) => {
-                    if (e.target !== pOverlay || e.propertyName !== 'opacity') return;
-                    pOverlay.removeEventListener('transitionend', onTransitionEnd);
-                    if (_dismissTransitionFn === onTransitionEnd) {
-                        _dismissTransitionEl = null;
-                        _dismissTransitionFn = null;
-                    }
-                    if (_dismissCleanupTimer) { clearTimeout(_dismissCleanupTimer); _dismissCleanupTimer = null; }
-                    pOverlay.classList.remove('dismissing');
-                };
-                _dismissTransitionEl = pOverlay;
-                _dismissTransitionFn = onTransitionEnd;
-                pOverlay.addEventListener('transitionend', onTransitionEnd);
-                _dismissCleanupTimer = setTimeout(() => {
-                    _dismissCleanupTimer = null;
-                    pOverlay.removeEventListener('transitionend', onTransitionEnd);
-                    if (_dismissTransitionFn === onTransitionEnd) {
-                        _dismissTransitionEl = null;
-                        _dismissTransitionFn = null;
-                    }
-                    pOverlay.classList.remove('dismissing');
-                }, 600);
-
-                if (overlay) {
-                    overlay.classList.remove('hide-main-ui');
-                    overlay.classList.add('hidden-controls');
-                }
-                document.body.classList.add('hidden-controls');
-                if (typeof updateSubtitleOffset === 'function') {
-                    updateSubtitleOffset(false);
-                }
-                evaluateUIStates();
-
-                // Trigger maturity advisory on clean playback start
-                triggerMaturityAdvisory();
-            }, 250);
+        const finish = () => {
+            if (_dismissTransitionEl !== pOverlay) return;
+            cancelProbingDismissalAnimations();
+            pOverlay.classList.remove('dismissing');
         };
+        _dismissTransitionEl = pOverlay;
+        _dismissTransitionFn = (event) => {
+            if (event.target === pOverlay && event.propertyName === 'opacity') finish();
+        };
+        pOverlay.addEventListener('transitionend', _dismissTransitionFn);
+        _dismissCleanupTimer = setTimeout(finish, 320);
 
-        if (minBufferWait > 0) {
-            _scheduledProbingDismissTimer = setTimeout(executeDismissal, minBufferWait);
-        } else {
-            executeDismissal();
+        if (overlay) {
+            overlay.classList.remove('hide-main-ui');
+            overlay.classList.add('hidden-controls');
         }
+        document.body.classList.add('hidden-controls');
+        if (typeof updateSubtitleOffset === 'function') updateSubtitleOffset(false);
+        evaluateUIStates();
+        triggerMaturityAdvisory();
     };
-    // Expose globally so Kotlin can call via executeScript("window.__dismissProbingOverlay()")
-    window.__dismissProbingOverlay = dismissProbingOverlay;
-
     let ambientModeEnabled = false;
     const syncAmbientModeUI = () => {
         const btn = document.getElementById('btnToggleAmbientMode');
@@ -5292,7 +5274,8 @@
             else if (p.type === 'nerd_stats_update') handleNerdStatsUpdate(p);
             else if (p.type === 'p2p_stats_update') handleP2pStatsUpdate(p);
             else if (p.type === 'metadata_update') handleMetadataUpdate(p.value);
-            else if (p.type === 'dismiss_probing') dismissProbingOverlay(true);
+            else if (p.type === 'presentation_visible') revealProbingControls();
+            else if (p.type === 'playback_ready') dismissProbingOverlay();
             else if (p.type === 'subtitle_search_results') handleSubtitleSearchResults(p);
             else if (p.type === 'show_toast') showToast(p.message);
             else if (p.type === 'show_inactivity_prompt') showInactivityPrompt();
@@ -5344,12 +5327,6 @@
             console.error('[handleMessage Error]', e);
             try {
                 send('clientLog', `[handleMessage Error] ${e && e.message ? e.message : e}`);
-            } catch(_) {}
-            // If JSON.parse fails on raw string, try treating it as JSON directly
-            try {
-                if (typeof data === 'string' && data.includes('dismiss_probing')) {
-                    dismissProbingOverlay();
-                }
             } catch(_) {}
         }
     };
@@ -6045,30 +6022,49 @@
         }
     };
 
+    function revealProbingControls() {
+        if (!document.body.classList.contains('player-presentation-pending')) return;
+        const slot = document.querySelector('.probing-title-slot');
+        const top = slot?.getBoundingClientRect().top;
+        document.body.classList.remove('player-presentation-pending');
+        if (!slot?.animate || window.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches) return;
+        const delta = top - slot.getBoundingClientRect().top;
+        const timing = { duration: 320, easing: 'cubic-bezier(.22, 1, .36, 1)' };
+        if (delta) slot.animate([{ transform: `translateY(${delta}px)` }, { transform: 'none' }], timing);
+        document.querySelectorAll('#linkProbingContent > :not(#linkProbingHero), #linkProbingSubtitle')
+            .forEach(element => element.animate([{ opacity: 0 }, { opacity: 1 }], timing));
+    }
+
     let isExiting = false;
     function triggerExit() {
         if (isExiting) return;
         isExiting = true;
         closeAllPanels();
-        document.getElementById('overlay').style.opacity = '0';
-        
-        const exitFade = document.createElement('div');
-        exitFade.style.position = 'fixed';
-        exitFade.style.top = '0'; exitFade.style.bottom = '0'; exitFade.style.left = '0'; exitFade.style.right = '0';
-        exitFade.style.backgroundColor = 'black';
-        exitFade.style.opacity = '0';
-        exitFade.style.pointerEvents = 'none';
-        exitFade.style.zIndex = '99999';
-        exitFade.style.transition = 'opacity 0.6s ease';
-        document.body.appendChild(exitFade);
-        
-        // Force reflow to start transition
-        void exitFade.offsetWidth;
-        exitFade.style.opacity = '1';
-        
-        setTimeout(() => {
+        const plate = document.getElementById('linkProbingOverlay');
+        if (!plate || document.body.classList.contains('player-presentation-pending')) {
             send('exitPlayer');
-        }, 600);
+            return;
+        }
+        let timeout;
+        let finished = false;
+        const finish = () => {
+            if (finished) return;
+            finished = true;
+            clearTimeout(timeout);
+            plate.removeEventListener('transitionend', onTransition);
+            send('exitPlayer');
+        };
+        const onTransition = event => {
+            if (event.target === plate && event.propertyName === 'opacity') finish();
+        };
+        plate.addEventListener('transitionend', onTransition);
+        document.body.classList.add('player-presentation-returning');
+        if (window.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches ||
+            (plate.classList.contains('active') && !plate.classList.contains('dismissing'))) {
+            // An already opaque cover has no opacity transition to acknowledge.
+            requestAnimationFrame(() => requestAnimationFrame(finish));
+        }
+        timeout = setTimeout(finish, 300);
     }
 
     zoneLeft.addEventListener('click', e => handleZoneClick('left', e));
@@ -6092,7 +6088,6 @@
         btn.style.opacity = '0.7';
         btn.style.pointerEvents = 'none';
         setProbingStatus('Skipping discovery • Connecting to best source…', 'connecting', true);
-        dismissProbingOverlay(true);
         send('skipScraping'); 
     });
     document.getElementById('probingCloseBtn').addEventListener('click', e => { e.stopPropagation(); triggerExit(); });
@@ -8900,11 +8895,30 @@
     // Ready
     let _uiReadyDispatched = false;
     let _readyRetryInterval = null;
+    function signalPresentationReady() {
+        const artwork = window.initialProbingArtwork;
+        const hasLocalCandidate = urls => urls?.some(url => url.startsWith('file:'));
+        const expectBackdrop = hasLocalCandidate(artwork?.backdropCandidates);
+        const deadline = performance.now() + 100;
+        function afterLayout() {
+            // Each candidate already has a decode timeout. Resolve the logo or its text fallback
+            // before revealing the native window, including when the first candidate is remote.
+            const logoReady = !document.getElementById('linkProbingHero').classList.contains('logo-pending');
+            const backdropReady = !expectBackdrop || document.getElementById('linkProbingBackdrop').classList.contains('loaded');
+            if (logoReady && (backdropReady || performance.now() >= deadline)) {
+                requestAnimationFrame(() => send('presentation_ready'));
+            } else {
+                requestAnimationFrame(afterLayout);
+            }
+        }
+        requestAnimationFrame(afterLayout);
+    }
     const notifyReady = () => {
         if (_uiReadyDispatched) return;
         if (window.chrome && window.chrome.webview) {
             _uiReadyDispatched = true;
             send('ui_ready');
+            signalPresentationReady();
             if (_readyRetryInterval) {
                 clearInterval(_readyRetryInterval);
                 _readyRetryInterval = null;

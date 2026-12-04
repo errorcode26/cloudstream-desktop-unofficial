@@ -9,10 +9,14 @@ std::wstring             g_pendingUrl        = L"";
 std::mutex               g_pendingUrlMutex;
 
 std::thread             g_uiThread;
-DWORD                   g_uiThreadId = 0;
+std::atomic<DWORD>      g_uiThreadId{0};
 std::mutex              g_initMutex;
 std::condition_variable g_initCv;
 bool                    g_initComplete = false;
+bool                    g_initSucceeded = false;
+extern std::atomic<bool> g_acceptUiTasks;
+extern UINT_PTR g_syncTimer;
+void stopAcceptingUiTasks();
 
 extern HWND g_hostHwnd;
 extern HWND g_containerHwnd;
@@ -626,7 +630,7 @@ LRESULT CALLBACK MessageWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
                         lastW = w;
                         lastH = h;
                         SetWindowPos(g_containerHwnd, HWND_TOP, 0, 0, w, h,
-                                     SWP_SHOWWINDOW | SWP_NOACTIVATE);
+                                     SWP_NOACTIVATE);
                         if (g_webviewController) {
                             RECT bounds = {0, 0, (LONG)w, (LONG)h};
                             g_webviewController->put_Bounds(bounds);
@@ -641,6 +645,8 @@ LRESULT CALLBACK MessageWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
 }
 
 void runNativeUiThread(HWND hostHwnd, int width, int height) {
+    MSG bootstrapMessage = {};
+    PeekMessageW(&bootstrapMessage, nullptr, WM_USER, WM_USER, PM_NOREMOVE);
     g_uiThreadId = GetCurrentThreadId();
 
     HRESULT oleResult = OleInitialize(nullptr);
@@ -708,7 +714,7 @@ void runNativeUiThread(HWND hostHwnd, int width, int height) {
     }
 
     auto createEnvFunc = (CreateCoreWebView2EnvironmentWithOptionsFunc)
-        GetProcAddress(hLoader, "CreateCoreWebView2EnvironmentWithOptions");
+        (hLoader ? GetProcAddress(hLoader, "CreateCoreWebView2EnvironmentWithOptions") : nullptr);
 
     wchar_t tempPath[MAX_PATH];
     GetTempPathW(MAX_PATH, tempPath);
@@ -718,11 +724,18 @@ void runNativeUiThread(HWND hostHwnd, int width, int height) {
         L"--allow-file-access-from-files --disable-web-security "
         L"--allow-running-insecure-content --default-background-color=00000000");
 
-    HRESULT hr = createEnvFunc(nullptr, userData.c_str(), nullptr, new EnvironmentCompletedHandler());
+    HRESULT hr = E_FAIL;
+    if (createEnvFunc && g_messageHwnd && g_containerHwnd && SUCCEEDED(oleResult)) {
+        auto* handler = new EnvironmentCompletedHandler();
+        hr = createEnvFunc(nullptr, userData.c_str(), nullptr, handler);
+        handler->Release();
+    }
     LOG_TO_FILE("[NativeBridge] CreateEnvironment hr=0x" << std::hex << hr << std::dec);
 
     {
         std::lock_guard<std::mutex> lock(g_initMutex);
+        g_initSucceeded = SUCCEEDED(hr);
+        g_acceptUiTasks = g_initSucceeded;
         g_initComplete = true;
     }
     g_initCv.notify_one();
@@ -735,6 +748,10 @@ void runNativeUiThread(HWND hostHwnd, int width, int height) {
         DispatchMessageW(&msg);
     }
 
+    stopAcceptingUiTasks();
+    if (g_syncTimer && g_messageHwnd) KillTimer(g_messageHwnd, g_syncTimer);
+    g_syncTimer = 0;
+    g_statsVisible = false;
     if (g_webviewController) {
         g_webviewController->Close();
         g_webviewController->Release();
@@ -758,6 +775,7 @@ void runNativeUiThread(HWND hostHwnd, int width, int height) {
     if (SUCCEEDED(oleResult)) {
         OleUninitialize();
     }
+    g_uiThreadId = 0;
 }
 
 // WebView2 Warmup Logic

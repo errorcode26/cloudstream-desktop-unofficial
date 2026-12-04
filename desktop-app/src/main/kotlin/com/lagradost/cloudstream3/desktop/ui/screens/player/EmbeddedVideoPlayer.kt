@@ -11,26 +11,35 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.WindowPlacement
 import com.lagradost.cloudstream3.desktop.player.ComposeNativeWebPlayer
+import com.lagradost.cloudstream3.desktop.player.webview.NativePlayerBridge
+import com.lagradost.cloudstream3.desktop.player.webview.WebViewSessionLifecycle
 import com.lagradost.cloudstream3.desktop.ui.LocalFullscreenController
 import com.lagradost.cloudstream3.desktop.ui.LocalWindowState
 import com.lagradost.cloudstream3.desktop.ui.VideoLaunchData
+import com.lagradost.cloudstream3.desktop.ui.PlayerHandoffArtwork
 import com.lagradost.cloudstream3.desktop.ui.components.CloudstreamAlertDialog
 import com.lagradost.cloudstream3.desktop.ui.components.DesktopButton
 import com.lagradost.cloudstream3.desktop.ui.components.DesktopTextButton
 import com.lagradost.cloudstream3.desktop.ui.screens.player.contract.PlayerUiEvent
 import com.lagradost.cloudstream3.fixUrlNull
+import java.util.concurrent.atomic.AtomicReference
 
 private val playerToastMapper = com.fasterxml.jackson.module.kotlin.jacksonObjectMapper()
 
 @Composable
-fun EmbeddedVideoPlayer(
+internal fun EmbeddedVideoPlayer(
     launchData: VideoLaunchData,
+    initialLogoCandidates: List<String>,
     viewModel: EmbeddedPlayerViewModel,
+    modifier: Modifier = Modifier,
+    isPresentationVisible: Boolean = true,
     isExiting: Boolean = false,
+    onPresentationReady: () -> Unit = {},
     onClose: () -> Unit,
     onError: (String) -> Unit = {},
 ) {
     val coroutineScope = rememberCoroutineScope()
+    val webViewSession = remember { AtomicReference<WebViewSessionLifecycle.Session?>() }
     DisposableEffect(viewModel) {
         onDispose {
             viewModel.dispose()
@@ -45,9 +54,8 @@ fun EmbeddedVideoPlayer(
         viewModel.effectFlow.collect { effect ->
             when (effect) {
                 is com.lagradost.cloudstream3.desktop.ui.screens.player.contract.PlayerUiEffect.ShowToast -> {
-                    com.lagradost.cloudstream3.desktop.player.webview.NativePlayerBridge.postMessage(
-                        playerToastMapper.writeValueAsString(mapOf("type" to "show_toast", "message" to effect.message)),
-                    )
+                    val json = playerToastMapper.writeValueAsString(mapOf("type" to "show_toast", "message" to effect.message))
+                    webViewSession.get()?.ifCurrent { NativePlayerBridge.postMessage(json) }
                 }
                 is com.lagradost.cloudstream3.desktop.ui.screens.player.contract.PlayerUiEffect.ClosePlayer -> {
                     onClose()
@@ -56,9 +64,11 @@ fun EmbeddedVideoPlayer(
                     onError(effect.message)
                 }
                 is com.lagradost.cloudstream3.desktop.ui.screens.player.contract.PlayerUiEffect.ShowVideoEnded -> {
-                    com.lagradost.cloudstream3.desktop.player.webview.NativePlayerBridge.executeScript(
-                        "window.showVideoEnded && window.showVideoEnded(${effect.hasNextEpisode}, ${effect.autoPlayEnabled});",
-                    )
+                    webViewSession.get()?.ifCurrent {
+                        NativePlayerBridge.executeScript(
+                            "window.showVideoEnded && window.showVideoEnded(${effect.hasNextEpisode}, ${effect.autoPlayEnabled});",
+                        )
+                    }
                 }
             }
         }
@@ -126,7 +136,7 @@ fun EmbeddedVideoPlayer(
     }
 
     Column(
-        modifier = Modifier
+        modifier = modifier
             .fillMaxSize()
             .background(Color.Black),
     ) {
@@ -216,10 +226,9 @@ fun EmbeddedVideoPlayer(
                         (provider?.fixUrlNull(raw) ?: raw).let { if (it.startsWith("//")) "https:$it" else it }
                     }.distinct()
 
-                    val logoCandidates = listOfNotNull(actualLaunchData.enrichedLogoUrl, actualLaunchData.loadResponse?.logoUrl)
-                        .filter { it.isNotBlank() }.map { raw ->
-                        (provider?.fixUrlNull(raw) ?: raw).let { if (it.startsWith("//")) "https:$it" else it }
-                    }.distinct()
+                    val logoCandidates = remember(actualLaunchData.enrichedLogoUrl, actualLaunchData.loadResponse?.logoUrl, provider) {
+                        PlayerHandoffArtwork.logoSourcesFor(actualLaunchData)
+                    }
 
                     val plot = targetEpisodeData?.description ?: actualLaunchData.loadResponse?.plot
                     val year = uiState.launchData?.loadResponse?.year
@@ -268,6 +277,7 @@ fun EmbeddedVideoPlayer(
                     val effectiveIsLive = isMetadataLive || isRuntimeLive
 
                     ComposeNativeWebPlayer(
+                        sessionRef = webViewSession,
                         link = safeLink,
                         reloadKey = uiState.reloadNonce,
                         title = displayTitle,
@@ -288,7 +298,8 @@ fun EmbeddedVideoPlayer(
                             (actualLaunchData.enrichedActors ?: actualLaunchData.loadResponse?.actors)?.any { it.voiceActor != null } == true,
                         isLive = effectiveIsLive,
                         subtitles = actualLaunchData.subtitles,
-                        isExiting = isExiting,
+                        isPresentationVisible = isPresentationVisible,
+                        onPresentationReady = onPresentationReady,
                         startPositionMs = computedStartPos,
                         shouldPauseForResume = false,
                         links = currentDisplayLinks,
@@ -307,7 +318,11 @@ fun EmbeddedVideoPlayer(
                         backdropUrl = resolvedBackdropUrl,
                         backdropCandidates = backdropCandidates,
                         logoUrl = logoCandidates.firstOrNull(),
-                        probingLogoCandidates = logoCandidates,
+                        probingLogoCandidates = remember(initialLogoCandidates, actualLaunchData.history.showUrl, logoCandidates) {
+                            if (actualLaunchData.history.showUrl == launchData.history.showUrl) {
+                                (initialLogoCandidates + logoCandidates).distinct()
+                            } else PlayerHandoffArtwork.logoCandidatesFor(actualLaunchData)
+                        },
                         probingShowKey = actualLaunchData.history.showUrl,
                         probingShowTitle = actualLaunchData.history.showName,
                         isExhausted = phase is com.lagradost.cloudstream3.desktop.ui.screens.player.contract.PlayerPhase.Exhausted,
@@ -354,7 +369,6 @@ fun EmbeddedVideoPlayer(
                             com.lagradost.common.logging.AppLogger.i("EmbeddedVideoPlayer: onPlaybackReady for link index $displayLinkIndex")
                             isLoading = false
                             viewModel.onEvent(PlayerUiEvent.OnPlaybackReady)
-                            com.lagradost.cloudstream3.desktop.player.webview.NativePlayerBridge.postMessage("{\"type\":\"dismiss_probing\"}")
 
                             val currentEp = episodes.find { it.data == actualLaunchData.history.episodeId }
                             val epNum = currentEp?.episode ?: 1

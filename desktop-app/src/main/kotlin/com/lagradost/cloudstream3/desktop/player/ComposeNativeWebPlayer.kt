@@ -4,19 +4,29 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.awt.SwingPanel
+import coil3.PlatformContext
+import coil3.SingletonImageLoader
+import coil3.request.CachePolicy
+import coil3.request.ImageRequest
 import com.fasterxml.jackson.module.kotlin.jacksonObjectMapper
 import com.lagradost.cloudstream3.desktop.player.ipc.PlayerInboundEvent
 import com.lagradost.cloudstream3.desktop.player.webview.NativePlayerBridge
 import com.lagradost.cloudstream3.desktop.player.webview.PlayerWebViewPage
+import com.lagradost.cloudstream3.desktop.player.webview.PlayerWebViewTimings
+import com.lagradost.cloudstream3.desktop.player.webview.WebViewSessionLifecycle
+import com.lagradost.cloudstream3.desktop.ui.components.AppToastManager
 import com.lagradost.cloudstream3.desktop.utils.ImageUtils
 import com.lagradost.cloudstream3.utils.ExtractorLink
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.awt.event.*
 import java.io.File
-import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
 
 private val playerObjectMapper = jacksonObjectMapper()
@@ -30,7 +40,8 @@ private val NULL_SKIP_INTERVAL_FLOW = flowOf<com.lagradost.cloudstream3.desktop.
 private val ZERO_LONG_FLOW = flowOf(0L)
 
 @Composable
-fun ComposeNativeWebPlayer(
+internal fun ComposeNativeWebPlayer(
+    sessionRef: AtomicReference<WebViewSessionLifecycle.Session?>,
     modifier: Modifier = Modifier.fillMaxSize(),
     link: ExtractorLink?,
     title: String? = null,
@@ -43,7 +54,8 @@ fun ComposeNativeWebPlayer(
     onFinished: () -> Unit,
     onPositionChange: (Long, Long) -> Unit,
     onCloseRequest: () -> Unit,
-    isExiting: Boolean = false,
+    onPresentationReady: () -> Unit,
+    isPresentationVisible: Boolean,
     onSkipScraping: (() -> Unit)? = null,
     onFullscreenToggle: (() -> Unit)? = null,
     playerState: com.lagradost.cloudstream3.desktop.ui.screens.player.PlayerState? = null,
@@ -94,6 +106,12 @@ fun ComposeNativeWebPlayer(
     episodeRatingSource: com.lagradost.cloudstream3.desktop.metadata.RatingSource? = null,
 ) {
     val scope = rememberCoroutineScope()
+    val webViewSession = remember { NativePlayerBridge.newSession() }
+    val webViewTiming = remember { PlayerWebViewTimings.Session() }
+    DisposableEffect(webViewSession, sessionRef) {
+        sessionRef.set(webViewSession)
+        onDispose { sessionRef.compareAndSet(webViewSession, null) }
+    }
     val persistentSubtitles = remember { mutableStateListOf<String>() }
     val window = com.lagradost.cloudstream3.desktop.ui.LocalComposeWindow.current
 
@@ -110,6 +128,7 @@ fun ComposeNativeWebPlayer(
     val currentOnFinished by rememberUpdatedState(onFinished)
     val currentOnPositionChange by rememberUpdatedState(onPositionChange)
     val currentOnCloseRequest by rememberUpdatedState(onCloseRequest)
+    val currentOnPresentationReady by rememberUpdatedState(onPresentationReady)
     val currentOnFullscreenToggle by rememberUpdatedState(onFullscreenToggle)
 
     val watchHistoryList by produceState<List<com.lagradost.common.storage.WatchHistory>>(initialValue = emptyList(), parentId) {
@@ -132,6 +151,7 @@ fun ComposeNativeWebPlayer(
     }
 
     var isUiReady by remember { mutableStateOf(false) }
+    var playbackReady by remember(currentEpisodeId, reloadKey, link?.url) { mutableStateOf(false) }
     var currentHandleValue by remember { mutableStateOf(0L) }
     val globalUiScale by com.lagradost.cloudstream3.desktop.ui.theme.AppearanceConfig.globalUiScale.collectAsState()
     val buttonShapeStyle by com.lagradost.cloudstream3.desktop.ui.theme.AppearanceConfig.buttonShapeStyle.collectAsState()
@@ -139,7 +159,7 @@ fun ComposeNativeWebPlayer(
     val buttonShapeCssValue = buttonShapeStyle.name.lowercase()
     LaunchedEffect(globalUiScale, isUiReady) {
         if (isUiReady) {
-            NativePlayerBridge.syncUiScale(globalUiScale)
+            webViewSession.ifCurrent { NativePlayerBridge.syncUiScale(globalUiScale) }
         }
     }
     LaunchedEffect(buttonShapeCssValue, isUiReady) {
@@ -149,7 +169,8 @@ fun ComposeNativeWebPlayer(
                     "type" to "button_shape_update",
                     "style" to buttonShapeCssValue,
                 )
-                NativePlayerBridge.postMessage(playerObjectMapper.writeValueAsString(payload))
+                val json = playerObjectMapper.writeValueAsString(payload)
+                webViewSession.ifCurrent { NativePlayerBridge.postMessage(json) }
             }
         }
     }
@@ -160,7 +181,8 @@ fun ComposeNativeWebPlayer(
                     "type" to "anti_spoiler_update",
                     "enabled" to antiSpoilerEnabled,
                 )
-                NativePlayerBridge.postMessage(playerObjectMapper.writeValueAsString(payload))
+                val json = playerObjectMapper.writeValueAsString(payload)
+                webViewSession.ifCurrent { NativePlayerBridge.postMessage(json) }
             }
         }
     }
@@ -347,18 +369,12 @@ fun ComposeNativeWebPlayer(
             .distinct()
     }
 
-    val resolvedLogoCandidates = remember(probingLogoCandidates, logoUrl) {
-        probingLogoCandidates.ifEmpty { listOfNotNull(logoUrl) }.filter { it.isNotBlank() }
-            .map { if (it.startsWith("//")) "https:$it" else it }
-            .flatMap { url -> listOfNotNull(ImageUtils.getCachedDiskFileUri(url), url) }
-            .distinct()
-    }
     val heroTitle = probingShowTitle?.takeIf { it.isNotBlank() } ?: title.orEmpty()
     val probingArtwork = ProbingArtwork(
         showKey = probingShowKey?.takeIf { it.isNotBlank() } ?: parentId ?: heroTitle,
         title = heroTitle,
         backdropCandidates = resolvedBackdropCandidates,
-        logoCandidates = resolvedLogoCandidates,
+        logoCandidates = probingLogoCandidates,
     )
 
     fun pushSyncStateToWebView() {
@@ -419,7 +435,8 @@ fun ComposeNativeWebPlayer(
                 episodeRatingSource = episodeRatingSource,
             )
 
-            NativePlayerBridge.postMessage(playerObjectMapper.writeValueAsString(payload))
+            val json = playerObjectMapper.writeValueAsString(payload)
+            webViewSession.ifCurrent { NativePlayerBridge.postMessage(json) }
         } catch (e: Throwable) {
             com.lagradost.common.logging.AppLogger.e("pushSyncStateToWebView error: ${e.message}")
         }
@@ -439,7 +456,8 @@ fun ComposeNativeWebPlayer(
                 loadingStatusText = currentLoadingStatusText,
                 fileSizeBytes = playerState?._fileSize?.value ?: 0L,
             )
-            NativePlayerBridge.postMessage(playerObjectMapper.writeValueAsString(payload))
+            val json = playerObjectMapper.writeValueAsString(payload)
+            webViewSession.ifCurrent { NativePlayerBridge.postMessage(json) }
         } catch (e: Throwable) {
             com.lagradost.common.logging.AppLogger.e("pushMetadataToWebView error: ${e.message}")
         }
@@ -472,20 +490,29 @@ fun ComposeNativeWebPlayer(
         }
     }
 
-    LaunchedEffect(episodes) {
-        if (episodes.isNotEmpty()) {
-            withContext(Dispatchers.IO) {
-                try {
-                    val imageLoader = coil3.SingletonImageLoader.get(coil3.PlatformContext.INSTANCE)
-                    episodes.forEach { ep ->
-                        val url = ep.posterUrl?.takeIf { it.isNotBlank() } ?: return@forEach
-                        val resolved = if (url.startsWith("//")) "https:$url" else url
-                        val request = coil3.request.ImageRequest.Builder(coil3.PlatformContext.INSTANCE)
-                            .data(resolved)
-                            .build()
-                        imageLoader.enqueue(request)
-                    }
-                } catch (e: Throwable) { com.lagradost.common.logging.AppLogger.d("ComposeNativeWebPlayer", "Episode thumbnail prefetch note: ${e.message}") }
+    val nearbyPosterUrls = remember(episodes, currentEpisodeId, currentEpisodeNumber, currentSeasonNumber) {
+        val activeIndex = episodes.indexOfFirst { currentEpisodeId != null && it.data == currentEpisodeId }
+            .takeIf { it >= 0 } ?: episodes.indexOfFirst {
+            currentEpisodeNumber != null && it.episode == currentEpisodeNumber &&
+                (currentSeasonNumber == null || it.season == null || it.season == currentSeasonNumber)
+        }
+        if (activeIndex < 0) emptyList() else episodes.subList(activeIndex, minOf(activeIndex + 3, episodes.size))
+            .mapNotNull { it.posterUrl?.takeIf(String::isNotBlank) }
+            .map { if (it.startsWith("//")) "https:$it" else it }
+            .distinct()
+    }
+    LaunchedEffect(nearbyPosterUrls) {
+        if (nearbyPosterUrls.isEmpty()) return@LaunchedEffect
+        withContext(Dispatchers.IO) {
+            val context = PlatformContext.INSTANCE
+            val imageLoader = SingletonImageLoader.get(context)
+            for (url in nearbyPosterUrls) {
+                val request = ImageRequest.Builder(context)
+                    .data(url)
+                    .size(320, 180)
+                    .memoryCachePolicy(CachePolicy.DISABLED)
+                    .build()
+                imageLoader.execute(request)
             }
         }
     }
@@ -497,7 +524,8 @@ fun ComposeNativeWebPlayer(
                 "type" to "show_toast",
                 "message" to toastMessage,
             )
-            NativePlayerBridge.postMessage(playerObjectMapper.writeValueAsString(payload))
+            val json = playerObjectMapper.writeValueAsString(payload)
+            webViewSession.ifCurrent { NativePlayerBridge.postMessage(json) }
         }
     }
 
@@ -516,7 +544,8 @@ fun ComposeNativeWebPlayer(
                 statusText = p2pTelemetry.statusText,
             )
             try {
-                NativePlayerBridge.postMessage(playerObjectMapper.writeValueAsString(payload))
+                val json = playerObjectMapper.writeValueAsString(payload)
+                webViewSession.ifCurrent { NativePlayerBridge.postMessage(json) }
             } catch (e: Throwable) {
                 com.lagradost.common.logging.AppLogger.e("pushP2pTelemetry error: ${e.message}")
             }
@@ -542,15 +571,17 @@ fun ComposeNativeWebPlayer(
             pushMetadataToWebView = ::pushMetadataToWebView,
             pushSyncStateToWebView = ::pushSyncStateToWebView,
             onUiReady = {
+                webViewTiming.ready()
                 isUiReady = true
                 pushMetadataToWebView()
                 pushSyncStateToWebView()
-                NativePlayerBridge.syncUiScale(globalUiScale)
                 val nativeHandle = playerState?.getNativeHandleValue() ?: currentHandleValue
-                if (nativeHandle != 0L) {
-                    NativePlayerBridge.startMpvSync(nativeHandle)
+                webViewSession.ifCurrent {
+                    NativePlayerBridge.syncUiScale(globalUiScale)
+                    if (nativeHandle != 0L) {
+                        NativePlayerBridge.startMpvSync(nativeHandle)
+                    }
                 }
-                NativePlayerBridge.focusWebView()
             },
             onFullscreenToggle = currentOnFullscreenToggle,
             onCloseRequest = currentOnCloseRequest,
@@ -568,8 +599,35 @@ fun ComposeNativeWebPlayer(
     }
 
     val currentInboundDispatcher by rememberUpdatedState(inboundDispatcher)
-    val webViewInitialized = remember { AtomicBoolean(false) }
     val webViewPage = remember { AtomicReference<File?>(null) }
+    val playbackWindow = remember { AtomicLong(0L) }
+
+    LaunchedEffect(isPresentationVisible, isUiReady) {
+        if (!isPresentationVisible || !isUiReady) return@LaunchedEffect
+        withFrameNanos { }
+        webViewSession.ifCurrent {
+            NativePlayerBridge.postMessage("{\"type\":\"presentation_visible\"}")
+            NativePlayerBridge.focusWebView()
+        }
+    }
+
+    LaunchedEffect(isPresentationVisible, isUiReady, playbackReady, currentEpisodeId) {
+        if (!isPresentationVisible || !isUiReady || !playbackReady) return@LaunchedEffect
+        withFrameNanos { }
+        webViewSession.ifCurrent { NativePlayerBridge.postMessage("{\"type\":\"playback_ready\"}") }
+    }
+
+    fun closeWebView() {
+        val page = webViewPage.getAndSet(null)
+        webViewSession.ifCurrent {
+            webViewTiming.startClosing()
+            NativePlayerBridge.hidePlaybackWindow(playbackWindow.getAndSet(0L))
+        }
+        webViewSession.close {
+            page?.delete()
+            webViewTiming.finishClosing()
+        }
+    }
 
     BaseMpvPlayer(
         modifier = modifier,
@@ -580,8 +638,10 @@ fun ComposeNativeWebPlayer(
         startPositionMs = startPositionMs,
         shouldPauseForResume = shouldPauseForResume,
         onPlaybackReady = {
-            NativePlayerBridge.executeScript("if (window.__dismissProbingOverlay) window.__dismissProbingOverlay();")
-            currentOnPlaybackReady()
+            if (webViewSession.isCurrent()) {
+                playbackReady = true
+                currentOnPlaybackReady()
+            }
         },
         onPlaybackError = currentOnPlaybackError,
         onFinished = currentOnFinished,
@@ -589,22 +649,74 @@ fun ComposeNativeWebPlayer(
             currentOnPositionChange(posMs, durMs)
         },
         onCloseRequest = currentOnCloseRequest,
-        isExiting = isExiting,
         isLive = isLive,
         onFullscreenToggle = currentOnFullscreenToggle,
         playerState = playerState,
         onEventLoopReady = { h ->
             playerState?.updateAudioFilters()
             if (isUiReady) {
-                NativePlayerBridge.startMpvSync(com.sun.jna.Pointer.nativeValue(h))
+                webViewSession.ifCurrent { NativePlayerBridge.startMpvSync(com.sun.jna.Pointer.nativeValue(h)) }
             }
         },
-        onPreInitialize = { handle, canvasWid, w, h ->
-            NativePlayerBridge.shutdownWebView2Warmup()
-            webViewInitialized.set(true)
-            val childHwnd = NativePlayerBridge.safeInitWebView(canvasWid, w, h)
-            NativePlayerBridge.syncUiScale(globalUiScale)
-            MpvLibrary.INSTANCE.mpv_set_option_string(handle, "wid", childHwnd.toString())
+        prepareVideoWindow = { canvasWid, w, h ->
+            webViewTiming.begin()
+            val renderWindow = try {
+                coroutineScope {
+                    val windowHandle = async { webViewSession.awaitWindow(canvasWid, w, h) }
+                    val activeEpisode = episodes.find { it.data == currentEpisodeId }
+                    val subtitle = activeEpisode?.let { episode ->
+                        val name = episode.name?.takeIf(String::isNotBlank) ?: "Episode ${episode.episode}"
+                        "S${episode.season ?: 1}:E${episode.episode} • $name"
+                    }.orEmpty()
+                    val page = withContext(Dispatchers.IO) {
+                        PlayerWebViewPage.prepare(probingArtwork, subtitle, accentColorHex, accentColorRgb)
+                            .also { webViewPage.getAndSet(it)?.delete() }
+                    }
+                    val handle = windowHandle.await()
+                    if (handle != 0L) {
+                        webViewSession.ifCurrent {
+                            playbackWindow.set(handle)
+                            NativePlayerBridge.setEventListener(object : NativePlayerBridge.NativePlayerEventListener {
+                                override fun onPlayerEvent(type: String, value: String) {
+                                    if (type != "message" || !webViewSession.isCurrent()) return
+                                    val message = runCatching { playerObjectMapper.readTree(value) }.getOrNull()
+                                    if (message?.get("type")?.asText() == "presentation_ready") {
+                                        scope.launch(Dispatchers.Main) {
+                                            if (webViewSession.isCurrent()) currentOnPresentationReady()
+                                        }
+                                    } else if (webViewSession.isCurrent()) {
+                                        currentInboundDispatcher.dispatch(PlayerInboundEvent.fromJson(message, value))
+                                    }
+                                }
+                            })
+                            NativePlayerBridge.loadUrl(page.toPath().toUri().toString())
+                        }
+                    }
+                    handle
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                com.lagradost.common.logging.AppLogger.e("Player:Web", "Failed to open WebView", e)
+                0L
+            } catch (e: LinkageError) {
+                com.lagradost.common.logging.AppLogger.e("Player:Web", "Native WebView bridge unavailable", e)
+                0L
+            } finally {
+                if (!webViewSession.isCurrent()) webViewPage.getAndSet(null)?.delete()
+            }
+            if (renderWindow == 0L) {
+                closeWebView()
+                AppToastManager.showError("Could not open the playback window. Try opening it again.")
+                currentOnCloseRequest()
+            }
+            renderWindow
+        },
+        onVideoWindowClosing = ::closeWebView,
+        withVideoWindow = webViewSession::ifCurrent,
+        onPreInitialize = { handle, _, _, _ ->
+            check(webViewSession.isCurrent()) { "Playback window closed during initialization." }
+            webViewSession.ifCurrent { NativePlayerBridge.syncUiScale(globalUiScale) }
             val voDriver = PlayerConfig.resolveEffectiveVoDriver()
             MpvLibrary.INSTANCE.mpv_set_option_string(handle, "vo", voDriver)
             val gpuApi = com.lagradost.common.storage.DesktopDataStore.getKey<String>(PlayerConfig.PREF_GPU_API) ?: "d3d11"
@@ -619,86 +731,36 @@ fun ComposeNativeWebPlayer(
             }
         },
         onPostInitialize = { handle ->
-            currentHandleValue = com.sun.jna.Pointer.nativeValue(handle)
-            val activeEp = episodes.find { it.data == currentEpisodeId }
-            val initialSubtitle = if (activeEp != null) {
-                val s = activeEp.season ?: 1
-                val ep = activeEp.episode
-                val epTitle = activeEp.name?.ifEmpty { "Episode $ep" } ?: "Episode $ep"
-                "S$s:E$ep • $epTitle"
-            } else {
-                ""
-            }
-            val page = runCatching {
-                PlayerWebViewPage.prepare(
-                    artwork = probingArtwork,
-                    subtitle = initialSubtitle,
-                    accentColor = accentColorHex,
-                    accentRgb = accentColorRgb,
-                )
-            }.onFailure { e ->
-                com.lagradost.common.logging.AppLogger.e("Player:Web", "Failed to prepare player controls: ${e.message}", e)
-            }.getOrNull()
-            webViewPage.getAndSet(page)?.delete()
-
-            NativePlayerBridge.setEventListener(object : NativePlayerBridge.NativePlayerEventListener {
-                override fun onPlayerEvent(type: String, value: String) {
-                    if (type != "message" || !webViewInitialized.get()) return
-                    val rootNode = try {
-                        playerObjectMapper.readTree(value)
-                    } catch (t: Throwable) {
-                        null
-                    }
-                    val event = PlayerInboundEvent.fromJson(rootNode, value)
-                    if (webViewInitialized.get()) currentInboundDispatcher.dispatch(event)
-                }
-            })
-
-            if (page != null) NativePlayerBridge.loadUrl(page.toPath().toUri().toString())
+            if (webViewSession.isCurrent()) currentHandleValue = com.sun.jna.Pointer.nativeValue(handle)
         },
         videoRenderer = { videoCanvas, _ ->
             DisposableEffect(videoCanvas) {
                 val componentListener = object : ComponentAdapter() {
                     override fun componentResized(e: ComponentEvent) {
-                        NativePlayerBridge.resizeWebViewForComponent(e.component)
+                        webViewSession.ifCurrent { NativePlayerBridge.resizeWebViewForComponent(e.component) }
                     }
 
                     override fun componentMoved(e: ComponentEvent) {
-                        NativePlayerBridge.resizeWebViewForComponent(e.component)
+                        webViewSession.ifCurrent { NativePlayerBridge.resizeWebViewForComponent(e.component) }
                     }
                 }
                 val propertyListener = java.beans.PropertyChangeListener { evt ->
                     if (evt.propertyName == "graphicsConfiguration") {
-                        NativePlayerBridge.resizeWebViewForComponent(videoCanvas)
+                        webViewSession.ifCurrent { NativePlayerBridge.resizeWebViewForComponent(videoCanvas) }
                     }
                 }
                 videoCanvas.addComponentListener(componentListener)
                 videoCanvas.addPropertyChangeListener("graphicsConfiguration", propertyListener)
-                NativePlayerBridge.resizeWebViewForComponent(videoCanvas)
+                webViewSession.ifCurrent { NativePlayerBridge.resizeWebViewForComponent(videoCanvas) }
                 onDispose {
                     videoCanvas.removeComponentListener(componentListener)
                     videoCanvas.removePropertyChangeListener("graphicsConfiguration", propertyListener)
 
-                    if (webViewInitialized.getAndSet(false)) {
-                        videoCanvas.isVisible = false
-                        NativePlayerBridge.stopMpvSync()
-                        NativePlayerBridge.setEventListener(null)
-
-                        if (com.lagradost.cloudstream3.desktop.ui.PipState.isPipMode.value) {
-                            com.lagradost.cloudstream3.desktop.ui.PipState.setPipMode(false)
-                        }
-
-                        NativePlayerBridge.safeDestroyWebView()
-                    }
-                    webViewPage.getAndSet(null)?.delete()
-                }
-            }
-
-            LaunchedEffect(isExiting) {
-                if (isExiting) {
                     videoCanvas.isVisible = false
-                    videoCanvas.bounds = java.awt.Rectangle(0, 0, 0, 0)
-                    NativePlayerBridge.resizeWebView(0, 0)
+                    if (com.lagradost.cloudstream3.desktop.ui.PipState.isPipMode.value) {
+                        com.lagradost.cloudstream3.desktop.ui.PipState.setPipMode(false)
+                    }
+                    closeWebView()
                 }
             }
 

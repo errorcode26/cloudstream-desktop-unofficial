@@ -181,6 +181,9 @@ fun BaseMpvPlayer(
     // Called once when the MPV event loop is running, before any loadfile.
     // Used by ComposeNativeWebPlayer to start the C++ sync thread.
     onEventLoopReady: ((handle: com.sun.jna.Pointer) -> Unit)? = null,
+    prepareVideoWindow: (suspend (canvasWid: Long, width: Int, height: Int) -> Long)? = null,
+    onVideoWindowClosing: (() -> Unit)? = null,
+    withVideoWindow: ((() -> Unit) -> Unit)? = null,
     // Called after mpv_create() but before mpv_initialize().
     // Use this to override VO, WID, or other pre-init options.
     onPreInitialize: ((handle: com.sun.jna.Pointer, canvasWid: Long, width: Int, height: Int) -> Unit)? = null,
@@ -199,6 +202,9 @@ fun BaseMpvPlayer(
     val currentOnCloseRequest by rememberUpdatedState(onCloseRequest)
     val currentOnFullscreenToggle by rememberUpdatedState(onFullscreenToggle)
     val currentOnShowShortcuts: () -> Unit by rememberUpdatedState({ showShortcutsModal = true })
+    val currentPrepareVideoWindow by rememberUpdatedState(prepareVideoWindow)
+    val currentOnVideoWindowClosing by rememberUpdatedState(onVideoWindowClosing)
+    val currentWithVideoWindow by rememberUpdatedState(withVideoWindow)
 
     val engine = remember {
         DesktopMpvEngine(
@@ -570,9 +576,34 @@ fun BaseMpvPlayer(
 
             override fun addNotify() {
                 super.addNotify()
-
                 if (engine.isHandleValid()) return
 
+                val wid = com.sun.jna.Native.getComponentID(this)
+                val (physW, physH) = NativePlayerBridge.getPhysicalDimensions(this)
+                val initialWidth = physW.takeIf { it > 0 } ?: width.coerceAtLeast(1)
+                val initialHeight = physH.takeIf { it > 0 } ?: height.coerceAtLeast(1)
+                val prepare = currentPrepareVideoWindow
+                if (prepare == null) {
+                    initializePlayer(wid, initialWidth, initialHeight)
+                } else {
+                    val canvas = this
+                    windowPreparation = scope.launch {
+                        val renderWindow = prepare(wid, initialWidth, initialHeight)
+                        if (renderWindow != 0L) {
+                            javax.swing.SwingUtilities.invokeLater {
+                                if (canvas.isDisplayable && com.sun.jna.Native.getComponentID(canvas) == wid) {
+                                    initializePlayer(renderWindow, initialWidth, initialHeight)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            private var windowPreparation: kotlinx.coroutines.Job? = null
+
+            private fun initializePlayer(wid: Long, width: Int, height: Int) {
+                if (engine.isHandleValid()) return
                 val isWindows = System.getProperty("os.name").lowercase().contains("win")
                 val mpvExe = resolveMpvExecutable(isWindows)
                 if (mpvExe == null) {
@@ -587,12 +618,10 @@ fun BaseMpvPlayer(
                     com.sun.jna.NativeLibrary.addSearchPath(target, mpvDir.absolutePath)
                 }
 
-                val wid = com.sun.jna.Native.getComponentID(this)
-                val (physW, physH) = NativePlayerBridge.getPhysicalDimensions(this)
                 val handle = engine.createAndInitialize(
                     canvasWid = wid,
-                    width = if (physW > 0) physW else this.width.coerceAtLeast(1),
-                    height = if (physH > 0) physH else this.height.coerceAtLeast(1),
+                    width = width,
+                    height = height,
                     onPreInit = { h, w, widthVal, heightVal ->
                         onPreInitialize?.invoke(h, w, widthVal, heightVal)
                     },
@@ -624,7 +653,9 @@ fun BaseMpvPlayer(
                                 return
                             }
                             engine.executeCommand("seek -$seekSecs")
-                            com.lagradost.cloudstream3.desktop.player.webview.NativePlayerBridge.executeScript("if (window.triggerSeekFeedback) window.triggerSeekFeedback('left');")
+                            dispatchWindowAction {
+                                NativePlayerBridge.executeScript("if (window.triggerSeekFeedback) window.triggerSeekFeedback('left');")
+                            }
                             return
                         } else if (e.button == 5) {
                             if (playerState?.isSeekable?.value == false) {
@@ -632,7 +663,9 @@ fun BaseMpvPlayer(
                                 return
                             }
                             engine.executeCommand("seek $seekSecs")
-                            com.lagradost.cloudstream3.desktop.player.webview.NativePlayerBridge.executeScript("if (window.triggerSeekFeedback) window.triggerSeekFeedback('right');")
+                            dispatchWindowAction {
+                                NativePlayerBridge.executeScript("if (window.triggerSeekFeedback) window.triggerSeekFeedback('right');")
+                            }
                             return
                         }
                         canvas.requestFocusInWindow()
@@ -658,7 +691,7 @@ fun BaseMpvPlayer(
 
                 canvas.addFocusListener(object : java.awt.event.FocusAdapter() {
                     override fun focusGained(e: java.awt.event.FocusEvent?) {
-                        com.lagradost.cloudstream3.desktop.player.webview.NativePlayerBridge.focusWebView()
+                        dispatchWindowAction(NativePlayerBridge::focusWebView)
                     }
                 })
 
@@ -753,7 +786,14 @@ fun BaseMpvPlayer(
                 java.awt.KeyboardFocusManager.getCurrentKeyboardFocusManager().addKeyEventDispatcher(this.keyDispatcher)
             }
 
+            private fun dispatchWindowAction(action: () -> Unit) {
+                val dispatch = currentWithVideoWindow
+                if (dispatch == null) action() else dispatch(action)
+            }
+
             override fun removeNotify() {
+                windowPreparation?.cancel()
+                currentOnVideoWindowClosing?.invoke()
                 val focusManager = java.awt.KeyboardFocusManager.getCurrentKeyboardFocusManager()
                 this.keyDispatcher?.let {
                     focusManager.removeKeyEventDispatcher(it)
@@ -778,6 +818,7 @@ fun BaseMpvPlayer(
 
     DisposableEffect(Unit) {
         onDispose {
+            currentOnVideoWindowClosing?.invoke()
             videoCanvas.isVisible = false
             isEngineReady = false
             playerState?.detachEngine()

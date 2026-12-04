@@ -1,13 +1,28 @@
 package com.lagradost.cloudstream3.desktop.player.webview
 
 import com.lagradost.common.logging.AppLogger
-import java.util.concurrent.atomic.AtomicBoolean
+import com.sun.jna.Pointer
+import com.sun.jna.platform.win32.User32
+import com.sun.jna.platform.win32.WinDef.HWND
+import com.sun.jna.platform.win32.WinUser
+import java.util.concurrent.Executors
 
 object NativePlayerBridge {
-    private val preloadStarted = AtomicBoolean(false)
-    private val lifecycleLock = Any()
-    @Volatile
-    private var activeTeardownThread: Thread? = null
+    private val lifecycle = WebViewSessionLifecycle(
+        executor = Executors.newSingleThreadExecutor { task ->
+            Thread(task, "cs3-webview-lifecycle").apply { isDaemon = true }
+        },
+        initialize = ::initWebView,
+        destroy = {
+            try {
+                destroyWebView()
+            } catch (failure: Throwable) {
+                AppLogger.e("NativePlayerBridge: Exception during native teardown", failure)
+            }
+        },
+    )
+
+    internal fun newSession() = lifecycle.Session()
 
     init {
         try {
@@ -36,28 +51,20 @@ object NativePlayerBridge {
      * @param hostHwnd The HWND of the AWT Canvas.
      * @return The HWND of the new child window, or 0 if failed.
      */
-    external fun initWebView(hostHwnd: Long, width: Int, height: Int): Long
-
-    /**
-     * Initializes the native child window safely, waiting for any in-flight teardown to finish.
-     */
-    fun safeInitWebView(hostHwnd: Long, width: Int, height: Int): Long {
-        synchronized(lifecycleLock) {
-            activeTeardownThread?.let { thread ->
-                if (thread.isAlive) {
-                    AppLogger.i("NativePlayerBridge: Awaiting in-flight teardown thread before init...")
-                    runCatching { thread.join(3000L) }
-                }
-                activeTeardownThread = null
-            }
-            return initWebView(hostHwnd, width, height)
-        }
-    }
+    private external fun initWebView(hostHwnd: Long, width: Int, height: Int): Long
 
     /**
      * Resizes the native child window.
      */
     external fun resizeWebView(width: Int, height: Int)
+
+    internal fun hidePlaybackWindow(window: Long) {
+        if (window == 0L) return
+        // The native container can be detached from the AWT canvas in fullscreen.
+        val flags = WinUser.SWP_HIDEWINDOW or WinUser.SWP_ASYNCWINDOWPOS or WinUser.SWP_NOACTIVATE or
+            WinUser.SWP_NOMOVE or WinUser.SWP_NOSIZE or WinUser.SWP_NOZORDER
+        User32.INSTANCE.SetWindowPos(HWND(Pointer(window)), null, 0, 0, 0, 0, flags)
+    }
 
     /**
      * Sets the WebView2 zoom factor to dynamically scale HTML UI elements.
@@ -123,55 +130,7 @@ object NativePlayerBridge {
     /**
      * Destroys the native child window.
      */
-    external fun destroyWebView()
-
-    /**
-     * Synchronously destroys the native child window, joining any in-flight async teardown thread.
-     */
-    fun safeDestroyWebView() {
-        synchronized(lifecycleLock) {
-            activeTeardownThread?.let { thread ->
-                if (thread != Thread.currentThread() && thread.isAlive) {
-                    runCatching { thread.join(3000L) }
-                }
-                activeTeardownThread = null
-            }
-            try {
-                destroyWebView()
-            } catch (t: Throwable) {
-                AppLogger.e("NativePlayerBridge: Exception during destroyWebView", t)
-            }
-        }
-    }
-
-    /**
-     * Asynchronously destroys the native child window on a background daemon thread,
-     * tracking the thread handle so subsequent init calls safely await its completion.
-     */
-    fun destroyWebViewAsync() {
-        synchronized(lifecycleLock) {
-            activeTeardownThread?.let { thread ->
-                if (thread.isAlive) return
-            }
-            val teardownThread = Thread({
-                try {
-                    destroyWebView()
-                } catch (t: Throwable) {
-                    AppLogger.e("NativePlayerBridge: Exception during async destroyWebView", t)
-                } finally {
-                    synchronized(lifecycleLock) {
-                        if (activeTeardownThread == Thread.currentThread()) {
-                            activeTeardownThread = null
-                        }
-                    }
-                }
-            }, "cs3-webview-dispose").apply {
-                isDaemon = true
-            }
-            activeTeardownThread = teardownThread
-            teardownThread.start()
-        }
-    }
+    private external fun destroyWebView()
 
     /**
      * Forces OS focus onto the WebView container so keyboard events route properly.
@@ -200,16 +159,6 @@ object NativePlayerBridge {
      */
     external fun notifyThemeChange(isDarkMode: Boolean)
 
-    /**
-     * Initializes an invisible WebView2 instance in the background to warm up Chromium.
-     */
-    external fun warmupWebView2(controlsUrl: String? = null)
-
-    /**
-     * Shuts down the background warmup thread.
-     */
-    external fun shutdownWebView2Warmup()
-
     fun loadPlayerUiResource(path: String): String {
         val devFile = java.io.File("desktop-app/src/main/resources$path").takeIf { it.exists() } ?: java.io.File("src/main/resources$path").takeIf { it.exists() }
         if (devFile != null) {
@@ -217,17 +166,6 @@ object NativePlayerBridge {
             if (!content.isNullOrEmpty()) return content
         }
         return NativePlayerBridge::class.java.getResourceAsStream(path)?.use { it.readBytes().toString(Charsets.UTF_8) } ?: ""
-    }
-
-    /**
-     * Asynchronously warms up the WebView2 environment if running on Windows.
-     * Prevents the 2-second stutter and unrendered DOM flashes when opening the player.
-     */
-    fun preloadAsync() {
-        // Disabled: Microsoft Edge WebView2 forbids multiple controllers on different threads
-        // sharing the same user data folder. Background prewarming locks the session and causes
-        // initWebView to fail with 0x8007139f (ERROR_INVALID_STATE) on playback start.
-        runCatching { shutdownWebView2Warmup() }
     }
 
     /**
@@ -243,7 +181,7 @@ object NativePlayerBridge {
     /**
      * Stops the direct C++ sync timer before destroying the mpv handle to prevent dangling pointer crashes.
      */
-    external fun stopMpvSync()
+    external fun stopMpvSync(mpvHandle: Long)
 
     /**
      * Opens the WebView devtools.

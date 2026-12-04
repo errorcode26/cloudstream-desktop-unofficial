@@ -253,6 +253,11 @@ function deliverMessage(payload) {
 }
 
 try {
+    mockWindow.document.body.classList.add('player-presentation-pending');
+    deliverMessage({ type: 'presentation_visible' });
+    if (mockWindow.document.body.classList.contains('player-presentation-pending')) {
+        throw new Error('The player entrance stayed pending after the host showed the window');
+    }
     deliverMessage({
         type: 'app_state_update',
         volume: 100,
@@ -269,6 +274,19 @@ try {
             episodes: [{ id: '1', name: 'Episode 1', season: 1, episode: 1, data: '1' }]
         }
     });
+    const startupProbing = domElements.get('linkProbingOverlay');
+    startupProbing.classList.add('active');
+    deliverMessage({
+        type: 'state_update',
+        positionMs: 0,
+        durationMs: 7200000,
+        bufferMs: 4000,
+        isPlaying: false,
+        isLoading: false
+    });
+    if (!startupProbing.classList.contains('active')) {
+        throw new Error('Buffer state uncovered the native window before playback was ready');
+    }
     deliverMessage({
         type: 'state_update',
         positionMs: 15000,
@@ -276,8 +294,12 @@ try {
         isPlaying: true,
         isLoading: false
     });
-    if (typeof mockWindow.__dismissProbingOverlay === 'function') {
-        mockWindow.__dismissProbingOverlay();
+    if (!startupProbing.classList.contains('active')) {
+        throw new Error('Position ticks dismissed probing before the playback-ready message');
+    }
+    deliverMessage({ type: 'playback_ready' });
+    if (startupProbing.classList.contains('active') || !startupProbing.classList.contains('dismissing')) {
+        throw new Error('Playback readiness did not start the backdrop fade');
     }
 
     // Verify showControls() and interactive button/slider event dispatch
@@ -447,8 +469,12 @@ sprite.jpg#xywh=160,0,160,90
     const probingBadge = domElements.get('probingSourceCountBadge');
     const probingPlayBtn = domElements.get('probingPlayBtn');
     const probingStatus = domElements.get('linkProbingStatus');
+    const probingWaveFill = domElements.get('probingWaveFill');
     if (probingBadge.style.display !== 'inline-flex' || probingBadge.textContent !== '1 source found') {
         throw new Error('Probing source badge missing on first link batch: ' + probingBadge.style.display + ' / ' + probingBadge.textContent);
+    }
+    if (probingWaveFill.style.getPropertyValue('--probing-progress') !== '36%') {
+        throw new Error('Probing wave bar did not reflect selecting progress (36%): ' + probingWaveFill.style.getPropertyValue('--probing-progress'));
     }
     if (probingPlayBtn.style.display !== 'inline-flex') {
         throw new Error('Skip Loading button hidden after links arrived: ' + probingPlayBtn.style.display);
@@ -482,6 +508,24 @@ sprite.jpg#xywh=160,0,160,90
     if (!probingStatus.textContent || probingStatus.textContent.includes('Discovering streaming sources')) {
         throw new Error('Probing status regressed to Discovering while active link probing: ' + probingStatus.textContent);
     }
+    if (probingWaveFill.style.getPropertyValue('--probing-progress') !== '54%') {
+        throw new Error('Probing wave bar did not advance to connecting progress (54%): ' + probingWaveFill.style.getPropertyValue('--probing-progress'));
+    }
+    deliverMessage({
+        type: 'metadata_update',
+        value: {
+            title: 'Sample Feature',
+            isProbing: true,
+            currentLinkIndex: 1,
+            failedLinks: [{ index: 0, reason: 'Timeout' }],
+            links: batch100,
+            episodes: []
+        }
+    });
+    const failoverProgress = parseInt(probingWaveFill.style.getPropertyValue('--probing-progress'), 10);
+    if (!Number.isFinite(failoverProgress) || failoverProgress <= 54 || failoverProgress >= 100) {
+        throw new Error('Probing wave bar did not advance cleanly on failover: ' + probingWaveFill.style.getPropertyValue('--probing-progress'));
+    }
 
     // ── Regression Test: Hold-to-Speed preserves 1.0x instead of shifting to 1.25x ──
     deliverMessage({ type: 'state_update', positionMs: 60000, durationMs: 1440000, isPlaying: true, isLoading: false });
@@ -492,6 +536,19 @@ sprite.jpg#xywh=160,0,160,90
     zoneRight.dispatchEvent({ type: 'mousedown' });
     setTimeout(() => {
         try {
+            const bridgeReady = postMessagesSent.findIndex(message => message?.type === 'ui_ready');
+            const presentationReady = postMessagesSent.findIndex(message => message?.type === 'presentation_ready');
+            if (presentationReady <= bridgeReady) throw new Error('Presentation did not follow bridge readiness');
+            const countExitMessages = () => postMessagesSent.filter(message => message?.type === 'exitPlayer').length;
+            const exits = countExitMessages();
+            const close = domElements.get('probingCloseBtn');
+            close.click();
+            close.click();
+            if (!mockWindow.document.body.classList.contains('player-presentation-returning') || countExitMessages() !== exits) {
+                throw new Error('Close switched away before the matching artwork appeared');
+            }
+            domElements.get('linkProbingOverlay').dispatchEvent({ type: 'transitionend', propertyName: 'opacity' });
+            if (countExitMessages() !== exits + 1) throw new Error('The return animation did not dispatch one exit');
             zoneRight.dispatchEvent({ type: 'mouseup' });
             if (Math.abs(mockWindow.currentSpeed - 1.0) > 0.01) {
                 console.error('[FAIL] Hold-to-speed corrupted speed from 1.0x to ' + mockWindow.currentSpeed);

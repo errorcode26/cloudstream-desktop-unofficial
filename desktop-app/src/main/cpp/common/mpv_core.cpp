@@ -7,6 +7,14 @@ std::mutex g_logMutex;
 JavaVM*   g_jvm            = nullptr;
 jobject   g_listener       = nullptr;
 jmethodID g_listenerMethod = nullptr;
+static std::mutex g_listenerMutex;
+
+void clearPlayerEventListener(JNIEnv* env) {
+    std::lock_guard<std::mutex> lock(g_listenerMutex);
+    if (g_listener) env->DeleteGlobalRef(g_listener);
+    g_listener = nullptr;
+    g_listenerMethod = nullptr;
+}
 
 mpv_handle* g_mpvHandle = nullptr;
 std::mutex  g_mpvMutex;
@@ -30,7 +38,7 @@ JNIEXPORT jint JNICALL JNI_OnLoad(JavaVM* vm, void* reserved) {
 
 // JNI Event Dispatcher
 void dispatchPlayerEvent(const std::wstring& message) {
-    if (!g_jvm || !g_listener || !g_listenerMethod) return;
+    if (!g_jvm) return;
 
     JNIEnv* env = nullptr;
     jint getEnvStat = g_jvm->GetEnv((void**)&env, JNI_VERSION_1_6);
@@ -43,11 +51,22 @@ void dispatchPlayerEvent(const std::wstring& message) {
         return;
     }
 
+    jobject listener = nullptr;
+    jmethodID method = nullptr;
+    {
+        std::lock_guard<std::mutex> lock(g_listenerMutex);
+        if (g_listener && g_listenerMethod) {
+            listener = env->NewLocalRef(g_listener);
+            method = g_listenerMethod;
+        }
+    }
+    if (!listener) return;
     jstring jType = env->NewStringUTF("message");
-    jstring jVal  = env->NewString((const jchar*)message.data(), (jsize)message.length());
-    env->CallVoidMethod(g_listener, g_listenerMethod, jType, jVal);
+    jstring jVal = env->NewString((const jchar*)message.data(), (jsize)message.length());
+    env->CallVoidMethod(listener, method, jType, jVal);
     env->DeleteLocalRef(jType);
     env->DeleteLocalRef(jVal);
+    env->DeleteLocalRef(listener);
 }
 
 extern "C" {
@@ -56,7 +75,9 @@ extern "C" {
 JNIEXPORT void JNICALL Java_com_lagradost_cloudstream3_desktop_player_webview_NativePlayerBridge_setEventListener(
     JNIEnv* env, jobject thiz, jobject listener)
 {
+    std::lock_guard<std::mutex> lock(g_listenerMutex);
     if (g_listener) { env->DeleteGlobalRef(g_listener); g_listener = nullptr; }
+    g_listenerMethod = nullptr;
     if (listener) {
         g_listener = env->NewGlobalRef(listener);
         jclass clazz       = env->GetObjectClass(listener);
@@ -86,14 +107,17 @@ JNIEXPORT void JNICALL Java_com_lagradost_cloudstream3_desktop_player_webview_Na
 
 // stopMpvSync
 JNIEXPORT void JNICALL Java_com_lagradost_cloudstream3_desktop_player_webview_NativePlayerBridge_stopMpvSync(
-    JNIEnv* env, jobject thiz)
+    JNIEnv* env, jobject thiz, jlong mpvPtr)
 {
     {
         std::lock_guard<std::mutex> lock(g_mpvMutex);
+        if (g_mpvHandle != reinterpret_cast<mpv_handle*>(mpvPtr)) return;
         g_mpvHandle = nullptr; // Null out immediately to prevent timer from using a destroyed handle
     }
 #ifdef _WIN32
     postUiTask([]() {
+        std::lock_guard<std::mutex> lock(g_mpvMutex);
+        if (g_mpvHandle) return;
         if (g_syncTimer && g_messageHwnd) {
             KillTimer(g_messageHwnd, g_syncTimer);
             g_syncTimer = 0;

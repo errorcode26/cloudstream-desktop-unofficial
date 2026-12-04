@@ -162,6 +162,7 @@ class DesktopMpvEngine(
             return handle
         } catch (e: Throwable) {
             AppLogger.e("DesktopMpvEngine", "Exception during MPV creation: ${e.message}", e)
+            destroy()
             onPlaybackError("MPV Engine error: ${e.message}")
             return null
         }
@@ -415,14 +416,13 @@ class DesktopMpvEngine(
         mpvHandle = null
         eventLoop.stop()
 
-        try {
-            NativePlayerBridge.stopMpvSync()
-        } catch (e: Throwable) {
-            AppLogger.w("DesktopMpvEngine", "Error stopping WebView sync: ${e.message}")
-        }
-
         if (handle != null) {
             Thread({
+                try {
+                    NativePlayerBridge.stopMpvSync(Pointer.nativeValue(handle))
+                } catch (e: Throwable) {
+                    AppLogger.w("DesktopMpvEngine", "Error stopping WebView sync: ${e.message}")
+                }
                 try {
                     AppLogger.i("DesktopMpvEngine", "Terminating native MPV instance off EDT...")
                     MpvLibrary.INSTANCE.mpv_command_string(handle, "stop")

@@ -30,6 +30,7 @@ internal object PlayerWebViewPage {
             .replace("{{ACCENT_COLOR}}", accentColor)
             .replace("{{ACCENT_COLOR_RGB}}", accentRgb)
             .replace("{{INITIAL_TITLE}}", escapeHtml(artwork.title))
+            .replace("{{INITIAL_LOGO_CLASS}}", if (artwork.logoCandidates.isEmpty()) "" else "logo-pending")
             .replace("{{INITIAL_SUBTITLE}}", escapeHtml(subtitle))
             .replace("{{INITIAL_SUBTITLE_STYLE}}", displayStyle(subtitle.isNotEmpty()))
             .replace("{{INITIAL_PLAYER_THEME}}", DesktopDataStore.getKey<String>(PlayerConfig.PREF_PLAYER_UI_THEME) ?: "modern_default")

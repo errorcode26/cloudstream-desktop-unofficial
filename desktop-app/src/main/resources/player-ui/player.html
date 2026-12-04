@@ -38,7 +38,7 @@
 /* CSS_INJECT */
     </style>
 </head>
-<body class="hidden-controls" data-player-theme="{{INITIAL_PLAYER_THEME}}" data-button-shape="{{INITIAL_BUTTON_SHAPE}}" data-anti-spoiler="{{INITIAL_ANTI_SPOILER}}" style="background: transparent; margin: 0; padding: 0;">
+<body class="hidden-controls player-presentation-pending" data-player-theme="{{INITIAL_PLAYER_THEME}}" data-button-shape="{{INITIAL_BUTTON_SHAPE}}" data-anti-spoiler="{{INITIAL_ANTI_SPOILER}}" style="background: transparent; margin: 0; padding: 0;">
 
 <!-- ── PiP Overlay ───────────────────────────────────────────── -->
 <div id="pipOverlay" class="pip-overlay" style="display: none;">
@@ -116,17 +116,30 @@
     <img id="linkProbingBackdrop" alt="">
     <div id="linkProbingGradient"></div>
     <div id="linkProbingContent">
-        <div id="linkProbingHero">
+        <div id="linkProbingHero" class="{{INITIAL_LOGO_CLASS}}">
             <div class="probing-title-slot">
                 <img id="linkProbingLogo" alt="">
                 <h2 id="linkProbingTitle">{{INITIAL_TITLE}}</h2>
             </div>
             <div id="linkProbingSubtitle" class="link-probing-subtitle" style="{{INITIAL_SUBTITLE_STYLE}}">{{INITIAL_SUBTITLE}}</div>
         </div>
-        <div class="link-probing-status-container">
+        <div id="probingStatusContainer" class="link-probing-status-container is-discovering">
             <div class="link-probing-status-header">
+                <div id="probingWaveBar" class="probing-wave-bar" role="progressbar" aria-label="Loading playback sources" aria-valuemin="0" aria-valuemax="100" aria-valuenow="18">
+                    <div class="probing-wave-base" aria-hidden="true">
+                        <svg class="probing-wave-svg" width="540" height="28" viewBox="0 0 540 28" fill="none">
+                            <path class="probing-silk-a base" d="M 0 21 C 8.2 21 14.3 7 22.5 7 C 30.7 7 36.8 21 45 21 C 53.2 21 59.3 7 67.5 7 C 75.7 7 81.8 21 90 21 C 98.2 21 104.3 7 112.5 7 C 120.7 7 126.8 21 135 21 C 143.2 21 149.3 7 157.5 7 C 165.7 7 171.8 21 180 21 C 188.2 21 194.3 7 202.5 7 C 210.7 7 216.8 21 225 21 C 233.2 21 239.3 7 247.5 7 C 255.7 7 261.8 21 270 21 C 278.2 21 284.3 7 292.5 7 C 300.7 7 306.8 21 315 21 C 323.2 21 329.3 7 337.5 7 C 345.7 7 351.8 21 360 21 C 368.2 21 374.3 7 382.5 7 C 390.7 7 396.8 21 405 21 C 413.2 21 419.3 7 427.5 7 C 435.7 7 441.8 21 450 21 C 458.2 21 464.3 7 472.5 7 C 480.7 7 486.8 21 495 21 C 503.2 21 509.3 7 517.5 7 C 525.7 7 531.8 21 540 21"></path>
+                            <path class="probing-silk-b base" d="M 0 19 C 10.9 19 19.1 9 30 9 C 40.9 9 49.1 19 60 19 C 70.9 19 79.1 9 90 9 C 100.9 9 109.1 19 120 19 C 130.9 19 139.1 9 150 9 C 160.9 9 169.1 19 180 19 C 190.9 19 199.1 9 210 9 C 220.9 9 229.1 19 240 19 C 250.9 19 259.1 9 270 9 C 280.9 9 289.1 19 300 19 C 310.9 19 319.1 9 330 9 C 340.9 9 349.1 19 360 19 C 370.9 19 379.1 9 390 9 C 400.9 9 409.1 19 420 19 C 430.9 19 439.1 9 450 9 C 460.9 9 469.1 19 480 19 C 490.9 19 499.1 9 510 9 C 520.9 9 529.1 19 540 19"></path>
+                        </svg>
+                    </div>
+                    <div id="probingWaveFill" class="probing-wave-fill">
+                        <svg class="probing-wave-svg" width="540" height="28" viewBox="0 0 540 28" fill="none" aria-hidden="true">
+                            <path class="probing-silk-a active" d="M 0 21 C 8.2 21 14.3 7 22.5 7 C 30.7 7 36.8 21 45 21 C 53.2 21 59.3 7 67.5 7 C 75.7 7 81.8 21 90 21 C 98.2 21 104.3 7 112.5 7 C 120.7 7 126.8 21 135 21 C 143.2 21 149.3 7 157.5 7 C 165.7 7 171.8 21 180 21 C 188.2 21 194.3 7 202.5 7 C 210.7 7 216.8 21 225 21 C 233.2 21 239.3 7 247.5 7 C 255.7 7 261.8 21 270 21 C 278.2 21 284.3 7 292.5 7 C 300.7 7 306.8 21 315 21 C 323.2 21 329.3 7 337.5 7 C 345.7 7 351.8 21 360 21 C 368.2 21 374.3 7 382.5 7 C 390.7 7 396.8 21 405 21 C 413.2 21 419.3 7 427.5 7 C 435.7 7 441.8 21 450 21 C 458.2 21 464.3 7 472.5 7 C 480.7 7 486.8 21 495 21 C 503.2 21 509.3 7 517.5 7 C 525.7 7 531.8 21 540 21"></path>
+                            <path class="probing-silk-b active" d="M 0 19 C 10.9 19 19.1 9 30 9 C 40.9 9 49.1 19 60 19 C 70.9 19 79.1 9 90 9 C 100.9 9 109.1 19 120 19 C 130.9 19 139.1 9 150 9 C 160.9 9 169.1 19 180 19 C 190.9 19 199.1 9 210 9 C 220.9 9 229.1 19 240 19 C 250.9 19 259.1 9 270 9 C 280.9 9 289.1 19 300 19 C 310.9 19 319.1 9 330 9 C 340.9 9 349.1 19 360 19 C 370.9 19 379.1 9 390 9 C 400.9 9 409.1 19 420 19 C 430.9 19 439.1 9 450 9 C 460.9 9 469.1 19 480 19 C 490.9 19 499.1 9 510 9 C 520.9 9 529.1 19 540 19"></path>
+                        </svg>
+                    </div>
+                </div>
                 <div class="probing-status-summary">
-                    <span id="probingActivity" class="probing-activity" aria-hidden="true"></span>
                     <div class="link-probing-status" id="linkProbingStatus" role="status">Finding sources…</div>
                 </div>
                 <div class="probing-status-meta">

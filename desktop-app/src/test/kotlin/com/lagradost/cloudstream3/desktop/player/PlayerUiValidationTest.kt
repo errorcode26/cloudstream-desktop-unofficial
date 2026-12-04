@@ -62,11 +62,11 @@ class PlayerUiValidationTest {
         assertTrue(js.isNotBlank(), "player.js must not be empty")
 
         // Critical global exports used by Kotlin and C++
-        assertTrue(js.contains("window.__dismissProbingOverlay"), "player.js must export window.__dismissProbingOverlay")
         assertTrue(js.contains("window.playerUpdate"), "player.js must export window.playerUpdate")
 
         // Critical message types handled by player.js
-        assertTrue(js.contains("'dismiss_probing'"), "player.js must handle 'dismiss_probing' message type")
+        assertTrue(js.contains("'playback_ready'"), "player.js must accept playback readiness")
+        assertTrue(js.contains("send('presentation_ready')"), "player.js must acknowledge presentation readiness")
         assertTrue(js.contains("'metadata_update'"), "player.js must handle 'metadata_update' message type")
         assertTrue(js.contains("'state_update'"), "player.js must handle 'state_update' message type")
 
