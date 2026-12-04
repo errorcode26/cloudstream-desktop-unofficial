@@ -1,10 +1,12 @@
 package com.lagradost.cloudstream3.desktop.metadata
 
 import com.lagradost.cloudstream3.ActorData
+import com.lagradost.cloudstream3.AnimeLoadResponse
 import com.lagradost.cloudstream3.Episode
 import com.lagradost.cloudstream3.LoadResponse
 import com.lagradost.cloudstream3.Score
 import com.lagradost.cloudstream3.SearchResponse
+import com.lagradost.cloudstream3.TvType
 import com.lagradost.cloudstream3.desktop.ui.screens.details.contract.ReviewData
 import com.lagradost.cloudstream3.desktop.ui.screens.details.contract.SeasonMetadata
 import com.lagradost.cloudstream3.desktop.ui.screens.details.contract.TrailerData
@@ -112,21 +114,30 @@ data class MetadataEnrichmentContext(
     val canonicalSeed: CanonicalMediaSeed? = null,
 )
 
+fun LoadResponse.isAnimeMedia(): Boolean =
+    this is AnimeLoadResponse ||
+        type == TvType.Anime ||
+        type == TvType.AnimeMovie ||
+        type == TvType.OVA ||
+        tags?.any { it.equals("anime", ignoreCase = true) } == true
+
 enum class RatingSource {
     IMDB,
     TMDB,
     TVMAZE,
     ANILIST,
     MAL,
+    ANIDB,
     KITSU,
     PROVIDER,
 }
 
 private fun RatingSource.authorityRank(): Int = when (this) {
-    RatingSource.IMDB -> 7
-    RatingSource.TMDB -> 6
-    RatingSource.ANILIST -> 5
-    RatingSource.MAL -> 4
+    RatingSource.IMDB -> 8
+    RatingSource.TMDB -> 7
+    RatingSource.ANILIST -> 6
+    RatingSource.MAL -> 5
+    RatingSource.ANIDB -> 4
     RatingSource.KITSU -> 3
     RatingSource.TVMAZE -> 2
     RatingSource.PROVIDER -> 1

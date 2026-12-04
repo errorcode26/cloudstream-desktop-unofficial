@@ -53,15 +53,23 @@ class RatingBadgesTest {
         assertEquals("badges/rating_mal.png", mal.resourcePath)
         assertEquals("MyAnimeList", mal.contentDescription)
 
-        val kitsu = assertIs<DesktopBadgeComponents.EpisodeBadgeVisual.TextTag>(
+        val anidb = assertIs<DesktopBadgeComponents.EpisodeBadgeVisual.Logo>(
+            DesktopBadgeComponents.resolveEpisodeBadgeVisual(RatingSource.ANIDB, isNarrow = false, compact = false),
+        )
+        assertEquals("badges/rating_anidb.png", anidb.resourcePath)
+        assertEquals("AniDB", anidb.contentDescription)
+
+        val kitsu = assertIs<DesktopBadgeComponents.EpisodeBadgeVisual.Logo>(
             DesktopBadgeComponents.resolveEpisodeBadgeVisual(RatingSource.KITSU, isNarrow = false, compact = false),
         )
-        assertEquals("KITSU", kitsu.label)
+        assertEquals("badges/rating_kitsu.svg", kitsu.resourcePath)
+        assertEquals("Kitsu", kitsu.contentDescription)
 
-        val tvm = assertIs<DesktopBadgeComponents.EpisodeBadgeVisual.TextTag>(
+        val tvm = assertIs<DesktopBadgeComponents.EpisodeBadgeVisual.Logo>(
             DesktopBadgeComponents.resolveEpisodeBadgeVisual(RatingSource.TVMAZE, isNarrow = false, compact = false),
         )
-        assertEquals("TVM", tvm.label)
+        assertEquals("badges/rating_tvmaze.png", tvm.resourcePath)
+        assertEquals("TVmaze", tvm.contentDescription)
 
         assertIs<DesktopBadgeComponents.EpisodeBadgeVisual.GenericStar>(
             DesktopBadgeComponents.resolveEpisodeBadgeVisual(RatingSource.PROVIDER, isNarrow = false, compact = false),
@@ -115,6 +123,7 @@ class RatingBadgesTest {
                     DesktopBadgeComponents.EpisodeRatingBadge(score10p = 8.2f, source = RatingSource.TMDB)
                     DesktopBadgeComponents.EpisodeRatingBadge(score10p = 8.5f, source = RatingSource.ANILIST)
                     DesktopBadgeComponents.EpisodeRatingBadge(score10p = 8.4f, source = RatingSource.MAL)
+                    DesktopBadgeComponents.EpisodeRatingBadge(score10p = 8.1f, source = RatingSource.ANIDB)
                     DesktopBadgeComponents.EpisodeRatingBadge(score10p = 7.9f, source = RatingSource.TVMAZE)
                     DesktopBadgeComponents.EpisodeRatingBadge(score10p = 7.6f, source = RatingSource.KITSU)
                 }
@@ -129,9 +138,11 @@ class RatingBadgesTest {
         onNodeWithText("8.5").assertExists()
         onNodeWithContentDescription("MyAnimeList").assertExists()
         onNodeWithText("8.4").assertExists()
-        onNodeWithText("TVM").assertExists()
+        onNodeWithContentDescription("AniDB").assertExists()
+        onNodeWithText("8.1").assertExists()
+        onNodeWithContentDescription("TVmaze").assertExists()
         onNodeWithText("7.9").assertExists()
-        onNodeWithText("KITSU").assertExists()
+        onNodeWithContentDescription("Kitsu").assertExists()
         onNodeWithText("7.6").assertExists()
     }
 

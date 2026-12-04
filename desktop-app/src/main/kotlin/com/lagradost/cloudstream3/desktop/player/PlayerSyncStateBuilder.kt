@@ -353,11 +353,23 @@ object PlayerSyncStateBuilder {
         val validTmdb = tmdbScore?.takeIf { it > 0.0 }
         val validAniList = anilistScore?.takeIf { it > 0.0 }
 
-        if (episodeScore != null && episodeScore > 0.0 && (episodeRatingSource == RatingSource.IMDB || episodeRatingSource == RatingSource.TMDB)) {
+        if (episodeScore != null && episodeScore > 0.0 && episodeRatingSource != null && episodeRatingSource != RatingSource.PROVIDER) {
             val formatted = String.format(Locale.US, "%.1f", episodeScore)
-            val key = if (episodeRatingSource == RatingSource.IMDB) "imdb" else "tmdb"
-            val asset = if (episodeRatingSource == RatingSource.IMDB) "rating_imdb.png" else "rating_tmdb.png"
-            badges += RatingBadgePayload(source = key, scoreText = formatted, iconUrl = BadgeManager.getRootAssetUri(asset))
+            val (key, asset) = when (episodeRatingSource) {
+                RatingSource.IMDB -> "imdb" to "rating_imdb.png"
+                RatingSource.TMDB -> "tmdb" to "rating_tmdb.png"
+                RatingSource.ANILIST -> "anilist" to "tracker_anilist.svg"
+                RatingSource.MAL -> "mal" to "rating_mal.png"
+                RatingSource.ANIDB -> "anidb" to "rating_anidb.png"
+                RatingSource.KITSU -> "kitsu" to "rating_kitsu.svg"
+                RatingSource.TVMAZE -> "tvmaze" to "rating_tvmaze.png"
+                RatingSource.PROVIDER -> return badges
+            }
+            badges += RatingBadgePayload(
+                source = key,
+                scoreText = formatted,
+                iconUrl = BadgeManager.getRootAssetUri(asset),
+            )
             return badges
         }
 

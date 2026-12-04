@@ -12,8 +12,10 @@ import kotlinx.coroutines.launch
  */
 object MetadataConfig {
     const val KEY_TMDB_ENABLED = "meta_tmdb_enabled"
+    const val KEY_IMDB_ENABLED = "meta_imdb_enabled"
     const val KEY_TMDB_API_KEY = "tmdb_api_key"
     const val KEY_ANILIST_ENABLED = "meta_anilist_enabled"
+    const val KEY_ANIZIP_ENABLED = "meta_anizip_enabled"
     const val KEY_KITSU_ENABLED = "meta_kitsu_enabled"
 
     const val KEY_TMDB_LANGUAGE = "pref_tmdb_language"
@@ -39,6 +41,9 @@ object MetadataConfig {
     private val _tmdbEnabled = MutableStateFlow(DesktopDataStore.getKey<Boolean>(KEY_TMDB_ENABLED) ?: true)
     val tmdbEnabled: StateFlow<Boolean> = _tmdbEnabled.asStateFlow()
 
+    private val _imdbEnabled = MutableStateFlow(DesktopDataStore.getKey<Boolean>(KEY_IMDB_ENABLED) ?: true)
+    val imdbEnabled: StateFlow<Boolean> = _imdbEnabled.asStateFlow()
+
     private val _customTmdbApiKey = MutableStateFlow(DesktopDataStore.getKey<String>(KEY_TMDB_API_KEY) ?: "")
     val customTmdbApiKey: StateFlow<String> = _customTmdbApiKey.asStateFlow()
 
@@ -62,6 +67,9 @@ object MetadataConfig {
 
     private val _anilistEnabled = MutableStateFlow(DesktopDataStore.getKey<Boolean>(KEY_ANILIST_ENABLED) ?: true)
     val anilistEnabled: StateFlow<Boolean> = _anilistEnabled.asStateFlow()
+
+    private val _anizipEnabled = MutableStateFlow(DesktopDataStore.getKey<Boolean>(KEY_ANIZIP_ENABLED) ?: true)
+    val anizipEnabled: StateFlow<Boolean> = _anizipEnabled.asStateFlow()
 
     private val _kitsuEnabled = MutableStateFlow(DesktopDataStore.getKey<Boolean>(KEY_KITSU_ENABLED) ?: true)
     val kitsuEnabled: StateFlow<Boolean> = _kitsuEnabled.asStateFlow()
@@ -106,6 +114,13 @@ object MetadataConfig {
         }
     }
 
+    fun setImdbEnabled(enabled: Boolean) {
+        _imdbEnabled.value = enabled
+        com.lagradost.cloudstream3.desktop.utils.appScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+            DesktopDataStore.setKey(KEY_IMDB_ENABLED, enabled)
+        }
+    }
+
     fun setCustomTmdbApiKey(key: String) {
         val trimmed = key.trim()
         _customTmdbApiKey.value = trimmed
@@ -118,6 +133,13 @@ object MetadataConfig {
         _anilistEnabled.value = enabled
         com.lagradost.cloudstream3.desktop.utils.appScope.launch(kotlinx.coroutines.Dispatchers.IO) {
             DesktopDataStore.setKey(KEY_ANILIST_ENABLED, enabled)
+        }
+    }
+
+    fun setAnizipEnabled(enabled: Boolean) {
+        _anizipEnabled.value = enabled
+        com.lagradost.cloudstream3.desktop.utils.appScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+            DesktopDataStore.setKey(KEY_ANIZIP_ENABLED, enabled)
         }
     }
 
@@ -256,7 +278,9 @@ object MetadataConfig {
     fun isProviderEnabled(providerId: String): Boolean {
         return when (providerId) {
             "tmdb" -> _tmdbEnabled.value
+            "imdb" -> _imdbEnabled.value
             "anilist" -> _anilistEnabled.value
+            "anizip" -> _anizipEnabled.value
             "kitsu" -> _kitsuEnabled.value
             "tvmaze" -> _tvmazeEnabled.value
             "stremio", "cinemeta" -> com.lagradost.cloudstream3.desktop.stremio.StremioAddonManager.getEnabledMetadataAddons().isNotEmpty() || (_stremioAddonEnabled.value && _stremioAddonUrl.value.isNotBlank())
@@ -266,6 +290,7 @@ object MetadataConfig {
 
     fun reloadFromDataStore() {
         _tmdbEnabled.value = DesktopDataStore.getKey<Boolean>(KEY_TMDB_ENABLED) ?: true
+        _imdbEnabled.value = DesktopDataStore.getKey<Boolean>(KEY_IMDB_ENABLED) ?: true
         _customTmdbApiKey.value = DesktopDataStore.getKey<String>(KEY_TMDB_API_KEY) ?: ""
         _tmdbLanguage.value = DesktopDataStore.getKey<String>(KEY_TMDB_LANGUAGE) ?: "en-US"
         _tmdbImageLanguage.value = DesktopDataStore.getKey<String>(KEY_TMDB_INCLUDE_IMAGE_LANG) ?: "en,en-US,null"
@@ -274,6 +299,7 @@ object MetadataConfig {
         _separateNetworks.value = DesktopDataStore.getKey<Boolean>(KEY_DETAILS_SEPARATE_NETWORKS) ?: true
         _maxTrailers.value = DesktopDataStore.getKey<Int>(KEY_DETAILS_MAX_TRAILERS) ?: 10
         _anilistEnabled.value = DesktopDataStore.getKey<Boolean>(KEY_ANILIST_ENABLED) ?: true
+        _anizipEnabled.value = DesktopDataStore.getKey<Boolean>(KEY_ANIZIP_ENABLED) ?: true
         _kitsuEnabled.value = DesktopDataStore.getKey<Boolean>(KEY_KITSU_ENABLED) ?: true
         _tvmazeEnabled.value = DesktopDataStore.getKey<Boolean>(KEY_TVMAZE_ENABLED) ?: true
         _animeTitleLanguage.value = DesktopDataStore.getKey<String>(KEY_ANIME_TITLE_LANGUAGE) ?: "english"

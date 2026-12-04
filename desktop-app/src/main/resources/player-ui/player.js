@@ -2937,8 +2937,17 @@
 
         if (pauseBrandRatings && brandBadges.length > 0) {
             pauseBrandRatings.innerHTML = brandBadges.map(rb => {
-                const srcKey = escapeHtml((rb.source || '').toLowerCase());
-                const labelFallback = (rb.source || 'score').toUpperCase();
+                const srcKeyRaw = (rb.source || '').toLowerCase();
+                const srcKey = escapeHtml(srcKeyRaw);
+                const labelFallback = srcKeyRaw === 'tvmaze'
+                    ? 'TVM'
+                    : srcKeyRaw === 'anidb'
+                        ? 'AniDB'
+                        : srcKeyRaw === 'imdb'
+                            ? 'IMDb'
+                            : srcKeyRaw === 'tmdb'
+                                ? 'TMDB'
+                                : (rb.source || 'score').toUpperCase();
                 const scoreTxt = escapeHtml(rb.scoreText || '');
                 const iconHtml = rb.iconUrl
                     ? `<img src="${escapeHtml(rb.iconUrl)}" class="pause-brand-badge-img" alt="${escapeHtml(labelFallback)}" onerror="this.style.display='none';if(this.nextElementSibling)this.nextElementSibling.style.display='inline';" /><span class="pause-brand-badge-fallback" style="display:none;">${escapeHtml(labelFallback)}</span>`

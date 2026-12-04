@@ -10,8 +10,11 @@ import com.lagradost.cloudstream3.desktop.domain.history.interactor.RemoveWatchH
 import com.lagradost.cloudstream3.desktop.domain.history.interactor.UpsertWatchHistory
 import com.lagradost.cloudstream3.desktop.domain.tracking.repository.TrackingRepository
 import com.lagradost.cloudstream3.desktop.metadata.EpisodeRatingCoordinator
+import com.lagradost.cloudstream3.desktop.metadata.MetadataConfig
 import com.lagradost.cloudstream3.desktop.metadata.RatingSource
+import com.lagradost.cloudstream3.desktop.metadata.isAnimeMedia
 import com.lagradost.cloudstream3.desktop.metadata.mergeEpisodeRatingSources
+import com.lagradost.cloudstream3.desktop.metadata.providers.ImdbMetadataProvider
 import com.lagradost.cloudstream3.desktop.ui.base.BaseMviViewModel
 import com.lagradost.cloudstream3.desktop.ui.navigation.Config
 import com.lagradost.cloudstream3.desktop.ui.screens.details.contract.DetailsUiEffect
@@ -548,10 +551,14 @@ class DetailsViewModel(
         if (season <= 0) return
         val state = uiState.value
         val loaded = state.response ?: return
-        val tmdbId = state.tmdbId ?: loaded.syncData["tmdb"]?.toIntOrNull() ?: return
+        if (loaded.isAnimeMedia()) return
+
+        val tmdbId = state.tmdbId ?: loaded.syncData["tmdb"]?.toIntOrNull()
+        val imdbId = state.imdbId ?: loaded.syncData["imdb"]?.takeIf { it.startsWith("tt") && it != "tt0000000" }
+        if (tmdbId == null && imdbId == null) return
+
         val seasonEps = when (loaded) {
             is TvSeriesLoadResponse -> loaded.episodes.filter { (it.season ?: 1) == season }
-            is AnimeLoadResponse -> loaded.episodes.values.flatten().filter { (it.season ?: 1) == season }
             else -> emptyList()
         }
         if (seasonEps.isEmpty()) return
@@ -561,7 +568,8 @@ class DetailsViewModel(
             val epScore = ep.score?.toDouble(10) ?: 0.0
             ep.posterUrl.isNullOrBlank() ||
                 epScore <= 0.0 ||
-                (epNum != null && (season to epNum) !in state.episodeRatingSources)
+                (epNum != null && (season to epNum) !in state.episodeRatingSources) ||
+                (imdbId != null && MetadataConfig.imdbEnabled.value && epNum != null && state.episodeRatingSources[season to epNum] != RatingSource.IMDB)
         }
         if (!needsSeasonEnrichment) return
         if (!fetchedEpisodeSeasons.add(season)) return
@@ -569,16 +577,32 @@ class DetailsViewModel(
         val existingSourcesSnapshot = state.episodeRatingSources
         viewModelScope.launch(Dispatchers.IO) {
             try {
-                val sources = TmdbEnrichmentService.enrichSeason(
-                    loaded = loaded,
-                    tmdbId = tmdbId,
-                    seasonNumber = season,
-                    existingUiSources = existingSourcesSnapshot,
-                )
-                if (sources.isNotEmpty() || seasonEps.any { !it.posterUrl.isNullOrBlank() || (it.score?.toDouble(10) ?: 0.0) > 0.0 }) {
+                val tmdbSources = if (tmdbId != null && MetadataConfig.tmdbEnabled.value) {
+                    TmdbEnrichmentService.enrichSeason(
+                        loaded = loaded,
+                        tmdbId = tmdbId,
+                        seasonNumber = season,
+                        existingUiSources = existingSourcesSnapshot,
+                    )
+                } else {
+                    emptyMap()
+                }
+                val afterTmdbSnapshot = mergeEpisodeRatingSources(existingSourcesSnapshot, tmdbSources)
+                val imdbSources = if (imdbId != null && MetadataConfig.imdbEnabled.value) {
+                    ImdbMetadataProvider.enrichSeason(
+                        loaded = loaded,
+                        imdbId = imdbId,
+                        seasonNumber = season,
+                        existingUiSources = afterTmdbSnapshot,
+                    )
+                } else {
+                    emptyMap()
+                }
+                val mergedIncoming = mergeEpisodeRatingSources(tmdbSources, imdbSources)
+                if (mergedIncoming.isNotEmpty() || seasonEps.any { !it.posterUrl.isNullOrBlank() || (it.score?.toDouble(10) ?: 0.0) > 0.0 }) {
                     updateState {
                         copy(
-                            episodeRatingSources = mergeEpisodeRatingSources(episodeRatingSources, sources),
+                            episodeRatingSources = mergeEpisodeRatingSources(episodeRatingSources, mergedIncoming),
                             episodeThumbnailVersion = episodeThumbnailVersion + 1,
                         )
                     }
@@ -594,6 +618,7 @@ class DetailsViewModel(
     private fun loadSeasonCredits(season: Int) {
         val state = uiState.value
         if (season <= 0) return
+        if (state.response?.isAnimeMedia() == true) return
         if (state.seasonCredits.containsKey(season)) return
         val tmdbId = state.tmdbId ?: state.response?.syncData?.get("tmdb")?.toIntOrNull() ?: return
 

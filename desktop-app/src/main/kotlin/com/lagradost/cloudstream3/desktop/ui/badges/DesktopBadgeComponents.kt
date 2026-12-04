@@ -825,13 +825,23 @@ object DesktopBadgeComponents {
                 height = standardHeight,
                 contentDescription = "MyAnimeList",
             )
-            RatingSource.KITSU -> EpisodeBadgeVisual.TextTag(
-                label = "KITSU",
-                accentColor = Color(0xFFF75239),
+            RatingSource.ANIDB -> EpisodeBadgeVisual.Logo(
+                resourcePath = "badges/rating_anidb.png",
+                width = standardHeight * 1.125f,
+                height = standardHeight,
+                contentDescription = "AniDB",
             )
-            RatingSource.TVMAZE -> EpisodeBadgeVisual.TextTag(
-                label = "TVM",
-                accentColor = Color(0xFF3C948B),
+            RatingSource.KITSU -> EpisodeBadgeVisual.Logo(
+                resourcePath = "badges/rating_kitsu.svg",
+                width = standardHeight,
+                height = standardHeight,
+                contentDescription = "Kitsu",
+            )
+            RatingSource.TVMAZE -> EpisodeBadgeVisual.Logo(
+                resourcePath = "badges/rating_tvmaze.png",
+                width = standardHeight * 3.164f,
+                height = standardHeight,
+                contentDescription = "TVmaze",
             )
             RatingSource.PROVIDER, null -> EpisodeBadgeVisual.GenericStar
         }

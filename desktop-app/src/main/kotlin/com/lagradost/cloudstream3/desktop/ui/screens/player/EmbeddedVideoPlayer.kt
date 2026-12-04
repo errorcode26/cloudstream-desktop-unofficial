@@ -242,7 +242,11 @@ internal fun EmbeddedVideoPlayer(
                     }
                     val currentEpForRating = episodes.find { it.data == displayEpisodeId }
                     val resolvedEpScore = currentEpForRating?.score?.toFloat(10)?.toDouble()?.takeIf { it > 0.0 }
-                    val resolvedEpSource = enrichedCacheState?.episodeRatingSources?.get((displaySeasonNumber ?: 1) to (displayEpisodeNumber ?: 0))
+                    val epKey = (displaySeasonNumber ?: 1) to (displayEpisodeNumber ?: 0)
+                    val resolvedEpSource = enrichedCacheState?.episodeRatingSources?.get(epKey)
+                        ?: actualLaunchData.loadResponse?.let {
+                            com.lagradost.cloudstream3.desktop.metadata.EpisodeRatingCoordinator.snapshotFor(it)[epKey]
+                        }
                     // Always use the start position from launchData — it is the canonical
                     // source of truth set by the ViewModel. Falling back to playerState.positionMs
                     val computedStartPos = actualLaunchData.startPositionMs

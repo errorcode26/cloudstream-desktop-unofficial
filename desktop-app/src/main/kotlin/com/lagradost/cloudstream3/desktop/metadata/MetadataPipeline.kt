@@ -2,7 +2,9 @@ package com.lagradost.cloudstream3.desktop.metadata
 
 import com.lagradost.cloudstream3.LoadResponse
 import com.lagradost.cloudstream3.desktop.metadata.providers.AniListMetadataProvider
+import com.lagradost.cloudstream3.desktop.metadata.providers.AniZipMetadataProvider
 import com.lagradost.cloudstream3.desktop.metadata.providers.CinemetaMetadataProvider
+import com.lagradost.cloudstream3.desktop.metadata.providers.ImdbMetadataProvider
 import com.lagradost.cloudstream3.desktop.metadata.providers.KitsuMetadataProvider
 import com.lagradost.cloudstream3.desktop.metadata.providers.TmdbMetadataProvider
 import com.lagradost.cloudstream3.desktop.metadata.providers.TvMazeMetadataProvider
@@ -29,8 +31,10 @@ object MetadataPipeline {
 
     private val providers = mutableListOf<MetadataProvider>(
         TmdbMetadataProvider,
+        ImdbMetadataProvider,
         TvMazeMetadataProvider,
         AniListMetadataProvider,
+        AniZipMetadataProvider,
         KitsuMetadataProvider,
         CinemetaMetadataProvider,
     )
@@ -191,16 +195,17 @@ object MetadataPipeline {
                 return@withContext
             }
 
-            val isAnime = loaded is com.lagradost.cloudstream3.AnimeLoadResponse ||
-                loaded.type == com.lagradost.cloudstream3.TvType.Anime ||
-                loaded.type == com.lagradost.cloudstream3.TvType.AnimeMovie ||
-                loaded.type == com.lagradost.cloudstream3.TvType.OVA ||
-                loaded.tags?.any { it.contains("anime", ignoreCase = true) || it.contains("animation", ignoreCase = true) } == true
+            val isAnime = loaded.isAnimeMedia()
 
             val currentProviders = synchronized(providers) { providers.toList() }
+            val animeProviderIds = setOf("anilist", "anizip", "kitsu")
             val supportedProviders = currentProviders.filter { provider ->
                 if (!MetadataConfig.isProviderEnabled(provider.id)) return@filter false
-                provider.supportedTypes.contains(loaded.type) || (isAnime && (provider.id == "anilist" || provider.id == "kitsu"))
+                if (isAnime) {
+                    provider.id in animeProviderIds
+                } else {
+                    provider.id !in animeProviderIds && provider.supportedTypes.contains(loaded.type)
+                }
             }
             val sortedResolvers = supportedProviders.sortedWith(
                 compareBy(
@@ -215,14 +220,18 @@ object MetadataPipeline {
                                 2
                             }
                         } else {
-                            if (it.id == "tmdb") 0 else 1
+                            when (it.id) {
+                                "tmdb" -> 0
+                                "imdb" -> 1
+                                else -> 2
+                            }
                         }
                     },
                     { it.priority },
                 ),
             )
 
-            // 3. Resolve Media Identity (Stage 1 Resolvers with Canonical Identity Caching)
+            // 3. Resolve Media Identity (Stage 1 Resolvers with Canonical Identity Caching & Cross-Provider ID Aggregation)
             val identityKey = "${cleanName.lowercase().trim()}_${loaded.year}_${loaded.type}_${directAnilistId}_${directMalId}_${directTmdbId}_${effectiveDirectImdbId}"
             var activeMatch: MetadataMatch? = identityCache[identityKey]
 
@@ -236,7 +245,6 @@ object MetadataPipeline {
                 if (isInitiator) {
                     try {
                         val resolved = coroutineScope {
-                            // Execute resolvers in parallel for maximum speed
                             val asyncList = sortedResolvers.map { resolver ->
                                 resolver to async(Dispatchers.IO) {
                                     try {
@@ -250,8 +258,11 @@ object MetadataPipeline {
                                 }
                             }
 
-                            // Choose the highest priority resolved match in order
                             var bestMatch: MetadataMatch? = null
+                            var mergedImdb: String? = null
+                            var mergedTmdb: Int? = null
+                            var mergedAnilist: Int? = null
+                            var mergedMal: Int? = null
                             val wordCount = cleanName.split(Regex("""\s+""")).count { it.isNotBlank() }
                             val isTv = loaded.type == com.lagradost.cloudstream3.TvType.TvSeries ||
                                 loaded.type == com.lagradost.cloudstream3.TvType.Anime ||
@@ -259,19 +270,28 @@ object MetadataPipeline {
                                 loaded.type == com.lagradost.cloudstream3.TvType.Cartoon
 
                             for ((resolver, asyncJob) in asyncList) {
-                                val match = asyncJob.await()
-                                if (match != null && bestMatch == null) {
-                                    if (loaded.year != null && match.matchedYear != null &&
-                                        !com.lagradost.cloudstream3.desktop.utils.StringUtils.isYearCompatible(loaded.year, match.matchedYear, isTv, wordCount)
-                                    ) {
-                                        AppLogger.w(TAG, "Rejecting ${resolver.id} match '${match.matchedTitle}' (${match.matchedYear}) due to year discrepancy with canonical year ${loaded.year}")
-                                        continue
-                                    }
+                                val match = asyncJob.await() ?: continue
+                                if (loaded.year != null && match.matchedYear != null &&
+                                    !com.lagradost.cloudstream3.desktop.utils.StringUtils.isYearCompatible(loaded.year, match.matchedYear, isTv, wordCount)
+                                ) {
+                                    AppLogger.w(TAG, "Rejecting ${resolver.id} match '${match.matchedTitle}' (${match.matchedYear}) due to year discrepancy with canonical year ${loaded.year}")
+                                    continue
+                                }
+                                if (bestMatch == null) {
                                     bestMatch = match
                                     AppLogger.i(TAG, "✓ Stage 1 Identity Resolved by ${resolver.id} -> '${match.matchedTitle}' (${match.matchedYear})")
                                 }
+                                if (mergedImdb == null && !match.imdbId.isNullOrBlank()) mergedImdb = match.imdbId
+                                if (mergedTmdb == null && match.tmdbId != null) mergedTmdb = match.tmdbId
+                                if (mergedAnilist == null && match.anilistId != null) mergedAnilist = match.anilistId
+                                if (mergedMal == null && match.malId != null) mergedMal = match.malId
                             }
-                            bestMatch
+                            bestMatch?.copy(
+                                imdbId = bestMatch.imdbId ?: mergedImdb,
+                                tmdbId = bestMatch.tmdbId ?: mergedTmdb,
+                                anilistId = bestMatch.anilistId ?: mergedAnilist,
+                                malId = bestMatch.malId ?: mergedMal,
+                            )
                         }
 
                         if (resolved != null) {
@@ -303,6 +323,18 @@ object MetadataPipeline {
             if (resolvedTmdbId != null || resolvedImdbId != null || resolvedAnilistId != null || resolvedMalId != null) {
                 callbacks.onIdentityResolved(resolvedTmdbId, resolvedImdbId, resolvedAnilistId, resolvedMalId)
             }
+            val lateImdbId = java.util.concurrent.atomic.AtomicReference<String?>(resolvedImdbId)
+            val lateAnilistId = java.util.concurrent.atomic.AtomicInteger(resolvedAnilistId ?: 0)
+            val lateMalId = java.util.concurrent.atomic.AtomicInteger(resolvedMalId ?: 0)
+            val wrappedCallbacks = callbacks.copy(
+                onIdentityResolved = { tId, iId, aId, mId ->
+                    if (!iId.isNullOrBlank()) lateImdbId.compareAndSet(null, iId)
+                    if (aId != null && aId > 0) lateAnilistId.compareAndSet(0, aId)
+                    if (mId != null && mId > 0) lateMalId.compareAndSet(0, mId)
+                    callbacks.onIdentityResolved(tId, iId, aId, mId)
+                },
+            )
+
             val context = MetadataEnrichmentContext(
                 rawUrl = if (isDummy) "dummy_$urlClean" else urlClean,
                 isDummy = isDummy,
@@ -327,7 +359,11 @@ object MetadataPipeline {
                                 2
                             }
                         } else {
-                            if (it.id == "tmdb") 0 else 1
+                            when (it.id) {
+                                "tmdb" -> 0
+                                "imdb" -> 1
+                                else -> 2
+                            }
                         }
                     },
                     { it.priority },
@@ -339,7 +375,7 @@ object MetadataPipeline {
                 val enrichJobs = sortedEnrichers.map { enricher ->
                     async(Dispatchers.IO) {
                         try {
-                            enricher.enrich(loaded, activeMatch, context, callbacks)
+                            enricher.enrich(loaded, activeMatch, context, wrappedCallbacks)
                         } catch (e: CancellationException) {
                             throw e
                         } catch (e: Exception) {
@@ -348,6 +384,44 @@ object MetadataPipeline {
                     }
                 }
                 enrichJobs.forEach { it.await() }
+            }
+
+            // Follow-up pass for secondary enrichers whose IDs arrived late during Stage 2
+            val discoveredImdb = lateImdbId.get()
+            if (!isAnime && resolvedImdbId.isNullOrBlank() && !discoveredImdb.isNullOrBlank() &&
+                sortedEnrichers.any { it.id == ImdbMetadataProvider.id }
+            ) {
+                try {
+                    ImdbMetadataProvider.enrich(
+                        loaded = loaded,
+                        match = activeMatch,
+                        context = context.copy(directImdbId = discoveredImdb),
+                        callbacks = wrappedCallbacks,
+                    )
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    AppLogger.w(TAG, "Follow-up IMDb enrichment failed for $discoveredImdb", e)
+                }
+            }
+            val discoveredAnilist = lateAnilistId.get().takeIf { it > 0 }
+            val discoveredMal = lateMalId.get().takeIf { it > 0 }
+            if (isAnime && resolvedAnilistId == null && resolvedMalId == null &&
+                (discoveredAnilist != null || discoveredMal != null) &&
+                sortedEnrichers.any { it.id == AniZipMetadataProvider.id }
+            ) {
+                try {
+                    AniZipMetadataProvider.enrich(
+                        loaded = loaded,
+                        match = activeMatch,
+                        context = context.copy(directAnilistId = discoveredAnilist, directMalId = discoveredMal),
+                        callbacks = wrappedCallbacks,
+                    )
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    AppLogger.w(TAG, "Follow-up AniZip enrichment failed", e)
+                }
             }
 
             // 5. Store high-res metadata into Hero cache

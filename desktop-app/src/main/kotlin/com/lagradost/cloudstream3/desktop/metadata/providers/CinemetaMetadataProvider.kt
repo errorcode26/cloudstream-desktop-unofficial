@@ -268,16 +268,18 @@ object CinemetaMetadataProvider : MetadataProvider {
                         // Update title if plugin had generic "Episode X" or empty
                         val currentName = ep.name?.trim() ?: ""
                         val isGenericTitle = currentName.isBlank() || currentName.matches(Regex("""^(?i)Episode[\s]*\d+$"""))
-                        val cinemetaTitle = cinemetaEp.title?.takeIf { it.isNotBlank() && it != "null" }
+                        val cinemetaTitle = (cinemetaEp.title ?: cinemetaEp.name)?.takeIf { it.isNotBlank() && it != "null" }
                         if (isGenericTitle && cinemetaTitle != null && !cinemetaTitle.matches(Regex("""^(?i)Episode[\s]*\d+$"""))) {
                             ep.name = cinemetaTitle
                         }
 
-                        if (ep.description.isNullOrBlank() && !cinemetaEp.description.isNullOrBlank()) {
-                            ep.description = cinemetaEp.description
+                        val cinemetaDesc = (cinemetaEp.description ?: cinemetaEp.overview)?.takeIf { it.isNotBlank() && it != "null" }
+                        if (ep.description.isNullOrBlank() && cinemetaDesc != null) {
+                            ep.description = cinemetaDesc
                         }
-                        if (cinemetaEp.released != null) {
-                            val releaseDateIso = cinemetaEp.released.take(10)
+                        val cinemetaReleased = (cinemetaEp.released ?: cinemetaEp.firstAired)?.takeIf { it.isNotBlank() && it != "null" }
+                        if (cinemetaReleased != null) {
+                            val releaseDateIso = cinemetaReleased.take(10)
                             val cleanDesc = (ep.description ?: "").replace(Regex("\\|\\|DATE:.*?\\|\\|"), "")
                             ep.description = "||DATE:$releaseDateIso||" + cleanDesc
                         }

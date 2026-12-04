@@ -141,21 +141,41 @@ object KitsuMetadataProvider : MetadataProvider {
         }
     }
 
+    private data class KitsuEpisodesResponse(
+        @JsonProperty("data") val data: List<KitsuEpisodeData>?,
+    )
+
+    private data class KitsuEpisodeData(
+        @JsonProperty("id") val id: String,
+        @JsonProperty("attributes") val attributes: KitsuEpisodeAttributes?,
+    )
+
+    private data class KitsuEpisodeAttributes(
+        @JsonProperty("canonicalTitle") val canonicalTitle: String?,
+        @JsonProperty("titles") val titles: Map<String, String>?,
+        @JsonProperty("synopsis") val synopsis: String?,
+        @JsonProperty("description") val description: String?,
+        @JsonProperty("number") val number: Int?,
+        @JsonProperty("relativeNumber") val relativeNumber: Int?,
+        @JsonProperty("airdate") val airdate: String?,
+        @JsonProperty("length") val length: Int?,
+        @JsonProperty("thumbnail") val thumbnail: KitsuImage?,
+    )
+
     override suspend fun enrich(
         loaded: LoadResponse,
         match: MetadataMatch?,
         context: MetadataEnrichmentContext,
         callbacks: MetadataEnrichmentCallbacks,
     ): Boolean {
-        // We already got most of the useful stuff in resolve (poster, banner, description).
-        // Let's just apply it to the LoadResponse directly if we matched Kitsu!
-
-        // If we didn't match via Kitsu originally, try to resolve it now.
         val resolvedMatch = if (match?.providerId == id) match else resolve(loaded.name, loaded.year, loaded.type, context.rawUrl)
         if (resolvedMatch == null) return false
 
+        val rawKitsu = resolvedMatch.rawData as? KitsuMedia
+        val kitsuId = rawKitsu?.id
+        val isKitsuPrimary = com.lagradost.cloudstream3.desktop.metadata.MetadataConfig.animePrimaryProvider.value == id
+
         withContext(Dispatchers.Main.immediate) {
-            val rawKitsu = resolvedMatch.rawData as? KitsuMedia
             val kitsuTitles = rawKitsu?.attributes?.titles
             val kitsuCanonical = rawKitsu?.attributes?.canonicalTitle
             val preferredTitle = when (com.lagradost.cloudstream3.desktop.metadata.MetadataConfig.animeTitleLanguage.value) {
@@ -163,14 +183,14 @@ object KitsuMetadataProvider : MetadataProvider {
                 "native" -> kitsuTitles?.get("ja_jp") ?: kitsuCanonical ?: kitsuTitles?.get("en_jp")
                 else -> kitsuTitles?.get("en_jp") ?: kitsuCanonical ?: kitsuTitles?.get("en")
             }
-            if (!preferredTitle.isNullOrBlank()) {
+            if (!preferredTitle.isNullOrBlank() && (isKitsuPrimary || loaded.name.isBlank())) {
                 loaded.name = preferredTitle
             }
 
-            if (resolvedMatch.backdropUrl != null) {
+            if (resolvedMatch.backdropUrl != null && (loaded.backgroundPosterUrl.isNullOrBlank() || isKitsuPrimary || context.overwrite)) {
                 loaded.backgroundPosterUrl = resolvedMatch.backdropUrl
             }
-            if (resolvedMatch.posterUrl != null) {
+            if (resolvedMatch.posterUrl != null && (loaded.posterUrl.isNullOrBlank() || isKitsuPrimary || context.overwrite)) {
                 loaded.posterUrl = resolvedMatch.posterUrl
             }
             if (loaded.plot.isNullOrBlank() && !resolvedMatch.description.isNullOrBlank()) {
@@ -180,10 +200,111 @@ object KitsuMetadataProvider : MetadataProvider {
             if (kitsuRating != null && (loaded.score == null || loaded.score!!.toDouble(10) <= 0.0)) {
                 loaded.score = Score.from10(kitsuRating)
             }
+            if (kitsuId != null && loaded.syncData["kitsu"].isNullOrBlank()) {
+                loaded.syncData["kitsu"] = kitsuId
+            }
 
             AppLogger.i(TAG, "✓ Kitsu enrichment applied. Banner: ${resolvedMatch.backdropUrl}")
         }
 
+        // Backfill missing episode stills/descriptions/airdates from Kitsu if needed
+        if (!kitsuId.isNullOrBlank()) {
+            enrichEpisodesFromKitsu(loaded, kitsuId, callbacks)
+        }
+
         return true
+    }
+
+    private suspend fun enrichEpisodesFromKitsu(
+        loaded: LoadResponse,
+        kitsuId: String,
+        callbacks: MetadataEnrichmentCallbacks,
+    ) {
+        val allEpisodes = when (loaded) {
+            is com.lagradost.cloudstream3.TvSeriesLoadResponse -> loaded.episodes
+            is com.lagradost.cloudstream3.AnimeLoadResponse -> loaded.episodes.values.flatten()
+            else -> emptyList()
+        }.filter { !it.data.startsWith("unreleased_") }
+        if (allEpisodes.isEmpty()) return
+
+        val needsAnyFill = allEpisodes.any { ep ->
+            ep.posterUrl.isNullOrBlank() ||
+                ep.posterUrl == loaded.posterUrl ||
+                ep.description.isNullOrBlank() ||
+                ep.name.isNullOrBlank()
+        }
+        if (!needsAnyFill) return
+
+        try {
+            val kitsuEpisodes = mutableListOf<KitsuEpisodeData>()
+            val maxPages = 3
+            for (page in 0 until maxPages) {
+                val offset = page * 20
+                val epUrl = "$KITSU_API_URL/anime/$kitsuId/episodes?page[limit]=20&page[offset]=$offset"
+                val text = withContext(Dispatchers.IO) {
+                    app.get(
+                        url = epUrl,
+                        headers = mapOf("Accept" to "application/vnd.api+json"),
+                        timeout = 6000L,
+                    ).text
+                }
+                val parsed = tryParseJson<KitsuEpisodesResponse>(text) ?: break
+                val batch = parsed.data.orEmpty()
+                if (batch.isEmpty()) break
+                kitsuEpisodes.addAll(batch)
+                if (batch.size < 20) break
+            }
+
+            if (kitsuEpisodes.isEmpty()) return
+
+            val byNum = HashMap<Int, KitsuEpisodeAttributes>()
+            kitsuEpisodes.forEach { item ->
+                val attrs = item.attributes ?: return@forEach
+                val num = attrs.relativeNumber ?: attrs.number ?: return@forEach
+                byNum.putIfAbsent(num, attrs)
+            }
+
+            var modified = false
+            withContext(Dispatchers.Main.immediate) {
+                allEpisodes.forEach { ep ->
+                    val epNum = ep.episode ?: return@forEach
+                    val attrs = byNum[epNum] ?: return@forEach
+                    val title = attrs.canonicalTitle ?: attrs.titles?.get("en") ?: attrs.titles?.get("en_us")
+                    if (!title.isNullOrBlank()) {
+                        val curName = ep.name?.trim().orEmpty()
+                        if (curName.isBlank() || curName.matches(Regex("""^(?i)(Episode|Ep\.?)\s*\d+$"""))) {
+                            ep.name = title
+                            modified = true
+                        }
+                    }
+                    val thumb = attrs.thumbnail?.original ?: attrs.thumbnail?.large
+                    if (!thumb.isNullOrBlank() && (ep.posterUrl.isNullOrBlank() || ep.posterUrl == loaded.posterUrl)) {
+                        ep.posterUrl = thumb
+                        modified = true
+                    }
+                    val syn = (attrs.synopsis ?: attrs.description)?.takeIf { it.isNotBlank() }
+                    if (ep.description.isNullOrBlank() && syn != null) {
+                        ep.description = syn
+                        modified = true
+                    }
+                    if (!attrs.airdate.isNullOrBlank() && ep.description?.contains("||DATE:") != true) {
+                        val clean = (ep.description ?: "").replace(Regex("""\|\|DATE:.*?\|\|"""), "")
+                        ep.description = "||DATE:${attrs.airdate.take(10)}||$clean"
+                        modified = true
+                    }
+                    if (ep.runTime == null && attrs.length != null && attrs.length > 0) {
+                        ep.runTime = attrs.length
+                        modified = true
+                    }
+                }
+            }
+            if (modified) {
+                callbacks.onEpisodeThumbnailsEnriched()
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            AppLogger.d(TAG, "Kitsu episodes fetch skipped for anime/$kitsuId: ${e.message}")
+        }
     }
 }

@@ -442,10 +442,26 @@
         }
         .pause-brand-badge.imdb,
         .pause-brand-badge.tmdb,
-        .pause-brand-badge.anilist {
+        .pause-brand-badge.anilist,
+        .pause-brand-badge.mal {
             background: rgba(255, 255, 255, 0.08);
             border-color: rgba(255, 255, 255, 0.16);
             color: rgba(255, 255, 255, 0.92);
+        }
+        .pause-brand-badge.anidb {
+            background: rgba(244, 140, 37, 0.14);
+            border-color: rgba(244, 140, 37, 0.42);
+            color: #FDBB74;
+        }
+        .pause-brand-badge.kitsu {
+            background: rgba(247, 82, 57, 0.14);
+            border-color: rgba(247, 82, 57, 0.42);
+            color: #FD9484;
+        }
+        .pause-brand-badge.tvmaze {
+            background: rgba(60, 148, 139, 0.14);
+            border-color: rgba(60, 148, 139, 0.42);
+            color: #7AD5CB;
         }
         .pause-brand-badge-img {
             height: 12px;

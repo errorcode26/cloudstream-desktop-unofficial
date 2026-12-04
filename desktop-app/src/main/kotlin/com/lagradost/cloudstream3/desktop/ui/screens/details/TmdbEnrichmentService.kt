@@ -1,6 +1,7 @@
 package com.lagradost.cloudstream3.desktop.ui.screens.details
 
 import com.lagradost.cloudstream3.*
+import com.lagradost.cloudstream3.desktop.metadata.isAnimeMedia
 import com.lagradost.cloudstream3.desktop.utils.TitleUtils
 import com.lagradost.cloudstream3.newMovieSearchResponse
 import com.lagradost.cloudstream3.newTvSeriesSearchResponse
@@ -28,11 +29,6 @@ object TmdbRateLimiter {
     }
 }
 
-// ARCHITECTURE NOTE: This is a self-contained, swappable enrichment source.
-// It is called exclusively by HybridEnrichmentService and must remain decoupled
-// from all UI and ViewModel layers. If this service needs to be replaced (e.g.
-// the upstream API goes down), create a new service with the same enrich()
-// signature and swap the single call site in HybridEnrichmentService.
 object TmdbEnrichmentService {
     private val bakedTmdbKey: String by lazy {
         try {
@@ -258,16 +254,16 @@ object TmdbEnrichmentService {
             networkCompanies: List<com.lagradost.cloudstream3.desktop.ui.screens.details.contract.ProductionCompany>?,
         ) -> Unit = { _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _ -> },
         onRatingsLoaded: (imdb: Double?, tmdb: Double?, anilist: Double?) -> Unit = { _, _, _ -> },
+        onIdentityResolved: (tmdbId: Int?, imdbId: String?, anilistId: Int?, malId: Int?) -> Unit = { _, _, _, _ -> },
         onEnrichmentComplete: () -> Unit = {},
         onEpisodeThumbnailsEnriched: () -> Unit = {},
         onEpisodeRatingSourcesLoaded: (Map<Pair<Int, Int>, com.lagradost.cloudstream3.desktop.metadata.RatingSource>) -> Unit = {},
-        // When Cinemeta already resolved the TMDB ID, we can skip text search entirely.
         directTmdbId: Int? = null,
         directImdbId: String? = null,
         overwrite: Boolean = false,
     ) {
         withContext(Dispatchers.IO) {
-            if (TMDB_API_KEY.isBlank()) {
+            if (TMDB_API_KEY.isBlank() || loaded.isAnimeMedia()) {
                 onEnrichmentComplete()
                 return@withContext
             }
@@ -330,10 +326,18 @@ object TmdbEnrichmentService {
                         val ratingsAppend = if (isMovie) ",release_dates" else ",content_ratings"
                         val tmdbLang = com.lagradost.cloudstream3.desktop.metadata.MetadataConfig.tmdbLanguage.value.ifBlank { "en-US" }
                         val tmdbImgLang = com.lagradost.cloudstream3.desktop.metadata.MetadataConfig.tmdbImageLanguage.value.ifBlank { "en,en-US,null" }
-                        val tmdbUrl = "https://api.themoviedb.org/3/$typeStr/$matchId?api_key=$TMDB_API_KEY&append_to_response=images,credits,recommendations,translations,videos,reviews$ratingsAppend$seasonsAppend&language=$tmdbLang&include_image_language=$tmdbImgLang"
+                        val tmdbUrl = "https://api.themoviedb.org/3/$typeStr/$matchId?api_key=$TMDB_API_KEY&append_to_response=external_ids,images,credits,recommendations,translations,videos,reviews$ratingsAppend$seasonsAppend&language=$tmdbLang&include_image_language=$tmdbImgLang"
 
                         val tmdbData = com.lagradost.cloudstream3.app.get(tmdbUrl).parsedSafe<com.fasterxml.jackson.databind.JsonNode>()
                         if (tmdbData != null) {
+                            val extImdbId = tmdbData.get("external_ids")?.get("imdb_id")?.asText()
+                                ?.takeIf { it.startsWith("tt") && it != "tt0000000" }
+                                ?: directImdbId
+                            if (extImdbId != null && loaded.syncData["imdb"].isNullOrBlank()) {
+                                loaded.syncData["imdb"] = extImdbId
+                            }
+                            onIdentityResolved(matchId, extImdbId, null, null)
+
                             val tmdbTitle = tmdbData.get("name")?.asText() ?: tmdbData.get("title")?.asText()
                             val tmdbYear = (tmdbData.get("first_air_date")?.asText() ?: tmdbData.get("release_date")?.asText())?.take(4)?.toIntOrNull()
                             if (!tmdbTitle.isNullOrBlank() && tmdbTitle != "null" && !com.lagradost.cloudstream3.desktop.utils.StringUtils.isTitleMatch(cleanName, tmdbTitle, tempYear, tmdbYear, isTv)) {
@@ -889,27 +893,6 @@ object TmdbEnrichmentService {
                         throw e
                     } catch (e: Exception) {
                         com.lagradost.common.logging.AppLogger.e("Error fetching optimized TMDB data", e)
-                    }
-                }
-
-                // Fetch AniList anime character art and voice actors
-                val shouldFetchAniList = tmdbIsAnime || isAnime
-                if (shouldFetchAniList && fetchCast) {
-                    kotlinx.coroutines.CoroutineScope(Dispatchers.IO).launch {
-                        try {
-                            val aniListCast = fetchAniListCast(cleanName, loaded.year)
-                            if (!aniListCast.isNullOrEmpty()) {
-                                withContext(Dispatchers.Main.immediate) {
-                                    loaded.actors = aniListCast
-                                }
-                                onActorsLoaded(aniListCast)
-                                com.lagradost.common.logging.AppLogger.i("[AniList] Enriched cast with ${aniListCast.size} character+VA entries for '${loaded.name}'")
-                            }
-                        } catch (e: kotlinx.coroutines.CancellationException) {
-                            throw e
-                        } catch (e: Exception) {
-                            com.lagradost.common.logging.AppLogger.e("[AniList] Failed to fetch cast for '${loaded.name}'", e)
-                        }
                     }
                 }
             } catch (t: kotlinx.coroutines.CancellationException) {
