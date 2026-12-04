@@ -42,7 +42,7 @@ fun launchPeriodicPluginUpdater() {
     LaunchedEffect(Unit) {
         // Check for plugin updates early in the boot sequence and periodically thereafter
         delay(45_000L)
-        DesktopRepositoryManager.autoUpdatePlugins(force = true)
+        DesktopRepositoryManager.autoUpdatePlugins()
 
         while (true) {
             delay(30 * 60 * 1000L) // 30 minutes

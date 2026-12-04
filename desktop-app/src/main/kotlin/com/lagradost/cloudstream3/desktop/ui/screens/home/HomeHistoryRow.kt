@@ -16,8 +16,8 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
-import com.lagradost.cloudstream3.APIHolder
 import com.lagradost.cloudstream3.MainAPI
+import com.lagradost.cloudstream3.desktop.data.history.findWatchHistoryProvider
 import com.lagradost.cloudstream3.desktop.ui.badges.CardMetadataConfig
 import com.lagradost.cloudstream3.desktop.ui.components.CategoryRowWithHeader
 import com.lagradost.cloudstream3.desktop.ui.components.CloudstreamAlertDialog
@@ -26,19 +26,18 @@ import com.lagradost.cloudstream3.desktop.ui.components.DesktopUi
 import com.lagradost.cloudstream3.desktop.ui.components.WatchHistoryCard
 import com.lagradost.cloudstream3.desktop.ui.components.WatchHistoryCardDetailed
 import com.lagradost.cloudstream3.desktop.ui.components.WatchHistoryCardWide
+import com.lagradost.cloudstream3.desktop.ui.screens.history.WatchHistoryNavigation
 import com.lagradost.cloudstream3.desktop.ui.theme.AppearanceConfig
 import com.lagradost.common.storage.WatchHistory
 
 @Composable
-fun HomeHistoryRow(
+internal fun HomeHistoryRow(
     historyList: List<WatchHistory>,
     providers: List<MainAPI>,
     onClearHistory: () -> Unit,
     onRemoveHistoryItem: (String) -> Unit,
     onViewAllClick: () -> Unit,
-    onItemClick: (MainAPI, WatchHistory) -> Unit,
-    onPlayClick: ((MainAPI, WatchHistory) -> Unit)? = null,
-    onReLinkClick: ((WatchHistory) -> Unit)? = null,
+    navigation: WatchHistoryNavigation,
 ) {
     var retainedHistory by remember { mutableStateOf(historyList) }
     LaunchedEffect(historyList) {
@@ -93,8 +92,7 @@ fun HomeHistoryRow(
             val isCleanMode by AppearanceConfig.cleanModeEnabled.collectAsState()
 
             val providerMap = remember(currentList, providers) {
-                val map = providers.associateBy { it.name }
-                currentList.associate { it.parentId to (com.lagradost.cloudstream3.desktop.ui.screens.details.DetailsRepository.findProviderForUrl(it.showUrl) ?: map[it.apiName] ?: APIHolder.getApiFromNameNull(it.apiName)) }
+                currentList.associate { it.parentId to findWatchHistoryProvider(it, providers) }
             }
 
             CategoryRowWithHeader(
@@ -126,6 +124,9 @@ fun HomeHistoryRow(
                 items(currentList.size, key = { index -> "${currentList[index].parentId}_$index" }) { index ->
                     val history = currentList[index]
                     val provider = providerMap[history.parentId]
+                    val onOpen = { navigation.open(history, autoPlay = false) }
+                    val onPlay = { navigation.open(history, autoPlay = true) }
+                    val onRelink = onOpen.takeIf { provider == null && navigation.isMissing(history) }
 
                     when (continueWatchingStyle) {
                         com.lagradost.cloudstream3.desktop.ui.theme.ContinueWatchingStyle.PREMIUM -> {
@@ -139,21 +140,9 @@ fun HomeHistoryRow(
                                 autoCleanTitles = autoCleanTitles,
                                 isCleanMode = isCleanMode,
                                 onRemove = { onRemoveHistoryItem(history.parentId) },
-                                onReLink = { onReLinkClick?.invoke(history) },
-                                onClick = { if (provider == null) onReLinkClick?.invoke(history) else
-                                    run {
-                                        onItemClick(provider, history)
-                                    }
-                                },
-                                onPlayClick = { if (provider == null) onReLinkClick?.invoke(history) else
-                                    run {
-                                        if (onPlayClick != null) {
-                                            onPlayClick(provider, history)
-                                        } else {
-                                            onItemClick(provider, history)
-                                        }
-                                    }
-                                },
+                                onReLink = onRelink,
+                                onClick = onOpen,
+                                onPlayClick = onPlay,
                             )
                         }
                         com.lagradost.cloudstream3.desktop.ui.theme.ContinueWatchingStyle.DETAILED -> {
@@ -166,21 +155,9 @@ fun HomeHistoryRow(
                                 autoCleanTitles = autoCleanTitles,
                                 isCleanMode = isCleanMode,
                                 onRemove = { onRemoveHistoryItem(history.parentId) },
-                                onReLink = { onReLinkClick?.invoke(history) },
-                                onClick = { if (provider == null) onReLinkClick?.invoke(history) else
-                                    run {
-                                        onItemClick(provider, history)
-                                    }
-                                },
-                                onPlayClick = { if (provider == null) onReLinkClick?.invoke(history) else
-                                    run {
-                                        if (onPlayClick != null) {
-                                            onPlayClick(provider, history)
-                                        } else {
-                                            onItemClick(provider, history)
-                                        }
-                                    }
-                                },
+                                onReLink = onRelink,
+                                onClick = onOpen,
+                                onPlayClick = onPlay,
                             )
                         }
                         com.lagradost.cloudstream3.desktop.ui.theme.ContinueWatchingStyle.THUMBNAIL -> {
@@ -194,21 +171,9 @@ fun HomeHistoryRow(
                                 autoCleanTitles = autoCleanTitles,
                                 isCleanMode = isCleanMode,
                                 onRemove = { onRemoveHistoryItem(history.parentId) },
-                                onReLink = { onReLinkClick?.invoke(history) },
-                                onClick = { if (provider == null) onReLinkClick?.invoke(history) else
-                                    run {
-                                        onItemClick(provider, history)
-                                    }
-                                },
-                                onPlayClick = { if (provider == null) onReLinkClick?.invoke(history) else
-                                    run {
-                                        if (onPlayClick != null) {
-                                            onPlayClick(provider, history)
-                                        } else {
-                                            onItemClick(provider, history)
-                                        }
-                                    }
-                                },
+                                onReLink = onRelink,
+                                onClick = onOpen,
+                                onPlayClick = onPlay,
                             )
                         }
                     }

@@ -278,7 +278,7 @@ fun WatchHistoryCard(
             }
 
             // Top-left provider branding (if enabled in appearance settings)
-            if (provider == null) {
+            if (onReLink != null) {
                 Surface(
                     shape = RoundedCornerShape(4.dp),
                     color = Color(0xFFE65100).copy(alpha = 0.9f),
@@ -288,14 +288,14 @@ fun WatchHistoryCard(
                         .padding(12.dp),
                 ) {
                     Text(
-                        text = "Re-Link Source",
+                        text = "Source missing",
                         color = Color.White,
                         fontSize = 10.sp,
                         fontWeight = FontWeight.Bold,
                         modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
                     )
                 }
-            } else if (!effectiveCleanMode && effectiveBadgeMode != ProviderBadgeDisplayMode.HIDDEN) {
+            } else if (provider != null && !effectiveCleanMode && effectiveBadgeMode != ProviderBadgeDisplayMode.HIDDEN) {
                 Box(
                     modifier = Modifier
                         .align(Alignment.TopStart)
@@ -772,6 +772,9 @@ fun WatchHistoryCardDetailed(
                 }
 
                 Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                    if (onReLink != null) {
+                        Text("Source missing", color = MaterialTheme.colorScheme.error, fontSize = 10.sp)
+                    }
                     // Show Title Row
                     Text(
                         text = displayTitle,

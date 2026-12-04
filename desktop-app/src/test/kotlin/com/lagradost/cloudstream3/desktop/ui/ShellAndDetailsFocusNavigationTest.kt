@@ -24,6 +24,8 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -33,7 +35,11 @@ import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.assertIsFocused
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.hasContentDescription
+import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performKeyInput
 import androidx.compose.ui.test.pressKey
@@ -47,12 +53,20 @@ import com.lagradost.cloudstream3.desktop.ui.components.desktopDirectionalFocusN
 import com.lagradost.cloudstream3.desktop.ui.components.desktopFocusZone
 import com.lagradost.cloudstream3.desktop.ui.components.desktopInteractiveFocus
 import com.lagradost.cloudstream3.desktop.ui.screens.dev.VisualFocusInspectorRegistry
+import coil3.ImageLoader
+import coil3.PlatformContext
+import coil3.intercept.Interceptor
+import kotlinx.coroutines.CompletableDeferred
 import com.lagradost.cloudstream3.desktop.ui.screens.settings.SettingsNavigationItem
 import com.lagradost.cloudstream3.desktop.ui.screens.settings.SettingsNavigationRow
 import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
+import org.junit.jupiter.api.io.TempDir
+import java.awt.image.BufferedImage
+import java.nio.file.Path
+import javax.imageio.ImageIO
 
 @OptIn(ExperimentalTestApi::class)
 class ShellAndDetailsFocusNavigationTest {
@@ -64,6 +78,97 @@ class ShellAndDetailsFocusNavigationTest {
     @AfterEach
     fun cleanupInspector() {
         VisualFocusInspectorRegistry.clearAll()
+    }
+
+    @Test
+    fun handoffUsesDecodedLogoAndFallsBackForMissingFile(@TempDir directory: Path) = runComposeUiTest {
+        val file = directory.resolve("logo.png").toFile()
+        ImageIO.write(BufferedImage(64, 24, BufferedImage.TYPE_INT_ARGB), "png", file)
+        val uri = mutableStateOf(file.toURI().toString())
+        val decoding = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        val loader = ImageLoader.Builder(PlatformContext.INSTANCE).components {
+            add(object : Interceptor {
+                override suspend fun intercept(chain: Interceptor.Chain): coil3.request.ImageResult {
+                    decoding.complete(Unit)
+                    release.await()
+                    return chain.proceed()
+                }
+            })
+        }.build()
+        setContent {
+            DisposableEffect(loader) { onDispose { loader.shutdown() } }
+            Box {
+                PlayerHandoffOverlay(PlayerHandoffArtwork("Example", null, listOf(uri.value)),
+                    preparing = true, playerVisible = false, imageLoader = loader)
+            }
+        }
+        waitUntil(timeoutMillis = 5_000) { decoding.isCompleted }
+        onNodeWithText("Example").assertDoesNotExist()
+        release.complete(Unit)
+        waitUntil(timeoutMillis = 5_000) {
+            onAllNodes(hasContentDescription("Example")).fetchSemanticsNodes().isNotEmpty()
+        }
+        onNodeWithContentDescription("Example").assertIsDisplayed()
+        onNodeWithText("Example").assertDoesNotExist()
+        runOnIdle { uri.value = directory.resolve("missing.png").toUri().toString() }
+        waitUntil(timeoutMillis = 5_000) {
+            onAllNodes(hasText("Example")).fetchSemanticsNodes().isNotEmpty()
+        }
+        onNodeWithText("Example").assertIsDisplayed()
+    }
+
+    @Test
+    fun playerHandoffShowsMediaTitleAndKeepsBrowsingContentMounted() = runComposeUiTest {
+        val preparing = mutableStateOf(true)
+        val visible = mutableStateOf(false)
+        val returnCover = mutableStateOf<CompletableDeferred<Unit>?>(null)
+        var mounts = 0
+        var disposals = 0
+        setContent {
+            MaterialTheme {
+                Box {
+                    RetainedBrowsingLayer(covered = visible.value) {
+                        DisposableEffect(Unit) {
+                            mounts++
+                            onDispose { disposals++ }
+                        }
+                        Text("Existing browsing screen")
+                    }
+                    PlayerHandoffOverlay(
+                        artwork = PlayerHandoffArtwork("Example movie", backdropUri = null),
+                        preparing = preparing.value,
+                        playerVisible = visible.value,
+                        returnCoverDrawn = returnCover.value,
+                    )
+                }
+            }
+        }
+
+        onNodeWithText("Example movie").assertIsDisplayed()
+        onNodeWithText("Opening player…").assertDoesNotExist()
+        onNodeWithText("Cancel").assertDoesNotExist()
+        runOnIdle {
+            preparing.value = false
+            visible.value = true
+        }
+        waitForIdle()
+        val drawn = CompletableDeferred<Unit>()
+        runOnIdle {
+            visible.value = false
+            returnCover.value = drawn
+        }
+        waitUntil(timeoutMillis = 5_000) { drawn.isCompleted }
+        // Even a slow native teardown must keep the replacement frame fully displayed.
+        mainClock.advanceTimeBy(1_000)
+        onNodeWithText("Example movie").assertIsDisplayed()
+        runOnIdle { returnCover.value = null }
+        onNodeWithText("Existing browsing screen").assertIsDisplayed()
+        onNodeWithText("Example movie").assertDoesNotExist()
+        runOnIdle {
+            assertEquals(1, mounts)
+            assertEquals(0, disposals)
+        }
     }
 
     @Test

@@ -13,7 +13,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.lagradost.cloudstream3.APIHolder
+import com.lagradost.cloudstream3.desktop.data.history.findWatchHistoryProvider
 import com.lagradost.cloudstream3.desktop.explore.ui.ExploreProviderDialog
+import com.lagradost.cloudstream3.desktop.repo.ActiveProviderRepository
 import com.lagradost.cloudstream3.desktop.ui.badges.CardMetadataConfig
 import com.lagradost.cloudstream3.desktop.ui.components.AppToastManager
 import com.lagradost.cloudstream3.desktop.ui.components.CloudstreamAlertDialog
@@ -23,6 +25,7 @@ import com.lagradost.cloudstream3.desktop.ui.navigation.Config
 import com.lagradost.cloudstream3.desktop.ui.screens.history.HistoryViewModel
 import com.lagradost.cloudstream3.desktop.ui.screens.history.contract.HistoryUiEffect
 import com.lagradost.cloudstream3.desktop.ui.screens.history.contract.HistoryUiEvent
+import com.lagradost.cloudstream3.desktop.ui.screens.history.rememberWatchHistoryNavigation
 import com.lagradost.cloudstream3.desktop.ui.theme.AppearanceConfig
 
 @Composable
@@ -36,6 +39,9 @@ fun ComposeHistoryScreen(
     }
 
     var showClearConfirmDialog by remember { mutableStateOf(false) }
+    val historyNavigation = rememberWatchHistoryNavigation(onNavigate) { history ->
+        viewModel.onEvent(HistoryUiEvent.OnStartReLink(history))
+    }
 
     LaunchedEffect(viewModel.effectFlow) {
         viewModel.effectFlow.collect { effect ->
@@ -95,14 +101,11 @@ fun ComposeHistoryScreen(
             val autoCleanTitles by CardMetadataConfig.autoCleanTitles.collectAsState()
             val isCleanMode by AppearanceConfig.cleanModeEnabled.collectAsState()
 
-            val providerMap = remember(historyList) {
-                val providers = APIHolder.allProviders
+            val providers by ActiveProviderRepository.allRealProviders.collectAsState()
+            val providerMap = remember(historyList, providers) {
+                val mounted = APIHolder.allProviders.toList()
                 historyList.associate { item ->
-                    val resolved = com.lagradost.cloudstream3.desktop.ui.screens.details.DetailsRepository.findProviderForUrl(item.showUrl)
-                        ?: providers.firstOrNull {
-                        it.name == item.apiName && it.mainUrl.isNotBlank() && item.showUrl.startsWith(it.mainUrl)
-                    } ?: APIHolder.getApiFromNameNull(item.apiName)
-                    item.parentId to resolved
+                    item.parentId to findWatchHistoryProvider(item, mounted)
                 }
             }
 
@@ -145,6 +148,7 @@ fun ComposeHistoryScreen(
                     ) {
                         items(historyList, key = { it.parentId }) { history ->
                             val provider = providerMap[history.parentId]
+                            val onOpen = { historyNavigation.open(history, autoPlay = false) }
                             WatchHistoryCard(
                                 history = history,
                                 provider = provider,
@@ -158,45 +162,9 @@ fun ComposeHistoryScreen(
                                 onRemove = {
                                     viewModel.onEvent(HistoryUiEvent.RemoveItem(history.parentId))
                                 },
-                                onReLink = {
-                                    viewModel.onEvent(HistoryUiEvent.OnStartReLink(history))
-                                },
-                                onClick = {
-                                    if (provider != null) {
-                                        onNavigate(
-                                            Config.Details(
-                                                providerName = provider.name,
-                                                url = history.showUrl,
-                                                preloadedName = history.showName,
-                                                preloadedPoster = history.posterUrl,
-                                                preloadedBg = null,
-                                                autoPlay = false,
-                                                targetSeason = history.season,
-                                                targetEpisodeId = history.episodeId,
-                                            ),
-                                        )
-                                    } else {
-                                        viewModel.onEvent(HistoryUiEvent.OnStartReLink(history))
-                                    }
-                                },
-                                onPlayClick = {
-                                    if (provider != null) {
-                                        onNavigate(
-                                            Config.Details(
-                                                providerName = provider.name,
-                                                url = history.showUrl,
-                                                preloadedName = history.showName,
-                                                preloadedPoster = history.posterUrl,
-                                                preloadedBg = null,
-                                                autoPlay = true,
-                                                targetSeason = history.season,
-                                                targetEpisodeId = history.episodeId,
-                                            ),
-                                        )
-                                    } else {
-                                        viewModel.onEvent(HistoryUiEvent.OnStartReLink(history))
-                                    }
-                                },
+                                onReLink = onOpen.takeIf { provider == null && historyNavigation.isMissing(history) },
+                                onClick = onOpen,
+                                onPlayClick = { historyNavigation.open(history, autoPlay = true) },
                             )
                         }
                     }

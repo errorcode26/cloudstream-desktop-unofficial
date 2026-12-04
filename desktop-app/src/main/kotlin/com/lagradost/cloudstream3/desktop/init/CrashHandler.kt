@@ -1,7 +1,5 @@
 package com.lagradost.cloudstream3.desktop.init
 
-import com.lagradost.cloudstream3.desktop.AppConfig
-import com.lagradost.common.logging.LogBuffer
 import com.lagradost.common.platform.PlatformPaths
 import java.awt.Color
 import java.awt.Desktop
@@ -10,10 +8,6 @@ import java.awt.Font
 import java.awt.Toolkit
 import java.awt.datatransfer.StringSelection
 import java.io.File
-import java.io.PrintWriter
-import java.io.StringWriter
-import java.text.SimpleDateFormat
-import java.util.Date
 import java.util.concurrent.atomic.AtomicBoolean
 import javax.swing.BorderFactory
 import javax.swing.Box
@@ -55,90 +49,52 @@ private val isCrashDialogShowing = AtomicBoolean(false)
 
 fun showFatalCrashDialog(thread: Thread, throwable: Throwable) {
     if (!isCrashDialogShowing.compareAndSet(false, true)) {
-        try {
-            val crashDir = PlatformPaths.appDataDir
-            crashDir.mkdirs()
-            val crashFile = File(crashDir, "crash.log")
-            val stackTrace = LogBuffer.formatThrowable(throwable)
-            crashFile.appendText("\n\n[Secondary Fatal Error on ${thread.name}]:\n$stackTrace\n")
-        } catch (e: Throwable) { System.err.println("CrashHandler internal note: ${e.message}") }
+        System.err.println("Secondary fatal error: ${throwable.javaClass.name}")
         return
     }
 
+    val rootCause = generateSequence(throwable) { it.cause }.take(32).last()
+    val failingElement = throwable.stackTrace.firstOrNull { it.className.startsWith("com.lagradost") }
+        ?: throwable.stackTrace.firstOrNull()
+    val location = failingElement?.let { "${it.fileName ?: "Unknown"}:${it.lineNumber} in ${it.methodName}" }
+        ?: "Unknown code location"
+    val appDataDir = PlatformPaths.appDataDir
+    val crashReport = try {
+        CrashReports.fatal(appDataDir, thread, throwable, rootCause, location)
+    } catch (_: Throwable) {
+        "CloudStream Desktop crash report\nUnhandled exception: ${rootCause.javaClass.name}\nLocation: $location\n"
+    }
+    val savedReport = try {
+        CrashReports.writeLatest(appDataDir, crashReport)
+    } catch (e: Throwable) {
+        System.err.println("Could not save crash report: ${e.javaClass.simpleName}")
+        null
+    }
+
+    val showDialog = {
+        renderAndShowCrashDialog(thread, rootCause, location, crashReport, savedReport)
+    }
     if (!SwingUtilities.isEventDispatchThread()) {
         try {
-            SwingUtilities.invokeAndWait {
-                renderAndShowCrashDialog(thread, throwable)
-            }
+            SwingUtilities.invokeAndWait { showDialog() }
             return
         } catch (e: Throwable) { System.err.println("CrashHandler internal note: ${e.message}") }
     }
-    renderAndShowCrashDialog(thread, throwable)
+    showDialog()
 }
 
-private fun renderAndShowCrashDialog(thread: Thread, throwable: Throwable) {
+private fun renderAndShowCrashDialog(
+    thread: Thread,
+    rootCause: Throwable,
+    location: String,
+    crashReport: String,
+    savedReport: File?,
+) {
     try {
-        val crashDir = PlatformPaths.appDataDir
-        crashDir.mkdirs()
-        val crashFile = File(crashDir, "crash.log")
-
-        val stackTrace = LogBuffer.formatThrowable(throwable)
-        val time = SimpleDateFormat("yyyy-MM-dd HH:mm:ss").format(Date())
-
-        val rootCause = generateSequence(throwable) { it.cause }.last()
         val rootCauseClass = rootCause.javaClass.name
-        val rootCauseMsg = LogBuffer.sanitize(rootCause.message ?: throwable.message ?: "No detailed error message available.")
+        val rootCauseMsg = CrashReports.redact(rootCause.message ?: "No detailed error message available.").take(512)
         val subsystem = classifySubsystem(rootCause)
 
-        val failingElement = throwable.stackTrace.firstOrNull { it.className.startsWith("com.lagradost") }
-            ?: throwable.stackTrace.firstOrNull()
-        val failingLocation = failingElement?.let { "${it.fileName ?: "Unknown"}:${it.lineNumber} in ${it.methodName}" } ?: "Unknown code location"
-
-        val crashReport = buildString {
-            appendLine("========================================")
-            appendLine("CloudStream Desktop - Fatal Crash Report")
-            appendLine("Timestamp: $time")
-            appendLine("Subsystem: $subsystem")
-            appendLine("Thread: ${thread.name} (ID: ${thread.id})")
-            appendLine("Error: $rootCauseClass")
-            appendLine("Message: $rootCauseMsg")
-            appendLine("Location: $failingLocation")
-            appendLine("Version: ${AppConfig.APP_VERSION}")
-            appendLine("OS: ${System.getProperty("os.name")} (${System.getProperty("os.arch")})")
-            appendLine("Java Runtime: ${System.getProperty("java.version")} (${System.getProperty("java.vendor")})")
-            appendLine("========================================")
-            appendLine()
-            appendLine("### EXCEPTION STACK TRACE:")
-            appendLine(stackTrace)
-            appendLine()
-            appendLine("### RECENT APPLICATION LOG STREAM:")
-            try {
-                val recentLogs = LogBuffer.getSnapshot()
-                if (recentLogs.isNotEmpty()) {
-                    appendLine(LogBuffer.exportLogsAsText(recentLogs))
-                } else {
-                    appendLine("(No logs recorded prior to crash)")
-                }
-            } catch (t: Throwable) {
-                appendLine("(Failed to dump log buffer: ${t.message})")
-            }
-        }
-
-        // 1. Write crash report to disk
-        try {
-            crashFile.appendText("\n\n$crashReport\n")
-        } catch (e: Throwable) { System.err.println("CrashHandler internal note: ${e.message}") }
-
-        // 2. Automatically copy full report to clipboard
-        fun copyReportToClipboard() {
-            try {
-                val clipboard = Toolkit.getDefaultToolkit().systemClipboard
-                clipboard.setContents(StringSelection(crashReport), null)
-            } catch (e: Throwable) { System.err.println("CrashHandler internal note: ${e.message}") }
-        }
-        copyReportToClipboard()
-
-        // 3. Construct rich Diagnostics Panel for display
         val panel = JPanel().apply {
             layout = BoxLayout(this, BoxLayout.Y_AXIS)
             border = BorderFactory.createEmptyBorder(10, 10, 10, 10)
@@ -146,10 +102,10 @@ private fun renderAndShowCrashDialog(thread: Thread, throwable: Throwable) {
 
         val headerLabel = JLabel("<html><b><font size='5' color='#D32F2F'>Fatal Crash Detected</font></b></html>")
         val subsystemLabel = JLabel("<html><b>Subsystem:</b> <font color='#1976D2'>$subsystem</font></html>")
-        val threadLabel = JLabel("<html><b>Thread:</b> ${thread.name}</html>")
+        val threadLabel = JLabel("Thread: ${thread.name.take(256)}")
         val errorLabel = JLabel("<html><b>Exception:</b> <code>$rootCauseClass</code></html>")
-        val causeLabel = JLabel("<html><b>Reason:</b> <font color='#D32F2F'>$rootCauseMsg</font></html>")
-        val locLabel = JLabel("<html><b>Location:</b> <code>$failingLocation</code></html>")
+        val causeLabel = JLabel("Reason: $rootCauseMsg")
+        val locLabel = JLabel("Location: $location")
 
         panel.add(headerLabel)
         panel.add(Box.createVerticalStrut(8))
@@ -178,15 +134,14 @@ private fun renderAndShowCrashDialog(thread: Thread, throwable: Throwable) {
         panel.add(scrollPane)
         panel.add(Box.createVerticalStrut(6))
 
-        val footerLabel = JLabel("<html><font size='2' color='gray'>Log written to: ${crashFile.absolutePath}</font></html>")
+        val footerLabel = JLabel(savedReport?.let { "Report saved to: ${it.absolutePath}" } ?: "Could not save report. You can copy it below.")
         panel.add(footerLabel)
 
-        // 4. Interactive Dialog Loop
         val isDbCrash = subsystem == "Database & KeyValue Storage Engine" || rootCause is java.sql.SQLException
         val options = if (isDbCrash) {
-            arrayOf("Repair Database", "Open Logs in Notepad", "Copy Diagnostics", "Restart in Safe Mode", "Close & Exit")
+            arrayOf("Repair Database", "Open Crash Report", "Copy Crash Report", "Restart in Safe Mode", "Close & Exit")
         } else {
-            arrayOf("Open Logs in Notepad", "Copy Diagnostics", "Restart in Safe Mode", "Close & Exit")
+            arrayOf("Open Crash Report", "Copy Crash Report", "Restart in Safe Mode", "Close & Exit")
         }
         var shouldExit = false
         while (!shouldExit) {
@@ -235,29 +190,30 @@ private fun renderAndShowCrashDialog(thread: Thread, throwable: Throwable) {
                     panel.repaint()
                 }
                 "notepad" -> {
-                    // Open Logs in Notepad
-                    try {
-                        ProcessBuilder("notepad.exe", crashFile.absolutePath).start()
-                    } catch (e: Throwable) {
-                        System.err.println("CrashHandler open with ProcessBuilder fallback note: ${e.message}")
+                    if (savedReport == null) {
+                        footerLabel.text = "No report file was saved. Copy the report to keep it."
+                    } else {
                         try {
-                            if (Desktop.isDesktopSupported() && Desktop.getDesktop().isSupported(Desktop.Action.OPEN)) {
-                                Desktop.getDesktop().open(crashFile)
-                            }
-                        } catch (e: Throwable) { System.err.println("CrashHandler internal note: ${e.message}") }
+                            Desktop.getDesktop().open(savedReport)
+                        } catch (_: Exception) {
+                            footerLabel.text = "Could not open the saved crash report."
+                        }
                     }
                 }
                 "copy" -> {
-                    // Copy Diagnostics
-                    copyReportToClipboard()
-                    footerLabel.text = "<html><font size='2' color='#388E3C'><b>✓ Diagnostics successfully copied to clipboard!</b></font></html>"
+                    footerLabel.text = try {
+                        Toolkit.getDefaultToolkit().systemClipboard.setContents(StringSelection(crashReport), null)
+                        "Crash report copied to clipboard."
+                    } catch (_: Exception) {
+                        "Could not copy the crash report."
+                    }
                     panel.revalidate()
                     panel.repaint()
                 }
                 "safe_mode" -> {
                     // Restart in Safe Mode
                     try {
-                        File(crashDir, ".safe_mode").createNewFile()
+                        File(PlatformPaths.appDataDir, ".safe_mode").createNewFile()
                         footerLabel.text = "<html><font size='2' color='#E65100'><b>Safe Mode armed (.safe_mode created). Relaunch app to enter Safe Mode.</b></font></html>"
                         panel.revalidate()
                         panel.repaint()

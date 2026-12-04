@@ -432,7 +432,7 @@ class SearchViewModel(
                                     if (com.lagradost.cloudstream3.desktop.sandbox.SandboxedPluginManager.isEnabled()) {
                                         com.lagradost.cloudstream3.desktop.sandbox.SandboxedPluginManager.loadPlugin(jar)
                                     } else {
-                                        ExtensionLoader.loadAndInit(jar)
+                                        com.lagradost.cloudstream3.desktop.repo.PluginUpdateEngine.loadLocalPlugin(jar)
                                     }
                                     anyMounted = true
                                     AppLogger.i("Search: Mounted lazy plugin on-demand: ${jar.name}")
@@ -561,7 +561,7 @@ class SearchViewModel(
                                 if (com.lagradost.cloudstream3.desktop.sandbox.SandboxedPluginManager.isEnabled()) {
                                     com.lagradost.cloudstream3.desktop.sandbox.SandboxedPluginManager.loadPlugin(jar)
                                 } else {
-                                    ExtensionLoader.loadAndInit(jar)
+                                    com.lagradost.cloudstream3.desktop.repo.PluginUpdateEngine.loadLocalPlugin(jar)
                                 }
                                 anyMounted = true
                             } catch (e: Throwable) {

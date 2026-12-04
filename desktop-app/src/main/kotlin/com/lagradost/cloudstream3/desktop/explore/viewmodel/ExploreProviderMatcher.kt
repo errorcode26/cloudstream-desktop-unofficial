@@ -7,6 +7,9 @@ import com.lagradost.cloudstream3.desktop.data.providers.LazyPluginProvider
 import com.lagradost.cloudstream3.desktop.explore.models.ExploreItem
 import com.lagradost.cloudstream3.desktop.explore.models.ProviderMatch
 import com.lagradost.cloudstream3.desktop.explore.search.AddonSearchResultGroup
+import com.lagradost.cloudstream3.desktop.init.SafeModeState
+import com.lagradost.cloudstream3.desktop.init.loadPluginForJarOnDemand
+import com.lagradost.cloudstream3.desktop.init.remainingPluginArchives
 import com.lagradost.cloudstream3.desktop.metadata.stremio.StremioAddonClient
 import com.lagradost.cloudstream3.desktop.repo.ActiveProviderRepository
 import com.lagradost.cloudstream3.desktop.torrent.DesktopTorrentEngine
@@ -15,11 +18,13 @@ import com.lagradost.common.logging.AppLogger
 import com.lagradost.runtime.executor.SafePluginInvoker
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.coroutineScope
-import kotlinx.coroutines.joinAll
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.channelFlow
+import kotlinx.coroutines.flow.runningFold
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
-import java.util.concurrent.CopyOnWriteArrayList
 
 /**
  * Handles provider discovery, plugin searching, Stremio metadata enrichment,
@@ -27,85 +32,59 @@ import java.util.concurrent.CopyOnWriteArrayList
  */
 internal object ExploreProviderMatcher {
 
-    fun getResolvedRealProviders(): List<MainAPI> {
-        var allProviders = ActiveProviderRepository.allRealProviders.value
-        val hasLazyStubs = allProviders.any { it is LazyPluginProvider }
-        val loadedProviders = allProviders.filter {
-            ActiveProviderRepository.isRealContentProvider(it) &&
-                it !is LazyPluginProvider
-        }
-        if (hasLazyStubs || loadedProviders.isEmpty()) {
-            com.lagradost.cloudstream3.desktop.init.loadAllRemainingPlugins()
-            ActiveProviderRepository.refreshProviders()
-            allProviders = ActiveProviderRepository.allRealProviders.value
-        }
-        return allProviders.filter {
-            ActiveProviderRepository.isRealContentProvider(it) &&
-                it !is LazyPluginProvider
-        }.ifEmpty {
-            APIHolder.allProviders.filter {
-                ActiveProviderRepository.isRealContentProvider(it) &&
-                    it !is LazyPluginProvider
-            }
-        }
+    private fun readyProviders(): List<MainAPI> {
+        val selected = ActiveProviderRepository.currentSelectedProvider.value
+        return APIHolder.allProviders.filter {
+            it !is LazyPluginProvider && ActiveProviderRepository.isRealContentProvider(it)
+        }.sortedBy { it !== selected }
     }
 
-    suspend fun searchPlugins(
-        query: String,
+    private fun <T : Any> searchProviders(
         searchSemaphore: Semaphore,
-    ): List<AddonSearchResultGroup> = coroutineScope {
-        val activeProviders = getResolvedRealProviders()
-        if (activeProviders.isEmpty()) return@coroutineScope emptyList()
-        val p2pReady = DesktopTorrentEngine.isP2pReady
-        val targetProviders = activeProviders.filter {
-            (it.hasMainPage || it.supportedTypes.isNotEmpty()) &&
-                (p2pReady || !DesktopTorrentEngine.isPureTorrentProvider(it))
-        }
-
-        val pluginGroups = CopyOnWriteArrayList<AddonSearchResultGroup>()
-        val jobs = targetProviders.map { provider ->
-            launch {
-                searchSemaphore.withPermit {
-                    try {
-                        val res = SafePluginInvoker.invokeOrNull(
-                            tag = "Explore:PluginSearch:${provider.name}",
-                            timeoutMs = SafePluginInvoker.TIMEOUT_SEARCH_MS,
-                        ) {
-                            provider.search(query, 1)
-                        }
-                        val items = res?.items
-                        if (!items.isNullOrEmpty()) {
-                            val exploreItems = items.map { searchRes ->
-                                val itemType = when (searchRes.type) {
-                                    TvType.TvSeries -> "series"
-                                    TvType.Anime,
-                                    TvType.AnimeMovie,
-                                    TvType.OVA,
-                                    -> "anime"
-                                    TvType.Movie -> "movie"
-                                    else -> "movie"
-                                }
-                                ExploreItem(
-                                    id = searchRes.url,
-                                    type = itemType,
-                                    name = searchRes.name,
-                                    posterUrl = searchRes.posterUrl,
-                                    providerName = provider.name,
-                                    itemUrl = searchRes.url,
-                                    genres = emptyList(),
-                                )
-                            }
-                            pluginGroups.add(AddonSearchResultGroup(addonName = provider.name, items = exploreItems))
-                        }
-                    } catch (e: Exception) {
-                        AppLogger.d("ExploreProviderMatcher", "Live provider search error for ${provider.name}: ${e.message}")
-                    }
+        search: suspend (MainAPI) -> T?,
+    ): Flow<T> = searchAvailableProviders(
+        ready = ::readyProviders,
+        loadRemaining = { onAvailable ->
+            if (!SafeModeState.isSafeMode.value) {
+                for (archive in remainingPluginArchives()) {
+                    if (SafeModeState.isSafeMode.value) break
+                    if (loadPluginForJarOnDemand(archive)) onAvailable()
                 }
             }
-        }
-        jobs.forEach { it.join() }
-        pluginGroups.toList()
-    }
+        },
+        providerKey = ActiveProviderRepository::getProviderKey,
+        searchSemaphore = searchSemaphore,
+        search = search,
+    )
+
+    fun searchPlugins(
+        query: String,
+        searchSemaphore: Semaphore,
+    ): Flow<List<AddonSearchResultGroup>> = searchProviders(searchSemaphore) { provider ->
+        if ((!provider.hasMainPage && provider.supportedTypes.isEmpty()) ||
+            (!DesktopTorrentEngine.isP2pReady && DesktopTorrentEngine.isPureTorrentProvider(provider))
+        ) return@searchProviders null
+        val results = SafePluginInvoker.invokeOrNull(
+            tag = "Explore:PluginSearch:${provider.name}",
+            timeoutMs = SafePluginInvoker.TIMEOUT_SEARCH_MS,
+        ) { provider.search(query, 1) }?.items.orEmpty()
+        if (results.isEmpty()) return@searchProviders null
+        AddonSearchResultGroup(addonName = provider.name, items = results.map { result ->
+            ExploreItem(
+                id = result.url,
+                type = when (result.type) {
+                    TvType.TvSeries -> "series"
+                    TvType.Anime, TvType.AnimeMovie, TvType.OVA -> "anime"
+                    else -> "movie"
+                },
+                name = result.name,
+                posterUrl = result.posterUrl,
+                providerName = provider.name,
+                itemUrl = result.url,
+                genres = emptyList(),
+            )
+        })
+    }.runningFold(emptyList()) { groups, group -> groups + group }
 
     suspend fun resolveProviderMatches(
         item: ExploreItem,
@@ -130,65 +109,59 @@ internal object ExploreProviderMatcher {
                     )
                     onEnrichmentUpdated(enriched)
                 }
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 AppLogger.d("ExploreProviderMatcher", "Stremio meta enrichment skipped: ${e.message}")
             }
         }
 
-        // 2. Query active content providers
-        val activeProviders = getResolvedRealProviders()
-        if (activeProviders.isEmpty()) {
-            onMatchesUpdated(emptyList())
-            return@coroutineScope
-        }
-
         val cleanTitle = CardTitleSanitizer.sanitize(item.name).displayTitle
         val searchTitle = cleanTitle.ifBlank { item.name }
-        val aggregatedMatches = CopyOnWriteArrayList<ProviderMatch>()
+        val aggregatedMatches = mutableListOf<ProviderMatch>()
+        searchProviders(searchSemaphore) { provider ->
+            val results = SafePluginInvoker.invokeOrNull(
+                tag = "Explore:Search:${provider.name}",
+                timeoutMs = SafePluginInvoker.TIMEOUT_SEARCH_MS,
+            ) { provider.search(searchTitle, 1) }?.items.orEmpty()
+            results.mapNotNull { result ->
+                if (!ExploreFilterEngine.isTitleRelevant(searchTitle, result.name)) return@mapNotNull null
+                val meta = CardTitleSanitizer.sanitize(result.name)
+                ProviderMatch(provider.name, result, meta.displayTitle, meta.qualityText, meta.hasSub, meta.hasDub)
+            }.takeIf { it.isNotEmpty() }
+        }.collect { matches ->
+            aggregatedMatches.addAll(matches)
+            if (!refresh) onMatchesUpdated(aggregatedMatches.toList())
+        }
+        onMatchesUpdated(aggregatedMatches.toList())
+    }
+}
 
-        val jobs = activeProviders.map { provider ->
+internal fun <T : Any> searchAvailableProviders(
+    ready: () -> List<MainAPI>,
+    loadRemaining: suspend (onAvailable: () -> Unit) -> Unit,
+    providerKey: (MainAPI) -> String,
+    searchSemaphore: Semaphore,
+    search: suspend (MainAPI) -> T?,
+): Flow<T> = channelFlow {
+    val dispatched = mutableSetOf<String>()
+    fun dispatchReady() {
+        coroutineContext.ensureActive()
+        for (provider in ready()) {
+            if (!dispatched.add(providerKey(provider))) continue
             launch {
                 searchSemaphore.withPermit {
                     try {
-                        val res = SafePluginInvoker.invokeOrNull(
-                            tag = "Explore:Search:${provider.name}",
-                            timeoutMs = SafePluginInvoker.TIMEOUT_SEARCH_MS,
-                        ) {
-                            provider.search(searchTitle, 1)
-                        }
-
-                        val searchItems = res?.items
-                        if (!searchItems.isNullOrEmpty()) {
-                            val validMatches = mutableListOf<ProviderMatch>()
-                            for (searchRes in searchItems) {
-                                if (ExploreFilterEngine.isTitleRelevant(searchTitle, searchRes.name)) {
-                                    val meta = CardTitleSanitizer.sanitize(searchRes.name)
-                                    validMatches.add(
-                                        ProviderMatch(
-                                            providerName = provider.name,
-                                            searchResponse = searchRes,
-                                            displayTitle = meta.displayTitle,
-                                            qualityText = meta.qualityText,
-                                            hasSub = meta.hasSub,
-                                            hasDub = meta.hasDub,
-                                        ),
-                                    )
-                                }
-                            }
-                            if (validMatches.isNotEmpty()) {
-                                aggregatedMatches.addAll(validMatches)
-                                if (!refresh) onMatchesUpdated(aggregatedMatches.toList())
-                            }
-                        }
+                        search(provider)?.let { send(it) }
+                    } catch (e: CancellationException) {
+                        throw e
                     } catch (e: Exception) {
-                        if (e is CancellationException) throw e
                         AppLogger.d("ExploreProviderMatcher", "Provider search error for ${provider.name}: ${e.message}")
                     }
                 }
             }
         }
-
-        jobs.joinAll()
-        onMatchesUpdated(aggregatedMatches.toList())
     }
+    dispatchReady()
+    loadRemaining(::dispatchReady)
 }

@@ -50,6 +50,7 @@ fun DesktopAppShell(
     showTopBar: Boolean = true,
     applySafePadding: Boolean = false,
     onOpenProfileManager: (() -> Unit)? = null,
+    browsingActive: Boolean = true,
     content: @Composable () -> Unit,
 ) {
     val appearance = rememberDesktopAppearance()
@@ -59,7 +60,7 @@ fun DesktopAppShell(
     val windowInfo = androidx.compose.ui.platform.LocalWindowInfo.current
     val windowState = LocalWindowState.current
     val isWindowVisibleActive =
-        !(windowState?.isMinimized ?: false) &&
+        browsingActive && !(windowState?.isMinimized ?: false) &&
             !com.lagradost.cloudstream3.desktop.ui.components.GlobalDialogState.isAnyDialogOpen
     val isUiForegroundActive = windowInfo.isWindowFocused && isWindowVisibleActive
 

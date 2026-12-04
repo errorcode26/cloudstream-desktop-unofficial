@@ -26,13 +26,17 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.drop
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.onStart
 import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import java.util.Collections
 import java.util.LinkedHashMap
+import java.util.concurrent.atomic.AtomicLong
 
 class ExploreViewModel(
     private val getWatchHistory: GetWatchHistory = AppContainerHolder.container.getWatchHistory,
@@ -46,6 +50,7 @@ class ExploreViewModel(
     private var loadPlatformShelvesJob: Job? = null
     private var providerSearchJob: Job? = null
     private var liveSearchJob: Job? = null
+    private val liveSearchGeneration = AtomicLong()
     private var collectionLoadJob: Job? = null
 
     private val searchSemaphore = Semaphore(8)
@@ -389,7 +394,6 @@ class ExploreViewModel(
         }
     }
 
-    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
     private fun updateSearchQuery(query: String) {
         val trimmed = query.trim()
         if (trimmed.isEmpty()) {
@@ -397,101 +401,66 @@ class ExploreViewModel(
             return
         }
 
+        val generation = liveSearchGeneration.incrementAndGet()
+        liveSearchJob?.cancel()
+        val scope = uiState.value.searchScope
         updateState {
             copy(
                 searchQuery = query,
                 displayItems = ExploreFilterEngine.applyFilters(rawItems, query, selectedYear, selectedGenre),
+                searchResults = null,
                 isLiveSearching = true,
             )
         }
 
-        liveSearchJob?.cancel()
         liveSearchJob = viewModelScope.launch(Dispatchers.IO) {
             delay(250L)
             try {
-                when (uiState.value.searchScope) {
-                    ExploreSearchScope.ADDONS -> {
-                        val enabledAddons = StremioAddonManager.addons.value.filter { it.enabled }
-                        ExploreSearchEngine.searchFlow(
+                val addonResults = ExploreSearchEngine.searchFlow(
+                    query = trimmed,
+                    enabledAddons = StremioAddonManager.addons.value.filter { it.enabled },
+                    limitPerCategory = 24,
+                )
+                val pluginResults = ExploreProviderMatcher.searchPlugins(trimmed, searchSemaphore)
+                val results = when (scope) {
+                    ExploreSearchScope.ADDONS -> addonResults
+                    ExploreSearchScope.PLUGINS -> pluginResults.map { groups ->
+                        val items = groups.flatMap { it.items }
+                        ExploreSearchResults(
                             query = trimmed,
-                            enabledAddons = enabledAddons,
-                            limitPerCategory = 24,
-                        ).collect { results ->
-                            updateState {
-                                copy(
-                                    searchResults = results,
-                                    isLiveSearching = false,
-                                )
-                            }
-                        }
-                    }
-                    ExploreSearchScope.PLUGINS -> {
-                        val pluginResults = ExploreProviderMatcher.searchPlugins(trimmed, searchSemaphore)
-                        val top = pluginResults.firstOrNull()?.items?.firstOrNull()
-                        val movies = pluginResults.flatMap { it.items }.filter { it.type == "movie" }
-                        val series = pluginResults.flatMap { it.items }.filter { it.type == "series" }
-                        val anime = pluginResults.flatMap { it.items }.filter { it.type == "anime" }
-                        val results = ExploreSearchResults(
-                            query = trimmed,
-                            topMatch = top,
-                            movies = movies,
-                            series = series,
-                            anime = anime,
-                            addonGroups = pluginResults,
+                            topMatch = items.firstOrNull(),
+                            movies = items.filter { it.type == "movie" },
+                            series = items.filter { it.type == "series" },
+                            anime = items.filter { it.type == "anime" },
+                            addonGroups = groups,
                         )
-                        updateState {
-                            copy(
-                                searchResults = results,
-                                isLiveSearching = false,
-                            )
-                        }
                     }
-                    ExploreSearchScope.ALL -> {
-                        val enabledAddons = StremioAddonManager.addons.value.filter { it.enabled }
-                        var currentResults = ExploreSearchResults(query = trimmed)
-                        val pluginDeferred = async { ExploreProviderMatcher.searchPlugins(trimmed, searchSemaphore) }
-
-                        val addonJob = launch {
-                            ExploreSearchEngine.searchFlow(
-                                query = trimmed,
-                                enabledAddons = enabledAddons,
-                                limitPerCategory = 24,
-                            ).collect { addonRes ->
-                                currentResults = addonRes
-                                val pluginGroups = if (pluginDeferred.isCompleted) pluginDeferred.getCompleted() else emptyList()
-                                updateState {
-                                    copy(
-                                        searchResults = currentResults.copy(
-                                            addonGroups = currentResults.addonGroups + pluginGroups,
-                                        ),
-                                        isLiveSearching = !pluginDeferred.isCompleted,
-                                    )
-                                }
-                            }
-                        }
-
-                        val pluginGroups = pluginDeferred.await()
-                        addonJob.join()
-                        updateState {
-                            copy(
-                                searchResults = currentResults.copy(
-                                    addonGroups = currentResults.addonGroups + pluginGroups,
-                                ),
-                                isLiveSearching = false,
-                            )
-                        }
+                    ExploreSearchScope.ALL -> combine(
+                        addonResults.onStart { emit(ExploreSearchResults(query = trimmed)) },
+                        pluginResults,
+                    ) { addons, groups -> addons.copy(addonGroups = addons.addonGroups + groups) }
+                }
+                results.collect { latest ->
+                    updateState {
+                        if (liveSearchGeneration.get() == generation && searchQuery == query) copy(searchResults = latest)
+                        else this
                     }
                 }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
                 AppLogger.w(TAG, "Explore search failed: ${e.message}")
-                updateState { copy(isLiveSearching = false) }
+            } finally {
+                updateState {
+                    if (liveSearchGeneration.get() == generation && searchQuery == query) copy(isLiveSearching = false)
+                    else this
+                }
             }
         }
     }
 
     private fun clearSearchQuery() {
+        liveSearchGeneration.incrementAndGet()
         liveSearchJob?.cancel()
         updateState {
             copy(

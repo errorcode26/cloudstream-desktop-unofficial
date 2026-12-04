@@ -28,6 +28,14 @@ fun initWindowsEnvironment() {
 
     if (System.getProperty("os.name").lowercase().contains("win")) {
         try {
+            // WebView2 can paint its default white before the controller callback runs.
+            if (!Kernel32.INSTANCE.SetEnvironmentVariableW(
+                    com.sun.jna.WString("WEBVIEW2_DEFAULT_BACKGROUND_COLOR"),
+                    com.sun.jna.WString("00000000"),
+                )
+            ) {
+                AppLogger.w("WindowsWindowManager", "Could not set the initial WebView2 background")
+            }
             Kernel32.INSTANCE.SetEnvironmentVariableW(
                 com.sun.jna.WString("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS"),
                 com.sun.jna.WString("--allow-file-access-from-files --disable-web-security --allow-running-insecure-content --default-background-color=00000000 --disk-cache-size=1 --disable-application-cache --aggressive-cache-discard"),

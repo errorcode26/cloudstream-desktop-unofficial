@@ -4,8 +4,12 @@ import com.lagradost.common.logging.AppLogger
 import com.lagradost.common.logging.LogBuffer
 
 object DesktopErrorReporter {
+    private const val MAX_RETAINED_ERRORS = 100
+    private const val MAX_ERROR_CHARS = 8 * 1024
+
     private val lock = Any()
-    private val errors = mutableListOf<String>()
+    private val errors = ArrayDeque<String>()
+    private var errorCount = 0
 
     @Volatile
     var onUpdate: ((Int) -> Unit)? = null
@@ -22,7 +26,9 @@ object DesktopErrorReporter {
             }
         }
         synchronized(lock) {
-            errors.add(message)
+            if (errors.size == MAX_RETAINED_ERRORS) errors.removeFirst()
+            errors.addLast(message.take(MAX_ERROR_CHARS))
+            errorCount++
         }
         AppLogger.i(message)
         onUpdate?.invoke(getCount())
@@ -40,7 +46,7 @@ object DesktopErrorReporter {
 
     fun getCount(): Int {
         synchronized(lock) {
-            return errors.size
+            return errorCount
         }
     }
 }

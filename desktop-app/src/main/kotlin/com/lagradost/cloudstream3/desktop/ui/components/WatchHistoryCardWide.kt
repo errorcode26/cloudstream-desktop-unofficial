@@ -335,7 +335,7 @@ fun WatchHistoryCardWide(
                         // Top & Middle Content Group
                         Column(verticalArrangement = Arrangement.spacedBy(if (isNarrow) 3.dp else 4.dp)) {
                             // 🔌 Provider Branding (if enabled in appearance settings)
-                            if (provider == null) {
+                            if (onReLink != null) {
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
                                     verticalAlignment = Alignment.CenterVertically,
@@ -346,7 +346,7 @@ fun WatchHistoryCardWide(
                                         border = BorderStroke(1.dp, Color(0xFFFFA726).copy(alpha = 0.5f)),
                                     ) {
                                         Text(
-                                            text = "Re-Link Source",
+                                            text = "Source missing",
                                             fontSize = 9.sp,
                                             fontWeight = FontWeight.Bold,
                                             color = Color.White,
@@ -354,7 +354,7 @@ fun WatchHistoryCardWide(
                                         )
                                     }
                                 }
-                            } else if (!effectiveCleanMode && effectiveBadgeMode != ProviderBadgeDisplayMode.HIDDEN) {
+                            } else if (provider != null && !effectiveCleanMode && effectiveBadgeMode != ProviderBadgeDisplayMode.HIDDEN) {
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
                                     verticalAlignment = Alignment.CenterVertically,

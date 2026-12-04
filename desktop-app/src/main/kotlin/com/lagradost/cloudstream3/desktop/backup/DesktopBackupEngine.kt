@@ -17,6 +17,7 @@ import com.lagradost.cloudstream3.desktop.profile.Profile
 import com.lagradost.cloudstream3.desktop.profile.ProfileManager
 import com.lagradost.cloudstream3.desktop.repo.ActiveProviderRepository
 import com.lagradost.cloudstream3.desktop.repo.DesktopRepositoryManager
+import com.lagradost.cloudstream3.desktop.repo.PluginUpdateEngine
 import com.lagradost.cloudstream3.desktop.repo.Repository
 import com.lagradost.cloudstream3.desktop.sandbox.SandboxedPluginManager
 import com.lagradost.cloudstream3.desktop.ui.theme.AppearanceConfig
@@ -626,7 +627,7 @@ object DesktopBackupEngine {
 
         runCatching { DesktopRepositoryManager.initialize() }
         if (restoreExtensionBinaries && reloadRuntimeComponents) {
-            runCatching { ExtensionLoader.rescanAndLoadNewPlugins(extDir) }
+            runCatching { PluginUpdateEngine.rescanAndLoadNewPlugins(extDir) }
         }
     }
 

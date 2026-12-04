@@ -82,6 +82,64 @@ class CrashRecoveryManagerTest {
         assertFalse(CrashRecoveryManager.hasCrashDetected)
     }
 
+    @Test
+    fun `fatal report survives removal of the active marker and stays on disk after dismissal`() {
+        val dataDir = tempDir.toFile()
+        val failure = IllegalStateException("Synthetic failure token=fixture-secret")
+        val report = CrashReports.fatal(dataDir, Thread.currentThread(), failure, failure, "Fixture.kt:42")
+        val saved = CrashReports.writeLatest(dataDir, report)
+        assertTrue(saved.readText().contains("Fixture.kt:42"))
+        assertTrue(saved.readText().contains("IllegalStateException"))
+        assertFalse(saved.readText().contains("fixture-secret"))
+        assertFalse(File(dataDir, ".session_active").exists())
+
+        CrashRecoveryManager.checkPreviousSession()
+        assertTrue(CrashRecoveryManager.hasCrashDetected)
+        assertTrue(saved.readText() == report)
+        CrashRecoveryManager.markCleanShutdown()
+        CrashRecoveryManager.checkPreviousSession()
+        assertTrue(CrashRecoveryManager.hasCrashDetected)
+        CrashRecoveryManager.dismiss()
+        CrashRecoveryManager.markCleanShutdown()
+        CrashRecoveryManager.checkPreviousSession()
+        assertFalse(CrashRecoveryManager.hasCrashDetected)
+        assertTrue(saved.readText() == report)
+    }
+
+    @Test
+    fun `abrupt exit saves the log tail even when there is no exception or native crash file`() {
+        val dataDir = tempDir.toFile()
+        File(dataDir, ".session_active").writeText("99999999")
+        File(PlatformPaths.logsDir, "app.log").writeText("Last activity before exit\n")
+
+        CrashRecoveryManager.checkPreviousSession()
+        val report = CrashReports.latestFile(dataDir).readText()
+
+        assertTrue(CrashRecoveryManager.hasCrashDetected)
+        assertTrue(report.contains("Process ID: 99999999"))
+        assertTrue(report.contains("Last activity before exit"))
+        assertTrue(report.contains("exited without recording an exception"))
+    }
+
+    @Test
+    fun `native recovery uses only the matching PID and excludes JVM command details`() {
+        val dataDir = tempDir.toFile()
+        val marker = File(dataDir, ".session_active")
+        marker.writeText("99999999")
+        assertTrue(marker.setLastModified(System.currentTimeMillis() - 10_000L))
+        File(dataDir, "hs_err_pid99999999.log").writeText(
+            "Matching native crash\n---------------  S U M M A R Y ------------\nCommand Line: private-detail\n",
+        )
+        File(dataDir, "hs_err_pid827.log").writeText("Unrelated native crash")
+
+        CrashRecoveryManager.checkPreviousSession()
+        val report = CrashReports.latestFile(dataDir).readText()
+
+        assertTrue(report.contains("Matching native crash"))
+        assertFalse(report.contains("Unrelated native crash"))
+        assertFalse(report.contains("private-detail"))
+    }
+
     private fun assertEqualsCurrentPid(lockFile: File) {
         val stored = lockFile.readText().trim().toLongOrNull()
         assertTrue(stored == ProcessHandle.current().pid())

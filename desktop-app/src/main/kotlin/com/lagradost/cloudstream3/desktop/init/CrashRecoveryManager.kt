@@ -30,61 +30,25 @@ object CrashRecoveryManager {
      */
     fun checkPreviousSession() {
         try {
-            val wasActive = sessionLockFile.exists()
-            var isAbnormalExit = false
+            val appDataDir = PlatformPaths.appDataDir
+            val marker = sessionLockFile
+            val previousStartedAt = marker.lastModified()
+            val previousPid = marker.readDiagnosticHead().trim().toLongOrNull()
+            val previousProcessIsAlive = previousPid != null && previousPid > 0 &&
+                ProcessHandle.of(previousPid).map { it.isAlive }.orElse(false)
+            val unexpectedExit = marker.isFile && !previousProcessIsAlive
+            val report = CrashReports.latestFile(appDataDir)
+            val lastAcknowledged = acknowledgedCrashFile.readDiagnosticHead().trim().toLongOrNull() ?: 0L
 
-            if (wasActive) {
-                val previousPid = try {
-                    sessionLockFile.readText().trim().toLongOrNull()
-                } catch (_: Throwable) {
-                    null
-                }
-
-                // If previous PID is still running right now, it is a concurrent instance, not a crash
-                val isProcessStillAlive = previousPid != null && try {
-                    ProcessHandle.of(previousPid).map { it.isAlive }.orElse(false)
-                } catch (_: Throwable) {
-                    false
-                }
-
-                if (!isProcessStillAlive) {
-                    isAbnormalExit = true
+            if (unexpectedExit && (!report.isFile || report.lastModified() < previousStartedAt)) {
+                try {
+                    CrashReports.writeLatest(appDataDir, CrashReports.unexpectedExit(appDataDir, previousPid, previousStartedAt))
+                } catch (e: Exception) {
+                    AppLogger.w("CrashRecoveryManager: Could not save the previous session report: ${e.javaClass.simpleName}")
                 }
             }
-
-            // Only evaluate crash dumps if the previous session exited abnormally
-            if (isAbnormalExit) {
-                val lastAckTime = if (acknowledgedCrashFile.exists()) {
-                    acknowledgedCrashFile.readText().trim().toLongOrNull() ?: 0L
-                } else {
-                    0L
-                }
-
-                val crashLog = File(PlatformPaths.appDataDir, "crash.log")
-                val latestFatalTime = if (crashLog.exists()) crashLog.lastModified() else 0L
-
-                val latestNativeCrashTime = listOf(PlatformPaths.appDataDir, PlatformPaths.sandboxDir).flatMap { dir ->
-                    dir.listFiles { f -> f.name.startsWith("hs_err_pid") && f.name.endsWith(".log") }?.toList() ?: emptyList()
-                }.maxOfOrNull { it.lastModified() } ?: 0L
-
-                val latestCrashTime = maxOf(latestFatalTime, latestNativeCrashTime)
-
-                AppLogger.w("CrashRecoveryManager: Previous session ended abnormally (latestCrashTime=$latestCrashTime, lastAckTime=$lastAckTime)")
-                hasCrashDetected = true
-
-                if (latestCrashTime > 0) {
-                    acknowledgedCrashFile.writeText(latestCrashTime.toString())
-                }
-            } else {
-                hasCrashDetected = false
-            }
-
-            // Write current running PID as active marker
-            try {
-                sessionLockFile.writeText(ProcessHandle.current().pid().toString())
-            } catch (_: Throwable) {
-                sessionLockFile.writeText(System.currentTimeMillis().toString())
-            }
+            hasCrashDetected = unexpectedExit || report.lastModified() > lastAcknowledged
+            marker.writeText(ProcessHandle.current().pid().toString())
         } catch (t: Throwable) {
             AppLogger.d("CrashRecoveryManager: Session check warning: ${t.message}")
         }
@@ -102,9 +66,11 @@ object CrashRecoveryManager {
     }
 
     fun dismiss() {
+        if (!hasCrashDetected) return
         hasCrashDetected = false
         try {
-            acknowledgedCrashFile.writeText(System.currentTimeMillis().toString())
+            val reportTimestamp = CrashReports.latestFile(PlatformPaths.appDataDir).lastModified()
+            acknowledgedCrashFile.writeText(reportTimestamp.toString())
         } catch (e: Throwable) { AppLogger.d("CrashRecoveryManager", "Session marker operation note: ${e.message}") }
     }
 }

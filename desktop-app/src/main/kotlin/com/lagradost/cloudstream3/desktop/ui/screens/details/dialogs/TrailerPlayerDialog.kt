@@ -11,10 +11,11 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -25,6 +26,9 @@ import androidx.compose.ui.awt.SwingPanel
 import com.lagradost.cloudstream3.desktop.player.webview.NativePlayerBridge
 import com.lagradost.cloudstream3.desktop.ui.components.CloudstreamCustomDialog
 import com.lagradost.cloudstream3.desktop.ui.screens.details.contract.TrailerData
+import com.lagradost.cloudstream3.desktop.ui.components.AppToastManager
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.launch
 import java.awt.Canvas
 import java.awt.event.ComponentAdapter
 import java.awt.event.ComponentEvent
@@ -86,41 +90,23 @@ fun TrailerPlayerDialog(
         if (trailer == null) return@CloudstreamCustomDialog
 
         val embedUrl = remember(trailer) { resolveTrailerEmbedUrl(trailer) }
-        LaunchedEffect(Unit) {
-            NativePlayerBridge.syncUiScale(1.0f)
-        }
-
-        DisposableEffect(trailer) {
-            NativePlayerBridge.setEventListener(object : NativePlayerBridge.NativePlayerEventListener {
-                override fun onPlayerEvent(type: String, value: String) {
-                    if (type == "close" || value.contains("\"close\"")) {
-                        onDismissRequest()
-                    }
-                }
-            })
-
-            onDispose {
-                NativePlayerBridge.setEventListener(null)
-                // Async teardown
-                    NativePlayerBridge.destroyWebViewAsync()
-                if (false) {
-                    // unused
-                    // unused
-                }
-            }
+        val scope = rememberCoroutineScope()
+        val dismiss by rememberUpdatedState(onDismissRequest)
+        val session = remember(trailer) { NativePlayerBridge.newSession() }
+        DisposableEffect(session) {
+            onDispose { session.close() }
         }
 
         val canvas = remember(trailer) {
             object : Canvas() {
                 private var isSyncing = false
+                private var windowPreparation: kotlinx.coroutines.Job? = null
 
                 fun syncPhysicalBounds() {
                     if (isSyncing || !isDisplayable || width <= 0 || height <= 0) return
                     isSyncing = true
                     try {
-                        NativePlayerBridge.resizeWebViewForComponent(this)
-
-
+                        session.ifCurrent { NativePlayerBridge.resizeWebViewForComponent(this) }
                     } catch (e: Throwable) {
                         com.lagradost.common.logging.AppLogger.e("TrailerDialog: Failed to sync physical bounds", e)
                     } finally {
@@ -173,15 +159,42 @@ fun TrailerPlayerDialog(
                         val (physW, physH) = NativePlayerBridge.getPhysicalDimensions(this)
                         val w = if (physW > 0) physW else width.coerceAtLeast(1)
                         val h = if (physH > 0) physH else height.coerceAtLeast(1)
-                        NativePlayerBridge.syncUiScale(1.0f)
-
-                        NativePlayerBridge.safeInitWebView(wid, w, h)
-                        NativePlayerBridge.loadUrl(embedUrl)
-
-                        SwingUtilities.invokeLater { syncPhysicalBounds() }
+                        windowPreparation = scope.launch {
+                            val handle = try {
+                                session.awaitWindow(wid, w, h)
+                            } catch (e: CancellationException) {
+                                throw e
+                            } catch (e: Throwable) {
+                                com.lagradost.common.logging.AppLogger.e("TrailerDialog: Failed to open WebView", e)
+                                0L
+                            }
+                            if (handle == 0L) {
+                                AppToastManager.showError("Could not open the trailer window.")
+                                return@launch
+                            }
+                            session.ifCurrent {
+                                NativePlayerBridge.syncUiScale(1.0f)
+                                NativePlayerBridge.setEventListener(object : NativePlayerBridge.NativePlayerEventListener {
+                                    override fun onPlayerEvent(type: String, value: String) {
+                                        if (type == "close" || value.contains("\"close\"")) {
+                                            SwingUtilities.invokeLater {
+                                                if (session.isCurrent()) dismiss()
+                                            }
+                                        }
+                                    }
+                                })
+                                NativePlayerBridge.loadUrl(embedUrl)
+                            }
+                            SwingUtilities.invokeLater { syncPhysicalBounds() }
+                        }
                     } catch (e: Throwable) {
                         com.lagradost.common.logging.AppLogger.e("TrailerDialog: Failed to init WebView", e)
                     }
+                }
+
+                override fun removeNotify() {
+                    windowPreparation?.cancel()
+                    super.removeNotify()
                 }
 
                 @Suppress("OVERRIDE_DEPRECATION", "DEPRECATION")

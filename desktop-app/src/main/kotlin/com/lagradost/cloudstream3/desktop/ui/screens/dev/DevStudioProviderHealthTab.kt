@@ -34,7 +34,7 @@ internal fun ProviderHealthTabContent(
             .verticalScroll(rememberScrollState()),
     ) {
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text("JVM memory", style = MaterialTheme.typography.titleSmall)
+            Text("JVM and WebView2 resources", style = MaterialTheme.typography.titleSmall)
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 DesktopOutlinedButton(
                     enabled = !state.isCapturingMemory,

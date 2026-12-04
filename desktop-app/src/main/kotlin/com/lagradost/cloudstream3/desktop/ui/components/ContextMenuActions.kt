@@ -160,6 +160,17 @@ internal fun WatchHistoryContextMenuActions(
         },
     )
 
+    state.onReLink?.let { relink ->
+        ActionMenuItem(
+            text = "Relink source…",
+            icon = Icons.Default.Sync,
+            onClick = {
+                state.dismiss()
+                relink()
+            },
+        )
+    }
+
     ActionMenuItem(
         text = "Remove from Continue Watching",
         icon = Icons.Default.Delete,

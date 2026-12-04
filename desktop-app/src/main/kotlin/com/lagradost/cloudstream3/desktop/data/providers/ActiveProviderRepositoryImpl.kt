@@ -57,7 +57,7 @@ open class LazyPluginProvider(
                 if (SandboxedPluginManager.isEnabled()) {
                     SandboxedPluginManager.loadPlugin(jar)
                 } else {
-                    ExtensionLoader.loadAndInit(jar)
+                    com.lagradost.cloudstream3.desktop.repo.PluginUpdateEngine.loadLocalPlugin(jar)
                 }
                 com.lagradost.cloudstream3.desktop.repo.ActiveProviderRepository.refreshProviders()
             } catch (t: Throwable) {
@@ -280,7 +280,7 @@ class ActiveProviderRepositoryImpl(
                             if (SandboxedPluginManager.isEnabled()) {
                                 SandboxedPluginManager.loadPlugin(jar)
                             } else {
-                                ExtensionLoader.loadAndInit(jar)
+                                com.lagradost.cloudstream3.desktop.repo.PluginUpdateEngine.loadLocalPlugin(jar)
                             }
                             anyMounted = true
                             AppLogger.i("Mounted lazy plugin on-demand: ${jar.name}")
@@ -337,7 +337,7 @@ class ActiveProviderRepositoryImpl(
                             if (SandboxedPluginManager.isEnabled()) {
                                 SandboxedPluginManager.loadPlugin(jar)
                             } else {
-                                ExtensionLoader.loadAndInit(jar)
+                                com.lagradost.cloudstream3.desktop.repo.PluginUpdateEngine.loadLocalPlugin(jar)
                             }
                             AppLogger.i("Mounted lazy selected plugin on-demand: ${jar.name}")
                             refreshProviders()

@@ -66,8 +66,8 @@ import java.awt.Toolkit
  */
 fun main(args: Array<String> = emptyArray()) {
     initCrashHandler()
-    initWindowsEnvironment()
     com.lagradost.cloudstream3.desktop.init.CrashRecoveryManager.checkPreviousSession()
+    initWindowsEnvironment()
 
     // Disable Java's global URLConnection jar caching to prevent permanent file locks on Windows
     try {

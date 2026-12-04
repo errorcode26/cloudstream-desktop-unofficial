@@ -29,6 +29,7 @@ import com.lagradost.cloudstream3.desktop.ui.components.desktopLazyColumnBoundar
 import com.lagradost.cloudstream3.desktop.ui.navigation.Config
 import com.lagradost.cloudstream3.desktop.ui.screens.home.*
 import com.lagradost.cloudstream3.desktop.ui.screens.home.contract.HomeUiEvent
+import com.lagradost.cloudstream3.desktop.ui.screens.history.rememberWatchHistoryNavigation
 import com.lagradost.cloudstream3.desktop.ui.theme.AppearanceConfig
 import dev.chrisbanes.haze.hazeSource
 import kotlinx.coroutines.launch
@@ -301,6 +302,9 @@ fun ComposeHomeScreen(
 
                     if (showContinueWatching && historyList.isNotEmpty()) {
                         item(key = "home_continue_watching") {
+                            val historyNavigation = rememberWatchHistoryNavigation(onNavigate) { history ->
+                                viewModel.onEvent(HomeUiEvent.OnStartReLink(history))
+                            }
                             HomeHistoryRow(
                                 historyList = historyList,
                                 providers = providers,
@@ -309,15 +313,7 @@ fun ComposeHomeScreen(
                                 onViewAllClick = {
                                     onNavigate(Config.History)
                                 },
-                                onItemClick = { prov, hist ->
-                                    onNavigate(Config.Details(prov.name, hist.showUrl, hist.showName, hist.posterUrl, null, autoPlay = false, targetSeason = hist.season, targetEpisodeId = hist.episodeId))
-                                },
-                                onPlayClick = { prov, hist ->
-                                    onNavigate(Config.Details(prov.name, hist.showUrl, hist.showName, hist.posterUrl, null, autoPlay = true, targetSeason = hist.season, targetEpisodeId = hist.episodeId))
-                                },
-                                onReLinkClick = { hist ->
-                                    viewModel.onEvent(HomeUiEvent.OnStartReLink(hist))
-                                },
+                                navigation = historyNavigation,
                             )
                         }
                     }

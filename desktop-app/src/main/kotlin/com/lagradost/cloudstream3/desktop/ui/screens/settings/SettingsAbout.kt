@@ -19,16 +19,38 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.lagradost.cloudstream3.desktop.AppConfig
+import com.lagradost.cloudstream3.desktop.ui.components.AppToastManager
 import com.lagradost.cloudstream3.desktop.ui.components.DesktopOutlinedButton
 import com.lagradost.cloudstream3.desktop.ui.components.DesktopTextButton
+import com.lagradost.cloudstream3.desktop.ui.components.copyDiagnosticLogsToClipboard
+import com.lagradost.cloudstream3.desktop.ui.components.copyLastCrashReportToClipboard
 import com.lagradost.cloudstream3.desktop.utils.appScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 
 @Composable
 fun SettingsAbout() {
+    val scope = rememberCoroutineScope()
     var copiedDiagnostics by remember { mutableStateOf(false) }
     var copiedNotice by remember { mutableStateOf(false) }
+    var copyingLogs by remember { mutableStateOf(false) }
+
+    fun copyLogs(savedCrash: Boolean) {
+        if (copyingLogs) return
+        copyingLogs = true
+        scope.launch {
+            try {
+                val copied = if (savedCrash) copyLastCrashReportToClipboard() else copyDiagnosticLogsToClipboard()
+                if (copied) {
+                    AppToastManager.showSuccess(if (savedCrash) "Crash report copied to clipboard" else "Diagnostic logs copied to clipboard")
+                } else {
+                    AppToastManager.showError(if (savedCrash) "Could not copy a saved crash report" else "Failed to copy diagnostic logs")
+                }
+            } finally {
+                copyingLogs = false
+            }
+        }
+    }
 
     Column(
         modifier = Modifier.fillMaxWidth(),
@@ -133,19 +155,19 @@ fun SettingsAbout() {
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f))
             SettingsNavigationItem(
                 label = "Copy Full Diagnostic Logs",
-                subtitle = "Copy application logs, stream extraction details, and crash dumps directly to your clipboard.",
-                onClick = {
-                    if (com.lagradost.cloudstream3.desktop.ui.components.copyDiagnosticLogsToClipboard()) {
-                        com.lagradost.cloudstream3.desktop.ui.components.AppToastManager.showSuccess("Diagnostic logs copied to clipboard")
-                    } else {
-                        com.lagradost.cloudstream3.desktop.ui.components.AppToastManager.showError("Failed to copy diagnostic logs")
-                    }
-                },
+                subtitle = "Copy recent application logs and crash details to your clipboard.",
+                onClick = { copyLogs(savedCrash = false) },
+            )
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f))
+            SettingsNavigationItem(
+                label = "Copy Last Crash Report",
+                subtitle = "Copy the saved last-crash.txt report to your clipboard.",
+                onClick = { copyLogs(savedCrash = true) },
             )
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f))
             SettingsNavigationItem(
                 label = "Open Logs Folder",
-                subtitle = "Open the application logs folder in Windows Explorer to view or upload app.log.",
+                subtitle = "Open the folder containing app.log and last-crash.txt.",
                 onClick = {
                     if (com.lagradost.cloudstream3.desktop.ui.components.openLogsFolder()) {
                         com.lagradost.cloudstream3.desktop.ui.components.AppToastManager.showInfo("Opened logs folder in Explorer")

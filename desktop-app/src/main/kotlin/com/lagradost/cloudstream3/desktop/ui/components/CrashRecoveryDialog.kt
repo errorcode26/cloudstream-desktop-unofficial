@@ -16,7 +16,11 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
@@ -37,6 +41,8 @@ fun CrashRecoveryDialog() {
     val quarantinedFile = DatabaseFactory.lastQuarantinedBackupFile
     if (!CrashRecoveryManager.hasCrashDetected && quarantinedFile == null) return
     val scope = rememberCoroutineScope()
+    var copyingLogs by remember { mutableStateOf(false) }
+    val recoveringCrash = CrashRecoveryManager.hasCrashDetected
 
     CloudstreamAlertDialog(
         show = true,
@@ -68,7 +74,7 @@ fun CrashRecoveryDialog() {
                     text = if (quarantinedFile != null) {
                         "CloudStream Desktop detected SQLite corruption on startup and quarantined your previous database to ${quarantinedFile.name}. You can restore from an automatic safety backup under Settings -> Advanced -> Backup & Restore."
                     } else {
-                        "CloudStream Desktop detected that your last session closed unexpectedly or crashed. You can copy the full diagnostics to your clipboard, open the logs folder, or check your saved backups under Settings -> Advanced -> Backup & Restore."
+                        "CloudStream Desktop closed unexpectedly. Copy the crash report or find last-crash.txt in the logs folder."
                     },
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -121,14 +127,26 @@ fun CrashRecoveryDialog() {
 
                 DesktopButton(
                     onClick = {
-                        if (copyDiagnosticLogsToClipboard()) {
-                            AppToastManager.showSuccess("Full diagnostic logs copied to clipboard")
-                        } else {
-                            AppToastManager.showError("Failed to copy crash logs")
+                        if (!copyingLogs) {
+                            copyingLogs = true
+                            scope.launch {
+                                try {
+                                    val copied = (recoveringCrash && copyLastCrashReportToClipboard()) ||
+                                        copyDiagnosticLogsToClipboard()
+                                    if (copied) {
+                                        AppToastManager.showSuccess("Diagnostic logs copied to clipboard")
+                                        CrashRecoveryManager.dismiss()
+                                        DatabaseFactory.clearLastQuarantinedBackupNotice()
+                                    } else {
+                                        AppToastManager.showError("Failed to copy crash logs")
+                                    }
+                                } finally {
+                                    copyingLogs = false
+                                }
+                            }
                         }
-                        CrashRecoveryManager.dismiss()
-                        DatabaseFactory.clearLastQuarantinedBackupNotice()
                     },
+                    enabled = !copyingLogs,
                     colors = ButtonDefaults.buttonColors(
                         containerColor = MaterialTheme.colorScheme.error,
                         contentColor = MaterialTheme.colorScheme.onError,
@@ -140,7 +158,13 @@ fun CrashRecoveryDialog() {
                         modifier = Modifier.size(16.dp),
                     )
                     Spacer(Modifier.width(6.dp))
-                    Text("Copy Full Logs")
+                    Text(
+                        when {
+                            copyingLogs -> "Copying…"
+                            recoveringCrash -> "Copy Crash Report"
+                            else -> "Copy Diagnostics"
+                        },
+                    )
                 }
             }
         },
