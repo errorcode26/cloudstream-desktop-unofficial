@@ -133,7 +133,6 @@ import dev.chrisbanes.haze.HazeStyle
 import dev.chrisbanes.haze.HazeTint
 import dev.chrisbanes.haze.hazeEffect
 import java.util.Locale
-import kotlin.math.roundToInt
 
 private val StatusGreen = Color(0xFF4ADE80)
 private val StatusSky = Color(0xFF38BDF8)
@@ -421,15 +420,20 @@ private fun DetailsTrackerDrawerPanel(
                     HorizontalDivider(color = if (theme.isLightMode) theme.Divider.copy(alpha = 0.45f) else Color.White.copy(alpha = 0.09f))
                     Spacer(Modifier.height(12.dp))
 
+                    val awaitingInitialSimkl = providerId == TrackerIds.SIMKL && entry.remoteStatus == null && entry.isLoadingStatus
+                    val canSaveEntry = !entry.isSaving && (providerId != TrackerIds.SIMKL || entry.remoteStatus != null)
                     DesktopButton(
                         onClick = { onEvent(DetailsUiEvent.OnPushTrackerRemoteUpdate(providerId)) },
-                        enabled = !entry.isSaving,
+                        enabled = canSaveEntry,
                         modifier = Modifier.fillMaxWidth().height(44.dp),
                     ) {
-                        if (entry.isSaving) {
+                        if (entry.isSaving || awaitingInitialSimkl) {
                             CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = MaterialTheme.colorScheme.onPrimary)
                             Spacer(Modifier.width(8.dp))
-                            Text("Saving to ${entry.descriptor.displayName}...", fontWeight = FontWeight.SemiBold)
+                            Text(
+                                text = if (entry.isSaving) "Saving to ${entry.descriptor.displayName}..." else "Checking ${entry.descriptor.displayName}...",
+                                fontWeight = FontWeight.SemiBold,
+                            )
                         } else {
                             Icon(
                                 imageVector = if (isInLibrary) Icons.Default.Check else Icons.Default.Add,
@@ -559,8 +563,12 @@ private fun DrawerHeader(
                     if (availableCount == 1 && entry != null) {
                         val badgeLabel = formatTrackerProgressLabel(entry, activeIsMovie)
                         val boundScoreLabel = if (entry.boundEntry != null) {
-                            val scoreTen = entry.editScore.takeIf { it > 0 }?.let { (it / 10.0).roundToInt().coerceIn(1, 10) }
-                            if (scoreTen != null) " • ★ $scoreTen/10" else " • Not rated"
+                            val score100 = entry.remoteStatus?.score100
+                            when {
+                                score100 == null -> ""
+                                score100 > 0 -> String.format(Locale.US, " • ★ %.1f/10", score100 / 10.0)
+                                else -> " • Not rated"
+                            }
                         } else {
                             ""
                         }
@@ -1171,6 +1179,7 @@ private fun TrackerRatingSection(
     val theme = LocalDesktopTheme.current
     val chipShape = LocalDesktopButtonShapes.current.compact
     val selectedScoreTen = (entry.editScore / 10).coerceIn(0, 10)
+    val canEditRating = !entry.isSaving && (providerId != TrackerIds.SIMKL || entry.remoteStatus != null)
 
     DrawerGlassCard(modifier = Modifier.fillMaxWidth()) {
         Row(
@@ -1184,7 +1193,7 @@ private fun TrackerRatingSection(
             ) {
                 Icon(Icons.Default.Star, contentDescription = null, tint = StatusGold, modifier = Modifier.size(15.dp))
                 Text(
-                    text = "RATING",
+                    text = if (providerId == TrackerIds.SIMKL) "YOUR SIMKL RATING" else "YOUR RATING",
                     style = MaterialTheme.typography.labelSmall.copy(letterSpacing = 0.5.sp),
                     fontWeight = FontWeight.SemiBold,
                     color = theme.TextMuted,
@@ -1193,10 +1202,11 @@ private fun TrackerRatingSection(
                     shape = RoundedCornerShape(6.dp),
                     color = if (entry.editScore > 0) StatusGold.copy(alpha = 0.16f) else Color.White.copy(alpha = 0.06f),
                 ) {
-                    val scoreLabel = if (entry.editScore > 0) {
-                        String.format(Locale.US, "%.1f / 10", entry.editScore / 10.0)
-                    } else {
-                        "Unrated"
+                    val scoreLabel = when {
+                        providerId == TrackerIds.SIMKL && entry.remoteStatus == null && entry.isLoadingStatus -> "Checking…"
+                        providerId == TrackerIds.SIMKL && entry.remoteStatus == null -> "Unavailable"
+                        entry.editScore > 0 -> String.format(Locale.US, "%.1f / 10", entry.editScore / 10.0)
+                        else -> "Unrated"
                     }
                     Text(
                         text = scoreLabel,
@@ -1216,14 +1226,14 @@ private fun TrackerRatingSection(
                     val clearInteraction = remember { MutableInteractionSource() }
                     Surface(
                         onClick = { onEvent(DetailsUiEvent.OnSetTrackerScore(providerId, 0)) },
-                        enabled = !entry.isSaving,
+                        enabled = canEditRating,
                         interactionSource = clearInteraction,
                         shape = chipShape,
                         color = Color.White.copy(alpha = 0.06f),
                         border = BorderStroke(0.8.dp, theme.Divider.copy(alpha = 0.45f)),
                         modifier = Modifier
                             .height(26.dp)
-                            .desktopInteractiveFocus(clearInteraction, chipShape, enabled = !entry.isSaving)
+                            .desktopInteractiveFocus(clearInteraction, chipShape, enabled = canEditRating)
                             .pointerHoverIcon(PointerIcon.Hand),
                     ) {
                         Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 9.dp)) {
@@ -1298,7 +1308,7 @@ private fun TrackerRatingSection(
                     val cellInteraction = remember { MutableInteractionSource() }
                     Surface(
                         onClick = { onEvent(DetailsUiEvent.OnSetTrackerScore(providerId, scoreTen * 10)) },
-                        enabled = !entry.isSaving,
+                        enabled = canEditRating,
                         interactionSource = cellInteraction,
                         shape = RoundedCornerShape(7.dp),
                         color = cellBg,
@@ -1306,7 +1316,7 @@ private fun TrackerRatingSection(
                         modifier = Modifier
                             .weight(1f)
                             .height(30.dp)
-                            .desktopInteractiveFocus(cellInteraction, RoundedCornerShape(7.dp), enabled = !entry.isSaving)
+                            .desktopInteractiveFocus(cellInteraction, RoundedCornerShape(7.dp), enabled = canEditRating)
                             .pointerHoverIcon(PointerIcon.Hand),
                     ) {
                         Box(contentAlignment = Alignment.Center) {

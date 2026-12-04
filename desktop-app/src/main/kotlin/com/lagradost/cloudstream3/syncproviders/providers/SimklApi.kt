@@ -322,17 +322,20 @@ class SimklApi(
     override val createAccountUrl = "https://simkl.com/signup"
     override val redirectUrlIdentifier = "simkllogin"
     override val icon = 0
+    @Volatile
     override var requireLibraryRefresh = true
+
+    private data class ActivityStamp(val all: String?, val ratedAt: String?)
 
     private data class CachedKindSnapshot(
         val items: List<SimklMediaItem>,
-        val activityStamp: String?,
+        val activityStamp: ActivityStamp?,
+        val checkedAtMs: Long,
     )
 
     private val writeMutex = Mutex()
     private val cacheMutex = Mutex()
     private var cachedLibraryKey: String? = null
-    private var cachedLibraryFetchedAtMs: Long = 0L
     private val cachedByKind = mutableMapOf<SimklMediaKind, CachedKindSnapshot>()
 
     private val bakedClientId: String by lazy {
@@ -741,24 +744,20 @@ class SimklApi(
         }
     }
 
-    private suspend fun invalidateLibraryCache(kind: SimklMediaKind? = null) {
+    private suspend fun invalidateLibraryCache(kind: SimklMediaKind) {
         cacheMutex.withLock {
-            cachedLibraryFetchedAtMs = 0L
-            if (kind == null) {
-                cachedByKind.clear()
-            } else {
-                cachedByKind.remove(kind)
-            }
+            cachedByKind.remove(kind)
+            requireLibraryRefresh = true
         }
     }
 
-    private suspend fun fetchSyncActivities(headers: Map<String, String>): Map<SimklMediaKind, String> {
+    private suspend fun fetchSyncActivities(headers: Map<String, String>): Map<SimklMediaKind, ActivityStamp> {
         return runCatching {
             val (code, text) = simklGet("$apiBaseUrl/sync/activities", headers = headers, timeoutMs = 8_000L)
             if (code == 401) {
                 throw IllegalStateException("SIMKL session expired or unauthorized (HTTP 401).")
             }
-            if (code !in 200..299 || text.isBlank()) emptyMap() else parseActivitiesTimestamps(text)
+            if (code !in 200..299 || text.isBlank()) emptyMap() else parseActivityStamps(text)
         }.onFailure {
             if (it is CancellationException || it is TrackerRateLimitException) throw it
             if (it.message?.contains("401") == true) throw it
@@ -769,83 +768,63 @@ class SimklApi(
         auth: AuthData,
         forceRefresh: Boolean = false,
         persistAuth: ((AuthData) -> Unit)? = null,
+    ): List<SimklMediaItem> = getLibrary(auth, SimklMediaKind.entries, forceRefresh, persistAuth)
+
+    private suspend fun getLibrary(
+        auth: AuthData,
+        kinds: List<SimklMediaKind>,
+        forceRefresh: Boolean,
+        persistAuth: ((AuthData) -> Unit)?,
     ): List<SimklMediaItem> = withContext(Dispatchers.IO) {
         val activeAuth = ensureValidAuth(auth, persistAuth)
             ?: throw IllegalStateException("SIMKL authorization is invalid. Please reconnect.")
         val access = activeAuth.token.accessToken.orEmpty()
         val cacheKey = "${activeAuth.user.id}:${access.takeLast(8)}"
-        val now = System.currentTimeMillis()
-        val kinds = listOf(SimklMediaKind.ANIME, SimklMediaKind.SHOW, SimklMediaKind.MOVIE)
 
-        val cachedSnapshot = cacheMutex.withLock {
+        cacheMutex.withLock {
             if (cachedLibraryKey != cacheKey) {
                 cachedByKind.clear()
                 cachedLibraryKey = cacheKey
-                cachedLibraryFetchedAtMs = 0L
-                null
-            } else if (!forceRefresh &&
-                !requireLibraryRefresh &&
-                cachedByKind.size == kinds.size &&
-                (now - cachedLibraryFetchedAtMs) < LIBRARY_CACHE_TTL_MS
+            }
+            val now = System.currentTimeMillis()
+            if (!forceRefresh && !requireLibraryRefresh && kinds.all { kind ->
+                    cachedByKind[kind]?.let { now - it.checkedAtMs < LIBRARY_CACHE_TTL_MS } == true
+                }
             ) {
-                kinds.flatMap { cachedByKind[it]?.items.orEmpty() }
-            } else {
-                null
+                if (kinds.size == SimklMediaKind.entries.size) requireLibraryRefresh = false
+                return@withLock kinds.flatMap { cachedByKind.getValue(it).items }
             }
-        }
-        if (cachedSnapshot != null) {
-            return@withContext cachedSnapshot
-        }
-
-        val clientId = effectiveClientId()
-        val headers = authHeaders(clientId, access)
-        val remoteActivities = fetchSyncActivities(headers)
-
-        val updatedKinds = LinkedHashMap<SimklMediaKind, CachedKindSnapshot>(kinds.size)
-        for (kind in kinds) {
-            val existing = cacheMutex.withLock {
-                if (cachedLibraryKey == cacheKey) cachedByKind[kind] else null
-            }
-            val remoteStamp = remoteActivities[kind]
-            if (existing != null && remoteStamp != null && existing.activityStamp == remoteStamp) {
-                updatedKinds[kind] = existing
-                continue
-            }
-
-            val query = if (kind == SimklMediaKind.MOVIE) "extended=full" else "extended=full&episode_watched_at=yes"
-            val url = "$apiBaseUrl/sync/all-items/${kind.listKey}?$query"
-            val (code, text) = simklGet(url, headers = headers, timeoutMs = 15_000L)
-            if (code == 401) {
-                throw IllegalStateException("SIMKL session expired or unauthorized (HTTP 401).")
-            }
-            if (code !in 200..299) {
-                if (existing != null) {
-                    updatedKinds[kind] = existing
+            val headers = authHeaders(effectiveClientId(), access)
+            val remoteActivities = fetchSyncActivities(headers)
+            try {
+                for (kind in kinds) {
+                    val existing = cachedByKind[kind]
+                    val remoteStamp = remoteActivities[kind]
+                    if (existing != null && remoteStamp?.all != null && existing.activityStamp == remoteStamp) {
+                        cachedByKind[kind] = existing.copy(checkedAtMs = now)
+                        continue
+                    }
+                    val query = if (kind == SimklMediaKind.MOVIE) "extended=full" else "extended=full&episode_watched_at=yes"
+                    val url = "$apiBaseUrl/sync/all-items/${kind.listKey}?$query"
+                    val (code, text) = simklGet(url, headers = headers, timeoutMs = 15_000L)
+                    if (code == 401) {
+                        throw IllegalStateException("SIMKL session expired or unauthorized (HTTP 401).")
+                    }
+                    check(code in 200..299) { "SIMKL could not load ${kind.listKey} (HTTP $code)." }
+                    val items = if (code == 204 || text.isBlank()) {
+                        emptyList()
+                    } else {
+                        parseAllItemsJson(text, kind, requireList = true).distinctBy { it.ref }
+                    }
+                    cachedByKind[kind] = CachedKindSnapshot(items, remoteStamp, now)
                 }
-                continue
+            } catch (t: Throwable) {
+                if (t !is CancellationException) requireLibraryRefresh = true
+                throw t
             }
-            val parsed = if (text.isBlank()) emptyList() else parseAllItemsJson(text, kind)
-            updatedKinds[kind] = CachedKindSnapshot(items = parsed, activityStamp = remoteStamp)
+            if (kinds.size == SimklMediaKind.entries.size) requireLibraryRefresh = false
+            kinds.flatMap { cachedByKind.getValue(it).items }
         }
-
-        cacheMutex.withLock {
-            cachedLibraryKey = cacheKey
-            cachedLibraryFetchedAtMs = System.currentTimeMillis()
-            cachedByKind.clear()
-            cachedByKind.putAll(updatedKinds)
-        }
-
-        val combined = ArrayList<SimklMediaItem>()
-        val seenRefs = HashSet<String>()
-        for (kind in kinds) {
-            for (item in updatedKinds[kind]?.items.orEmpty()) {
-                if (seenRefs.add(item.ref.encode())) {
-                    combined += item
-                }
-            }
-        }
-        requireLibraryRefresh = false
-        combined
     }
 
     suspend fun getMediaDetails(ref: SimklMediaRef): SimklMediaItem? = withContext(Dispatchers.IO) {
@@ -969,10 +948,7 @@ class SimklApi(
         ref: SimklMediaRef,
         persistAuth: ((AuthData) -> Unit)? = null,
     ): Pair<SimklMediaItem, List<SimklEpisodeSlot>>? {
-        val activeAuth = ensureValidAuth(auth, persistAuth) ?: return null
-        val library = runCatching { getFullLibrary(activeAuth, forceRefresh = requireLibraryRefresh, persistAuth = persistAuth) }
-            .onFailure { if (it is CancellationException) throw it }
-            .getOrDefault(emptyList())
+        val library = getLibrary(auth, listOf(ref.kind), forceRefresh = true, persistAuth = persistAuth)
         val existing = library.firstOrNull { it.ref == ref }
         val details = getMediaDetails(ref)
         val mergedItem = when {
@@ -988,7 +964,18 @@ class SimklApi(
             )
             existing != null -> existing
             details != null -> details
-            else -> return null
+            // Library fetch succeeded so absence from existing reliably means the item is not listed.
+            else -> SimklMediaItem(
+                ref = ref,
+                title = "",
+                format = when (ref.kind) {
+                    SimklMediaKind.MOVIE -> "MOVIE"
+                    SimklMediaKind.SHOW -> "SERIES"
+                    SimklMediaKind.ANIME -> null
+                },
+                totalEpisodesCount = if (ref.kind == SimklMediaKind.MOVIE) 1 else null,
+                watchStatus = UnifiedWatchStatus.NONE,
+            )
         }
         val slots = if (ref.kind != SimklMediaKind.MOVIE) getEpisodeSlots(ref) else emptyList()
         return mergedItem to slots
@@ -1026,8 +1013,11 @@ class SimklApi(
             }
 
             val currentLibrary = runCatching {
-                getFullLibrary(activeAuth, forceRefresh = requireLibraryRefresh, persistAuth = persistAuth)
-            }.onFailure { if (it is CancellationException) throw it }.getOrDefault(emptyList())
+                getLibrary(activeAuth, listOf(ref.kind), forceRefresh = false, persistAuth = persistAuth)
+            }.onFailure {
+                if (it is CancellationException) throw it
+                AppLogger.w(TAG, "SIMKL could not check the existing watchlist entry: ${it.message}")
+            }.getOrElse { return@withContext false }
             val existing = currentLibrary.firstOrNull { it.ref == ref }
 
             var allSucceeded = true
@@ -1247,7 +1237,6 @@ class SimklApi(
 
             if (anyWriteSucceeded) {
                 invalidateLibraryCache(ref.kind)
-                requireLibraryRefresh = true
             }
             allSucceeded
         }
@@ -1280,7 +1269,6 @@ class SimklApi(
             requireNonZeroCount = true,
         )
         invalidateLibraryCache(ref.kind)
-        requireLibraryRefresh = true
         return ok
     }
 
@@ -1459,7 +1447,6 @@ class SimklApi(
     suspend fun resetForTesting() {
         cacheMutex.withLock {
             cachedLibraryKey = null
-            cachedLibraryFetchedAtMs = 0L
             cachedByKind.clear()
         }
         readLimiter.clear()
@@ -1523,19 +1510,22 @@ class SimklApi(
             return "$POSTER_CDN_PREFIX${cleaned}_m.webp&q=90"
         }
 
-        internal fun parseActivitiesTimestamps(text: String): Map<SimklMediaKind, String> {
+        internal fun parseActivitiesTimestamps(text: String): Map<SimklMediaKind, String> =
+            parseActivityStamps(text).mapNotNull { (kind, stamp) -> stamp.all?.let { kind to it } }.toMap()
+
+        private fun parseActivityStamps(text: String): Map<SimklMediaKind, ActivityStamp> {
             val root = runCatching { mapper.readTree(text) }.getOrNull() ?: return emptyMap()
-            val out = LinkedHashMap<SimklMediaKind, String>(3)
-            root["anime"]?.get("all")?.asText()?.takeIf { it.isNotBlank() }?.let {
-                out[SimklMediaKind.ANIME] = it
+            return buildMap {
+                for (kind in SimklMediaKind.entries) {
+                    val node = when (kind) {
+                        SimklMediaKind.SHOW -> root["tv_shows"] ?: root["shows"]
+                        else -> root[kind.listKey]
+                    } ?: continue
+                    val all = node["all"]?.takeIf { it.isTextual }?.asText()?.takeIf { it.isNotBlank() }
+                    val ratedAt = node["rated_at"]?.takeIf { it.isTextual }?.asText()?.takeIf { it.isNotBlank() }
+                    put(kind, ActivityStamp(all, ratedAt))
+                }
             }
-            (root["tv_shows"] ?: root["shows"])?.get("all")?.asText()?.takeIf { it.isNotBlank() }?.let {
-                out[SimklMediaKind.SHOW] = it
-            }
-            root["movies"]?.get("all")?.asText()?.takeIf { it.isNotBlank() }?.let {
-                out[SimklMediaKind.MOVIE] = it
-            }
-            return out
         }
 
         fun normalizeAirStatus(raw: String?): String? = when (raw?.trim()?.lowercase()) {
@@ -1823,10 +1813,42 @@ class SimklApi(
             }
         }
 
-        internal fun parseAllItemsJson(text: String, kind: SimklMediaKind): List<SimklMediaItem> {
-            val root = runCatching { mapper.readTree(text) }.getOrNull() ?: return emptyList()
-            val array = root[kind.listKey] ?: return emptyList()
-            if (!array.isArray) return emptyList()
+        private val emptyListNode by lazy { mapper.createArrayNode() }
+        private val validListEnvelopeKeys = setOf("anime", "shows", "tv_shows", "movies")
+
+        private fun extractAllItemsArray(root: JsonNode?, kind: SimklMediaKind): JsonNode? {
+            if (root == null) return null
+            if (root.isNull) return emptyListNode
+            if (root.isArray) return root
+            if (!root.isObject) return null
+            if (root.hasNonNull("error") || root.hasNonNull("error_description")) return null
+
+            val listNode = root[kind.listKey] ?: if (kind == SimklMediaKind.SHOW) root["tv_shows"] else null
+            if (listNode == null) {
+                val isEmptyEnvelope = root.isEmpty || root.fieldNames().asSequence().all { key ->
+                    key in validListEnvelopeKeys && (root[key].isNull || (root[key].isArray && root[key].isEmpty))
+                }
+                return if (isEmptyEnvelope) emptyListNode else null
+            }
+            return when {
+                listNode.isNull -> emptyListNode
+                listNode.isArray -> listNode
+                else -> null
+            }
+        }
+
+        internal fun parseAllItemsJson(text: String, kind: SimklMediaKind, requireList: Boolean = false): List<SimklMediaItem> {
+            if (text.isBlank()) return emptyList()
+            val root = runCatching { mapper.readTree(text) }.getOrNull()
+            val array = extractAllItemsArray(root, kind)
+            if (array == null) {
+                if (requireList) {
+                    val keys = root?.takeIf { it.isObject }?.fieldNames()?.asSequence()?.toList()
+                    AppLogger.w(TAG, "SIMKL invalid ${kind.listKey} payload (nodeType=${root?.nodeType}, keys=$keys, len=${text.length})")
+                }
+                check(!requireList) { "SIMKL returned an invalid ${kind.listKey} list." }
+                return emptyList()
+            }
 
             return array.mapNotNull { entry ->
                 val mediaNode = when (kind) {

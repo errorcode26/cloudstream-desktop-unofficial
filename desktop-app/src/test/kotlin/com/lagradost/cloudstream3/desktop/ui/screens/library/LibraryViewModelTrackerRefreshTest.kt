@@ -12,6 +12,7 @@ import com.lagradost.cloudstream3.desktop.domain.history.repository.WatchHistory
 import com.lagradost.cloudstream3.desktop.tracking.SyncState
 import com.lagradost.cloudstream3.desktop.tracking.TrackerIds
 import com.lagradost.cloudstream3.desktop.tracking.TrackerRegistry
+import com.lagradost.cloudstream3.desktop.tracking.UnifiedLibraryEntry
 import com.lagradost.cloudstream3.desktop.tracking.UnifiedWatchStatus
 import com.lagradost.cloudstream3.desktop.ui.screens.library.contract.LibrarySection
 import com.lagradost.cloudstream3.desktop.ui.screens.library.contract.LibraryUiEffect
@@ -22,6 +23,7 @@ import com.lagradost.cloudstream3.syncproviders.AuthData
 import com.lagradost.cloudstream3.syncproviders.AuthToken
 import com.lagradost.cloudstream3.syncproviders.AuthUser
 import com.lagradost.cloudstream3.syncproviders.providers.AniListApi
+import com.lagradost.cloudstream3.syncproviders.providers.SimklApi
 import com.lagradost.cloudstream3.syncproviders.providers.SimklMediaKind
 import com.lagradost.cloudstream3.syncproviders.providers.SimklMediaRef
 import com.lagradost.common.storage.DesktopBookmark
@@ -51,6 +53,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.test.assertEquals
 import kotlin.test.assertNotNull
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -133,6 +136,169 @@ class LibraryViewModelTrackerRefreshTest {
             delay(25L)
         }
         assertTrue(predicate(), "Timed out waiting for LibraryViewModel state update")
+    }
+
+    @Test
+    fun `SIMKL library refreshes external score edits and removals on return and keeps scores on failure`() = runBlocking {
+        val ratingRevision = AtomicInteger(1)
+        val movieReads = AtomicInteger()
+        val otherListReads = AtomicInteger()
+        val failMovieList = AtomicBoolean(false)
+        server!!.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                fun json(body: String) = MockResponse().setBody(body)
+                return when (request.requestUrl?.encodedPath) {
+                    "/simkl/sync/activities" -> json(
+                        """{
+                          "anime":{"all":"2026-11-20T00:00:00Z"},
+                          "tv_shows":{"all":"2026-11-20T00:00:00Z"},
+                          "movies":{"all":"2026-11-20T00:00:00Z","rated_at":"2026-11-20T00:0${ratingRevision.get()}:00Z"}
+                        }""",
+                    )
+                    "/simkl/sync/all-items/anime", "/simkl/sync/all-items/shows" -> {
+                        otherListReads.incrementAndGet()
+                        val key = request.requestUrl!!.encodedPath.substringAfterLast('/')
+                        json("""{"$key":[]}""")
+                    }
+                    "/simkl/sync/all-items/movies" -> {
+                        movieReads.incrementAndGet()
+                        if (failMovieList.get()) return MockResponse().setResponseCode(500)
+                        val rating = when (ratingRevision.get()) {
+                            1 -> "8"
+                            2 -> "9"
+                            else -> "null"
+                        }
+                        json("""{"movies":[{"status":"completed","user_rating":$rating,"movie":{"title":"Movie","ids":{"simkl":8001}}}]}""")
+                    }
+                    "/simkl/movies/8001" -> json("""{"title":"Movie","ids":{"simkl":8001},"ratings":{"simkl":{"rating":7.5}}}""")
+                    else -> MockResponse().setResponseCode(404)
+                }
+            }
+        }
+        val auth = AuthData(user = AuthUser(id = 10, name = "SimklUser"), token = AuthToken(accessToken = "simkl_token_lib"))
+        repository.updateAccounts(TrackerIds.SIMKL, arrayOf(auth))
+        val vm = createViewModel()
+        val section = LibrarySection.Tracker(TrackerIds.SIMKL)
+        fun displayedScore() = vm.uiState.value.trackerEntriesByProvider[TrackerIds.SIMKL]?.singleOrNull()?.score100
+
+        vm.onEvent(LibraryUiEvent.OnSelectSection(section))
+        awaitCondition { vm.uiState.value.trackerEntriesByProvider[TrackerIds.SIMKL] == emptyList<UnifiedLibraryEntry>() }
+        vm.onEvent(LibraryUiEvent.OnSelectTab(LibraryWatchTab.COMPLETED))
+        awaitCondition { displayedScore() == 80 }
+
+        ratingRevision.set(2)
+        vm.onEvent(LibraryUiEvent.OnResumeLibrary)
+        awaitCondition { displayedScore() == 90 }
+        val simkl = assertNotNull(TrackerRegistry.get(TrackerIds.SIMKL))
+        assertEquals(90, simkl.getRemoteStatus(repository, "movie:8001", fallbackTotalEpisodes = null, mappedSeason = 1)?.score100)
+
+        ratingRevision.set(3)
+        failMovieList.set(true)
+        vm.onEvent(LibraryUiEvent.OnResumeLibrary)
+        awaitCondition { vm.uiState.value.trackersError != null }
+        assertEquals(90, displayedScore())
+        assertNull(simkl.getRemoteStatus(repository, "movie:8001", fallbackTotalEpisodes = null, mappedSeason = 1))
+
+        failMovieList.set(false)
+        vm.onEvent(LibraryUiEvent.OnSelectSection(LibrarySection.LocalBookmarks))
+        vm.onEvent(LibraryUiEvent.OnSelectSection(section))
+        awaitCondition { displayedScore() == 0 }
+        assertEquals(2, otherListReads.get())
+        assertTrue(movieReads.get() >= 5)
+    }
+
+    @Test
+    fun `SIMKL getRemoteStatus returns NONE when library succeeds even if media details return 404`() = runBlocking {
+        val movieStampRev = AtomicInteger(1)
+        val failMovieList = AtomicBoolean(false)
+        server!!.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                fun json(body: String) = MockResponse().setBody(body)
+                return when (request.requestUrl?.encodedPath) {
+                    "/simkl/sync/activities" -> json(
+                        """{
+                          "anime":{"all":"2026-11-20T00:00:00Z"},
+                          "tv_shows":{"all":"2026-11-20T00:00:00Z"},
+                          "movies":{"all":"2026-11-20T00:0${movieStampRev.get()}:00Z"}
+                        }""",
+                    )
+                    "/simkl/sync/all-items/anime", "/simkl/sync/all-items/shows" -> {
+                        val key = request.requestUrl!!.encodedPath.substringAfterLast('/')
+                        json("""{"$key":[]}""")
+                    }
+                    "/simkl/sync/all-items/movies" -> {
+                        if (failMovieList.get()) MockResponse().setResponseCode(500)
+                        else json("""{"movies":[]}""")
+                    }
+                    else -> MockResponse().setResponseCode(404)
+                }
+            }
+        }
+        val auth = AuthData(user = AuthUser(id = 10, name = "SimklUser"), token = AuthToken(accessToken = "simkl_token_lib"))
+        repository.updateAccounts(TrackerIds.SIMKL, arrayOf(auth))
+        val simkl = assertNotNull(TrackerRegistry.get(TrackerIds.SIMKL))
+
+        val unadded = simkl.getRemoteStatus(repository, "movie:9001", fallbackTotalEpisodes = null, mappedSeason = 1)
+        assertNotNull(unadded)
+        assertEquals(UnifiedWatchStatus.NONE, unadded.status)
+        assertEquals(0, unadded.progress)
+        assertEquals(0, unadded.score100)
+
+        movieStampRev.set(2)
+        failMovieList.set(true)
+        assertNull(simkl.getRemoteStatus(repository, "movie:9001", fallbackTotalEpisodes = null, mappedSeason = 1))
+        assertTrue(AccountManager.simklApi.requireLibraryRefresh)
+        assertTrue(simkl.fetchLibrary(repository).isFailure)
+
+        failMovieList.set(false)
+        assertTrue(simkl.fetchLibrary(repository).isSuccess)
+    }
+
+    @Test
+    fun `SIMKL parseAllItemsJson accepts valid empty category payloads and rejects invalid envelopes`() {
+        for (emptyPayload in listOf("", "   ", "null", "[]", "{}", """{"anime":null}""", """{"anime":[]}""")) {
+            assertEquals(
+                emptyList(),
+                SimklApi.parseAllItemsJson(emptyPayload, SimklMediaKind.ANIME, requireList = true),
+                "Expected empty list for payload: $emptyPayload",
+            )
+        }
+
+        for (badPayload in listOf("<html><body>502</body></html>", """{"error":"server_error"}""", """{"unexpected":"value"}""")) {
+            val failed = runCatching {
+                SimklApi.parseAllItemsJson(badPayload, SimklMediaKind.ANIME, requireList = true)
+            }.isFailure
+            assertTrue(failed, "Expected failure for invalid payload: $badPayload")
+        }
+    }
+
+    @Test
+    fun `SIMKL library loads movies when empty anime endpoint returns 204 or null`() = runBlocking {
+        server!!.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                return when (request.requestUrl?.encodedPath) {
+                    "/simkl/sync/activities" -> MockResponse().setBody(
+                        """{"movies":{"all":"2026-11-20T00:00:00Z"}}""",
+                    )
+                    "/simkl/sync/all-items/anime" -> MockResponse().setResponseCode(204).setBody("")
+                    "/simkl/sync/all-items/shows" -> MockResponse().setBody("""{"shows":null}""")
+                    "/simkl/sync/all-items/movies" -> MockResponse().setBody(
+                        """{"movies":[{"status":"completed","movie":{"title":"Test Movie","ids":{"simkl":7001}}}]}""",
+                    )
+                    else -> MockResponse().setResponseCode(404)
+                }
+            }
+        }
+        val auth = AuthData(user = AuthUser(id = 10, name = "SimklUser"), token = AuthToken(accessToken = "simkl_token_lib"))
+        repository.updateAccounts(TrackerIds.SIMKL, arrayOf(auth))
+        val vm = createViewModel()
+        vm.onEvent(LibraryUiEvent.OnSelectSection(LibrarySection.Tracker(TrackerIds.SIMKL)))
+        vm.onEvent(LibraryUiEvent.OnSelectTab(LibraryWatchTab.COMPLETED))
+
+        awaitCondition {
+            vm.uiState.value.trackerEntriesByProvider[TrackerIds.SIMKL]?.singleOrNull()?.title == "Test Movie"
+        }
+        assertNull(vm.uiState.value.trackersError)
     }
 
     @Test

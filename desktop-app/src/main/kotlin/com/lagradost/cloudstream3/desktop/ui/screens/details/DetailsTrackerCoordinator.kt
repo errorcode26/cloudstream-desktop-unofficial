@@ -16,6 +16,7 @@ import com.lagradost.cloudstream3.desktop.tracking.ReleaseBounds
 import com.lagradost.cloudstream3.desktop.tracking.SyncState
 import com.lagradost.cloudstream3.desktop.tracking.TrackerBindPolicy
 import com.lagradost.cloudstream3.desktop.tracking.TrackerBinding
+import com.lagradost.cloudstream3.desktop.tracking.TrackerIds
 import com.lagradost.cloudstream3.desktop.tracking.TrackerMediaCandidate
 import com.lagradost.cloudstream3.desktop.tracking.TrackerProvider
 import com.lagradost.cloudstream3.desktop.tracking.TrackerRegistry
@@ -354,8 +355,8 @@ class DetailsTrackerCoordinator(
                 isLoadingStatus = needsRemoteFetch,
                 remoteStatus = matchingPrevStatus,
                 releaseBounds = if (bound == null || matchingPrevStatus == null) ReleaseBounds() else prevEntry?.releaseBounds ?: ReleaseBounds(),
-                editScore = if (bound == null || !sameSeasonAsPrev) 0 else prevEntry?.editScore ?: 0,
-                isFavourite = if (bound == null || !sameSeasonAsPrev) false else prevEntry?.isFavourite ?: false,
+                editScore = if (matchingPrevStatus == null) 0 else prevEntry?.editScore ?: 0,
+                isFavourite = if (bound == null || !sameSeasonAsPrev) false else prevEntry.isFavourite,
                 isAutoSyncEnabled = isAutoSync,
                 bindPolicy = bindPolicy,
             )
@@ -441,6 +442,9 @@ class DetailsTrackerCoordinator(
             }.forEach { (trackerProvider, pair) ->
                 val (bound, freshStatus) = pair
                 updateEntry(trackerProvider.id) {
+                    if (boundEntry?.remoteMediaId != bound.remoteMediaId || mappedSeason.toLong() != bound.mappedSeason) {
+                        return@updateEntry this
+                    }
                     val effectiveStatus = freshStatus ?: remoteStatus
                     val bounds = trackerProvider.evaluateBounds(
                         status = effectiveStatus,
@@ -454,14 +458,27 @@ class DetailsTrackerCoordinator(
                     } else {
                         effectiveStatus.progress
                     }
+                    val statusLoadError = "Could not load ${trackerProvider.descriptor.displayName} status. Tap Refresh to try again."
+                    val nextFeedbackMessage = when {
+                        !isSaving && trackerProvider.id == TrackerIds.SIMKL && effectiveStatus == null -> statusLoadError
+                        freshStatus != null && feedbackIsError && feedbackMessage == statusLoadError -> null
+                        else -> feedbackMessage
+                    }
+                    val nextFeedbackIsError = when {
+                        !isSaving && trackerProvider.id == TrackerIds.SIMKL && effectiveStatus == null -> true
+                        freshStatus != null && feedbackIsError && feedbackMessage == statusLoadError -> false
+                        else -> feedbackIsError
+                    }
                     copy(
                         remoteStatus = effectiveStatus,
                         releaseBounds = bounds,
                         editStatus = if (isSaving) editStatus else resolvedWatchStatus,
                         editProgress = if (isSaving) editProgress else initialProgress,
-                        editScore = if (isSaving) editScore else (effectiveStatus?.score100 ?: 0),
+                        editScore = if (isSaving || freshStatus == null) editScore else freshStatus.score100,
                         isFavourite = effectiveStatus?.isFavourite == true,
                         isLoadingStatus = false,
+                        feedbackMessage = nextFeedbackMessage,
+                        feedbackIsError = nextFeedbackIsError,
                     )
                 }
             }
@@ -630,6 +647,7 @@ class DetailsTrackerCoordinator(
                 )
             }
             val prevScore = entry.remoteStatus?.score100 ?: 0
+            val newScore = entry.editScore.takeIf { it > 0 && (providerId != TrackerIds.SIMKL || it != prevScore) }
             val clearScore = entry.editScore == 0 && prevScore > 0
             val ok = trackerProvider.updateRemoteStatus(
                 repository = trackingRepository,
@@ -637,7 +655,7 @@ class DetailsTrackerCoordinator(
                 update = TrackerStatusUpdate(
                     status = entry.editStatus,
                     progress = entry.editProgress,
-                    score100 = entry.editScore.takeIf { it > 0 },
+                    score100 = newScore,
                     clearScore = clearScore,
                     mappedSeason = entry.mappedSeason,
                 ),
@@ -728,12 +746,26 @@ class DetailsTrackerCoordinator(
         updateEntry(providerId) { copy(isSaving = true, feedbackMessage = null) }
         launchTrackerAction(providerId) {
             val ok = trackerProvider.removeEntry(trackingRepository, binding.remoteMediaId)
+            val isMovie = isMovieEntry(state.response, binding.remoteMediaId, entry.releaseBounds)
             updateEntry(providerId) {
-                copy(
-                    isSaving = false,
-                    feedbackMessage = if (ok) "Removed entry from ${trackerProvider.descriptor.displayName}." else "Failed to remove entry.",
-                    feedbackIsError = !ok,
-                )
+                if (ok) {
+                    copy(
+                        isSaving = false,
+                        remoteStatus = null,
+                        editStatus = UnifiedWatchStatus.defaultUnaddedStatusFor(providerId, isMovie),
+                        editProgress = 0,
+                        editScore = 0,
+                        isFavourite = false,
+                        feedbackMessage = "Removed entry from ${trackerProvider.descriptor.displayName}.",
+                        feedbackIsError = false,
+                    )
+                } else {
+                    copy(
+                        isSaving = false,
+                        feedbackMessage = "Failed to remove entry.",
+                        feedbackIsError = true,
+                    )
+                }
             }
             trackingRepository.recordAudit(
                 profileId = DesktopDataStore.activeProfileId.toLong(),

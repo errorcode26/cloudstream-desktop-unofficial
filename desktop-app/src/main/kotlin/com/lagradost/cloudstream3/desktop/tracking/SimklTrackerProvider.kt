@@ -152,14 +152,20 @@ class SimklTrackerProvider(
         remoteMediaId: String,
     ): Boolean? = null
 
-    override suspend fun fetchLibrary(repository: TrackingRepository): Result<List<UnifiedLibraryEntry>> {
+    override suspend fun fetchLibrary(repository: TrackingRepository): Result<List<UnifiedLibraryEntry>> =
+        fetchLibrary(repository, revalidate = false)
+
+    private suspend fun fetchLibrary(
+        repository: TrackingRepository,
+        revalidate: Boolean,
+    ): Result<List<UnifiedLibraryEntry>> {
         val auth = repository.getAccountsForProvider(id)?.firstOrNull()
         if (auth == null || auth.token.accessToken.isNullOrBlank()) {
             return Result.failure(IllegalStateException("SIMKL is not connected"))
         }
         val api = apiProvider()
         val items = runCatching {
-            api.getFullLibrary(auth, forceRefresh = api.requireLibraryRefresh) { updated ->
+            api.getFullLibrary(auth, forceRefresh = revalidate || api.requireLibraryRefresh) { updated ->
                 persistUpdatedAuth(repository, updated)
             }
         }.onFailure { if (it is CancellationException) throw it }
@@ -200,7 +206,7 @@ class SimklTrackerProvider(
         cursor: String?,
         pageSize: Int,
     ): Result<TrackerLibraryPage> {
-        return fetchLibrary(repository).map { allEntries ->
+        return fetchLibrary(repository, revalidate = cursor == null).map { allEntries ->
             val counts = HashMap<UnifiedWatchStatus, Int>()
             for (entry in allEntries) {
                 counts[entry.status] = (counts[entry.status] ?: 0) + 1
@@ -229,7 +235,8 @@ class SimklTrackerProvider(
                 hasMore = nextOffset < sorted.size,
                 statusCounts = counts,
                 totalCount = allEntries.size,
-                supportsServerTabFilter = false,
+                // Each page only contains entries for this query, even though SIMKL is filtered locally.
+                supportsServerTabFilter = true,
             )
         }
     }

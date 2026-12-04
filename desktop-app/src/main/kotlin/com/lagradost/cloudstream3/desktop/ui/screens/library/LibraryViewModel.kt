@@ -294,7 +294,8 @@ class LibraryViewModel(
                 val queryKey = "${nextTab.filterStatus?.name ?: "ALL"}:${sortOption.name}"
                 val prevKey = trackerQueryKeyByProvider[target.providerId]
                 val loadedAll = trackerLoadedAllByProvider[target.providerId] == true
-                if (prevKey == null || prov?.requiresLibraryRefresh() == true || (!loadedAll && prevKey != queryKey)) {
+                val enteringSimkl = target.providerId == TrackerIds.SIMKL && target != selectedSection
+                if (enteringSimkl || prevKey == null || prov?.requiresLibraryRefresh() == true || (!loadedAll && prevKey != queryKey)) {
                     trackerIdToLoad = target.providerId
                 }
             }
@@ -385,7 +386,7 @@ class LibraryViewModel(
         val prov = registry.get(pId) ?: return
         if (!prov.isConnected(trackingRepository)) return
         val prevKey = state.trackerQueryKeyByProvider[pId]
-        if (prevKey == null || prov.requiresLibraryRefresh()) {
+        if (prevKey == null || prov.requiresLibraryRefresh() || (pId == TrackerIds.SIMKL && !state.isLoadingTrackers)) {
             refreshTrackerSection(providerId = pId, forceReset = true)
         }
     }
@@ -478,7 +479,12 @@ class LibraryViewModel(
 
                         val activeEdit = quickEdit?.let { qe ->
                             nextEntries[qe.entry.providerId]?.firstOrNull { it.uniqueKey == qe.entry.uniqueKey }?.let { fresh ->
-                                qe.copy(entry = fresh)
+                                val score = if (qe.entry.providerId == TrackerIds.SIMKL && qe.score100 == qe.entry.score100) {
+                                    fresh.score100
+                                } else {
+                                    qe.score100
+                                }
+                                qe.copy(entry = fresh, score100 = score)
                             }
                         }
                         copy(
@@ -1004,13 +1010,14 @@ class LibraryViewModel(
         updateState { copy(quickEdit = qe.copy(isSaving = true, errorMessage = null)) }
         viewModelScope.launch(Dispatchers.IO) {
             val clearScore = qe.score100 == 0 && qe.entry.score100 > 0
+            val newScore = qe.score100.takeIf { it > 0 && (provider.id != TrackerIds.SIMKL || it != qe.entry.score100) }
             val ok = provider.updateRemoteStatus(
                 repository = trackingRepository,
                 remoteMediaId = qe.entry.remoteMediaId,
                 update = TrackerStatusUpdate(
                     status = qe.status,
                     progress = qe.progress,
-                    score100 = qe.score100.takeIf { it > 0 },
+                    score100 = newScore,
                     clearScore = clearScore,
                 ),
                 bounds = qe.entry.releaseBounds,
