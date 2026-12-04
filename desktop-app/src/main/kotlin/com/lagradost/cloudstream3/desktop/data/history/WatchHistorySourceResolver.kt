@@ -26,8 +26,17 @@ private fun watchHistoryProviderCandidates(history: WatchHistory, providers: Lis
     val repository = history.apiName.substringBefore("::", missingDelimiterValue = "")
     val name = history.apiName.substringAfter("::")
     return providers.filter { provider ->
-        provider.name.equals(name, ignoreCase = true) &&
-            (repository.isEmpty() || repository.equals(provider.sourcePlugin?.let { File(it).parentFile?.name }, ignoreCase = true))
+        val providerRepo = com.lagradost.cloudstream3.desktop.repo.ActiveProviderRepository
+            .getRepoDisplayLabel(provider.sourcePlugin)
+            ?: provider.sourcePlugin?.let { File(it).parentFile?.name }
+        val entryRepo = provider.sourcePlugin?.let {
+            com.lagradost.cloudstream3.desktop.repo.ProfileExtensionStore.getEntryForJar(File(it))?.repoName
+        }
+        provider.name.equals(name, ignoreCase = true) && (
+            repository.isEmpty() ||
+                repository.equals(entryRepo, ignoreCase = true) ||
+                repository.equals(providerRepo, ignoreCase = true)
+            )
     }
 }
 
@@ -55,7 +64,12 @@ internal class WatchHistorySourceResolver(
 
         val repository = history.apiName.substringBefore("::", missingDelimiterValue = "")
         val archives = try {
-            installed().filter { repository.isEmpty() || it.parentFile?.name.equals(repository, ignoreCase = true) }
+            installed().filter { archive ->
+                val entryRepo = com.lagradost.cloudstream3.desktop.repo.ProfileExtensionStore.getEntryForJar(archive)?.repoName
+                repository.isEmpty() ||
+                    entryRepo.equals(repository, ignoreCase = true) ||
+                    archive.parentFile?.name.equals(repository, ignoreCase = true)
+            }
         } catch (_: IOException) {
             return WatchHistorySource.Unavailable
         }

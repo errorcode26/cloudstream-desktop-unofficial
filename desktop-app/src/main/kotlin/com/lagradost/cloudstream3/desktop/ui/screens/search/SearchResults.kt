@@ -168,13 +168,7 @@ fun SearchResults(
                             items(filteredGrouped.size, key = { index -> "${filteredGrouped[index].first.name}::${filteredGrouped[index].first.sourcePlugin ?: ""}_$index" }) { index ->
                                 val (provider, items) = filteredGrouped[index]
                                 val repoTag = if (provider.name in duplicateRowNames) {
-                                    provider.sourcePlugin?.let {
-                                        try {
-                                            java.io.File(it).parentFile?.name?.replace("_", " ")
-                                        } catch (_: Exception) {
-                                            null
-                                        }
-                                    }
+                                    com.lagradost.cloudstream3.desktop.repo.ActiveProviderRepository.getRepoDisplayLabel(provider.sourcePlugin)
                                 } else {
                                     null
                                 }

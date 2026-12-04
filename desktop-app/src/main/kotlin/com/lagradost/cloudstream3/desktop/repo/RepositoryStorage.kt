@@ -3,6 +3,7 @@ package com.lagradost.cloudstream3.desktop.repo
 import com.fasterxml.jackson.core.type.TypeReference
 import com.lagradost.cloudstream3.ui.settings.extensions.RepositoryData
 import com.lagradost.common.logging.AppLogger
+import com.lagradost.common.storage.DesktopDataStore
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -46,20 +47,30 @@ internal object RepositoryStorage {
         return repoUrl
     }
 
-    fun refreshSavedRepositoriesFromDisk() {
-        _savedRepositories.value = readRepositoriesFromDisk()
+    fun refreshSavedRepositoriesFromDisk(profileId: Int = DesktopDataStore.activeProfileId) {
+        _savedRepositories.value = readRepositoriesFromDisk(profileId)
     }
 
-    fun readRepositoriesFromDisk(): List<RepositoryData> {
+    fun readRepositoriesFromDisk(profileId: Int = DesktopDataStore.activeProfileId): List<RepositoryData> {
+        val stored = ProfileExtensionStore.getProfileRepositories(profileId)
+        if (stored != null) {
+            return stored.map { normalizeRepositoryData(it) }
+        }
+        val migrated = DesktopDataStore.getKey<Boolean>(ProfileExtensionStore.MIGRATION_DONE_KEY) == true
+        if (!migrated && profileId == 0 && reposFile.exists()) {
+            return readLegacyReposJson()
+        }
+        return emptyList()
+    }
+
+    private fun readLegacyReposJson(): List<RepositoryData> {
         if (!reposFile.exists()) return emptyList()
         return try {
             val root = PluginNetworkClient.mapper.readTree(reposFile.readText())
             if (!root.isArray) return emptyList()
             if (root.size() > 0 && root[0].isTextual) {
                 val urls = PluginNetworkClient.mapper.readValue(root.toString(), object : TypeReference<List<String>>() {})
-                val migrated = urls.map { url -> RepositoryData(name = url, url = url) }
-                writeRepositoriesToDisk(migrated)
-                migrated
+                urls.map { url -> RepositoryData(name = url, url = url) }.map { normalizeRepositoryData(it) }
             } else {
                 PluginNetworkClient.mapper.readValue(root.toString(), object : TypeReference<List<RepositoryData>>() {})
                     .map { normalizeRepositoryData(it) }
@@ -70,13 +81,15 @@ internal object RepositoryStorage {
         }
     }
 
-    fun writeRepositoriesToDisk(repos: List<RepositoryData>) {
+    fun writeRepositoriesToDisk(repos: List<RepositoryData>, profileId: Int = DesktopDataStore.activeProfileId) {
         try {
-            reposFile.parentFile?.mkdirs()
-            PluginNetworkClient.mapper.writeValue(reposFile, repos)
-            _savedRepositories.value = repos
+            val normalized = repos.map { normalizeRepositoryData(it) }.distinctBy { it.url.trim().trimEnd('/') }
+            ProfileExtensionStore.saveProfileRepositories(normalized, profileId)
+            if (profileId == DesktopDataStore.activeProfileId) {
+                _savedRepositories.value = normalized
+            }
         } catch (e: Exception) {
-            AppLogger.w("Could not write repositories to disk: ${e.message}")
+            AppLogger.w("Could not write repositories for profile $profileId: ${e.message}")
         }
     }
 
@@ -86,9 +99,13 @@ internal object RepositoryStorage {
         return data.copy(iconUrl = icon, name = name)
     }
 
-    suspend fun saveRepository(repository: RepositoryData, updateExisting: Boolean = true): Boolean = syncMutex.withLock {
+    suspend fun saveRepository(
+        repository: RepositoryData,
+        updateExisting: Boolean = true,
+        profileId: Int = DesktopDataStore.activeProfileId,
+    ): Boolean = syncMutex.withLock {
         val incoming = normalizeRepositoryData(repository)
-        val current = readRepositoriesFromDisk().toMutableList()
+        val current = readRepositoriesFromDisk(profileId).toMutableList()
         val index = current.indexOfFirst { it.url == incoming.url }
         val isNew = index < 0
         if (index >= 0) {
@@ -106,27 +123,47 @@ internal object RepositoryStorage {
         } else {
             current.add(incoming)
         }
-        writeRepositoriesToDisk(current.distinctBy { it.url })
+        writeRepositoriesToDisk(current.distinctBy { it.url }, profileId)
         isNew
     }
 
-    suspend fun removeRepository(url: String) = syncMutex.withLock {
-        val currentList = readRepositoriesFromDisk()
+    suspend fun removeRepository(url: String, profileId: Int = DesktopDataStore.activeProfileId) = syncMutex.withLock {
+        val currentList = readRepositoriesFromDisk(profileId)
         val repoToRemove = currentList.find { it.url == url }
 
         val current = currentList.filter { it.url != url }
-        writeRepositoriesToDisk(current)
+        writeRepositoriesToDisk(current, profileId)
 
-        val repo = repoCache.remove(url)
-        if (repo != null) {
-            for (listUrl in repo.pluginLists) {
-                pluginsCache.remove(listUrl)
+        val stillUsedElsewhere = ProfileExtensionStore.allProfileIdsProvider()
+            .filter { it != profileId }
+            .any { otherId ->
+                ProfileExtensionStore.getProfileRepositories(otherId)
+                    ?.any { it.url.equals(url, ignoreCase = true) } == true
+            }
+
+        val repo = if (stillUsedElsewhere) {
+            repoCache[url]
+        } else {
+            repoCache.remove(url)?.also { removed ->
+                for (listUrl in removed.pluginLists) {
+                    pluginsCache.remove(listUrl)
+                }
+                saveCachesToDisk()
             }
         }
-        saveCachesToDisk()
 
         val nameToUse = repo?.name ?: repoToRemove?.name
-        if (!nameToUse.isNullOrBlank()) {
+        val installedForRepo = ProfileExtensionStore.getProfileExtensions(profileId).filter { entry ->
+            entry.repoUrl.equals(url, ignoreCase = true) ||
+                (!nameToUse.isNullOrBlank() && entry.repoName.equals(nameToUse, ignoreCase = true))
+        }
+        if (installedForRepo.isNotEmpty()) {
+            ProfileExtensionStore.uninstallFromProfile(
+                profileId = profileId,
+                internalNames = installedForRepo.map { it.internalName },
+            )
+        }
+        if (!stillUsedElsewhere && !nameToUse.isNullOrBlank()) {
             PluginFileUtils.deleteRepositoryDirectory(nameToUse)
         }
     }

@@ -1,6 +1,13 @@
 package com.lagradost.cloudstream3.desktop.ui.screens.home
 
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.hoverable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
@@ -14,6 +21,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.PointerIcon
+import androidx.compose.ui.input.pointer.pointerHoverIcon
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -21,7 +30,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.lagradost.cloudstream3.MainAPI
 import com.lagradost.cloudstream3.TvType
+import com.lagradost.cloudstream3.desktop.repo.ActiveProviderRepository
 import com.lagradost.cloudstream3.desktop.torrent.DesktopTorrentEngine
+import com.lagradost.cloudstream3.desktop.ui.components.desktopInteractiveFocus
 
 @Composable
 internal fun HomeAdvancedFeedView(
@@ -95,11 +106,7 @@ internal fun HomeAdvancedFeedView(
                 ) {
                     itemsIndexed(activeProviders, key = { index, name -> "${name}_$index" }) { index, providerName ->
                         val provider = allProviders.find {
-                            val pKey = if (it.sourcePlugin != null && it.sourcePlugin != "built-in") {
-                                "${java.io.File(it.sourcePlugin).parentFile?.name ?: ""}::${it.name}"
-                            } else {
-                                it.name
-                            }
+                            val pKey = ActiveProviderRepository.getProviderKey(it)
                             pKey == providerName || it.name == providerName
                         }
                         if (provider != null) {
@@ -165,20 +172,12 @@ internal fun HomeAdvancedFeedView(
 
             val filteredInactive = if (providerTypeFilter.isEmpty()) {
                 allProviders.filter { p ->
-                    val pKey = if (p.sourcePlugin != null && p.sourcePlugin != "built-in") {
-                        "${java.io.File(p.sourcePlugin).parentFile?.name ?: ""}::${p.name}"
-                    } else {
-                        p.name
-                    }
+                    val pKey = ActiveProviderRepository.getProviderKey(p)
                     pKey !in activeProviders && p.name !in activeProviders
                 }
             } else {
                 allProviders.filter { p ->
-                    val pKey = if (p.sourcePlugin != null && p.sourcePlugin != "built-in") {
-                        "${java.io.File(p.sourcePlugin).parentFile?.name ?: ""}::${p.name}"
-                    } else {
-                        p.name
-                    }
+                    val pKey = ActiveProviderRepository.getProviderKey(p)
                     (pKey !in activeProviders && p.name !in activeProviders) && p.supportedTypes.any { t -> t in providerTypeFilter }
                 }
             }
@@ -201,13 +200,30 @@ internal fun HomeAdvancedFeedView(
                 ) {
                     items(inactiveProviders.size, key = { index -> "${inactiveProviders[index].name}_${inactiveProviders[index].mainUrl}_${inactiveProviders[index].sourcePlugin ?: "none"}_$index" }) { index ->
                         val provider = inactiveProviders[index]
-                        val pKey = if (provider.sourcePlugin != null && provider.sourcePlugin != "built-in") {
-                            "${java.io.File(provider.sourcePlugin).parentFile?.name ?: ""}::${provider.name}"
-                        } else {
-                            provider.name
-                        }
+                        val pKey = ActiveProviderRepository.getProviderKey(provider)
+                        val rowInteraction = remember { MutableInteractionSource() }
+                        val isRowHovered by rowInteraction.collectIsHoveredAsState()
+                        val rowShape = RoundedCornerShape(8.dp)
+                        val rowBackground by animateColorAsState(
+                            if (isRowHovered) MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.85f) else MaterialTheme.colorScheme.surface,
+                        )
+                        val rowBorderColor by animateColorAsState(
+                            if (isRowHovered) MaterialTheme.colorScheme.primary.copy(alpha = 0.45f) else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.2f),
+                        )
+
                         Row(
-                            modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp)).background(MaterialTheme.colorScheme.surface).padding(12.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(rowShape)
+                                .background(rowBackground)
+                                .border(BorderStroke(1.dp, rowBorderColor), rowShape)
+                                .hoverable(rowInteraction)
+                                .pointerHoverIcon(PointerIcon.Hand)
+                                .desktopInteractiveFocus(interactionSource = rowInteraction, shape = rowShape, showRing = false)
+                                .clickable(interactionSource = rowInteraction, indication = null) {
+                                    onAddProvider(provider, pKey)
+                                }
+                                .padding(12.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             val url = fuzzyMatchPluginIcon(provider.name, pluginIcons)
@@ -230,13 +246,7 @@ internal fun HomeAdvancedFeedView(
 
                             Column(modifier = Modifier.weight(1f)) {
                                 val repoTag = if (provider.name in duplicateInactiveNames) {
-                                    provider.sourcePlugin?.let {
-                                        try {
-                                            java.io.File(it).parentFile?.name?.replace("_", " ")
-                                        } catch (_: Exception) {
-                                            null
-                                        }
-                                    }
+                                    ActiveProviderRepository.getRepoDisplayLabel(provider.sourcePlugin)
                                 } else {
                                     null
                                 }

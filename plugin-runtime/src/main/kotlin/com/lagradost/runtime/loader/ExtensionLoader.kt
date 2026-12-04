@@ -47,7 +47,40 @@ object ExtensionLoader {
     val masterProviders: ConcurrentHashMap<String, com.lagradost.cloudstream3.MainAPI> = ConcurrentHashMap()
 
     /**
-     * Filters APIHolder.allProviders and APIHolder.apis against the user's active studio/provider settings.
+     * When non-null, only built-in providers and providers whose sourcePlugin maps to an active
+     * profile JAR path remain visible in APIHolder after [filterActiveProviders].
+     */
+    @Volatile
+    var activeProfileJarPaths: Set<String>? = null
+        private set
+
+    fun normalizeJarPath(file: File): String {
+        val path = try {
+            file.canonicalPath
+        } catch (_: Throwable) {
+            file.absolutePath
+        }
+        return path.replace('\\', '/').lowercase()
+    }
+
+    fun setActiveProfileJars(files: Collection<File>?) {
+        activeProfileJarPaths = files?.map { normalizeJarPath(it) }?.toSet()
+    }
+
+    fun registerMasterProviders(providers: Collection<com.lagradost.cloudstream3.MainAPI>) {
+        providers.forEach { masterProviders[it.name] = it }
+    }
+
+    fun unregisterMasterProviders(names: Collection<String>, paths: Set<String>) {
+        val normPaths = paths.map { it.replace('\\', '/').lowercase() }.toSet()
+        masterProviders.entries.removeIf { (key, provider) ->
+            key in names ||
+                provider.sourcePlugin?.replace('\\', '/')?.lowercase() in normPaths
+        }
+    }
+
+    /**
+     * Filters APIHolder.allProviders and APIHolder.apis against the user's active profile JARs and settings.
      */
     fun filterActiveProviders() {
         try {
@@ -58,7 +91,7 @@ object ExtensionLoader {
                 if (masterProviders.isEmpty()) return
 
                 val active = masterProviders.values.filter { provider ->
-                    isProviderActive(provider)
+                    isProviderAllowedInActiveProfile(provider) && isProviderActive(provider)
                 }
 
                 com.lagradost.cloudstream3.APIHolder.allProviders.clear()
@@ -70,6 +103,14 @@ object ExtensionLoader {
         } catch (t: Throwable) {
             AppLogger.w("[PluginLoader] Failed filtering active providers: ${t.message}")
         }
+    }
+
+    private fun isProviderAllowedInActiveProfile(provider: com.lagradost.cloudstream3.MainAPI): Boolean {
+        val allowed = activeProfileJarPaths ?: return true
+        val src = provider.sourcePlugin ?: return true
+        if (src == "built-in") return true
+        val norm = normalizeJarPath(File(src))
+        return norm in allowed
     }
 
     private fun isProviderActive(provider: com.lagradost.cloudstream3.MainAPI): Boolean {

@@ -32,6 +32,7 @@ class DesktopRepositoryManagerTest {
         reposFile.delete()
         repoCacheFile.delete()
         pluginsCacheFile.delete()
+        com.lagradost.common.storage.DesktopDataStore.removeProfileKey(ProfileExtensionStore.PROFILE_REPOS_KEY, 0)
     }
 
     @AfterEach
@@ -39,6 +40,7 @@ class DesktopRepositoryManagerTest {
         if (originalReposText != null) reposFile.writeText(originalReposText!!) else reposFile.delete()
         if (originalRepoCacheText != null) repoCacheFile.writeText(originalRepoCacheText!!) else repoCacheFile.delete()
         if (originalPluginsCacheText != null) pluginsCacheFile.writeText(originalPluginsCacheText!!) else pluginsCacheFile.delete()
+        com.lagradost.common.storage.DesktopDataStore.removeProfileKey(ProfileExtensionStore.PROFILE_REPOS_KEY, 0)
     }
 
     @Test

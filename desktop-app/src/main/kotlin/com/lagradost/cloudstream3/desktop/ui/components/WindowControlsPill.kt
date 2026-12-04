@@ -239,7 +239,7 @@ fun TopBarProviderPill(
             val single = activeApis.first()
             val isDuplicate = providers.count { it.name == single.name } > 1
             if (isDuplicate) {
-                val repo = single.sourcePlugin?.let { java.io.File(it).parentFile?.name?.replace("_", " ") }
+                val repo = com.lagradost.cloudstream3.desktop.repo.ActiveProviderRepository.getRepoDisplayLabel(single.sourcePlugin)
                 if (!repo.isNullOrBlank()) "${single.name} ($repo)" else single.name
             } else {
                 single.name

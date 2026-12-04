@@ -85,6 +85,21 @@ internal object PluginUpdateEngine {
             if (SandboxedPluginManager.isEnabled()) ExtensionLoader.loadAndInit(archive) else loadLocalPlugin(archive)
         }
 
+    fun rescanAndLoadActiveProfilePlugins(): Int {
+        var loaded = 0
+        for (archive in ProfileExtensionStore.getActiveExtensionFiles()) {
+            if (!ExtensionLoader.isPluginLoaded(archive.absolutePath)) {
+                try {
+                    if (SandboxedPluginManager.isEnabled()) ExtensionLoader.loadAndInit(archive) else loadLocalPlugin(archive)
+                    loaded++
+                } catch (e: Throwable) {
+                    AppLogger.e("Failed loading active profile extension ${archive.name}", e)
+                }
+            }
+        }
+        return loaded
+    }
+
     suspend fun autoUpdatePlugins(force: Boolean = false): CheckResult = withContext(Dispatchers.IO) {
         autoUpdateMutex.withLock {
             val now = System.currentTimeMillis()
@@ -95,15 +110,43 @@ internal object PluginUpdateEngine {
             try {
                 var staged = 0
                 val failures = mutableListOf<PluginUpdateRecord>()
+                val casEntries = ProfileExtensionStore.getProfileExtensions()
+                val casByInternal = casEntries.associateBy { it.internalName.lowercase().trim() }
                 for (saved in RepositoryStorage.getSavedRepositories()) {
                     try {
                         val repo = PluginNetworkClient.fetchRepository(saved.url) ?: continue
-                        val repoDir = PluginFileUtils.resolveRepoDir(repo.name) ?: continue
+                        val repoDir = PluginFileUtils.resolveRepoDir(repo.name)
                         val remotePlugins = coroutineScope {
                             repo.pluginLists.map { url -> async { getPluginList(url) } }.awaitAll().flatten()
                         }.distinctBy { it.internalName }
 
                         for (remote in remotePlugins) {
+                            val casEntry = casByInternal[remote.internalName.lowercase().trim()]
+                            if (casEntry != null) {
+                                val casFile = ProfileExtensionStore.casFileFor(casEntry.sha256)
+                                if (casFile.isFile) {
+                                    val manifest = RepositoryStorage.readPluginManifest(casFile)
+                                    val version = manifest?.get("version")?.toString()?.toIntOrNull() ?: casEntry.version
+                                    val failed = File(PlatformPaths.pluginCacheDir, "${casFile.nameWithoutExtension}.d2j_failed").exists()
+                                    val needsRepair = manifest == null || failed ||
+                                        !PluginFileUtils.validatePluginArchive(casFile, remote.internalName)
+                                    if (remote.version > version || needsRepair) {
+                                        try {
+                                            if (stageCasCowUpdate(repo.name, saved.url, casEntry, casFile, remote, force)) {
+                                                staged++
+                                            }
+                                        } catch (e: CancellationException) {
+                                            throw e
+                                        } catch (e: Exception) {
+                                            AppLogger.w("Could not prepare CAS update for ${remote.internalName}: ${e.message}")
+                                            failures.add(failedUpdate(remote, e))
+                                        }
+                                    }
+                                    continue
+                                }
+                            }
+
+                            if (repoDir == null) continue
                             val installed = listOf("jar", "cs3")
                                 .map { File(repoDir, "${remote.internalName}.$it") }
                                 .firstOrNull { it.isFile && it.canonicalFile.parentFile == repoDir }
@@ -144,12 +187,14 @@ internal object PluginUpdateEngine {
 
     suspend fun checkAndApplyActivePluginUpdate(activeJar: File): Boolean = withContext(Dispatchers.IO) {
         if (!activeJar.isFile) return@withContext false
+        val entry = ProfileExtensionStore.getEntryForJar(activeJar)
         val manifest = RepositoryStorage.readPluginManifest(activeJar) ?: return@withContext false
-        val version = manifest["version"]?.toString()?.toIntOrNull() ?: 0
-        val identity = manifest["internalName"]?.toString() ?: activeJar.nameWithoutExtension
-        val displayName = manifest["name"]?.toString() ?: identity
+        val version = manifest["version"]?.toString()?.toIntOrNull() ?: entry?.version ?: 0
+        val identity = entry?.internalName ?: manifest["internalName"]?.toString() ?: activeJar.nameWithoutExtension
+        val displayName = entry?.name ?: manifest["name"]?.toString() ?: identity
         val repo = RepositoryStorage.getSavedRepositories().firstOrNull {
-            PluginFileUtils.resolveRepoDir(it.name) == activeJar.canonicalFile.parentFile
+            (entry != null && (it.url.equals(entry.repoUrl, ignoreCase = true) || it.name.equals(entry.repoName, ignoreCase = true))) ||
+                PluginFileUtils.resolveRepoDir(it.name) == activeJar.canonicalFile.parentFile
         } ?: return@withContext false
         PluginWarmupState.setCheckingUpdates()
 
@@ -167,11 +212,19 @@ internal object PluginUpdateEngine {
             } ?: return@withContext false
             if (remote.version <= version) return@withContext false
 
-            val staged = stage(repo.name, activeJar, remote, force = false)
-            if (staged == PluginUpdateStore.Preparation.STAGED) {
-                AppToastManager.showInfo("$displayName update prepared. Restart to apply it.")
+            if (ProfileExtensionStore.extractHashFromCasFile(activeJar) != null && entry != null) {
+                val updated = stageCasCowUpdate(repo.name, repo.url, entry, activeJar, remote, force = false)
+                if (updated) {
+                    AppToastManager.showInfo("$displayName updated to v${remote.version}.")
+                }
+                updated
+            } else {
+                val staged = stage(repo.name, activeJar, remote, force = false)
+                if (staged == PluginUpdateStore.Preparation.STAGED) {
+                    AppToastManager.showInfo("$displayName update prepared. Restart to apply it.")
+                }
+                staged == PluginUpdateStore.Preparation.STAGED
             }
-            staged == PluginUpdateStore.Preparation.STAGED
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -190,6 +243,89 @@ internal object PluginUpdateEngine {
         throw e
     } catch (_: Exception) {
         PluginCatalogSync.getCachedPlugins(url)
+    }
+
+    private suspend fun stageCasCowUpdate(
+        repoName: String,
+        repoUrl: String,
+        currentEntry: ProfileExtensionEntry,
+        currentCasFile: File,
+        remote: SitePlugin,
+        force: Boolean,
+    ): Boolean {
+        val reused = ProfileExtensionStore.tryReuseForProfile(
+            expectedHash = remote.fileHash,
+            sourceUrl = remote.url,
+            version = remote.version,
+            internalName = remote.internalName,
+            name = remote.name,
+            repoName = repoName,
+            repoUrl = repoUrl,
+            tvTypes = remote.tvTypes ?: currentEntry.tvTypes,
+            language = remote.language ?: currentEntry.language,
+            iconUrl = remote.iconUrl ?: currentEntry.iconUrl,
+            description = remote.description ?: currentEntry.description,
+        )
+        if (reused != null && !reused.entry.sha256.equals(currentEntry.sha256, ignoreCase = true)) {
+            if (ExtensionLoader.isPluginLoaded(currentCasFile.absolutePath)) {
+                if (SandboxedPluginManager.isEnabled()) {
+                    SandboxedPluginManager.unloadPlugin(currentCasFile)
+                } else {
+                    ExtensionLoader.unloadPlugin(currentCasFile.absolutePath)
+                }
+            }
+            if (SandboxedPluginManager.isEnabled()) {
+                SandboxedPluginManager.loadPlugin(reused.jarFile)
+            } else {
+                loadLocalPlugin(reused.jarFile)
+            }
+            ProfileExtensionStore.sweepUnreferencedBlobs()
+            return true
+        }
+        if (reused != null && !force) return false
+
+        val tmpDir = File(PluginFileUtils.getExtensionsDir(), ".tmp").apply { mkdirs() }
+        val stagedFile = File(tmpDir, "update-${remote.internalName.replace(Regex("[^a-zA-Z0-9._-]"), "_")}-${System.nanoTime()}.jar")
+        try {
+            val downloaded = PluginFileUtils.downloadPlugin(repoName, remote, stagedArchive = stagedFile)
+                ?: return false
+            val candidateVersion = RepositoryStorage.readPluginManifest(downloaded)
+                ?.get("version")?.toString()?.toIntOrNull()
+            require(candidateVersion == remote.version) { "Downloaded version disagrees with the update catalog" }
+            ExtensionLoader.transpileOrVerify(downloaded, verificationIdentity = currentCasFile)
+            val result = ProfileExtensionStore.commitStagedArchiveForProfile(
+                stagedArchive = downloaded,
+                internalName = remote.internalName,
+                name = remote.name,
+                version = remote.version,
+                repoName = repoName,
+                repoUrl = repoUrl,
+                sourceUrl = remote.url,
+                tvTypes = remote.tvTypes ?: emptyList(),
+                language = remote.language,
+                iconUrl = remote.iconUrl,
+                description = remote.description,
+                expectedHash = remote.fileHash,
+            )
+            if (!result.entry.sha256.equals(currentEntry.sha256, ignoreCase = true)) {
+                if (ExtensionLoader.isPluginLoaded(currentCasFile.absolutePath)) {
+                    if (SandboxedPluginManager.isEnabled()) {
+                        SandboxedPluginManager.unloadPlugin(currentCasFile)
+                    } else {
+                        ExtensionLoader.unloadPlugin(currentCasFile.absolutePath)
+                    }
+                }
+                if (SandboxedPluginManager.isEnabled()) {
+                    SandboxedPluginManager.loadPlugin(result.jarFile)
+                } else {
+                    loadLocalPlugin(result.jarFile)
+                }
+                ProfileExtensionStore.sweepUnreferencedBlobs()
+            }
+            return true
+        } finally {
+            if (stagedFile.exists()) stagedFile.delete()
+        }
     }
 
     private suspend fun stage(repo: String, installed: File, remote: SitePlugin, force: Boolean): PluginUpdateStore.Preparation {

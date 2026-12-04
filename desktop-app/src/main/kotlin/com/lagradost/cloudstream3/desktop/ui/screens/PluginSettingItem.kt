@@ -1,8 +1,11 @@
 package com.lagradost.cloudstream3.desktop.ui.screens
 
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -17,6 +20,8 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.input.pointer.PointerIcon
+import androidx.compose.ui.input.pointer.pointerHoverIcon
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
@@ -26,6 +31,7 @@ import com.lagradost.cloudstream3.desktop.ui.components.CloudstreamCustomDialog
 import com.lagradost.cloudstream3.desktop.ui.components.DesktopButton
 import com.lagradost.cloudstream3.desktop.ui.components.DesktopIconButton
 import com.lagradost.cloudstream3.desktop.ui.components.DesktopOutlinedButton
+import com.lagradost.cloudstream3.desktop.ui.components.desktopInteractiveFocus
 import com.lagradost.common.storage.PluginSettingSchema
 import java.io.File
 
@@ -77,12 +83,25 @@ fun PluginSettingItem(
                         )
                     }
 
+                    val itemInteraction = remember { MutableInteractionSource() }
+                    val isHovered by itemInteraction.collectIsHoveredAsState()
+                    val triggerShape = RoundedCornerShape(10.dp)
+                    val triggerColor by animateColorAsState(
+                        if (isHovered) MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f) else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f),
+                    )
+                    val triggerBorder by animateColorAsState(
+                        if (isHovered) MaterialTheme.colorScheme.primary.copy(alpha = 0.5f) else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.3f),
+                    )
                     Surface(
                         onClick = { showSelectDialog = true },
-                        shape = RoundedCornerShape(10.dp),
-                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f),
-                        border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.3f)),
-                        modifier = Modifier.fillMaxWidth(),
+                        interactionSource = itemInteraction,
+                        shape = triggerShape,
+                        color = triggerColor,
+                        border = androidx.compose.foundation.BorderStroke(1.dp, triggerBorder),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .pointerHoverIcon(PointerIcon.Hand)
+                            .desktopInteractiveFocus(interactionSource = itemInteraction, shape = triggerShape, showRing = false),
                     ) {
                         Row(
                             modifier = Modifier

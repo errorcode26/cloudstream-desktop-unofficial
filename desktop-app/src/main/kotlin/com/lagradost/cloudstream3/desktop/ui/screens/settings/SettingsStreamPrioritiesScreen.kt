@@ -1,5 +1,6 @@
 package com.lagradost.cloudstream3.desktop.ui.screens.settings
 
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
@@ -8,6 +9,9 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.hoverable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -26,6 +30,8 @@ import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.pointer.PointerIcon
+import androidx.compose.ui.input.pointer.pointerHoverIcon
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalDensity
@@ -39,6 +45,7 @@ import com.lagradost.cloudstream3.desktop.player.QualityDataHelper
 import com.lagradost.cloudstream3.desktop.ui.components.DesktopFilledTonalButton
 import com.lagradost.cloudstream3.desktop.ui.components.DesktopIconButton
 import com.lagradost.cloudstream3.desktop.ui.components.DesktopOutlinedButton
+import com.lagradost.cloudstream3.desktop.ui.components.desktopInteractiveFocus
 import com.lagradost.cloudstream3.desktop.ui.screens.settings.contract.SettingsUiEvent
 import com.lagradost.cloudstream3.utils.Qualities
 
@@ -327,11 +334,25 @@ internal fun StreamPriorityTabButton(
     onClick: () -> Unit,
 ) {
     val tabShape = com.lagradost.cloudstream3.desktop.ui.theme.LocalDesktopButtonShapes.current.compact
+    val tabInteraction = remember { MutableInteractionSource() }
+    val isHovered by tabInteraction.collectIsHoveredAsState()
+    val containerColor by animateColorAsState(
+        when {
+            selected -> MaterialTheme.colorScheme.primary
+            isHovered -> MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f)
+            else -> Color.Transparent
+        },
+    )
     Surface(
         shape = tabShape,
-        color = if (selected) MaterialTheme.colorScheme.primary else Color.Transparent,
+        color = containerColor,
         contentColor = if (selected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
-        modifier = Modifier.clip(tabShape).clickable(onClick = onClick),
+        modifier = Modifier
+            .clip(tabShape)
+            .hoverable(tabInteraction)
+            .pointerHoverIcon(PointerIcon.Hand)
+            .desktopInteractiveFocus(interactionSource = tabInteraction, shape = tabShape, showRing = false)
+            .clickable(interactionSource = tabInteraction, indication = null, onClick = onClick),
     ) {
         Row(
             modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),

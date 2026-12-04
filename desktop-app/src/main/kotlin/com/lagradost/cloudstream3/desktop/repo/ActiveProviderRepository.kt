@@ -35,9 +35,13 @@ object ActiveProviderRepository : DomainActiveProviderRepository {
 
     override fun getProviderKey(api: MainAPI): String = delegate.getProviderKey(api)
 
+    override fun getRepoDisplayLabel(sourcePlugin: String?): String? = delegate.getRepoDisplayLabel(sourcePlugin)
+
     override fun matchesKey(api: MainAPI, key: String): Boolean = delegate.matchesKey(api, key)
 
     override fun refreshProviders() = delegate.refreshProviders()
+
+    override fun reloadForActiveProfile() = delegate.reloadForActiveProfile()
 
     override fun setActiveProviders(keys: List<String>) = delegate.setActiveProviders(keys)
 

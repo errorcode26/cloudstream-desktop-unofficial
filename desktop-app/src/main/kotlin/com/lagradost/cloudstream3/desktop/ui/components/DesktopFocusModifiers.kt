@@ -6,6 +6,7 @@ import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.interaction.InteractionSource
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsFocusedAsState
+import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.lazy.LazyListState
@@ -51,6 +52,8 @@ import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.PointerEventType
+import androidx.compose.ui.input.pointer.PointerIcon
+import androidx.compose.ui.input.pointer.pointerHoverIcon
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
@@ -541,9 +544,15 @@ fun Modifier.desktopInteractiveFocus(
     val layerActive = LocalFocusLayerActive.current
     val isCategoryRowHeader = LocalIsCategoryRowHeader.current
     val isFocused by interactionSource.collectIsFocusedAsState()
+    val isHovered by interactionSource.collectIsHoveredAsState()
     val effectiveEnabled = enabled && layerActive
     val hudEnabled by DevStudioState.isVisualFocusHudEnabled.collectAsState()
+    val showMouseHoverOverlay = showRing && effectiveEnabled && isHovered && !DesktopKeyboardFocusState.isKeyboardModeActive
+    val hoverOutlineColor = ringColor.copy(alpha = 0.30f)
+    val hoverFillColor = ringColor.copy(alpha = 0.06f)
+
     val base = this
+        .pointerHoverIcon(if (effectiveEnabled) PointerIcon.Hand else PointerIcon.Default)
         .focusProperties {
             canFocus = effectiveEnabled && !(isCategoryRowHeader && DirectionalFocusFilter.skipRowHeadersDuringVerticalMove)
         }
@@ -552,6 +561,22 @@ fun Modifier.desktopInteractiveFocus(
             shape = shape,
             ringColor = ringColor,
             ringWidth = ringWidth,
+        )
+        .then(
+            if (showMouseHoverOverlay) {
+                Modifier.drawWithContent {
+                    drawContent()
+                    val outline = shape.createOutline(size, layoutDirection, this)
+                    drawOutline(outline = outline, color = hoverFillColor)
+                    drawOutline(
+                        outline = outline,
+                        color = hoverOutlineColor,
+                        style = Stroke(width = 1.25.dp.toPx()),
+                    )
+                }
+            } else {
+                Modifier
+            },
         )
     if (!hudEnabled) return base
 

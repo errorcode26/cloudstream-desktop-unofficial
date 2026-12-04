@@ -1,9 +1,13 @@
 package com.lagradost.cloudstream3.desktop.ui.screens.home
 
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.hoverable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
@@ -20,6 +24,8 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.PointerIcon
+import androidx.compose.ui.input.pointer.pointerHoverIcon
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalDensity
@@ -115,23 +121,37 @@ internal fun HomeCatalogCustomizationView(
 
             val elevation by androidx.compose.animation.core.animateDpAsState(if (isDraggingThis) 12.dp else 0.dp)
             val scale by androidx.compose.animation.core.animateFloatAsState(if (isDraggingThis) 1.02f else 1.0f)
+            val rowInteraction = remember { MutableInteractionSource() }
+            val isRowHovered by rowInteraction.collectIsHoveredAsState()
+            val gripInteraction = remember { MutableInteractionSource() }
+            val isGripHovered by gripInteraction.collectIsHoveredAsState()
+            val rowColor by animateColorAsState(
+                when {
+                    isDraggingThis -> MaterialTheme.colorScheme.surfaceVariant
+                    isRowHovered -> MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.72f)
+                    isEnabled -> MaterialTheme.colorScheme.surface
+                    else -> MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f)
+                },
+            )
+            val rowBorderColor by animateColorAsState(
+                when {
+                    isDraggingThis -> MaterialTheme.colorScheme.primary
+                    isRowHovered -> MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)
+                    else -> Color.White.copy(alpha = 0.08f)
+                },
+            )
 
             Surface(
                 shape = RoundedCornerShape(8.dp),
-                color = if (isDraggingThis) {
-                    MaterialTheme.colorScheme.surfaceVariant
-                } else if (isEnabled) {
-                    MaterialTheme.colorScheme.surface
-                } else {
-                    MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f)
-                },
+                color = rowColor,
                 border = androidx.compose.foundation.BorderStroke(
-                    if (isDraggingThis) 1.5.dp else 0.5.dp,
-                    if (isDraggingThis) MaterialTheme.colorScheme.primary else Color.White.copy(alpha = 0.08f),
+                    if (isDraggingThis || isRowHovered) 1.5.dp else 0.5.dp,
+                    rowBorderColor,
                 ),
                 shadowElevation = elevation,
                 modifier = Modifier
                     .fillMaxWidth()
+                    .hoverable(rowInteraction)
                     .onGloballyPositioned { coordinates ->
                         if (coordinates.size.height > 0 && catalogSlotHeightPx == 0f) {
                             catalogSlotHeightPx = coordinates.size.height.toFloat() + 8f
@@ -154,7 +174,15 @@ internal fun HomeCatalogCustomizationView(
                         modifier = Modifier
                             .size(32.dp)
                             .clip(RoundedCornerShape(6.dp))
-                            .background(if (isDraggingThis) MaterialTheme.colorScheme.primary.copy(alpha = 0.2f) else Color.Transparent)
+                            .hoverable(gripInteraction)
+                            .pointerHoverIcon(PointerIcon.Hand)
+                            .background(
+                                when {
+                                    isDraggingThis -> MaterialTheme.colorScheme.primary.copy(alpha = 0.2f)
+                                    isGripHovered -> MaterialTheme.colorScheme.primary.copy(alpha = 0.12f)
+                                    else -> Color.Transparent
+                                },
+                            )
                             .pointerInput(catalogKey) {
                                 detectDragGestures(
                                     onDragStart = {

@@ -628,44 +628,90 @@ object DesktopDataStore {
 
     const val TRUSTED_PLUGINS_KEY = "trusted_plugins_set"
 
-    fun getTrustedPlugins(): Set<String> {
+    private fun readTrustedSetRaw(storageKey: String): MutableSet<String>? {
         if (isWorkerMode) {
-            val cached = rawKeyCache[TRUSTED_PLUGINS_KEY] ?: return emptySet()
+            val cached = rawKeyCache[storageKey] ?: rawKeyCache[TRUSTED_PLUGINS_KEY] ?: return null
             return try {
                 val list: List<String> = mapper.readValue(cached, object : TypeReference<List<String>>() {})
-                list.map { it.lowercase().trim() }.toSet()
+                list.map { it.lowercase().trim() }.toMutableSet()
             } catch (_: Exception) {
-                emptySet()
+                null
             }
         }
-        val cached = rawKeyCache[TRUSTED_PLUGINS_KEY]
+        val cached = rawKeyCache[storageKey]
         val json = if (cached != null) {
             cached
         } else {
             val dbVal = withDbLock {
                 try {
-                    DatabaseFactory.database.cloudstreamDBQueries.selectKeyValue(TRUSTED_PLUGINS_KEY).executeAsOneOrNull()
+                    DatabaseFactory.database.cloudstreamDBQueries.selectKeyValue(storageKey).executeAsOneOrNull()
                 } catch (e: Exception) {
                     AppLogger.e("Failed to select trusted plugins from SQLite", e)
                     null
                 }
             }
-            if (dbVal != null) rawKeyCache[TRUSTED_PLUGINS_KEY] = dbVal
+            if (dbVal != null) rawKeyCache[storageKey] = dbVal
             dbVal
-        } ?: return emptySet()
+        } ?: return null
 
         return try {
             val list: List<String> = mapper.readValue(json, object : TypeReference<List<String>>() {})
-            list.map { it.lowercase().trim() }.toSet()
+            list.map { it.lowercase().trim() }.toMutableSet()
         } catch (e: Exception) {
             AppLogger.e("DesktopDataStore: Failed to deserialize trusted plugins set", e)
-            emptySet()
+            null
         }
     }
 
-    fun isPluginTrusted(internalName: String): Boolean {
+    /**
+     * Projects the active profile's trust set into the worker-visible in-memory cache key without
+     * persisting cross-profile state back to SQLite's legacy global key.
+     */
+    fun syncActiveProfileTrustCache(profileId: Int = activeProfileId) {
+        if (isWorkerMode) return
+        val profileKey = getProfileKey(TRUSTED_PLUGINS_KEY, profileId)
+        val trustedJson = rawKeyCache[profileKey] ?: withDbLock {
+            try {
+                DatabaseFactory.database.cloudstreamDBQueries.selectKeyValue(profileKey).executeAsOneOrNull()
+            } catch (_: Exception) {
+                null
+            }
+        }
+        rawKeyCache[TRUSTED_PLUGINS_KEY] = trustedJson ?: "[]"
+    }
+
+    fun migrateLegacyTrustedPlugins(profileId: Int = 0, extraLegacyEntries: Collection<String> = emptyList()) = withDbLock {
+        val profileKey = getProfileKey(TRUSTED_PLUGINS_KEY, profileId)
+        val existingProfile = readTrustedSetRaw(profileKey)
+        val legacyGlobal = readTrustedSetRaw(TRUSTED_PLUGINS_KEY)
+        if (existingProfile == null || extraLegacyEntries.isNotEmpty() || !legacyGlobal.isNullOrEmpty()) {
+            val merged = (existingProfile ?: mutableSetOf())
+            legacyGlobal?.let { merged.addAll(it) }
+            extraLegacyEntries.map { it.lowercase().trim() }.filter { it.isNotBlank() }.forEach { merged.add(it) }
+            if (merged.isNotEmpty() || existingProfile == null) {
+                val json = mapper.writeValueAsString(merged.toList())
+                rawKeyCache[profileKey] = json
+                DatabaseFactory.database.cloudstreamDBQueries.insertKeyValue(profileKey, json)
+            }
+            if (!legacyGlobal.isNullOrEmpty()) {
+                rawKeyCache.remove(TRUSTED_PLUGINS_KEY)
+                DatabaseFactory.database.cloudstreamDBQueries.deleteKeyValue(TRUSTED_PLUGINS_KEY)
+            }
+        }
+        syncActiveProfileTrustCache(activeProfileId)
+    }
+
+    fun getTrustedPlugins(profileId: Int = activeProfileId): Set<String> {
+        if (isWorkerMode) {
+            return readTrustedSetRaw(TRUSTED_PLUGINS_KEY) ?: emptySet()
+        }
+        val profileKey = getProfileKey(TRUSTED_PLUGINS_KEY, profileId)
+        return readTrustedSetRaw(profileKey) ?: emptySet()
+    }
+
+    fun isPluginTrusted(internalName: String, profileId: Int = activeProfileId): Boolean {
         val cleanName = internalName.removeSuffix("-jvm").lowercase().trim()
-        val trusted = getTrustedPlugins()
+        val trusted = getTrustedPlugins(profileId)
         if (trusted.contains(cleanName) || trusted.contains(internalName.lowercase().trim())) return true
         val stripped = cleanName.removeSuffix("provider").removeSuffix("plugin").removePrefix("com.")
         if (stripped.isNotBlank() && (trusted.contains(stripped) || trusted.contains(stripped.substringAfterLast('.')))) return true
@@ -674,15 +720,16 @@ object DesktopDataStore {
         return false
     }
 
-    fun setPluginsTrusted(internalNames: Collection<String>, trusted: Boolean) = withDbLock {
+    fun setPluginsTrusted(internalNames: Collection<String>, trusted: Boolean, profileId: Int = activeProfileId) = withDbLock {
         if (internalNames.isEmpty()) return@withDbLock
-        val current = getTrustedPlugins().toMutableSet()
+        val profileKey = getProfileKey(TRUSTED_PLUGINS_KEY, profileId)
+        val current = getTrustedPlugins(profileId).toMutableSet()
         for (internalName in internalNames) {
             val cleanName = internalName.removeSuffix("-jvm").lowercase().trim()
             val lower = internalName.lowercase().trim()
             if (trusted) {
-                current.add(cleanName)
-                current.add(lower)
+                if (cleanName.isNotBlank()) current.add(cleanName)
+                if (lower.isNotBlank()) current.add(lower)
             } else {
                 current.remove(cleanName)
                 current.remove(lower)
@@ -691,15 +738,31 @@ object DesktopDataStore {
         val list = current.toList()
         try {
             val json = mapper.writeValueAsString(list)
-            rawKeyCache[TRUSTED_PLUGINS_KEY] = json
-            DatabaseFactory.database.cloudstreamDBQueries.insertKeyValue(TRUSTED_PLUGINS_KEY, json)
+            rawKeyCache[profileKey] = json
+            DatabaseFactory.database.cloudstreamDBQueries.insertKeyValue(profileKey, json)
+            if (profileId == activeProfileId) {
+                rawKeyCache[TRUSTED_PLUGINS_KEY] = json
+            }
         } catch (e: Exception) {
             AppLogger.e("Failed to save trusted plugins", e)
         }
     }
 
-    fun setPluginTrusted(internalName: String, trusted: Boolean) {
-        setPluginsTrusted(listOf(internalName), trusted)
+    fun clearTrustedPluginsForProfile(profileId: Int) = withDbLock {
+        val profileKey = getProfileKey(TRUSTED_PLUGINS_KEY, profileId)
+        rawKeyCache.remove(profileKey)
+        try {
+            DatabaseFactory.database.cloudstreamDBQueries.deleteKeyValue(profileKey)
+        } catch (e: Exception) {
+            AppLogger.e("Failed to clear trusted plugins for profile $profileId", e)
+        }
+        if (profileId == activeProfileId) {
+            rawKeyCache[TRUSTED_PLUGINS_KEY] = "[]"
+        }
+    }
+
+    fun setPluginTrusted(internalName: String, trusted: Boolean, profileId: Int = activeProfileId) {
+        setPluginsTrusted(listOf(internalName), trusted, profileId)
     }
 
     // ── Ignored Verification Domains ────────────────────────────────────────────

@@ -18,6 +18,7 @@ import com.lagradost.cloudstream3.desktop.profile.ProfileManager
 import com.lagradost.cloudstream3.desktop.repo.ActiveProviderRepository
 import com.lagradost.cloudstream3.desktop.repo.DesktopRepositoryManager
 import com.lagradost.cloudstream3.desktop.repo.PluginUpdateEngine
+import com.lagradost.cloudstream3.desktop.repo.ProfileExtensionStore
 import com.lagradost.cloudstream3.desktop.repo.Repository
 import com.lagradost.cloudstream3.desktop.sandbox.SandboxedPluginManager
 import com.lagradost.cloudstream3.desktop.ui.theme.AppearanceConfig
@@ -289,11 +290,18 @@ object DesktopBackupEngine {
                 val repoCacheFile = File(extDir, "repo_cache.json")
                 val pluginsCacheFile = File(extDir, "plugins_cache.json")
 
-                val repoList = if (reposFile.exists()) readReposList(reposFile) else emptyList()
+                val diskRepos = if (reposFile.exists()) readReposList(reposFile) else emptyList()
+                val profileRepos = ProfileExtensionStore.allProfileIdsProvider()
+                    .flatMap { pid -> ProfileExtensionStore.getProfileRepositories(pid).orEmpty() }
+                val repoList = (profileRepos + diskRepos).distinctBy { it.url.trim().trimEnd('/') }
                 repoUrls = repoList.map { it.url }
 
                 if (options.includeRepositories) {
-                    if (reposFile.exists()) stagedEntries[ENTRY_REPOS_JSON] = reposFile.readBytes()
+                    if (reposFile.exists()) {
+                        stagedEntries[ENTRY_REPOS_JSON] = reposFile.readBytes()
+                    } else if (repoList.isNotEmpty()) {
+                        stagedEntries[ENTRY_REPOS_JSON] = mapper.writeValueAsBytes(repoList)
+                    }
                     if (repoCacheFile.exists()) stagedEntries[ENTRY_REPO_CACHE_JSON] = repoCacheFile.readBytes()
                     if (pluginsCacheFile.exists()) stagedEntries[ENTRY_PLUGINS_CACHE_JSON] = pluginsCacheFile.readBytes()
                 }
@@ -627,7 +635,7 @@ object DesktopBackupEngine {
 
         runCatching { DesktopRepositoryManager.initialize() }
         if (restoreExtensionBinaries && reloadRuntimeComponents) {
-            runCatching { PluginUpdateEngine.rescanAndLoadNewPlugins(extDir) }
+            runCatching { PluginUpdateEngine.rescanAndLoadActiveProfilePlugins() }
         }
     }
 
@@ -939,7 +947,17 @@ object DesktopBackupEngine {
             .forEach { file ->
                 val relPath = extRoot.relativize(file.canonicalFile.toPath()).toString().replace('\\', '/')
                 val topFolder = relPath.substringBefore('/', missingDelimiterValue = "")
-                val matchedRepo = repos.firstOrNull { it.name.equals(topFolder, ignoreCase = true) }
+                val casEntry = if (topFolder == ProfileExtensionStore.CAS_DIR_NAME) {
+                    ProfileExtensionStore.getEntryForJar(file)
+                } else {
+                    null
+                }
+                val matchedRepo = casEntry?.let { entry ->
+                    repos.firstOrNull {
+                        (entry.repoUrl.isNotBlank() && it.url.equals(entry.repoUrl, ignoreCase = true)) ||
+                            it.name.equals(entry.repoName, ignoreCase = true)
+                    }
+                } ?: repos.firstOrNull { it.name.equals(topFolder, ignoreCase = true) }
                     ?: repoByName[sanitizeFolderKey(topFolder)]
                 val manifest = runCatching { DesktopRepositoryManager.readPluginManifest(file) }.getOrNull()
                 result.add(
@@ -948,11 +966,11 @@ object DesktopBackupEngine {
                         fileName = file.name,
                         sha256 = sha256Hex(file.readBytes()),
                         sizeBytes = file.length(),
-                        repoName = matchedRepo?.name ?: topFolder.ifBlank { null },
-                        repoUrl = matchedRepo?.url,
-                        internalName = manifest?.get("internalName")?.toString(),
-                        name = manifest?.get("name")?.toString(),
-                        version = manifest?.get("version")?.toString()?.toIntOrNull(),
+                        repoName = casEntry?.repoName?.takeIf { it.isNotBlank() } ?: matchedRepo?.name ?: topFolder.takeUnless { it == ProfileExtensionStore.CAS_DIR_NAME }?.ifBlank { null },
+                        repoUrl = casEntry?.repoUrl?.takeIf { it.isNotBlank() } ?: matchedRepo?.url,
+                        internalName = casEntry?.internalName?.takeIf { it.isNotBlank() } ?: manifest?.get("internalName")?.toString(),
+                        name = casEntry?.name?.takeIf { it.isNotBlank() } ?: manifest?.get("name")?.toString(),
+                        version = casEntry?.version?.takeIf { it > 0 } ?: manifest?.get("version")?.toString()?.toIntOrNull(),
                         binaryBundled = binaryBundled,
                     ),
                 )

@@ -52,6 +52,19 @@ internal object PluginCatalogSync {
         incrementSyncGeneration()
     }
 
+    fun refreshIconsForActiveProfile() {
+        val icons = mutableMapOf<String, String>()
+        RepositoryStorage.pluginsCache.values.flatten().forEach { plugin ->
+            val icon = plugin.iconUrl
+            if (!icon.isNullOrEmpty()) {
+                icons[plugin.internalName] = icon
+                icons[plugin.name] = icon
+            }
+        }
+        _remotePluginIcons.value = icons + scanLocalPluginIcons()
+        incrementSyncGeneration()
+    }
+
     fun getPluginIcon(providerName: String?): String? {
         if (providerName.isNullOrBlank()) return null
         val clean = if (providerName.contains("::")) providerName.substringAfter("::") else providerName
@@ -69,25 +82,16 @@ internal object PluginCatalogSync {
 
     fun scanLocalPluginIcons(): Map<String, String> {
         val icons = mutableMapOf<String, String>()
-        val extensionsDir = PluginFileUtils.getExtensionsDir()
-        if (!extensionsDir.exists()) return icons
-        extensionsDir.walkTopDown()
-            .filter { it.isFile && (it.extension == "jar" || it.extension == "cs3") }
-            .filter {
-                !it.name.endsWith("-jvm.jar") &&
-                    !it.name.contains(".pending_delete") &&
-                    !it.name.endsWith(".uninstalled") &&
-                    !File(it.parentFile, "${it.name}.uninstalled").exists() &&
-                    !File(it.parentFile, "${it.nameWithoutExtension}.uninstalled").exists()
+        ProfileExtensionStore.getProfileExtensions().forEach { entry ->
+            val iconUrl = entry.iconUrl?.takeIf { it.isNotBlank() } ?: run {
+                val jar = ProfileExtensionStore.casFileFor(entry.sha256)
+                RepositoryStorage.readPluginManifest(jar)?.get("iconUrl") as? String
             }
-            .forEach { jar ->
-                val manifest = RepositoryStorage.readPluginManifest(jar) ?: return@forEach
-                val iconUrl = manifest["iconUrl"] as? String ?: return@forEach
-                val internalName = manifest["internalName"] as? String
-                val name = manifest["name"] as? String
-                if (internalName != null) icons[internalName] = iconUrl
-                if (name != null) icons[name] = iconUrl
+            if (!iconUrl.isNullOrBlank()) {
+                if (entry.internalName.isNotBlank()) icons[entry.internalName] = iconUrl
+                if (entry.name.isNotBlank()) icons[entry.name] = iconUrl
             }
+        }
         return icons
     }
 
@@ -314,7 +318,7 @@ internal object PluginCatalogSync {
             }
             val updatesPrepared = PluginUpdateEngine.autoUpdatePlugins(force = force).prepared
             val newPluginsLoaded = if (loadNewPlugins) {
-                PluginUpdateEngine.rescanAndLoadNewPlugins(PluginFileUtils.getExtensionsDir())
+                PluginUpdateEngine.rescanAndLoadActiveProfilePlugins()
             } else 0
             val iconsCached = _remotePluginIcons.value.size
 

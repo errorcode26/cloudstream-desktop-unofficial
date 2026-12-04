@@ -508,8 +508,10 @@ fun BrowseTab(
                     val set = mutableSetOf<String>()
                     uiState.installedPlugins.forEach { installed ->
                         val parent = installed.file.parentFile?.name ?: ""
+                        val cleanInstalledRepo = installed.repoName.replace(Regex("[^a-zA-Z0-9.-]"), "_")
                         set.add("$parent:${installed.internalName}")
                         set.add("${installed.repoName}:${installed.internalName}")
+                        set.add("$cleanInstalledRepo:${installed.internalName}")
                     }
                     set
                 }

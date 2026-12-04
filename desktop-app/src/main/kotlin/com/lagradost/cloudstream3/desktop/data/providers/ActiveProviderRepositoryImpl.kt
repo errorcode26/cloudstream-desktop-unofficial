@@ -117,10 +117,7 @@ class ActiveProviderRepositoryImpl(
     init {
         // Initial load from storage
         scope.launch(Dispatchers.IO) {
-            val savedKeys = DesktopDataStore.getKey<List<String>>(PreferenceKeys.PREF_ACTIVE_PROVIDERS)
-            val fallbackKey = DesktopDataStore.getKey<String>(PreferenceKeys.PREF_SELECTED_PROVIDER)
-            val initialKeys = savedKeys ?: listOfNotNull(fallbackKey)
-            _activeProviderKeys.value = initialKeys
+            loadProfileKeysIntoState()
             refreshProviders()
         }
 
@@ -132,6 +129,20 @@ class ActiveProviderRepositoryImpl(
         }
     }
 
+    private fun loadProfileKeysIntoState() {
+        val savedKeys = DesktopDataStore.getProfileKey<List<String>>(PreferenceKeys.PREF_ACTIVE_PROVIDERS)
+            ?: DesktopDataStore.getKey<List<String>>(PreferenceKeys.PREF_ACTIVE_PROVIDERS)
+        val fallbackKey = DesktopDataStore.getProfileKey<String>(PreferenceKeys.PREF_SELECTED_PROVIDER)
+            ?: DesktopDataStore.getKey<String>(PreferenceKeys.PREF_SELECTED_PROVIDER)
+        _activeProviderKeys.value = savedKeys ?: listOfNotNull(fallbackKey)
+    }
+
+    override fun reloadForActiveProfile() {
+        loadProfileKeysIntoState()
+        _currentSelectedProvider.value = null
+        refreshProviders()
+    }
+
     override fun isRealContentProvider(api: MainAPI): Boolean {
         if (api.name.equals("NONE", ignoreCase = true)) return false
         if (api.providerType == ProviderType.MetaProvider) return false
@@ -141,10 +152,24 @@ class ActiveProviderRepositoryImpl(
     override fun getProviderKey(api: MainAPI): String {
         val src = api.sourcePlugin
         if (!src.isNullOrBlank() && src != "built-in") {
-            val folder = File(src).parentFile?.name ?: ""
+            val file = File(src)
+            val folder = com.lagradost.cloudstream3.desktop.repo.ProfileExtensionStore.getEntryForJar(file)?.repoName
+                ?.takeIf { it.isNotBlank() }
+                ?: file.parentFile?.name?.takeUnless { it == com.lagradost.cloudstream3.desktop.repo.ProfileExtensionStore.CAS_DIR_NAME }
+                ?: ""
             if (folder.isNotBlank()) return "$folder::${api.name}"
         }
         return api.name
+    }
+
+    override fun getRepoDisplayLabel(sourcePlugin: String?): String? {
+        if (sourcePlugin.isNullOrBlank() || sourcePlugin == "built-in") return null
+        val file = File(sourcePlugin)
+        val raw = com.lagradost.cloudstream3.desktop.repo.ProfileExtensionStore.getEntryForJar(file)?.repoName
+            ?.takeIf { it.isNotBlank() }
+            ?: file.parentFile?.name?.takeUnless { it == com.lagradost.cloudstream3.desktop.repo.ProfileExtensionStore.CAS_DIR_NAME }
+            ?: return null
+        return raw.replace("_", " ")
     }
 
     override fun matchesKey(api: MainAPI, key: String): Boolean {
@@ -152,10 +177,21 @@ class ActiveProviderRepositoryImpl(
         if (provKey.equals(key, ignoreCase = true)) return true
 
         if (key.contains("::")) {
-            val keyFolder = key.substringBefore("::")
-            val keyName = key.substringAfter("::")
-            val myFolder = api.sourcePlugin?.let { File(it).parentFile?.name } ?: ""
-            if (myFolder.equals(keyFolder, ignoreCase = true) && api.name.equals(keyName, ignoreCase = true)) {
+            val keyFolder = key.substringBefore("::").trim()
+            val keyName = key.substringAfter("::").trim()
+            if (keyFolder.isBlank() || keyFolder.equals(com.lagradost.cloudstream3.desktop.repo.ProfileExtensionStore.CAS_DIR_NAME, ignoreCase = true)) {
+                return api.name.equals(keyName, ignoreCase = true)
+            }
+            val file = api.sourcePlugin?.let { File(it) }
+            val myFolder = file?.let {
+                com.lagradost.cloudstream3.desktop.repo.ProfileExtensionStore.getEntryForJar(it)?.repoName
+                    ?.takeIf { r -> r.isNotBlank() }
+                    ?: it.parentFile?.name?.takeUnless { n -> n == com.lagradost.cloudstream3.desktop.repo.ProfileExtensionStore.CAS_DIR_NAME }
+            } ?: ""
+            if ((myFolder.equals(keyFolder, ignoreCase = true) ||
+                    myFolder.replace('_', ' ').equals(keyFolder.replace('_', ' '), ignoreCase = true)) &&
+                api.name.equals(keyName, ignoreCase = true)
+            ) {
                 return true
             }
         }
@@ -186,46 +222,48 @@ class ActiveProviderRepositoryImpl(
     }
 
     override fun refreshProviders() {
-        val loadedRealApis = APIHolder.allProviders.filter { isRealContentProvider(it) }
-        val loadedJarPaths = loadedRealApis.mapNotNull { it.sourcePlugin }.toSet()
+        val activeFiles = com.lagradost.cloudstream3.desktop.repo.ProfileExtensionStore.getActiveExtensionFiles()
+        val allowedPaths = activeFiles.map { ExtensionLoader.normalizeJarPath(it) }.toSet()
 
-        val extensionsDir = PlatformPaths.extensionsDir
+        val loadedRealApis = APIHolder.allProviders.filter { api ->
+            if (!isRealContentProvider(api)) return@filter false
+            val src = api.sourcePlugin
+            src == null || src == "built-in" || ExtensionLoader.normalizeJarPath(File(src)) in allowedPaths
+        }
+        val loadedJarPaths = loadedRealApis.mapNotNull { it.sourcePlugin }
+            .filter { it != "built-in" }
+            .map { ExtensionLoader.normalizeJarPath(File(it)) }
+            .toSet()
+
         val unmountedStubs = mutableListOf<MainAPI>()
+        for (jar in activeFiles) {
+            val absPath = jar.absolutePath
+            val normPath = ExtensionLoader.normalizeJarPath(jar)
+            val isLoaded = ExtensionLoader.isPluginLoaded(absPath) || normPath in loadedJarPaths
 
-        if (extensionsDir.exists()) {
-            val jarFiles = extensionsDir.walkTopDown()
-                .filter { it.isFile && (it.extension == "jar" || it.extension == "cs3") }
-                .filter { !it.name.endsWith("-jvm.jar") && !it.name.endsWith(".dex") && !it.name.contains("-secure") && !it.name.contains(".pending_delete") && !it.name.endsWith(".uninstalled") && !File(it.parentFile, "${it.name}.uninstalled").exists() && !File(it.parentFile, "${it.nameWithoutExtension}.uninstalled").exists() }
-                .toList()
+            if (!isLoaded) {
+                val casEntry = com.lagradost.cloudstream3.desktop.repo.ProfileExtensionStore.getEntryForJar(jar)
+                val manifest = if (casEntry == null) DesktopRepositoryManager.readPluginManifest(jar) else null
+                val manifestName = casEntry?.name?.takeIf { it.isNotBlank() }
+                    ?: manifest?.get("name")?.toString()
+                    ?: jar.nameWithoutExtension
+                val internalName = casEntry?.internalName?.takeIf { it.isNotBlank() }
+                    ?: manifest?.get("internalName")?.toString()
+                    ?: jar.nameWithoutExtension
 
-            for (jar in jarFiles) {
-                val absPath = jar.absolutePath
-                val canPath = try {
-                    jar.canonicalPath
-                } catch (e: Throwable) {
-                    AppLogger.d("ActiveProviderRepo", "Canonical path fallback for ${jar.name}: ${e.message}")
-                    absPath
-                }
-                val isLoaded = ExtensionLoader.plugins.containsKey(absPath) ||
-                    ExtensionLoader.plugins.containsKey(canPath) ||
-                    loadedJarPaths.any { it == absPath || it == canPath }
-
-                if (!isLoaded) {
-                    val manifest = DesktopRepositoryManager.readPluginManifest(jar)
-                    val manifestName = manifest?.get("name")?.toString() ?: jar.nameWithoutExtension
-
-                    if (jar.name.contains("CNC Verse", ignoreCase = true) || manifestName.equals("CNC Verse", ignoreCase = true)) {
-                        val cncStudios = listOf("Netflix", "Prime Video", "Hotstar", "Disney", "Marvel", "Star Wars", "Pixar")
-                        for (studio in cncStudios) {
-                            unmountedStubs.add(LazyPluginProvider(nameStr = studio, sourcePluginPath = absPath))
-                        }
-                    } else if (jar.nameWithoutExtension.equals("StreamPlay", ignoreCase = true) || manifestName.equals("StreamPlay", ignoreCase = true)) {
-                        unmountedStubs.add(LazyPluginProvider(nameStr = "StreamPlay", sourcePluginPath = absPath, supportedTypes = parseTvTypes(manifest?.get("tvTypes"), "StreamPlay")))
-                        unmountedStubs.add(LazyPluginProvider(nameStr = "StreamPlay-Anime", sourcePluginPath = absPath, supportedTypes = setOf(TvType.Anime, TvType.Movie, TvType.TvSeries)))
-                    } else {
-                        val types = parseTvTypes(manifest?.get("tvTypes"), manifestName)
-                        unmountedStubs.add(LazyPluginProvider(nameStr = manifestName, sourcePluginPath = absPath, supportedTypes = types))
+                if (internalName.contains("CNC Verse", ignoreCase = true) || manifestName.equals("CNC Verse", ignoreCase = true)) {
+                    val cncStudios = listOf("Netflix", "Prime Video", "Hotstar", "Disney", "Marvel", "Star Wars", "Pixar")
+                    for (studio in cncStudios) {
+                        unmountedStubs.add(LazyPluginProvider(nameStr = studio, sourcePluginPath = absPath))
                     }
+                } else if (internalName.equals("StreamPlay", ignoreCase = true) || manifestName.equals("StreamPlay", ignoreCase = true)) {
+                    val rawTypes = casEntry?.tvTypes ?: manifest?.get("tvTypes")
+                    unmountedStubs.add(LazyPluginProvider(nameStr = "StreamPlay", sourcePluginPath = absPath, supportedTypes = parseTvTypes(rawTypes, "StreamPlay")))
+                    unmountedStubs.add(LazyPluginProvider(nameStr = "StreamPlay-Anime", sourcePluginPath = absPath, supportedTypes = setOf(TvType.Anime, TvType.Movie, TvType.TvSeries)))
+                } else {
+                    val rawTypes = casEntry?.tvTypes ?: manifest?.get("tvTypes")
+                    val types = parseTvTypes(rawTypes, manifestName)
+                    unmountedStubs.add(LazyPluginProvider(nameStr = manifestName, sourcePluginPath = absPath, supportedTypes = types))
                 }
             }
         }
@@ -256,6 +294,11 @@ class ActiveProviderRepositoryImpl(
 
     override fun setActiveProviders(keys: List<String>) {
         _activeProviderKeys.value = keys
+        refreshProviders()
+
+        scope.launch(Dispatchers.IO) {
+            DesktopDataStore.setProfileKey(PreferenceKeys.PREF_ACTIVE_PROVIDERS, keys)
+        }
 
         val currentAll = _allRealProviders.value
         val lazyProvidersToMount = currentAll.filter { api ->
@@ -265,7 +308,6 @@ class ActiveProviderRepositoryImpl(
         if (lazyProvidersToMount.isNotEmpty()) {
             scope.launch(Dispatchers.IO) {
                 val jarsToLoad = lazyProvidersToMount.mapNotNull { it.sourcePlugin?.let { p -> File(p) } }.distinct()
-                var anyMounted = false
                 for (jar in jarsToLoad) {
                     val canonical = try {
                         jar.canonicalPath
@@ -282,7 +324,6 @@ class ActiveProviderRepositoryImpl(
                             } else {
                                 com.lagradost.cloudstream3.desktop.repo.PluginUpdateEngine.loadLocalPlugin(jar)
                             }
-                            anyMounted = true
                             AppLogger.i("Mounted lazy plugin on-demand: ${jar.name}")
                         } catch (e: Throwable) {
                             AppLogger.e("Failed to mount lazy plugin ${jar.name}", e)
@@ -291,16 +332,8 @@ class ActiveProviderRepositoryImpl(
                         }
                     }
                 }
-                if (anyMounted) {
-                    refreshProviders()
-                }
+                refreshProviders()
             }
-        } else {
-            refreshProviders()
-        }
-
-        scope.launch(Dispatchers.IO) {
-            DesktopDataStore.setKey(PreferenceKeys.PREF_ACTIVE_PROVIDERS, keys)
         }
     }
 
@@ -312,10 +345,10 @@ class ActiveProviderRepositoryImpl(
         _currentSelectedProvider.value = api
         val key = getProviderKey(api)
         scope.launch(Dispatchers.IO) {
-            DesktopDataStore.setKey(PreferenceKeys.PREF_SELECTED_PROVIDER, key)
+            DesktopDataStore.setProfileKey(PreferenceKeys.PREF_SELECTED_PROVIDER, key)
             val jarPath = api.sourcePlugin
             if (!jarPath.isNullOrBlank() && jarPath != "built-in") {
-                DesktopDataStore.setKey(PreferenceKeys.PREF_LAST_ACTIVE_PLUGIN_JAR, jarPath)
+                DesktopDataStore.setProfileKey(PreferenceKeys.PREF_LAST_ACTIVE_PLUGIN_JAR, jarPath)
             }
         }
 

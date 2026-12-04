@@ -13,6 +13,7 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Explore
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.Info
+import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.Public
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Update
@@ -78,7 +79,7 @@ fun ComposeExtensionScreen(
             when (effect) {
                 is ExtensionsUiEffect.ClearActiveProvider -> {
                     kotlinx.coroutines.withContext(Dispatchers.IO) {
-                        DesktopDataStore.removeKey("preferred_provider_name")
+                        DesktopDataStore.removeProfileKey("preferred_provider_name")
                     }
                     com.lagradost.common.logging.AppLogger.i(
                         "ExtensionsScreen: cleared active provider '${effect.removedProviderName}' after plugin removal.",
@@ -183,32 +184,64 @@ fun ComposeExtensionScreen(
                     }
                 }
 
-                // Sync All Action Button (Visible on CS3 tabs)
+                // Active profile pill + Sync All Action Button (Visible on CS3 tabs)
                 if (selectedTab != 3) {
-                    DesktopFilledTonalButton(
-                        onClick = {
-                            if (!uiState.isSyncing) {
-                                viewModel.onEvent(ExtensionsUiEvent.OnSyncAllRepos)
-                            }
-                        },
-                        contentPadding = if (isCompactHeight) PaddingValues(horizontal = 10.dp, vertical = 6.dp) else ButtonDefaults.ContentPadding,
-                        colors = ButtonDefaults.filledTonalButtonColors(
-                            containerColor = MaterialTheme.colorScheme.primaryContainer,
-                            contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
-                        ),
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        if (uiState.isSyncing) {
-                            CircularProgressIndicator(
-                                modifier = Modifier.size(16.dp),
-                                strokeWidth = 2.dp,
-                                color = MaterialTheme.colorScheme.onPrimaryContainer,
-                            )
-                            Spacer(Modifier.width(8.dp))
-                            Text("Refreshing...")
-                        } else {
-                            Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
-                            Spacer(Modifier.width(8.dp))
-                            Text("Refresh All")
+                        if (uiState.activeProfileName.isNotBlank()) {
+                            Surface(
+                                shape = RoundedCornerShape(8.dp),
+                                color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.72f),
+                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.2f)),
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.Person,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.onSecondaryContainer,
+                                        modifier = Modifier.size(14.dp),
+                                    )
+                                    Text(
+                                        text = "Profile: ${uiState.activeProfileName}",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                    )
+                                }
+                            }
+                        }
+
+                        DesktopFilledTonalButton(
+                            onClick = {
+                                if (!uiState.isSyncing) {
+                                    viewModel.onEvent(ExtensionsUiEvent.OnSyncAllRepos)
+                                }
+                            },
+                            contentPadding = if (isCompactHeight) PaddingValues(horizontal = 10.dp, vertical = 6.dp) else ButtonDefaults.ContentPadding,
+                            colors = ButtonDefaults.filledTonalButtonColors(
+                                containerColor = MaterialTheme.colorScheme.primaryContainer,
+                                contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                            ),
+                        ) {
+                            if (uiState.isSyncing) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(16.dp),
+                                    strokeWidth = 2.dp,
+                                    color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                )
+                                Spacer(Modifier.width(8.dp))
+                                Text("Refreshing...")
+                            } else {
+                                Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(8.dp))
+                                Text("Refresh All")
+                            }
                         }
                     }
                 }
@@ -234,13 +267,13 @@ fun ComposeExtensionScreen(
                         Icon(
                             imageVector = Icons.Default.Info,
                             contentDescription = null,
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
+                            tint = MaterialTheme.colorScheme.primary.copy(alpha = 0.85f),
                             modifier = Modifier.size(16.dp),
                         )
                         Text(
-                            text = "Recommendation: To maintain optimal responsiveness, lower memory overhead, and system stability, install only the plugins you actively use.",
+                            text = "Repositories and extensions are scoped per profile (${uiState.activeProfileName.ifBlank { "Active" }}). Identical extensions across profiles reuse cached binaries automatically without re-downloading.",
                             style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.85f),
+                            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.90f),
                             modifier = Modifier.weight(1f),
                         )
                         DesktopIconButton(

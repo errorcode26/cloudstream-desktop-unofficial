@@ -252,7 +252,8 @@ fun InstalledTab(
 
                     val hasFailedMarker = remember(plugin, syncGeneration) {
                         val baseName = plugin.file.nameWithoutExtension.substringBefore("-jvm").substringBefore("-secure")
-                        java.io.File(plugin.file.parentFile, "$baseName.d2j_failed").exists()
+                        java.io.File(com.lagradost.common.platform.PlatformPaths.pluginCacheDir, "$baseName.d2j_failed").exists() ||
+                            java.io.File(plugin.file.parentFile, "$baseName.d2j_failed").exists()
                     }
                     val isLoaded = instance != null || ExtensionLoader.plugins.containsKey(plugin.file.absolutePath)
 

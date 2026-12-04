@@ -10,22 +10,23 @@ import java.util.prefs.Preferences
 object PluginTrustManager {
     private val mapper = jacksonObjectMapper()
 
-    fun getTrustedList(): MutableList<String> {
-        val list = mutableListOf<String>()
-        try {
-            list.addAll(DesktopDataStore.getTrustedPlugins())
-        } catch (t: Throwable) {
-            AppLogger.d("[PluginLoader] Error reading trusted plugins from DataStore: ${t.message}")
-        }
-        try {
+    fun readLegacyPreferencesTrusted(): List<String> {
+        return try {
             val prefs = Preferences.userRoot().node("cloudstream_desktop_prefs")
             val json = prefs.get("trusted_plugins", "[]")
-            val legacy = mapper.readValue(json, object : TypeReference<List<String>>() {})
-            for (item in legacy) {
-                if (!list.contains(item)) list.add(item)
-            }
+            mapper.readValue(json, object : TypeReference<List<String>>() {})
         } catch (t: Throwable) {
             AppLogger.d("[PluginLoader] Error reading legacy trusted plugins from Preferences: ${t.message}")
+            emptyList()
+        }
+    }
+
+    fun getTrustedList(profileId: Int = DesktopDataStore.activeProfileId): MutableList<String> {
+        val list = mutableListOf<String>()
+        try {
+            list.addAll(DesktopDataStore.getTrustedPlugins(profileId))
+        } catch (t: Throwable) {
+            AppLogger.d("[PluginLoader] Error reading trusted plugins from DataStore: ${t.message}")
         }
         return list
     }
@@ -51,7 +52,7 @@ object PluginTrustManager {
                 val lastStripped = lastSegment.removeSuffix("provider").removeSuffix("plugin")
                 if (lastStripped.isNotBlank()) keys.add(lastStripped)
 
-                if (repoDir != null && repoDir != "extensions") {
+                if (repoDir != null && repoDir != "extensions" && repoDir != ".cas") {
                     keys.add("$repoDir/$clean")
                     if (stripped.isNotBlank()) keys.add("$repoDir/$stripped")
                     if (lastSegment.isNotBlank()) keys.add("$repoDir/$lastSegment")
@@ -94,12 +95,12 @@ object PluginTrustManager {
         internalName: String? = null,
         pluginClassName: String? = null,
         manifestName: String? = null,
+        profileId: Int = DesktopDataStore.activeProfileId,
     ): Boolean {
         val candidateKeys = getPluginAliases(jarFile, internalName, pluginClassName, manifestName)
-        val list = getTrustedList().map { it.lowercase().trim() }
-
+        val list = getTrustedList(profileId).map { it.lowercase().trim() }
         val inList = candidateKeys.any { list.contains(it) }
-        val inDataStore = candidateKeys.any { DesktopDataStore.isPluginTrusted(it) }
+        val inDataStore = candidateKeys.any { DesktopDataStore.isPluginTrusted(it, profileId) }
         return inList || inDataStore
     }
 
@@ -108,31 +109,11 @@ object PluginTrustManager {
         internalName: String? = null,
         pluginClassName: String? = null,
         manifestName: String? = null,
+        profileId: Int = DesktopDataStore.activeProfileId,
     ) {
         val keysToAdd = getPluginAliases(jarFile, internalName, pluginClassName, manifestName)
-        val trusted = getTrustedList()
-        var changed = false
-
-        for (k in keysToAdd) {
-            if (!trusted.any { it.equals(k, ignoreCase = true) }) {
-                trusted.add(k)
-                changed = true
-            }
-        }
-        if (System.getProperty("cloudstream.sandbox.worker") != "true") {
-            DesktopDataStore.setPluginsTrusted(keysToAdd, true)
-        }
-
-        if (changed) {
-            try {
-                val json = mapper.writeValueAsString(trusted)
-                if (json.length < 8192) {
-                    val prefs = Preferences.userRoot().node("cloudstream_desktop_prefs")
-                    prefs.put("trusted_plugins", json)
-                }
-            } catch (t: Throwable) {
-                AppLogger.w("ExtensionLoader: Failed to sync trusted plugins to OS preferences: ${t.message}")
-            }
+        if (!DesktopDataStore.isWorkerMode && System.getProperty("cloudstream.sandbox.worker") != "true") {
+            DesktopDataStore.setPluginsTrusted(keysToAdd, true, profileId)
         }
     }
 
@@ -141,28 +122,11 @@ object PluginTrustManager {
         internalName: String? = null,
         pluginClassName: String? = null,
         manifestName: String? = null,
+        profileId: Int = DesktopDataStore.activeProfileId,
     ) {
         val keysToRemove = getPluginAliases(jarFile, internalName, pluginClassName, manifestName)
-        val trusted = getTrustedList()
-        var changed = false
-
-        for (k in keysToRemove) {
-            if (trusted.removeAll { it.equals(k, ignoreCase = true) }) {
-                changed = true
-            }
-        }
-        DesktopDataStore.setPluginsTrusted(keysToRemove, false)
-
-        if (changed) {
-            try {
-                val json = mapper.writeValueAsString(trusted)
-                if (json.length < 8192) {
-                    val prefs = Preferences.userRoot().node("cloudstream_desktop_prefs")
-                    prefs.put("trusted_plugins", json)
-                }
-            } catch (t: Throwable) {
-                AppLogger.w("ExtensionLoader: Failed to sync trusted plugins to OS preferences: ${t.message}")
-            }
+        if (!DesktopDataStore.isWorkerMode && System.getProperty("cloudstream.sandbox.worker") != "true") {
+            DesktopDataStore.setPluginsTrusted(keysToRemove, false, profileId)
         }
     }
 }

@@ -57,9 +57,21 @@ object DesktopRepositoryManager {
     }
 
     suspend fun initialize() = withContext(Dispatchers.IO) {
+        ProfileExtensionStore.onUnloadBlobBeforeDelete = { blobFile ->
+            if (com.lagradost.cloudstream3.desktop.sandbox.SandboxedPluginManager.isEnabled()) {
+                com.lagradost.cloudstream3.desktop.sandbox.SandboxedPluginManager.unloadPlugin(blobFile)
+            } else {
+                com.lagradost.runtime.loader.ExtensionLoader.unloadPlugin(blobFile.absolutePath)
+            }
+        }
         RepositoryStorage.refreshSavedRepositoriesFromDisk()
         val cachedIcons = RepositoryStorage.loadCachesFromDisk()
         PluginCatalogSync.setInitialIcons(cachedIcons)
+    }
+
+    fun refreshForActiveProfile() {
+        RepositoryStorage.refreshSavedRepositoriesFromDisk()
+        PluginCatalogSync.refreshIconsForActiveProfile()
     }
 
     fun getSavedRepositories(): List<RepositoryData> =
@@ -98,7 +110,99 @@ object DesktopRepositoryManager {
         PluginFileUtils.getExtensionsDir()
 
     suspend fun downloadPlugin(repoName: String, plugin: SitePlugin): File? =
-        PluginFileUtils.downloadPlugin(repoName, plugin)
+        downloadOrReusePlugin(repoName, plugin)?.jarFile
+
+    suspend fun downloadOrReusePlugin(
+        repoName: String,
+        plugin: SitePlugin,
+        profileId: Int = DesktopDataStore.activeProfileId,
+    ): CasInstallResult? = withContext(Dispatchers.IO) {
+        val repoUrl = getSavedRepositories().firstOrNull { it.name.equals(repoName, ignoreCase = true) }?.url.orEmpty()
+        val reused = ProfileExtensionStore.tryReuseForProfile(
+            profileId = profileId,
+            expectedHash = plugin.fileHash,
+            sourceUrl = plugin.url,
+            version = plugin.version,
+            internalName = plugin.internalName,
+            name = plugin.name,
+            repoName = repoName,
+            repoUrl = repoUrl,
+            tvTypes = plugin.tvTypes ?: emptyList(),
+            language = plugin.language,
+            iconUrl = plugin.iconUrl,
+            description = plugin.description,
+        )
+        if (reused != null) {
+            return@withContext reused
+        }
+
+        val stagingDir = File(getExtensionsDir(), ".tmp").apply { mkdirs() }
+        val safeName = plugin.internalName.replace(Regex("[^a-zA-Z0-9._-]"), "_")
+        val stagedFile = File(stagingDir, "${safeName}-${System.nanoTime()}.jar")
+        try {
+            val downloaded = PluginFileUtils.downloadPlugin(repoName, plugin, stagedArchive = stagedFile)
+                ?: return@withContext null
+            val committed = ProfileExtensionStore.commitStagedArchiveForProfile(
+                stagedArchive = downloaded,
+                profileId = profileId,
+                internalName = plugin.internalName,
+                name = plugin.name,
+                version = plugin.version,
+                repoName = repoName,
+                repoUrl = repoUrl,
+                sourceUrl = plugin.url,
+                tvTypes = plugin.tvTypes ?: emptyList(),
+                language = plugin.language,
+                iconUrl = plugin.iconUrl,
+                description = plugin.description,
+                expectedHash = plugin.fileHash,
+            )
+            // Also mirror any pre-seeded JVM bytecode cache under the CAS hash stem
+            val downloadedStemJvm = File(com.lagradost.common.platform.PlatformPaths.pluginCacheDir, "${downloaded.nameWithoutExtension}-jvm.jar")
+            val casStemJvm = File(com.lagradost.common.platform.PlatformPaths.pluginCacheDir, "${committed.entry.sha256}-jvm.jar")
+            if (downloadedStemJvm.isFile && !casStemJvm.exists()) {
+                runCatching {
+                    java.nio.file.Files.copy(downloadedStemJvm.toPath(), casStemJvm.toPath(), java.nio.file.StandardCopyOption.REPLACE_EXISTING)
+                }
+                downloadedStemJvm.delete()
+            }
+            committed
+        } finally {
+            if (stagedFile.exists()) stagedFile.delete()
+        }
+    }
+
+    suspend fun importLocalArchiveForActiveProfile(localFile: File): CasInstallResult = withContext(Dispatchers.IO) {
+        val manifest = readPluginManifest(localFile)
+        val internalName = manifest?.get("internalName")?.toString()?.takeIf { it.isNotBlank() }
+            ?: localFile.nameWithoutExtension
+        val displayName = manifest?.get("name")?.toString()?.takeIf { it.isNotBlank() }
+            ?: internalName
+        val version = (manifest?.get("version") as? Number)?.toInt() ?: 1
+        val tvTypes = (manifest?.get("tvTypes") as? List<*>)?.mapNotNull { it?.toString() } ?: emptyList()
+        ProfileExtensionStore.commitStagedArchiveForProfile(
+            stagedArchive = localFile,
+            internalName = internalName,
+            name = displayName,
+            version = version,
+            repoName = "Local",
+            repoUrl = "",
+            sourceUrl = "",
+            tvTypes = tvTypes,
+            language = manifest?.get("language")?.toString(),
+            iconUrl = manifest?.get("iconUrl")?.toString(),
+            description = manifest?.get("description")?.toString(),
+            deleteStagedOnHit = false,
+        )
+    }
+
+    suspend fun uninstallPluginsFromActiveProfile(
+        internalNames: Collection<String>,
+        files: Collection<File> = emptyList(),
+    ): CasGcReport = ProfileExtensionStore.uninstallFromProfile(
+        internalNames = internalNames,
+        filePaths = files,
+    )
 
     fun clearCaches() =
         RepositoryStorage.clearCaches()

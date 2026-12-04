@@ -2,9 +2,11 @@ package com.lagradost.cloudstream3.desktop.ui.screens.search.components
 
 import androidx.compose.animation.*
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.hoverable
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -13,12 +15,15 @@ import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.PointerIcon
+import androidx.compose.ui.input.pointer.pointerHoverIcon
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -54,12 +59,18 @@ fun SearchSuggestionsOverlay(
             Column(modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp, horizontal = 4.dp)) {
                 suggestions.forEachIndexed { index, item ->
                     val rowInteraction = remember { MutableInteractionSource() }
+                    val isRowHovered by rowInteraction.collectIsHoveredAsState()
                     val rowShape = RoundedCornerShape(8.dp)
+                    val rowBg by animateColorAsState(
+                        if (isRowHovered) Color.White.copy(alpha = 0.10f) else Color.Transparent,
+                    )
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
                             .clip(rowShape)
+                            .background(rowBg)
                             .hoverable(rowInteraction)
+                            .pointerHoverIcon(PointerIcon.Hand)
                             .desktopInteractiveFocus(interactionSource = rowInteraction, shape = rowShape)
                             .clickable(interactionSource = rowInteraction, indication = null) {
                                 onSelectSuggestion(item.title, true)

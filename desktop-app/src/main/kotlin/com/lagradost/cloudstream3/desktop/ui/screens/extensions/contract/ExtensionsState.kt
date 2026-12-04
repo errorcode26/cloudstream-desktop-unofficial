@@ -24,4 +24,5 @@ data class ExtensionsUiState(
     val isInstallingStremioAddon: Boolean = false,
     val stremioAddonStatus: Pair<Boolean, String>? = null,
     val lowMemoryExtensions: Boolean = false,
+    val activeProfileName: String = "",
 ) : UiState

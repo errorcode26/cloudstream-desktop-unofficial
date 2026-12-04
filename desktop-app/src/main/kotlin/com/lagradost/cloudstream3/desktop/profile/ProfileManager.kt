@@ -217,22 +217,32 @@ object ProfileManager {
         }
         val target = _profiles.value.find { it.id == id } ?: return false
         cleanupOldAvatarFile(target.customAvatarPath, null)
+        val wasActive = _activeProfile.value.id == id
         _profiles.update { list -> list.filter { it.id != id } }
 
-        // Cascade delete profile data from SQLite database
+        if (wasActive) {
+            val nextProfile = _profiles.value.first()
+            _activeProfile.value = nextProfile
+            DesktopDataStore.setKey(PREF_ACTIVE_ID, nextProfile.id)
+            DesktopDataStore.syncActiveProfileTrustCache(nextProfile.id)
+            com.lagradost.cloudstream3.desktop.repo.DesktopRepositoryManager.refreshForActiveProfile()
+            DesktopDataStore.notifyHistoryChanged(force = true)
+            DesktopDataStore.notifyBookmarksChanged()
+            DesktopDataStore.notifyEpisodeRatingsChanged()
+        }
+
+        // Cascade delete profile data from SQLite database and sweep unreferenced extension blobs
         launchTrackedIo {
             DesktopDataStore.clearAllWatchHistory(profileId = id)
             DesktopDataStore.clearAllBookmarks(profileId = id)
             DesktopDataStore.clearAllEpisodeRatings(profileId = id)
             com.lagradost.cloudstream3.syncproviders.AccountManager.clearTrackerAccountsForProfile(id)
+            com.lagradost.cloudstream3.desktop.repo.ProfileExtensionStore.removeProfileDataAndSweep(id)
+            if (wasActive) {
+                com.lagradost.cloudstream3.desktop.init.reloadPluginsForActiveProfile()
+            }
         }
 
-        if (_activeProfile.value.id == id) {
-            _activeProfile.value = _profiles.value.first()
-            DesktopDataStore.notifyHistoryChanged(force = true)
-            DesktopDataStore.notifyBookmarksChanged()
-            DesktopDataStore.notifyEpisodeRatingsChanged()
-        }
         saveProfilesInternal()
         AppLogger.i("Deleted profile '${target.name}' (ID: $id)")
         return true
@@ -246,12 +256,17 @@ object ProfileManager {
         }
         _activeProfile.value = target
         DesktopDataStore.setKey(PREF_ACTIVE_ID, target.id)
+        DesktopDataStore.syncActiveProfileTrustCache(target.id)
+        com.lagradost.cloudstream3.desktop.repo.DesktopRepositoryManager.refreshForActiveProfile()
         DesktopDataStore.notifyHistoryChanged(force = true)
         DesktopDataStore.notifyBookmarksChanged()
         DesktopDataStore.notifyEpisodeRatingsChanged()
         com.lagradost.cloudstream3.desktop.ui.theme.AppearanceConfig.reloadFromDataStore()
         com.lagradost.cloudstream3.desktop.metadata.MetadataConfig.reloadFromDataStore()
         com.lagradost.cloudstream3.syncproviders.AccountManager.reloadFromDataStore()
+        launchTrackedIo {
+            com.lagradost.cloudstream3.desktop.init.reloadPluginsForActiveProfile()
+        }
         triggerWelcomeToast(target)
         AppLogger.i("Switched active profile to '${target.name}' (ID: ${target.id})")
         return true

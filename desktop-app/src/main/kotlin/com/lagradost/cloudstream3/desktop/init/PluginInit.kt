@@ -87,6 +87,12 @@ suspend fun initPlugins() {
             return
         }
         try {
+            com.lagradost.cloudstream3.desktop.repo.ProfileExtensionStore.migrateLegacyGlobalStateIfNeeded(
+                targetProfileId = 0,
+                legacyPreferencesTrusted = com.lagradost.runtime.loader.PluginTrustManager.readLegacyPreferencesTrusted(),
+            )
+            DesktopRepositoryManager.refreshForActiveProfile()
+            DesktopDataStore.syncActiveProfileTrustCache()
             com.lagradost.cloudstream3.desktop.repo.PluginUpdateEngine.applyPendingUpdates()
             loadInstalledPlugins()
         } catch (t: Throwable) {
@@ -98,7 +104,7 @@ suspend fun initPlugins() {
             AppLogger.e("Failed during loadClonedSites()", t)
         }
         try {
-            com.lagradost.cloudstream3.desktop.repo.ActiveProviderRepository.refreshProviders()
+            com.lagradost.cloudstream3.desktop.repo.ActiveProviderRepository.reloadForActiveProfile()
             AppLogger.i("ActiveProviderRepository refreshed after plugin initialization.")
         } catch (e: Throwable) {
             AppLogger.e("Failed to refresh ActiveProviderRepository after plugin init", e)
@@ -106,6 +112,144 @@ suspend fun initPlugins() {
     } finally {
         pluginInitMutex.unlock()
     }
+}
+
+/**
+ * Applies a symmetric-difference transition across loaded extension archives when switching active profiles.
+ * Shared binaries (A intersection B) stay mounted without reloading, version conflicts are unloaded first,
+ * and providers outside the active profile are hidden cleanly via [ExtensionLoader.setActiveProfileJars].
+ */
+suspend fun reloadPluginsForActiveProfile() = withContext(Dispatchers.IO) {
+    pluginInitMutex.withLock {
+        val activeProfileId = DesktopDataStore.activeProfileId
+        DesktopDataStore.syncActiveProfileTrustCache(activeProfileId)
+        if (SandboxedPluginManager.isEnabled()) {
+            val trustedJson = DesktopDataStore.rawKeyCache[DesktopDataStore.TRUSTED_PLUGINS_KEY] ?: "[]"
+            SandboxedPluginManager.syncSettings(mapOf(DesktopDataStore.TRUSTED_PLUGINS_KEY to trustedJson))
+        }
+
+        val targetEntries = com.lagradost.cloudstream3.desktop.repo.ProfileExtensionStore.getProfileExtensions(activeProfileId)
+        val targetFiles = targetEntries.map { com.lagradost.cloudstream3.desktop.repo.ProfileExtensionStore.casFileFor(it.sha256) }
+            .filter { it.isFile && it.length() > 0L }
+
+        val currentlyLoadedFiles = buildList {
+            ExtensionLoader.plugins.values.forEach { plugin ->
+                val path = plugin.filename
+                if (!path.isNullOrBlank()) add(File(path))
+            }
+            if (SandboxedPluginManager.isEnabled()) {
+                APIHolder.allProviders.mapNotNull { it.sourcePlugin }
+                    .filter { it != "built-in" }
+                    .forEach { add(File(it)) }
+            }
+        }.distinctBy { ExtensionLoader.normalizeJarPath(it) }
+
+        val loadedDescriptors = currentlyLoadedFiles.mapNotNull { file ->
+            val hash = com.lagradost.cloudstream3.desktop.repo.ProfileExtensionStore.extractHashFromCasFile(file)
+                ?: return@mapNotNull null
+            val manifest = DesktopRepositoryManager.readPluginManifest(file)
+            val internalName = com.lagradost.cloudstream3.desktop.repo.ProfileExtensionStore.getEntryForJar(file, activeProfileId)?.internalName
+                ?: manifest?.get("internalName")?.toString()
+                ?: file.nameWithoutExtension
+            com.lagradost.cloudstream3.desktop.repo.LoadedExtensionDescriptor(
+                file = file,
+                sha256 = hash,
+                internalName = internalName,
+            )
+        }
+
+        val diff = com.lagradost.cloudstream3.desktop.repo.ProfileExtensionStore.computeProfileSwitchDiff(loadedDescriptors, targetEntries)
+
+        for (conflict in diff.unloadConflicts) {
+            runCatching {
+                if (SandboxedPluginManager.isEnabled()) {
+                    SandboxedPluginManager.unloadPlugin(conflict.file)
+                } else {
+                    ExtensionLoader.unloadPlugin(conflict.file.absolutePath)
+                }
+            }.onFailure { AppLogger.w("Profile switch conflict unload failed for ${conflict.file.name}: ${it.message}") }
+        }
+
+        if (lowMemoryExtensionsEnabled()) {
+            for (extra in diff.deactivateExtras) {
+                runCatching {
+                    if (SandboxedPluginManager.isEnabled()) {
+                        SandboxedPluginManager.unloadPlugin(extra.file)
+                    } else {
+                        ExtensionLoader.unloadPlugin(extra.file.absolutePath)
+                    }
+                }.onFailure { AppLogger.w("Profile switch low-memory unload failed for ${extra.file.name}: ${it.message}") }
+            }
+        }
+
+        ExtensionLoader.setActiveProfileJars(targetFiles)
+
+        if (!SafeModeState.isSafeMode.value && diff.mountMissing.isNotEmpty()) {
+            val priorityJars = selectPriorityJarsForProfile(activeProfileId, targetFiles)
+            val filesToEagerMount = priorityJars.filter { file ->
+                !ExtensionLoader.isPluginLoaded(file.absolutePath) && !isQuarantined(file)
+            }
+            for (jarFile in filesToEagerMount) {
+                runCatching { loadPluginForJarOnDemand(jarFile) }
+            }
+        }
+
+        ExtensionLoader.filterActiveProviders()
+        loadClonedSites()
+        DesktopRepositoryManager.refreshForActiveProfile()
+        com.lagradost.cloudstream3.desktop.repo.ActiveProviderRepository.reloadForActiveProfile()
+
+        if (!SafeModeState.isSafeMode.value && !lowMemoryExtensionsEnabled()) {
+            warmupRemainingPluginsProgressively()
+        }
+    }
+}
+
+private fun selectPriorityJarsForProfile(profileId: Int, activeFiles: List<File>): List<File> {
+    if (activeFiles.isEmpty()) return emptyList()
+    val lastActiveJarPath = DesktopDataStore.getProfileKey<String>(PreferenceKeys.PREF_LAST_ACTIVE_PLUGIN_JAR, profileId)
+    val lastSelectedKey = DesktopDataStore.getProfileKey<String>(PreferenceKeys.PREF_SELECTED_PROVIDER, profileId)
+    val activeKeys = DesktopDataStore.getProfileKey<List<String>>(PreferenceKeys.PREF_ACTIVE_PROVIDERS, profileId) ?: emptyList()
+
+    val jarsToLoad = linkedSetOf<File>()
+    if (!lastActiveJarPath.isNullOrBlank()) {
+        val f = File(lastActiveJarPath)
+        val norm = ExtensionLoader.normalizeJarPath(f)
+        activeFiles.firstOrNull { ExtensionLoader.normalizeJarPath(it) == norm }?.let { jarsToLoad.add(it) }
+    }
+
+    val historyKeys = if (lowMemoryExtensionsEnabled()) emptyList() else try {
+        DesktopDataStore.getAllWatchHistory(profileId = profileId)
+            .filter { it.duration <= 0 || it.position < (it.duration * 0.95) }
+            .take(3)
+            .map { it.apiName }
+            .distinct()
+    } catch (_: Throwable) {
+        emptyList()
+    }
+
+    val keysToMatch = (listOfNotNull(lastSelectedKey) + activeKeys + historyKeys).distinct()
+    for (key in keysToMatch) {
+        val folderOrProvider = if (key.contains("::")) key.substringBefore("::") else key
+        val providerName = if (key.contains("::")) key.substringAfter("::") else key
+        val match = activeFiles.firstOrNull { jar ->
+            val casEntry = com.lagradost.cloudstream3.desktop.repo.ProfileExtensionStore.getEntryForJar(jar, profileId)
+            val manifest = if (casEntry == null) DesktopRepositoryManager.readPluginManifest(jar) else null
+            val repoFolder = casEntry?.repoName ?: jar.parentFile?.name.orEmpty()
+            val manifestName = casEntry?.name ?: manifest?.get("name")?.toString().orEmpty()
+            val manifestInternal = casEntry?.internalName ?: manifest?.get("internalName")?.toString().orEmpty()
+            (folderOrProvider.isNotBlank() && repoFolder.equals(folderOrProvider, ignoreCase = true)) ||
+                manifestName.equals(providerName, ignoreCase = true) ||
+                manifestInternal.equals(providerName, ignoreCase = true) ||
+                jar.nameWithoutExtension.equals(providerName, ignoreCase = true)
+        }
+        if (match != null) jarsToLoad.add(match)
+    }
+
+    if (jarsToLoad.isEmpty()) {
+        jarsToLoad.add(activeFiles.last())
+    }
+    return jarsToLoad.toList()
 }
 
 /**
@@ -143,68 +287,19 @@ fun handlePermanentPluginFailure(jarFile: java.io.File, error: String) {
 }
 
 private suspend fun loadInstalledPlugins() {
-    val extensionsDir = PlatformPaths.extensionsDir
-    if (!extensionsDir.exists()) {
-        AppLogger.w("No extensions directory found at ${extensionsDir.absolutePath}")
-        return
-    }
+    val activeFiles = com.lagradost.cloudstream3.desktop.repo.ProfileExtensionStore.getActiveExtensionFiles()
+    ExtensionLoader.setActiveProfileJars(activeFiles)
 
-    val jarFiles = extensionsDir.walkTopDown()
-        .filter { it.isFile && (it.extension == "jar" || it.extension == "cs3") }
-        .filter { !it.name.endsWith("-jvm.jar") && !it.name.endsWith(".dex") && !it.name.contains("-secure") && !it.name.contains(".pending_delete") && !it.name.endsWith(".uninstalled") && !java.io.File(it.parentFile, "${it.name}.uninstalled").exists() && !java.io.File(it.parentFile, "${it.nameWithoutExtension}.uninstalled").exists() && !isQuarantined(it) }
+    val jarFiles = activeFiles
+        .filter { !isQuarantined(it) }
         .sortedBy { it.lastModified() }
-        .toList()
 
     if (jarFiles.isEmpty()) {
-        AppLogger.i("No plugins found in ${extensionsDir.absolutePath}")
+        AppLogger.i("No active profile extensions found")
         return
     }
 
-    val lastActiveJarPath = com.lagradost.common.storage.DesktopDataStore.getKey<String>(PreferenceKeys.PREF_LAST_ACTIVE_PLUGIN_JAR)
-    val lastSelectedKey = com.lagradost.common.storage.DesktopDataStore.getKey<String>(PreferenceKeys.PREF_SELECTED_PROVIDER)
-    val activeKeys = com.lagradost.common.storage.DesktopDataStore.getKey<List<String>>(PreferenceKeys.PREF_ACTIVE_PROVIDERS) ?: emptyList()
-
-    val jarsToLoad = mutableSetOf<java.io.File>()
-
-    if (!lastActiveJarPath.isNullOrBlank()) {
-        val f = java.io.File(lastActiveJarPath)
-        if (f.exists()) jarsToLoad.add(f)
-    }
-
-    val historyKeys = if (lowMemoryExtensionsEnabled()) emptyList() else try {
-        com.lagradost.common.storage.DesktopDataStore.getAllWatchHistory()
-            .filter { it.duration <= 0 || it.position < (it.duration * 0.95) }
-            .take(3)
-            .map { it.apiName }
-            .distinct()
-    } catch (_: Throwable) {
-        emptyList()
-    }
-    run {
-        val keysToMatch = (listOfNotNull(lastSelectedKey) + activeKeys + historyKeys).distinct()
-        for (key in keysToMatch) {
-            val folderOrProvider = if (key.contains("::")) key.substringBefore("::") else key
-            val providerName = if (key.contains("::")) key.substringAfter("::") else key
-
-            val match = jarFiles.firstOrNull { jar ->
-                val repoFolder = jar.parentFile?.name.orEmpty()
-                val manifest = DesktopRepositoryManager.readPluginManifest(jar)
-                val manifestName = manifest?.get("name")?.toString().orEmpty()
-                val manifestInternal = manifest?.get("internalName")?.toString().orEmpty()
-
-                (folderOrProvider.isNotBlank() && repoFolder.equals(folderOrProvider, ignoreCase = true)) ||
-                    manifestName.equals(providerName, ignoreCase = true) ||
-                    manifestInternal.equals(providerName, ignoreCase = true) ||
-                    jar.nameWithoutExtension.equals(providerName, ignoreCase = true)
-            }
-            if (match != null) jarsToLoad.add(match)
-        }
-    }
-
-    // Fallback: if no active provider was matched but plugins exist, load the most recent one
-    if (jarsToLoad.isEmpty() && jarFiles.isNotEmpty()) {
-        jarsToLoad.add(jarFiles.last())
-    }
+    val jarsToLoad = selectPriorityJarsForProfile(DesktopDataStore.activeProfileId, jarFiles)
 
     var loaded = 0
     for (jarFile in jarsToLoad) {
@@ -298,18 +393,8 @@ internal suspend fun loadPluginForJarOnDemand(jarFile: File): Boolean = onDemand
     }
 }
 
-internal fun installedPluginArchives(strict: Boolean = false): List<File> = PlatformPaths.extensionsDir.walkTopDown()
-    .onFail { _, failure ->
-        if (strict) throw failure
-        AppLogger.w("Could not list extension directory: ${failure.message}")
-    }
-    .filter { it.isFile && it.extension in setOf("jar", "cs3") }
-    .filter { file ->
-        !file.name.endsWith("-jvm.jar") && !file.name.contains("-secure") &&
-            !file.name.contains(".pending_delete") &&
-            !File(file.parentFile, "${file.name}.uninstalled").exists() &&
-            !File(file.parentFile, "${file.nameWithoutExtension}.uninstalled").exists()
-    }.toList()
+internal fun installedPluginArchives(strict: Boolean = false): List<File> =
+    com.lagradost.cloudstream3.desktop.repo.ProfileExtensionStore.getActiveExtensionFiles()
 
 internal fun remainingPluginArchives(): List<File> = installedPluginArchives().filter {
     !isQuarantined(it) && !ExtensionLoader.isPluginLoaded(it.absolutePath)
@@ -319,22 +404,17 @@ internal fun remainingPluginArchives(): List<File> = installedPluginArchives().f
  * Resolves and loads an inactive plugin by provider key or name on-demand.
  */
 fun loadPluginForProvider(providerKey: String): Boolean {
-    val extensionsDir = PlatformPaths.extensionsDir
-    if (!extensionsDir.exists()) return false
-
-    val jarFiles = extensionsDir.walkTopDown()
-        .filter { it.isFile && (it.extension == "jar" || it.extension == "cs3") }
-        .filter { !it.name.endsWith("-jvm.jar") && !it.name.endsWith(".dex") && !it.name.contains("-secure") && !it.name.contains(".pending_delete") && !it.name.endsWith(".uninstalled") && !java.io.File(it.parentFile, "${it.name}.uninstalled").exists() && !java.io.File(it.parentFile, "${it.nameWithoutExtension}.uninstalled").exists() && !isQuarantined(it) }
-        .toList()
+    val jarFiles = installedPluginArchives().filter { !isQuarantined(it) }
 
     val folderOrProvider = if (providerKey.contains("::")) providerKey.substringBefore("::") else providerKey
     val providerName = if (providerKey.contains("::")) providerKey.substringAfter("::") else providerKey
 
     val match = jarFiles.firstOrNull { jar ->
-        val repoFolder = jar.parentFile?.name.orEmpty()
-        val manifest = DesktopRepositoryManager.readPluginManifest(jar)
-        val manifestName = manifest?.get("name")?.toString().orEmpty()
-        val manifestInternal = manifest?.get("internalName")?.toString().orEmpty()
+        val casEntry = com.lagradost.cloudstream3.desktop.repo.ProfileExtensionStore.getEntryForJar(jar)
+        val manifest = if (casEntry == null) DesktopRepositoryManager.readPluginManifest(jar) else null
+        val repoFolder = casEntry?.repoName ?: jar.parentFile?.name.orEmpty()
+        val manifestName = casEntry?.name ?: manifest?.get("name")?.toString().orEmpty()
+        val manifestInternal = casEntry?.internalName ?: manifest?.get("internalName")?.toString().orEmpty()
 
         (folderOrProvider.isNotBlank() && repoFolder.equals(folderOrProvider, ignoreCase = true)) ||
             manifestName.equals(providerName, ignoreCase = true) ||
@@ -353,13 +433,7 @@ fun loadPluginForProvider(providerKey: String): Boolean {
  * Loads all remaining installed plugins on-demand (e.g. when opening the provider selection dialog).
  */
 fun loadAllRemainingPlugins(): Int {
-    val extensionsDir = PlatformPaths.extensionsDir
-    if (!extensionsDir.exists()) return 0
-
-    val jarFiles = extensionsDir.walkTopDown()
-        .filter { it.isFile && (it.extension == "jar" || it.extension == "cs3") }
-        .filter { !it.name.endsWith("-jvm.jar") && !it.name.endsWith(".dex") && !it.name.contains("-secure") && !it.name.contains(".pending_delete") && !it.name.endsWith(".uninstalled") && !java.io.File(it.parentFile, "${it.name}.uninstalled").exists() && !java.io.File(it.parentFile, "${it.nameWithoutExtension}.uninstalled").exists() && !isQuarantined(it) }
-        .toList()
+    val jarFiles = installedPluginArchives().filter { !isQuarantined(it) }
 
     var count = 0
     for (jarFile in jarFiles) {

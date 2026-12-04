@@ -1,7 +1,11 @@
 package com.lagradost.cloudstream3.desktop.ui.screens.extensions
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.lazy.grid.GridCells
@@ -20,6 +24,8 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.input.pointer.PointerIcon
+import androidx.compose.ui.input.pointer.pointerHoverIcon
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -30,6 +36,7 @@ import com.lagradost.cloudstream3.desktop.ui.components.DesktopFilledTonalButton
 import com.lagradost.cloudstream3.desktop.ui.components.DesktopIconButton
 import com.lagradost.cloudstream3.desktop.ui.components.DesktopOutlinedButton
 import com.lagradost.cloudstream3.desktop.ui.components.DesktopTextButton
+import com.lagradost.cloudstream3.desktop.ui.components.desktopInteractiveFocus
 import com.lagradost.cloudstream3.desktop.ui.screens.extensions.contract.ExtensionsUiEvent
 import com.lagradost.cloudstream3.desktop.ui.theme.AppearanceConfig
 
@@ -189,8 +196,10 @@ fun RepositoriesTab(viewModel: ExtensionsViewModel) {
                         val set = mutableSetOf<String>()
                         installedPlugins.forEach { installed ->
                             val parent = installed.file.parentFile?.name ?: ""
+                            val cleanInstalledRepo = installed.repoName.replace(Regex("[^a-zA-Z0-9.-]"), "_")
                             set.add("$parent:${installed.internalName}")
                             set.add("${installed.repoName}:${installed.internalName}")
+                            set.add("$cleanInstalledRepo:${installed.internalName}")
                         }
                         set
                     }
@@ -362,12 +371,30 @@ fun RepositoriesTab(viewModel: ExtensionsViewModel) {
                 ) {
                     items(repos, key = { it.url }) { repo ->
                         val pluginCount = allPlugins.count { it.first == repo.name }
+                        val repoInteraction = remember { MutableInteractionSource() }
+                        val isRepoHovered by repoInteraction.collectIsHoveredAsState()
+                        val repoCardColor by animateColorAsState(
+                            if (isRepoHovered) MaterialTheme.colorScheme.surfaceVariant else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.72f),
+                        )
+                        val repoBorderColor by animateColorAsState(
+                            if (isRepoHovered) MaterialTheme.colorScheme.primary.copy(alpha = 0.5f) else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.25f),
+                        )
 
                         Card(
                             onClick = { selectedRepoForDetail = repo },
-                            modifier = Modifier.fillMaxWidth().heightIn(min = cardMinHeight),
+                            interactionSource = repoInteraction,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = cardMinHeight)
+                                .pointerHoverIcon(PointerIcon.Hand)
+                                .desktopInteractiveFocus(
+                                    interactionSource = repoInteraction,
+                                    shape = RoundedCornerShape(16.dp),
+                                    showRing = false,
+                                ),
                             shape = androidx.compose.foundation.shape.RoundedCornerShape(16.dp),
-                            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
+                            colors = CardDefaults.cardColors(containerColor = repoCardColor),
+                            border = BorderStroke(1.dp, repoBorderColor),
                         ) {
                             Row(
                                 modifier = Modifier.fillMaxSize().padding(cardPadding),

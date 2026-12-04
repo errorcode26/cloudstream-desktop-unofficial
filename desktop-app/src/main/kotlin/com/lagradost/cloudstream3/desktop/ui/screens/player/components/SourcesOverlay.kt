@@ -1,8 +1,14 @@
 package com.lagradost.cloudstream3.desktop.ui.screens.player.components
 
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.hoverable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -14,11 +20,14 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.PointerIcon
+import androidx.compose.ui.input.pointer.pointerHoverIcon
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.lagradost.cloudstream3.desktop.ui.components.DesktopIconButton
+import com.lagradost.cloudstream3.desktop.ui.components.desktopInteractiveFocus
 import com.lagradost.cloudstream3.desktop.ui.screens.QualitySelector
 import com.lagradost.cloudstream3.utils.ExtractorLink
 
@@ -100,13 +109,34 @@ fun SourcesOverlay(
                 ) { i ->
                     val (originalIndex, link) = filteredLinks[i]
                     val isSelected = originalIndex == currentIndex
+                    val rowInteraction = remember { MutableInteractionSource() }
+                    val isHovered by rowInteraction.collectIsHoveredAsState()
+                    val rowShape = RoundedCornerShape(8.dp)
+                    val rowBg by animateColorAsState(
+                        when {
+                            isSelected -> MaterialTheme.colorScheme.primary.copy(alpha = 0.22f)
+                            isHovered -> Color.White.copy(alpha = 0.12f)
+                            else -> Color.White.copy(alpha = 0.05f)
+                        },
+                    )
+                    val rowBorder by animateColorAsState(
+                        when {
+                            isSelected -> MaterialTheme.colorScheme.primary.copy(alpha = 0.65f)
+                            isHovered -> MaterialTheme.colorScheme.primary.copy(alpha = 0.4f)
+                            else -> Color.Transparent
+                        },
+                    )
 
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clip(RoundedCornerShape(8.dp))
-                            .background(if (isSelected) MaterialTheme.colorScheme.primary.copy(alpha = 0.15f) else Color.White.copy(alpha = 0.05f))
-                            .clickable {
+                            .clip(rowShape)
+                            .background(rowBg)
+                            .border(BorderStroke(1.dp, rowBorder), rowShape)
+                            .hoverable(rowInteraction)
+                            .pointerHoverIcon(PointerIcon.Hand)
+                            .desktopInteractiveFocus(interactionSource = rowInteraction, shape = rowShape, showRing = false)
+                            .clickable(interactionSource = rowInteraction, indication = null) {
                                 onLinkSelected(originalIndex)
                                 onClose()
                             }

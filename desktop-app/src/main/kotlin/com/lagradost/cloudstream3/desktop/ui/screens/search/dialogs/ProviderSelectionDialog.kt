@@ -1,7 +1,10 @@
 package com.lagradost.cloudstream3.desktop.ui.screens.search.dialogs
 
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
@@ -17,6 +20,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.FilterQuality
+import androidx.compose.ui.input.pointer.PointerIcon
+import androidx.compose.ui.input.pointer.pointerHoverIcon
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -25,6 +30,7 @@ import coil3.compose.AsyncImage
 import com.lagradost.cloudstream3.MainAPI
 import com.lagradost.cloudstream3.TvType
 import com.lagradost.cloudstream3.desktop.ui.components.CloudstreamCustomDialog
+import com.lagradost.cloudstream3.desktop.ui.components.desktopInteractiveFocus
 import java.io.File
 import java.net.URI
 
@@ -191,7 +197,27 @@ fun ProviderSelectionDialog(
                     val provider = matchingProviders[idx]
                     val isChecked = provider.name in localSelected
 
+                    val cardInteraction = remember { MutableInteractionSource() }
+                    val isHovered by cardInteraction.collectIsHoveredAsState()
+                    val cardShape = RoundedCornerShape(12.dp)
+                    val cardBackground by animateColorAsState(
+                        when {
+                            isChecked && isHovered -> MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.85f)
+                            isChecked -> MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f)
+                            isHovered -> MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.62f)
+                            else -> MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f)
+                        },
+                    )
+                    val cardBorderColor by animateColorAsState(
+                        when {
+                            isChecked -> MaterialTheme.colorScheme.primary.copy(alpha = 0.85f)
+                            isHovered -> MaterialTheme.colorScheme.primary.copy(alpha = 0.5f)
+                            else -> MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.25f)
+                        },
+                    )
+
                     Surface(
+                        interactionSource = cardInteraction,
                         onClick = {
                             localSelected = if (isChecked) {
                                 localSelected - provider.name
@@ -199,19 +225,15 @@ fun ProviderSelectionDialog(
                                 localSelected + provider.name
                             }
                         },
-                        shape = RoundedCornerShape(12.dp),
-                        color = if (isChecked) {
-                            MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f)
-                        } else {
-                            MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f)
-                        },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .pointerHoverIcon(PointerIcon.Hand)
+                            .desktopInteractiveFocus(interactionSource = cardInteraction, shape = cardShape, showRing = false),
+                        shape = cardShape,
+                        color = cardBackground,
                         border = BorderStroke(
                             1.dp,
-                            if (isChecked) {
-                                MaterialTheme.colorScheme.primary.copy(alpha = 0.8f)
-                            } else {
-                                MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.25f)
-                            },
+                            cardBorderColor,
                         ),
                     ) {
                         Row(
@@ -246,13 +268,7 @@ fun ProviderSelectionDialog(
 
                             Column(modifier = Modifier.weight(1f)) {
                                 val repoTag = if (provider.name in duplicateNames) {
-                                    provider.sourcePlugin?.let {
-                                        try {
-                                            File(it).parentFile?.name?.replace("_", " ")
-                                        } catch (_: Exception) {
-                                            null
-                                        }
-                                    }
+                                    com.lagradost.cloudstream3.desktop.repo.ActiveProviderRepository.getRepoDisplayLabel(provider.sourcePlugin)
                                 } else {
                                     null
                                 }

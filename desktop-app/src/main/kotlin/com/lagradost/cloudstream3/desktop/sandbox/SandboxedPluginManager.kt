@@ -106,7 +106,10 @@ object SandboxedPluginManager : Closeable {
         }
 
         try {
-            val internalName = jarFile.nameWithoutExtension.removeSuffix("-jvm").removeSuffix("-secure")
+            val manifest = com.lagradost.cloudstream3.desktop.repo.DesktopRepositoryManager.readPluginManifest(jarFile)
+            val internalName = manifest?.get("internalName")?.toString()?.takeIf { it.isNotBlank() }
+                ?: manifest?.get("name")?.toString()?.takeIf { it.isNotBlank() }
+                ?: jarFile.nameWithoutExtension.removeSuffix("-jvm").removeSuffix("-secure")
             com.lagradost.runtime.loader.ExtensionLoader.scanAllXmlPreferences(jarFile, internalName)
         } catch (e: Throwable) {
             AppLogger.d("SandboxedPluginManager", "Failed scanning XML preferences for ${jarFile.name}: ${e.message}")
@@ -139,6 +142,8 @@ object SandboxedPluginManager : Closeable {
                 APIHolder.addPluginMapping(proxy)
             }
         }
+        com.lagradost.runtime.loader.ExtensionLoader.registerMasterProviders(proxies)
+        com.lagradost.runtime.loader.ExtensionLoader.filterActiveProviders()
 
         registeredProxies.getOrPut(canonicalPath) { mutableListOf() }.addAll(proxies)
         val dummy = SandboxedDummyPlugin(jarFile.absolutePath)
@@ -157,13 +162,15 @@ object SandboxedPluginManager : Closeable {
 
         val removedProxies = (registeredProxies.remove(canonicalPath) ?: emptyList()) +
             (registeredProxies.remove(jarFile.absolutePath) ?: emptyList())
+        val namesToRemove = removedProxies.map { it.name }.toSet()
         synchronized(APIHolder.allProviders) {
-            val namesToRemove = removedProxies.map { it.name }.toSet()
             APIHolder.allProviders.removeIf { it.name in namesToRemove || it.sourcePlugin in paths }
             removedProxies.forEach { proxy ->
                 APIHolder.removePluginMapping(proxy)
             }
         }
+        com.lagradost.runtime.loader.ExtensionLoader.unregisterMasterProviders(namesToRemove, paths)
+        com.lagradost.runtime.loader.ExtensionLoader.filterActiveProviders()
 
         paths.forEach { path ->
             com.lagradost.runtime.loader.ExtensionLoader.plugins.remove(path)

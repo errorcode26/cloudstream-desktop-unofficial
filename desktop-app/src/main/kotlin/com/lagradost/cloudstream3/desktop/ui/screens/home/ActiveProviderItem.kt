@@ -1,10 +1,14 @@
 package com.lagradost.cloudstream3.desktop.ui.screens.home
 
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.hoverable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -17,6 +21,8 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.PointerIcon
+import androidx.compose.ui.input.pointer.pointerHoverIcon
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.text.font.FontWeight
@@ -56,12 +62,31 @@ internal fun ActiveProviderItem(
     val currentOnDragCancel by rememberUpdatedState(onDragCancel)
     val currentOnDragDelta by rememberUpdatedState(onDragDelta)
 
+    val cardInteraction = remember { MutableInteractionSource() }
+    val isCardHovered by cardInteraction.collectIsHoveredAsState()
+    val gripInteraction = remember { MutableInteractionSource() }
+    val isGripHovered by gripInteraction.collectIsHoveredAsState()
+    val cardColor by animateColorAsState(
+        when {
+            isDraggingThis -> MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.98f)
+            isCardHovered -> MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.68f)
+            else -> MaterialTheme.colorScheme.surface
+        },
+    )
+    val cardBorderColor by animateColorAsState(
+        when {
+            isDraggingThis -> MaterialTheme.colorScheme.primary
+            isCardHovered -> MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)
+            else -> Color.White.copy(alpha = 0.08f)
+        },
+    )
+
     Surface(
         shape = RoundedCornerShape(12.dp),
-        color = if (isDraggingThis) MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.98f) else MaterialTheme.colorScheme.surface,
+        color = cardColor,
         border = androidx.compose.foundation.BorderStroke(
-            if (isDraggingThis) 2.dp else 0.5.dp,
-            if (isDraggingThis) MaterialTheme.colorScheme.primary else Color.White.copy(alpha = 0.08f),
+            if (isDraggingThis || isCardHovered) 1.5.dp else 0.5.dp,
+            cardBorderColor,
         ),
         shadowElevation = elevation,
         modifier = Modifier
@@ -78,7 +103,15 @@ internal fun ActiveProviderItem(
             },
     ) {
         Column(
-            modifier = Modifier.fillMaxWidth().clickable(enabled = isAdvancedMode && !isDraggingThis) { isExpanded = !isExpanded },
+            modifier = Modifier
+                .fillMaxWidth()
+                .hoverable(cardInteraction)
+                .then(if (isAdvancedMode && !isDraggingThis) Modifier.pointerHoverIcon(PointerIcon.Hand) else Modifier)
+                .clickable(
+                    interactionSource = cardInteraction,
+                    indication = null,
+                    enabled = isAdvancedMode && !isDraggingThis,
+                ) { isExpanded = !isExpanded },
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth().padding(12.dp),
@@ -90,7 +123,15 @@ internal fun ActiveProviderItem(
                         modifier = Modifier
                             .size(32.dp)
                             .clip(RoundedCornerShape(6.dp))
-                            .background(if (isDraggingThis) MaterialTheme.colorScheme.primary.copy(alpha = 0.2f) else Color.Transparent)
+                            .hoverable(gripInteraction)
+                            .pointerHoverIcon(PointerIcon.Hand)
+                            .background(
+                                when {
+                                    isDraggingThis -> MaterialTheme.colorScheme.primary.copy(alpha = 0.2f)
+                                    isGripHovered -> MaterialTheme.colorScheme.primary.copy(alpha = 0.12f)
+                                    else -> Color.Transparent
+                                },
+                            )
                             .pointerInput(provider.name) {
                                 detectDragGestures(
                                     onDragStart = { currentOnDragStart() },

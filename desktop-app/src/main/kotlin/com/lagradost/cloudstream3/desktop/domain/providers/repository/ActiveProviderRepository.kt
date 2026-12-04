@@ -15,8 +15,12 @@ interface ActiveProviderRepository {
 
     fun isRealContentProvider(api: MainAPI): Boolean
     fun getProviderKey(api: MainAPI): String
+    fun getRepoDisplayLabel(sourcePlugin: String?): String? = null
     fun matchesKey(api: MainAPI, key: String): Boolean
     fun refreshProviders()
+    fun reloadForActiveProfile() {
+        refreshProviders()
+    }
     fun setActiveProviders(keys: List<String>)
     fun setSelectedProvider(api: MainAPI)
     fun setSelectedProviderByName(name: String, sourcePlugin: String? = null, mainUrl: String? = null)

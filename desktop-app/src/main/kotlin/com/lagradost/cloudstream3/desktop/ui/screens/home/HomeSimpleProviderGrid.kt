@@ -1,9 +1,13 @@
 package com.lagradost.cloudstream3.desktop.ui.screens.home
 
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.hoverable
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
@@ -13,11 +17,14 @@ import androidx.compose.material.icons.filled.Extension
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.PointerIcon
+import androidx.compose.ui.input.pointer.pointerHoverIcon
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -59,23 +66,37 @@ internal fun HomeSimpleProviderGrid(
     ) {
         items(sortedProviders.size, key = { index -> "${sortedProviders[index].name}_${sortedProviders[index].mainUrl}_${sortedProviders[index].sourcePlugin}_$index" }) { index ->
             val provider = sortedProviders[index]
-            val pKey = if (provider.sourcePlugin != null && provider.sourcePlugin != "built-in") {
-                "${java.io.File(provider.sourcePlugin).parentFile?.name ?: ""}::${provider.name}"
-            } else {
-                provider.name
-            }
+            val pKey = com.lagradost.cloudstream3.desktop.repo.ActiveProviderRepository.getProviderKey(provider)
             val isSingleNameUnique = sortedProviders.count { it.name == provider.name } == 1
             val isActive = activeProviders.contains(pKey) || (isSingleNameUnique && activeProviders.contains(provider.name))
 
             val itemInteraction = remember { MutableInteractionSource() }
+            val isHovered by itemInteraction.collectIsHoveredAsState()
             val itemShape = RoundedCornerShape(8.dp)
+            val cardBackground by animateColorAsState(
+                when {
+                    isActive -> MaterialTheme.colorScheme.primaryContainer
+                    isHovered -> MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.85f)
+                    else -> MaterialTheme.colorScheme.surface
+                },
+            )
+            val cardBorderColor by animateColorAsState(
+                when {
+                    isActive -> MaterialTheme.colorScheme.primary.copy(alpha = 0.7f)
+                    isHovered -> MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)
+                    else -> MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.25f)
+                },
+            )
+
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .clip(itemShape)
-                    .background(if (isActive) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surface)
+                    .background(cardBackground)
+                    .border(BorderStroke(1.dp, cardBorderColor), itemShape)
                     .hoverable(itemInteraction)
-                    .desktopInteractiveFocus(interactionSource = itemInteraction, shape = itemShape)
+                    .pointerHoverIcon(PointerIcon.Hand)
+                    .desktopInteractiveFocus(interactionSource = itemInteraction, shape = itemShape, showRing = false)
                     .clickable(interactionSource = itemInteraction, indication = null) {
                         onSelectProvider(provider, pKey)
                     }
@@ -110,13 +131,7 @@ internal fun HomeSimpleProviderGrid(
 
                 Column(modifier = Modifier.weight(1f)) {
                     val repoTag = if (provider.name in duplicateHomeNames) {
-                        provider.sourcePlugin?.let {
-                            try {
-                                java.io.File(it).parentFile?.name?.replace("_", " ")
-                            } catch (_: Exception) {
-                                null
-                            }
-                        }
+                        com.lagradost.cloudstream3.desktop.repo.ActiveProviderRepository.getRepoDisplayLabel(provider.sourcePlugin)
                     } else {
                         null
                     }

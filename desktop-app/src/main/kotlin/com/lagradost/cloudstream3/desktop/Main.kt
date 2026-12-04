@@ -78,8 +78,10 @@ fun main(args: Array<String> = emptyArray()) {
     try {
         val extDir = PlatformPaths.extensionsDir
         if (extDir.exists()) {
-            extDir.walkTopDown().filter { it.isFile && it.name.endsWith(".pending_delete") }.forEach {
-                it.delete()
+            extDir.walkTopDown().filter { it.isFile && it.name.endsWith(".pending_delete") }.forEach { marker ->
+                val targetFile = java.io.File(marker.parentFile, marker.name.removeSuffix(".pending_delete"))
+                if (targetFile.exists()) targetFile.delete()
+                marker.delete()
             }
             extDir.walkTopDown().filter { it.isFile && it.name.endsWith(".uninstalled") }.forEach { marker ->
                 val baseName = marker.name.removeSuffix(".uninstalled")

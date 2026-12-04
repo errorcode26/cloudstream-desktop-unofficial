@@ -1,8 +1,13 @@
 package com.lagradost.cloudstream3.desktop.ui.screens.settings
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.hoverable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -20,6 +25,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.graphics.drawscope.Fill
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.input.pointer.PointerIcon
+import androidx.compose.ui.input.pointer.pointerHoverIcon
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.TextStyle
@@ -30,6 +37,7 @@ import androidx.compose.ui.unit.sp
 import com.lagradost.cloudstream3.desktop.player.PlayerConfig
 import com.lagradost.cloudstream3.desktop.ui.components.DesktopButton
 import com.lagradost.cloudstream3.desktop.ui.components.DesktopOutlinedButton
+import com.lagradost.cloudstream3.desktop.ui.components.desktopInteractiveFocus
 import com.lagradost.cloudstream3.desktop.ui.screens.settings.contract.SettingsUiEvent
 import com.lagradost.cloudstream3.desktop.ui.screens.settings.contract.SettingsUiState
 import kotlinx.coroutines.Dispatchers
@@ -455,12 +463,32 @@ fun MviSubtitleColorPickerRow(
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             colors.forEach { hex ->
                 val isSelected = selectedHex == hex
+                val swatchInteraction = remember { MutableInteractionSource() }
+                val isHovered by swatchInteraction.collectIsHoveredAsState()
                 Box(
                     modifier = Modifier
                         .size(28.dp)
                         .clip(CircleShape)
                         .background(hex.toColor())
-                        .clickable { onEvent(SettingsUiEvent.OnUpdateString(key, hex)) }
+                        .then(
+                            if (isSelected || isHovered) {
+                                Modifier.border(
+                                    BorderStroke(
+                                        if (isSelected) 2.dp else 1.5.dp,
+                                        if (isSelected) MaterialTheme.colorScheme.primary else Color.White.copy(alpha = 0.7f),
+                                    ),
+                                    CircleShape,
+                                )
+                            } else {
+                                Modifier
+                            },
+                        )
+                        .hoverable(swatchInteraction)
+                        .pointerHoverIcon(PointerIcon.Hand)
+                        .desktopInteractiveFocus(interactionSource = swatchInteraction, shape = CircleShape, showRing = false)
+                        .clickable(interactionSource = swatchInteraction, indication = null) {
+                            onEvent(SettingsUiEvent.OnUpdateString(key, hex))
+                        }
                         .then(
                             if (isSelected) {
                                 Modifier.padding(2.dp).background(Color.Transparent, CircleShape)
