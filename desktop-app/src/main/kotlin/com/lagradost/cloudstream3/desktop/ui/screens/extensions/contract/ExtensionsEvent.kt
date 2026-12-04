@@ -9,7 +9,10 @@ sealed interface ExtensionsUiEvent : UiEvent {
     data object OnFetchPlugins : ExtensionsUiEvent
     data object OnLoadPluginsFromManager : ExtensionsUiEvent
     data object OnRefreshInstalled : ExtensionsUiEvent
+    data class OnSetLowMemoryExtensions(val enabled: Boolean) : ExtensionsUiEvent
     data class OnAddRepositoryFromInput(val input: String) : ExtensionsUiEvent
+    data class OnApproveExtensionRepository(val url: String) : ExtensionsUiEvent
+    data class OnDeclineExtensionRepository(val url: String) : ExtensionsUiEvent
     data object OnSyncAllRepos : ExtensionsUiEvent
     data class OnInspectRepository(val repoName: String?) : ExtensionsUiEvent
     data class OnInstallPlugin(val repoName: String, val plugin: SitePlugin) : ExtensionsUiEvent

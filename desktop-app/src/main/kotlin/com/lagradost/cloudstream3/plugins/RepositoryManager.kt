@@ -1,38 +1,15 @@
 package com.lagradost.cloudstream3.plugins
 
 import com.lagradost.cloudstream3.desktop.repo.DesktopRepositoryManager
-import com.lagradost.cloudstream3.desktop.utils.appScope
+import com.lagradost.cloudstream3.desktop.repo.ExtensionRepositoryApprovals
 import com.lagradost.cloudstream3.ui.settings.extensions.RepositoryData
 import com.lagradost.common.logging.AppLogger
-import kotlinx.coroutines.launch
-import kotlinx.coroutines.sync.withLock
 
 /**
  * Stub for Android's RepositoryManager class.
  * Aggregator extensions call this to register repositories.
  */
 object RepositoryManager {
-
-    private var syncJob: kotlinx.coroutines.Job? = null
-    private val syncMutex = kotlinx.coroutines.sync.Mutex()
-
-    private fun scheduleCatalogSync() {
-        appScope.launch(kotlinx.coroutines.Dispatchers.IO) {
-            syncMutex.withLock {
-                syncJob?.cancel()
-                syncJob = appScope.launch(kotlinx.coroutines.Dispatchers.IO) {
-                    kotlinx.coroutines.delay(3500) // Debounce batch repository additions
-                    AppLogger.i("RepositoryManager Stub: Triggering debounced catalog sync for newly added repositories...")
-                    try {
-                        DesktopRepositoryManager.rebuildRemotePluginCatalog()
-                        DesktopRepositoryManager.incrementSyncGeneration()
-                    } catch (e: Exception) {
-                        AppLogger.e("RepositoryManager Stub: Debounced catalog sync failed", e)
-                    }
-                }
-            }
-        }
-    }
 
     suspend fun addRepository(repository: RepositoryData) {
         val rawUrl = repository.url.trim()
@@ -57,24 +34,7 @@ object RepositoryManager {
             return
         }
 
-        // Fast deduplication: if repository is already saved, skip immediately
-        if (DesktopRepositoryManager.getSavedRepositories().any { it.url == normalized.url }) {
-            return
-        }
-
-        AppLogger.i("RepositoryManager Stub: Intercepted addRepository for ${normalized.name}")
-        // Execute the actual write on a separate thread to escape the plugin's SecurityManager context
-        appScope.launch(kotlinx.coroutines.Dispatchers.IO) {
-            try {
-                val isNew = DesktopRepositoryManager.saveRepository(normalized)
-                if (isNew) {
-                    AppLogger.i("RepositoryManager Stub: Newly added repository detected (${normalized.name}). Scheduling sync...")
-                    scheduleCatalogSync()
-                }
-            } catch (t: Throwable) {
-                AppLogger.w("RepositoryManager Stub: Could not save repository (${normalized.name}): ${t.message}")
-            }
-        }.join()
+        ExtensionRepositoryApprovals.current.request(normalized.name, normalized.url)
     }
 
     suspend fun parseRepository(url: String): Repository? {

@@ -1,254 +1,141 @@
 package com.lagradost.cloudstream3.desktop.repo
 
+import com.lagradost.cloudstream3.desktop.AppConfig
+import com.lagradost.cloudstream3.desktop.init.PluginWarmupState
+import com.lagradost.cloudstream3.desktop.sandbox.SandboxedPluginManager
 import com.lagradost.cloudstream3.desktop.ui.components.AppToastManager
 import com.lagradost.common.logging.AppLogger
+import com.lagradost.common.platform.PlatformPaths
 import com.lagradost.common.storage.DesktopDataStore
 import com.lagradost.common.storage.PluginUpdateRecord
+import com.lagradost.runtime.loader.ExtensionLoader
+import com.lagradost.runtime.loader.PluginBytecodeTransformer
+import com.lagradost.runtime.loader.PluginDexTranspiler
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import java.io.File
-import java.io.IOException
-import java.nio.file.Files
-import java.nio.file.StandardCopyOption
 import java.util.concurrent.atomic.AtomicLong
 
-/**
- * Manages plugin auto-updates and hot updates for active plugins,
- * including Win32 file lock releases, sandbox unloading, bytecode verification,
- * atomic replacement, and automated rollback upon verification failure.
- */
 internal object PluginUpdateEngine {
+    data class CheckResult(val prepared: Int, val failures: List<PluginUpdateRecord>)
     private val _isAutoUpdating = MutableStateFlow(false)
     val isAutoUpdating: StateFlow<Boolean> = _isAutoUpdating.asStateFlow()
 
     private val lastAutoUpdateTime = AtomicLong(0L)
     private const val AUTO_UPDATE_COOLDOWN = 15 * 60 * 1000L
-
     private val autoUpdateMutex = Mutex()
+    private var cachedStore: Pair<File, PluginUpdateStore>? = null
 
-    suspend fun autoUpdatePlugins(force: Boolean = false): List<PluginUpdateRecord> = withContext(Dispatchers.IO) {
+    @Synchronized
+    private fun updateStore(): PluginUpdateStore {
+        val dataDirectory = PlatformPaths.appDataDir.canonicalFile
+        cachedStore?.let { (directory, store) -> if (directory == dataDirectory) return store }
+        val store = PluginUpdateStore(
+            PlatformPaths.extensionsDir,
+            File(dataDirectory, "plugin-updates"),
+            PlatformPaths.pluginCacheDir,
+        )
+        cachedStore = dataDirectory to store
+        return store
+    }
+
+    suspend fun applyPendingUpdates() = updateStore().applyPending()
+
+    suspend fun <T> activateWithRollback(
+        archive: File,
+        unloadCandidate: suspend () -> Unit,
+        load: suspend () -> T,
+    ): T = updateStore().activate(
+        archive = archive,
+        unloadCandidate = unloadCandidate,
+        onActivated = {
+            RepositoryStorage.readPluginManifest(archive)?.let { manifest ->
+                val version = manifest["version"]?.toString()?.toIntOrNull() ?: 0
+                val name = manifest["name"]?.toString() ?: archive.nameWithoutExtension
+                DesktopDataStore.addUpdateHistory(
+                    listOf(PluginUpdateRecord(name, version, null, System.currentTimeMillis(), true, null)),
+                )
+                DesktopDataStore.setUnreadUpdates(true)
+            }
+        },
+        onRolledBack = { AppToastManager.showWarning("Extension update failed. Restored ${archive.nameWithoutExtension}.") },
+        load = load,
+    )
+
+    fun loadLocalPlugin(archive: File, forceRetry: Boolean = false, bypassSecurity: Boolean = false) =
+        runBlocking {
+            activateWithRollback(archive, { ExtensionLoader.unloadPlugin(archive.absolutePath) }) {
+                ExtensionLoader.loadAndInit(archive, forceBypassSecurity = bypassSecurity, forceRetry = forceRetry)
+            }
+        }
+
+    fun rescanAndLoadNewPlugins(directory: File): Int =
+        ExtensionLoader.rescanAndLoadNewPlugins(directory) { archive ->
+            if (SandboxedPluginManager.isEnabled()) ExtensionLoader.loadAndInit(archive) else loadLocalPlugin(archive)
+        }
+
+    suspend fun autoUpdatePlugins(force: Boolean = false): CheckResult = withContext(Dispatchers.IO) {
         autoUpdateMutex.withLock {
             val now = System.currentTimeMillis()
             val last = lastAutoUpdateTime.get()
-            if (!force && last > 0L && now - last < AUTO_UPDATE_COOLDOWN) {
-                AppLogger.i("Skipping autoUpdatePlugins; last auto-update check was ${(now - last) / 60000}m ago (cooldown: 15m)")
-                return@withContext emptyList()
-            }
-
+            if (!force && last > 0L && now - last < AUTO_UPDATE_COOLDOWN) return@withLock CheckResult(0, emptyList())
+            lastAutoUpdateTime.set(now)
             _isAutoUpdating.value = true
             try {
-                lastAutoUpdateTime.set(now)
-                val updatedList = mutableListOf<PluginUpdateRecord>()
-                val savedRepos = RepositoryStorage.getSavedRepositories()
-
-                savedRepos.forEach repoLoop@{ saved ->
+                var staged = 0
+                val failures = mutableListOf<PluginUpdateRecord>()
+                for (saved in RepositoryStorage.getSavedRepositories()) {
                     try {
-                        val repo = PluginNetworkClient.fetchRepository(saved.url) ?: return@repoLoop
+                        val repo = PluginNetworkClient.fetchRepository(saved.url) ?: continue
+                        val repoDir = PluginFileUtils.resolveRepoDir(repo.name) ?: continue
                         val remotePlugins = coroutineScope {
-                            repo.pluginLists.map { listUrl ->
-                                async {
-                                    try {
-                                        val fetched = PluginNetworkClient.fetchPlugins(listUrl)
-                                        if (fetched.isNotEmpty()) {
-                                            RepositoryStorage.pluginsCache[listUrl] = fetched
-                                            fetched
-                                        } else {
-                                            PluginCatalogSync.getCachedPlugins(listUrl)
-                                        }
-                                    } catch (e: Exception) {
-                                        AppLogger.d("DesktopRepoManager", "Plugins list fetch fallback for $listUrl: ${e.message}")
-                                        PluginCatalogSync.getCachedPlugins(listUrl)
-                                    }
-                                }
-                            }.awaitAll().flatten()
+                            repo.pluginLists.map { url -> async { getPluginList(url) } }.awaitAll().flatten()
                         }.distinctBy { it.internalName }
 
-                        val repoDir = PluginFileUtils.resolveRepoDir(repo.name) ?: run {
-                            AppLogger.w("Skipping repository with unsafe name: '${repo.name}'")
-                            return@repoLoop
-                        }
-                        if (!repoDir.exists()) repoDir.mkdirs()
-
-                        remotePlugins.forEach { remotePlugin ->
-                            val localJar = File(repoDir, "${remotePlugin.internalName}.jar").takeIf { it.exists() }
-                                ?: File(repoDir, "${remotePlugin.internalName}.cs3").takeIf { it.exists() }
-                                ?: File(repoDir, "${remotePlugin.internalName}-jvm.jar").takeIf { it.exists() }
-                            if (localJar != null && localJar.exists()) {
-                                val localManifest = RepositoryStorage.readPluginManifest(localJar)
-                                val localVersion = localManifest?.get("version")?.toString()?.toIntOrNull() ?: 0
-                                val baseName = remotePlugin.internalName
-                                val staleFailed = File(repoDir, "$baseName.d2j_failed")
-                                val globalFailed = File(com.lagradost.common.platform.PlatformPaths.pluginCacheDir, "$baseName.d2j_failed")
-                                val isStaleOrCorrupt = localJar.length() <= 0L ||
-                                    localManifest == null ||
-                                    staleFailed.exists() ||
-                                    globalFailed.exists() ||
-                                    !PluginFileUtils.validatePluginArchive(localJar, remotePlugin.internalName)
-
-                                if (remotePlugin.version > localVersion || isStaleOrCorrupt) {
-                                    val reason = if (isStaleOrCorrupt) "repairing stale/corrupt plugin" else "v$localVersion -> v${remotePlugin.version}"
-                                    AppLogger.i("Auto-updating ${remotePlugin.internalName} in ${saved.name} ($reason)...")
-
-                                    val wasLoaded = com.lagradost.runtime.loader.ExtensionLoader.plugins.containsKey(localJar.absolutePath) ||
-                                        com.lagradost.runtime.loader.ExtensionLoader.plugins.containsKey(
-                                            try {
-                                                localJar.canonicalPath
-                                            } catch (e: Throwable) {
-                                                AppLogger.d("DesktopRepoManager", "Canonical path note: ${e.message}")
-                                                localJar.absolutePath
-                                            },
-                                        )
-                                    val wasTrusted = com.lagradost.runtime.loader.ExtensionLoader.isTrusted(localJar, remotePlugin.internalName, manifestName = remotePlugin.name)
-
-                                    if (wasLoaded) {
-                                        if (com.lagradost.cloudstream3.desktop.sandbox.SandboxedPluginManager.isEnabled()) {
-                                            try {
-                                                com.lagradost.cloudstream3.desktop.sandbox.SandboxedPluginManager.unloadPlugin(localJar)
-                                            } catch (e: Throwable) { AppLogger.d("DesktopRepoManager", "Sandboxed unload note during update: ${e.message}") }
-                                        }
-                                        com.lagradost.runtime.loader.ExtensionLoader.unloadPlugin(localJar.absolutePath)
-                                        try {
-                                            @Suppress("ExplicitGarbageCollectionCall")
-                                            System.gc()
-                                            Thread.sleep(100)
-                                        } catch (e: Throwable) { AppLogger.d("DesktopRepoManager", "GC sleep note: ${e.message}") }
-                                    }
-
-                                    val backupFile = File(repoDir, "${localJar.name}.bak")
-                                    try {
-                                        Files.copy(localJar.toPath(), backupFile.toPath(), StandardCopyOption.REPLACE_EXISTING)
-                                    } catch (e: Throwable) { AppLogger.w("DesktopRepoManager", "Failed to backup ${localJar.name}: ${e.message}") }
-
-                                    val cacheDir = com.lagradost.common.platform.PlatformPaths.pluginCacheDir
-                                    val staleArtifacts = listOf(
-                                        File(cacheDir, "$baseName-jvm.jar"),
-                                        File(cacheDir, "$baseName-secure.jar"),
-                                        File(cacheDir, "$baseName.d2j_failed"),
-                                        File(repoDir, "$baseName-jvm.jar"),
-                                        File(repoDir, "$baseName-secure.jar"),
-                                        File(repoDir, "$baseName.d2j_failed"),
-                                    )
-                                    staleArtifacts.forEach { f ->
-                                        try {
-                                            if (f.exists()) f.delete()
-                                        } catch (e: Throwable) { AppLogger.d("DesktopRepoManager", "Stale artifact cleanup note: ${e.message}") }
-                                    }
-
-                                    val newJar = PluginFileUtils.downloadPlugin(saved.name, remotePlugin)
-                                    if (newJar == null) {
-                                        try {
-                                            if (backupFile.exists() && !localJar.exists()) {
-                                                Files.move(backupFile.toPath(), localJar.toPath(), StandardCopyOption.REPLACE_EXISTING)
-                                            }
-                                            backupFile.delete()
-                                        } catch (e: Throwable) { AppLogger.w("DesktopRepoManager", "Backup restore note: ${e.message}") }
-                                        updatedList.add(
-                                            PluginUpdateRecord(
-                                                pluginName = remotePlugin.name,
-                                                version = remotePlugin.version,
-                                                iconUrl = remotePlugin.iconUrl,
-                                                timestamp = System.currentTimeMillis(),
-                                                isSuccess = false,
-                                                errorMessage = "Download failed (network or server error)",
-                                            ),
-                                        )
-                                    } else {
-                                        try {
-                                            if (wasTrusted) {
-                                                com.lagradost.runtime.loader.ExtensionLoader.addTrusted(newJar, remotePlugin.internalName, manifestName = remotePlugin.name)
-                                            }
-
-                                            if (wasLoaded) {
-                                                if (com.lagradost.cloudstream3.desktop.sandbox.SandboxedPluginManager.isEnabled()) {
-                                                    com.lagradost.cloudstream3.desktop.sandbox.SandboxedPluginManager.loadPlugin(newJar, forceRetry = true)
-                                                } else {
-                                                    com.lagradost.runtime.loader.ExtensionLoader.loadAndInit(newJar, forceBypassSecurity = wasTrusted, forceRetry = true)
-                                                }
-                                                try {
-                                                    ActiveProviderRepository.refreshProviders()
-                                                } catch (e: Throwable) { AppLogger.w("DesktopRepoManager", "Provider refresh note after update: ${e.message}") }
-                                            } else {
-                                                com.lagradost.runtime.loader.ExtensionLoader.transpileOrVerify(newJar, forceRetry = true)
-                                            }
-
-                                            try {
-                                                backupFile.delete()
-                                            } catch (e: Throwable) { AppLogger.d("DesktopRepoManager", "Backup file delete note: ${e.message}") }
-                                            updatedList.add(
-                                                PluginUpdateRecord(
-                                                    pluginName = remotePlugin.name,
-                                                    version = remotePlugin.version,
-                                                    iconUrl = remotePlugin.iconUrl,
-                                                    timestamp = System.currentTimeMillis(),
-                                                    isSuccess = true,
-                                                    errorMessage = null,
-                                                ),
-                                            )
-                                            AppLogger.i("Auto-update and bytecode verification succeeded for ${remotePlugin.internalName} (v$localVersion -> v${remotePlugin.version})")
-                                        } catch (e: Exception) {
-                                            AppLogger.e("Bytecode transpilation/verification failed for ${remotePlugin.internalName}; reverting to previous version", e)
-                                            try {
-                                                newJar.delete()
-                                                staleArtifacts.forEach { f ->
-                                                    try {
-                                                        if (f.exists()) f.delete()
-                                                    } catch (e: Throwable) { AppLogger.d("DesktopRepoManager", "Rollback stale artifact cleanup note: ${e.message}") }
-                                                }
-                                                if (backupFile.exists()) {
-                                                    Files.move(backupFile.toPath(), localJar.toPath(), StandardCopyOption.REPLACE_EXISTING)
-                                                    if (wasLoaded) {
-                                                        try {
-                                                            if (com.lagradost.cloudstream3.desktop.sandbox.SandboxedPluginManager.isEnabled()) {
-                                                                com.lagradost.cloudstream3.desktop.sandbox.SandboxedPluginManager.loadPlugin(localJar)
-                                                            } else {
-                                                                com.lagradost.runtime.loader.ExtensionLoader.loadAndInit(localJar, forceBypassSecurity = wasTrusted)
-                                                            }
-                                                            ActiveProviderRepository.refreshProviders()
-                                                        } catch (e: Throwable) { AppLogger.w("DesktopRepoManager", "Rollback refreshProviders note: ${e.message}") }
-                                                    }
-                                                }
-                                            } catch (rollbackErr: Throwable) {
-                                                AppLogger.e("Failed to rollback ${remotePlugin.internalName}", rollbackErr)
-                                            } finally {
-                                                try {
-                                                    backupFile.delete()
-                                                } catch (e: Throwable) { AppLogger.d("DesktopRepoManager", "Rollback backup delete note: ${e.message}") }
-                                            }
-                                            updatedList.add(
-                                                PluginUpdateRecord(
-                                                    pluginName = remotePlugin.name,
-                                                    version = remotePlugin.version,
-                                                    iconUrl = remotePlugin.iconUrl,
-                                                    timestamp = System.currentTimeMillis(),
-                                                    isSuccess = false,
-                                                    errorMessage = "Bytecode verification failed: ${e.message ?: e.javaClass.simpleName}",
-                                                ),
-                                            )
-                                        }
-                                    }
-                                }
+                        for (remote in remotePlugins) {
+                            val installed = listOf("jar", "cs3")
+                                .map { File(repoDir, "${remote.internalName}.$it") }
+                                .firstOrNull { it.isFile && it.canonicalFile.parentFile == repoDir }
+                                ?: continue
+                            val manifest = RepositoryStorage.readPluginManifest(installed)
+                            val version = manifest?.get("version")?.toString()?.toIntOrNull() ?: 0
+                            val failed = File(repoDir, "${installed.nameWithoutExtension}.d2j_failed").exists() ||
+                                File(PluginDexTranspiler.runtimeCacheDirectory(installed), "${installed.nameWithoutExtension}.d2j_failed").exists()
+                            val needsRepair = manifest == null || failed ||
+                                !PluginFileUtils.validatePluginArchive(installed, remote.internalName)
+                            if (remote.version <= version && !needsRepair) continue
+                            try {
+                                if (stage(repo.name, installed, remote, force) == PluginUpdateStore.Preparation.STAGED) staged++
+                            } catch (e: CancellationException) {
+                                throw e
+                            } catch (e: Exception) {
+                                AppLogger.w("Could not prepare extension update for ${installed.name}: ${e.message}")
+                                failures.add(failedUpdate(remote, e))
                             }
                         }
+                    } catch (e: CancellationException) {
+                        throw e
                     } catch (e: Exception) {
-                        if (e is kotlinx.coroutines.CancellationException) throw e
-                        AppLogger.w("Auto-update check failed for repository '${saved.name}': ${e.message}")
+                        AppLogger.w("Could not check extension updates for repository '${saved.name}': ${e.message}")
                     }
                 }
-                if (updatedList.isNotEmpty()) {
-                    DesktopDataStore.addUpdateHistory(updatedList)
+                if (staged > 0) AppToastManager.showInfo("Extension updates prepared. Restart to apply them.")
+                if (failures.isNotEmpty()) {
+                    DesktopDataStore.addUpdateHistory(failures)
                     DesktopDataStore.setUnreadUpdates(true)
                 }
-                updatedList
+                CheckResult(staged, failures)
             } finally {
                 _isAutoUpdating.value = false
             }
@@ -256,174 +143,78 @@ internal object PluginUpdateEngine {
     }
 
     suspend fun checkAndApplyActivePluginUpdate(activeJar: File): Boolean = withContext(Dispatchers.IO) {
-        if (!activeJar.exists()) return@withContext false
-
-        val localManifest = RepositoryStorage.readPluginManifest(activeJar) ?: return@withContext false
-        val localVersion = localManifest["version"]?.toString()?.toIntOrNull() ?: 0
-        val internalName = localManifest["internalName"]?.toString()
-            ?: activeJar.nameWithoutExtension.removeSuffix("-jvm").removeSuffix("-secure")
-        val displayName = localManifest["name"]?.toString() ?: internalName
-
-        val repoFolder = activeJar.parentFile?.name.orEmpty()
-        val savedRepos = RepositoryStorage.getSavedRepositories()
-        val targetRepo = savedRepos.firstOrNull { it.name.equals(repoFolder, ignoreCase = true) }
-            ?: savedRepos.firstOrNull()
-            ?: return@withContext false
-
-        AppLogger.i("DesktopRepoManager", "Checking active plugin update for '$displayName' (v$localVersion) from '${targetRepo.name}'...")
-        com.lagradost.cloudstream3.desktop.init.PluginWarmupState.setCheckingUpdates()
-
-        val remotePlugin = try {
-            withTimeoutOrNull(3_500L) {
-                val repo = RepositoryStorage.repoCache[targetRepo.url] ?: PluginNetworkClient.fetchRepository(targetRepo.url) ?: return@withTimeoutOrNull null
-                RepositoryStorage.repoCache[targetRepo.url] = repo
-                val pluginLists = repo.pluginLists.takeIf { it.isNotEmpty() } ?: listOf(RepositoryStorage.getPluginsJsonUrl(targetRepo.url))
-
-                var found: SitePlugin? = null
-                for (listUrl in pluginLists) {
-                    val fetched = try {
-                        PluginNetworkClient.fetchPlugins(listUrl)
-                    } catch (_: Throwable) {
-                        RepositoryStorage.pluginsCache[listUrl] ?: emptyList()
-                    }
-                    if (fetched.isNotEmpty()) {
-                        RepositoryStorage.pluginsCache[listUrl] = fetched
-                        found = fetched.firstOrNull { it.internalName.equals(internalName, ignoreCase = true) }
-                        if (found != null) break
-                    }
-                }
-                found
-            }
-        } catch (e: Exception) {
-            AppLogger.w("DesktopRepoManager", "Active plugin update check network note for $internalName: ${e.message}")
-            null
+        if (!activeJar.isFile) return@withContext false
+        val manifest = RepositoryStorage.readPluginManifest(activeJar) ?: return@withContext false
+        val version = manifest["version"]?.toString()?.toIntOrNull() ?: 0
+        val identity = manifest["internalName"]?.toString() ?: activeJar.nameWithoutExtension
+        val displayName = manifest["name"]?.toString() ?: identity
+        val repo = RepositoryStorage.getSavedRepositories().firstOrNull {
+            PluginFileUtils.resolveRepoDir(it.name) == activeJar.canonicalFile.parentFile
         } ?: return@withContext false
-
-        if (remotePlugin.version <= localVersion) {
-            AppLogger.d("DesktopRepoManager", "Active plugin '$displayName' is up to date (v$localVersion).")
-            com.lagradost.cloudstream3.desktop.init.PluginWarmupState.reset()
-            return@withContext false
-        }
-
-        AppLogger.i("DesktopRepoManager", "Active plugin update found for '$displayName': v$localVersion -> v${remotePlugin.version}")
-
-        com.lagradost.cloudstream3.desktop.init.PluginWarmupState.setUpdateInstalling(displayName, localVersion, remotePlugin.version)
-
-        val repoDir = activeJar.parentFile ?: return@withContext false
-        val baseName = remotePlugin.internalName
-        val backupFile = File(repoDir, "${activeJar.name}.bak")
-
-        val wasLoaded = com.lagradost.runtime.loader.ExtensionLoader.plugins.containsKey(activeJar.absolutePath) ||
-            com.lagradost.runtime.loader.ExtensionLoader.plugins.containsKey(
-                try { activeJar.canonicalPath } catch (_: Throwable) { activeJar.absolutePath }
-            )
-        val wasTrusted = com.lagradost.runtime.loader.ExtensionLoader.isTrusted(activeJar, remotePlugin.internalName, manifestName = remotePlugin.name)
-
-        val cacheDir = com.lagradost.common.platform.PlatformPaths.pluginCacheDir
-        val staleArtifacts = listOf(
-            File(cacheDir, "$baseName-jvm.jar"),
-            File(cacheDir, "$baseName-secure.jar"),
-            File(cacheDir, "$baseName.d2j_failed"),
-            File(repoDir, "$baseName-jvm.jar"),
-            File(repoDir, "$baseName-secure.jar"),
-            File(repoDir, "$baseName.d2j_failed"),
-        )
+        PluginWarmupState.setCheckingUpdates()
 
         try {
-            if (wasLoaded) {
-                if (com.lagradost.cloudstream3.desktop.sandbox.SandboxedPluginManager.isEnabled()) {
-                    try {
-                        com.lagradost.cloudstream3.desktop.sandbox.SandboxedPluginManager.unloadPlugin(activeJar)
-                    } catch (e: Throwable) {
-                        AppLogger.d("DesktopRepoManager", "Sandboxed unload note during active update: ${e.message}")
-                    }
+            val remote = withTimeoutOrNull(3_500L) {
+                val repository = RepositoryStorage.repoCache[repo.url]
+                    ?: PluginNetworkClient.fetchRepository(repo.url)?.also { RepositoryStorage.repoCache[repo.url] = it }
+                    ?: return@withTimeoutOrNull null
+                val lists = repository.pluginLists.ifEmpty { listOf(RepositoryStorage.getPluginsJsonUrl(repo.url)) }
+                for (url in lists) {
+                    val match = getPluginList(url).firstOrNull { it.internalName.equals(identity, ignoreCase = true) }
+                    if (match != null) return@withTimeoutOrNull match
                 }
-                com.lagradost.runtime.loader.ExtensionLoader.unloadPlugin(activeJar.absolutePath)
-                @Suppress("ExplicitGarbageCollectionCall")
-                System.gc()
-                delay(120L)
+                null
+            } ?: return@withContext false
+            if (remote.version <= version) return@withContext false
+
+            val staged = stage(repo.name, activeJar, remote, force = false)
+            if (staged == PluginUpdateStore.Preparation.STAGED) {
+                AppToastManager.showInfo("$displayName update prepared. Restart to apply it.")
             }
-
-            try {
-                Files.copy(activeJar.toPath(), backupFile.toPath(), StandardCopyOption.REPLACE_EXISTING)
-            } catch (e: Throwable) {
-                AppLogger.w("DesktopRepoManager", "Failed to backup ${activeJar.name}: ${e.message}")
-            }
-
-            staleArtifacts.forEach { f ->
-                try { if (f.exists()) f.delete() } catch (_: Throwable) {}
-            }
-
-            val newJar = PluginFileUtils.downloadPlugin(targetRepo.name, remotePlugin)
-            if (newJar == null || !newJar.exists() || newJar.length() <= 0L) {
-                throw IOException("Failed to download updated JAR from remote repository.")
-            }
-
-            if (wasTrusted) {
-                com.lagradost.runtime.loader.ExtensionLoader.addTrusted(newJar, remotePlugin.internalName, manifestName = remotePlugin.name)
-            }
-
-            if (com.lagradost.cloudstream3.desktop.sandbox.SandboxedPluginManager.isEnabled()) {
-                com.lagradost.cloudstream3.desktop.sandbox.SandboxedPluginManager.loadPlugin(newJar, forceRetry = true)
-            } else {
-                com.lagradost.runtime.loader.ExtensionLoader.loadAndInit(newJar, forceBypassSecurity = wasTrusted, forceRetry = true)
-            }
-
-            try {
-                ActiveProviderRepository.refreshProviders()
-            } catch (e: Throwable) {
-                AppLogger.w("DesktopRepoManager", "Provider refresh note after update: ${e.message}")
-            }
-
-            try { backupFile.delete() } catch (_: Throwable) {}
-            DesktopDataStore.addUpdateHistory(
-                listOf(
-                    PluginUpdateRecord(
-                        pluginName = remotePlugin.name,
-                        version = remotePlugin.version,
-                        iconUrl = remotePlugin.iconUrl,
-                        timestamp = System.currentTimeMillis(),
-                        isSuccess = true,
-                        errorMessage = null,
-                    ),
-                ),
-            )
-
-            com.lagradost.cloudstream3.desktop.init.PluginWarmupState.setUpdateSuccess(displayName, remotePlugin.version)
-            AppLogger.i("DesktopRepoManager", "Successfully hot-updated active plugin '$displayName' to v${remotePlugin.version}")
-            true
-        } catch (t: Throwable) {
-            AppLogger.e("DesktopRepoManager", "Active plugin update failed for '$displayName'; rolling back to previous version", t)
-
-            try {
-                staleArtifacts.forEach { f ->
-                    try { if (f.exists()) f.delete() } catch (_: Throwable) {}
-                }
-                if (backupFile.exists()) {
-                    Files.move(backupFile.toPath(), activeJar.toPath(), StandardCopyOption.REPLACE_EXISTING)
-                    if (wasLoaded) {
-                        if (com.lagradost.cloudstream3.desktop.sandbox.SandboxedPluginManager.isEnabled()) {
-                            com.lagradost.cloudstream3.desktop.sandbox.SandboxedPluginManager.loadPlugin(activeJar)
-                        } else {
-                            com.lagradost.runtime.loader.ExtensionLoader.loadAndInit(activeJar, forceBypassSecurity = wasTrusted)
-                        }
-                        try {
-                            ActiveProviderRepository.refreshProviders()
-                        } catch (_: Throwable) {}
-                    }
-                }
-            } catch (rollbackErr: Throwable) {
-                AppLogger.e("DesktopRepoManager", "Critical rollback failure for '$displayName'", rollbackErr)
-            } finally {
-                try { backupFile.delete() } catch (_: Throwable) {}
-            }
-
-            com.lagradost.cloudstream3.desktop.init.PluginWarmupState.setUpdateFailed(displayName)
-            AppToastManager.showWarning(
-                "Update failed for $displayName. Restored previous version.",
-                durationMs = 5000L,
-            )
+            staged == PluginUpdateStore.Preparation.STAGED
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            AppLogger.e("Could not prepare active extension update for '$displayName'", e)
             false
+        } finally {
+            PluginWarmupState.reset()
         }
     }
+
+    private suspend fun getPluginList(url: String): List<SitePlugin> = try {
+        PluginNetworkClient.fetchPlugins(url).takeIf { it.isNotEmpty() }?.also {
+            RepositoryStorage.pluginsCache[url] = it
+        } ?: PluginCatalogSync.getCachedPlugins(url)
+    } catch (e: CancellationException) {
+        throw e
+    } catch (_: Exception) {
+        PluginCatalogSync.getCachedPlugins(url)
+    }
+
+    private suspend fun stage(repo: String, installed: File, remote: SitePlugin, force: Boolean): PluginUpdateStore.Preparation {
+        val revision = listOf(remote.version, remote.fileHash, remote.jarHash, AppConfig.APP_VERSION, PluginBytecodeTransformer.CACHE_VERSION)
+            .joinToString(":")
+        return updateStore().prepare(
+            installed = installed,
+            revision = revision,
+            force = force,
+            download = { archive, cache -> PluginFileUtils.downloadPlugin(repo, remote, archive, cache) },
+            verify = { archive, cache ->
+                val candidateVersion = RepositoryStorage.readPluginManifest(archive)
+                    ?.get("version")?.toString()?.toIntOrNull()
+                require(candidateVersion == remote.version) { "Downloaded version disagrees with the update catalog" }
+                ExtensionLoader.transpileOrVerify(archive, cacheDirectory = cache, verificationIdentity = installed).jarToLoad
+            },
+        )
+    }
+
+    private fun failedUpdate(plugin: SitePlugin, error: Exception) = PluginUpdateRecord(
+        pluginName = plugin.name,
+        version = plugin.version,
+        iconUrl = plugin.iconUrl,
+        timestamp = System.currentTimeMillis(),
+        isSuccess = false,
+        errorMessage = error.message ?: error.javaClass.simpleName,
+    )
 }

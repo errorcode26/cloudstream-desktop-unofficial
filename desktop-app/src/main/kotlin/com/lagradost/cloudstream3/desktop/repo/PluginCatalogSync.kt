@@ -290,6 +290,7 @@ internal object PluginCatalogSync {
     suspend fun syncAll(
         onProgress: (suspend (completed: Int, total: Int) -> Unit)? = null,
         force: Boolean = false,
+        loadNewPlugins: Boolean = true,
     ): DesktopRepositoryManager.SyncReport = withContext(Dispatchers.IO) {
         syncMutex.withLock {
             val now = System.currentTimeMillis()
@@ -299,7 +300,7 @@ internal object PluginCatalogSync {
                 return@withContext DesktopRepositoryManager.SyncReport(
                     reposRefreshed = 0,
                     catalogPlugins = 0,
-                    pluginsUpdated = 0,
+                    updatesPrepared = 0,
                     iconsCached = _remotePluginIcons.value.size,
                     newPluginsLoaded = 0,
                 )
@@ -311,8 +312,10 @@ internal object PluginCatalogSync {
             val catalogPlugins = rebuildRemotePluginCatalog { _, done, total ->
                 onProgress?.invoke(done, total)
             }
-            val pluginsUpdated = PluginUpdateEngine.autoUpdatePlugins(force = true)
-            val newPluginsLoaded = com.lagradost.runtime.loader.ExtensionLoader.rescanAndLoadNewPlugins(PluginFileUtils.getExtensionsDir())
+            val updatesPrepared = PluginUpdateEngine.autoUpdatePlugins(force = force).prepared
+            val newPluginsLoaded = if (loadNewPlugins) {
+                PluginUpdateEngine.rescanAndLoadNewPlugins(PluginFileUtils.getExtensionsDir())
+            } else 0
             val iconsCached = _remotePluginIcons.value.size
 
             _syncGeneration.update { it + 1 }
@@ -321,7 +324,7 @@ internal object PluginCatalogSync {
             DesktopRepositoryManager.SyncReport(
                 reposRefreshed = reposRefreshed,
                 catalogPlugins = catalogPlugins,
-                pluginsUpdated = pluginsUpdated.size,
+                updatesPrepared = updatesPrepared,
                 iconsCached = iconsCached,
                 newPluginsLoaded = newPluginsLoaded,
             )

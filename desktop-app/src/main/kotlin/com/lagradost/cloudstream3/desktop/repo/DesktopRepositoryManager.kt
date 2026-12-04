@@ -48,12 +48,12 @@ object DesktopRepositoryManager {
     data class SyncReport(
         val reposRefreshed: Int,
         val catalogPlugins: Int,
-        val pluginsUpdated: Int,
+        val updatesPrepared: Int,
         val iconsCached: Int,
         val newPluginsLoaded: Int,
     ) {
         val summary: String
-            get() = "Sync done: $reposRefreshed repos, $catalogPlugins plugins listed, $pluginsUpdated updated, $iconsCached icons, $newPluginsLoaded newly loaded."
+            get() = "Sync done: $reposRefreshed repos, $catalogPlugins plugins listed, $updatesPrepared updates prepared, $iconsCached icons, $newPluginsLoaded newly loaded."
     }
 
     suspend fun initialize() = withContext(Dispatchers.IO) {
@@ -118,7 +118,7 @@ object DesktopRepositoryManager {
         get() = PluginUpdateEngine.isAutoUpdating
 
     suspend fun autoUpdatePlugins(force: Boolean = false): List<PluginUpdateRecord> =
-        PluginUpdateEngine.autoUpdatePlugins(force)
+        PluginUpdateEngine.autoUpdatePlugins(force).failures
 
     suspend fun checkAndApplyActivePluginUpdate(activeJar: File): Boolean =
         PluginUpdateEngine.checkAndApplyActivePluginUpdate(activeJar)
@@ -129,5 +129,6 @@ object DesktopRepositoryManager {
     suspend fun syncAll(
         onProgress: (suspend (completed: Int, total: Int) -> Unit)? = null,
         force: Boolean = false,
-    ): SyncReport = PluginCatalogSync.syncAll(onProgress, force)
+        loadNewPlugins: Boolean = true,
+    ): SyncReport = PluginCatalogSync.syncAll(onProgress, force, loadNewPlugins)
 }

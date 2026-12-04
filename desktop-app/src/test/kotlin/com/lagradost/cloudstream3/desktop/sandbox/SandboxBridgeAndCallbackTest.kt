@@ -2,6 +2,7 @@ package com.lagradost.cloudstream3.desktop.sandbox
 
 import com.lagradost.cloudstream3.desktop.sandbox.host.ActiveLinkConsumer
 import com.lagradost.cloudstream3.desktop.sandbox.host.SandboxHostCallbackHandler
+import com.lagradost.cloudstream3.desktop.repo.ExtensionRepositoryApprovals
 import com.lagradost.cloudstream3.desktop.sandbox.protocol.SerializableCookie
 import com.lagradost.cloudstream3.desktop.sandbox.protocol.WorkerCallbackRequest
 import com.lagradost.cloudstream3.desktop.sandbox.protocol.WorkerCallbackResponse
@@ -13,10 +14,7 @@ import com.lagradost.common.storage.DesktopDataStore
 import com.lagradost.common.storage.PluginSettingsSchemaRegistry
 import com.sun.net.httpserver.HttpServer
 import kotlinx.coroutines.CompletableDeferred
-import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import org.junit.jupiter.api.AfterEach
@@ -40,7 +38,6 @@ class SandboxBridgeAndCallbackTest {
 
     private lateinit var tempDir: File
     private var prevDataDir: String? = null
-    private lateinit var testScope: CoroutineScope
 
     @BeforeEach
     fun setup() {
@@ -50,14 +47,12 @@ class SandboxBridgeAndCallbackTest {
         DesktopDataStore.resetForTesting()
         DesktopDataStore.init()
         PluginSettingsSchemaRegistry.schemas.remove("BridgeTest_")
-        testScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
         WorkerHostBridge.rpcWriter = null
         WorkerHostBridge.pendingCallbacks.clear()
     }
 
     @AfterEach
     fun teardown() {
-        testScope.cancel()
         WorkerHostBridge.rpcWriter = null
         WorkerHostBridge.pendingCallbacks.clear()
         PluginSettingsSchemaRegistry.schemas.remove("BridgeTest_")
@@ -130,7 +125,6 @@ class SandboxBridgeAndCallbackTest {
 
         val responses = CopyOnWriteArrayList<WorkerCallbackResponse>()
         val handler = SandboxHostCallbackHandler(
-            scope = testScope,
             activeLinkConsumers = consumers,
             loadedPluginPaths = setOf(pluginFile.absolutePath),
             sendCallbackResponse = { responses.add(it) },
@@ -201,6 +195,59 @@ class SandboxBridgeAndCallbackTest {
             assertFalse(ssrfResp!!.success)
         } finally {
             server.stop(0)
+        }
+    }
+
+    @Test
+    fun `repository callback stays pending until desktop approval and declines are ignored`() = runBlocking<Unit> {
+        val savedUrls = mutableListOf<String>()
+        val checkedUrls = mutableListOf<String>()
+        val approvals = ExtensionRepositoryApprovals(
+            isSaved = { it in savedUrls },
+            isBlocked = { url ->
+                checkedUrls.add(url)
+                false
+            },
+            save = { savedUrls.add(it.url) },
+        )
+        val handler = SandboxHostCallbackHandler(ConcurrentHashMap(), emptySet(), {}, approvals::request)
+        val approved = "https://example.invalid/approved.json"
+        val declined = "https://example.invalid/declined.json"
+        suspend fun propose(url: String) = handler.handleWorkerCallback(
+            WorkerCallbackRequest(callbackId = 1L, action = WorkerCallbackRequest.ACTION_ADD_REPOSITORY,
+                repoName = "Fixture repository", repoUrl = url),
+        )
+
+        propose(approved)
+        propose(approved)
+        propose(declined)
+        assertEquals(listOf(approved, declined), approvals.pending.value.map { it.url })
+        assertTrue(savedUrls.isEmpty())
+        assertTrue(checkedUrls.isEmpty())
+
+        approvals.decline(declined)
+        propose(declined)
+        assertFalse(approvals.approve(declined))
+        assertTrue(approvals.approve(approved))
+        propose(approved)
+        assertEquals(listOf(approved), checkedUrls)
+        assertEquals(listOf(approved), savedUrls)
+        assertTrue(approvals.pending.value.isEmpty())
+    }
+
+    @Test
+    fun `worker cannot write desktop controls even when a setting schema exposes those names`() = runBlocking<Unit> {
+        val handler = SandboxHostCallbackHandler(ConcurrentHashMap(), emptySet(), {})
+        val hostKeys = listOf(DesktopDataStore.TRUSTED_PLUGINS_KEY, DesktopDataStore.PREF_ALLOW_CF_BYPASS)
+        for (key in hostKeys) {
+            PluginSettingsSchemaRegistry.register("BridgeTest_", key, "Boolean", false, isGlobal = true)
+            handler.handleWorkerCallback(WorkerCallbackRequest(
+                callbackId = 1L,
+                action = WorkerCallbackRequest.ACTION_SAVE_SETTING,
+                key = key,
+                valueJson = "true",
+            ))
+            assertFalse(DesktopDataStore.containsKey(key))
         }
     }
 

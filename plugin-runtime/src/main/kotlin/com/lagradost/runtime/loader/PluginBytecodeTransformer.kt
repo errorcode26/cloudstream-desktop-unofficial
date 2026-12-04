@@ -10,6 +10,7 @@ import java.util.zip.ZipInputStream
 import java.util.zip.ZipOutputStream
 
 object PluginBytecodeTransformer {
+    const val CACHE_VERSION = "3"
 
     fun transform(jarFile: File, classLoader: ClassLoader? = null) {
         val tempFile = File(jarFile.absolutePath + ".tmp")
@@ -388,7 +389,7 @@ object PluginBytecodeTransformer {
                 // Write ShadowUi transformer marker for automatic cache invalidation
                 val versionEntry = ZipEntry("META-INF/shadowui.version")
                 zos.putNextEntry(versionEntry)
-                zos.write("3".toByteArray(Charsets.UTF_8))
+                zos.write(CACHE_VERSION.toByteArray(Charsets.UTF_8))
                 zos.closeEntry()
             }
         }

@@ -62,8 +62,8 @@ class SandboxedPluginHost(
         containerName = containerName,
         memoryLimitBytes = memoryLimitBytes,
         scope = scope,
-        createCallbackHandler = { workerScope, reply ->
-            SandboxHostCallbackHandler(workerScope, activeLinkConsumers, loadedPluginPaths, reply)
+        createCallbackHandler = { reply ->
+            SandboxHostCallbackHandler(activeLinkConsumers, loadedPluginPaths, reply)
         },
     )
 

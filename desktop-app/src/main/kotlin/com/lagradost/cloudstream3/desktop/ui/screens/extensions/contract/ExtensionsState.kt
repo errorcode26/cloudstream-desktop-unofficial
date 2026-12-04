@@ -23,4 +23,5 @@ data class ExtensionsUiState(
     val updatesHistory: List<com.lagradost.common.storage.PluginUpdateRecord> = emptyList(),
     val isInstallingStremioAddon: Boolean = false,
     val stremioAddonStatus: Pair<Boolean, String>? = null,
+    val lowMemoryExtensions: Boolean = false,
 ) : UiState

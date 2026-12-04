@@ -9,15 +9,26 @@ import com.lagradost.runtime.dex.DexConverter
 import java.io.File
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
+import java.security.MessageDigest
 import java.util.concurrent.ConcurrentHashMap
 import java.util.zip.ZipFile
 
 object PluginDexTranspiler {
+    const val PREPARED_UPDATES_DIR = "prepared-updates"
     private val mapper = ObjectMapper().registerModule(kotlinModule())
         .configure(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES, false)
 
     private val dex2JarLock = Any()
     private val failedDexCache: MutableSet<String> = ConcurrentHashMap.newKeySet()
+
+    fun preparedUpdateCache(archive: File, cacheRoot: File = PlatformPaths.pluginCacheDir): File {
+        val identity = archive.canonicalPath.toByteArray(Charsets.UTF_8)
+        val key = MessageDigest.getInstance("SHA-256").digest(identity).toHexString()
+        return File(File(cacheRoot, PREPARED_UPDATES_DIR), key)
+    }
+
+    fun runtimeCacheDirectory(archive: File): File =
+        preparedUpdateCache(archive).takeIf(File::isDirectory) ?: PlatformPaths.pluginCacheDir
 
     data class TranspiledPluginInfo(
         val jarToLoad: File,
@@ -52,7 +63,7 @@ object PluginDexTranspiler {
     fun clearFailedMarker(jarFile: File) {
         try {
             val baseName = jarFile.nameWithoutExtension.substringBefore("-jvm").substringBefore("-secure")
-            File(PlatformPaths.pluginCacheDir, "$baseName.d2j_failed").let { if (it.exists()) it.delete() }
+            File(runtimeCacheDirectory(jarFile), "$baseName.d2j_failed").delete()
             val failedMarker = File(jarFile.parentFile, "$baseName.d2j_failed")
             if (failedMarker.exists()) failedMarker.delete()
             failedDexCache.remove(baseName)
@@ -78,7 +89,7 @@ object PluginDexTranspiler {
                 val entry = zip.getEntry("META-INF/shadowui.version")
                 if (entry != null) {
                     val ver = zip.getInputStream(entry).use { it.readBytes().toString(Charsets.UTF_8).trim() }
-                    ver == "3"
+                    ver == PluginBytecodeTransformer.CACHE_VERSION
                 } else {
                     false
                 }
@@ -94,6 +105,8 @@ object PluginDexTranspiler {
         fallbackPluginClassName: String? = null,
         forceBypassSecurity: Boolean = false,
         forceRetry: Boolean = false,
+        cacheDirectory: File = runtimeCacheDirectory(jarFile),
+        verificationIdentity: File? = null,
     ): TranspiledPluginInfo {
         if (!jarFile.exists()) {
             throw IllegalArgumentException("Jar file does not exist: ${jarFile.absolutePath}")
@@ -125,7 +138,7 @@ object PluginDexTranspiler {
                 val secureJar = if (jarFile.name.endsWith("-secure.jar")) {
                     jarFile
                 } else {
-                    val target = File(PlatformPaths.pluginCacheDir, jarFile.nameWithoutExtension.substringBefore("-secure") + "-secure.jar")
+                    val target = File(cacheDirectory, jarFile.nameWithoutExtension.substringBefore("-secure") + "-secure.jar")
                     val legacy = File(jarFile.parentFile, jarFile.nameWithoutExtension.substringBefore("-secure") + "-secure.jar")
                     if (!target.exists() && legacy.exists() && legacy != jarFile) {
                         try {
@@ -162,7 +175,7 @@ object PluginDexTranspiler {
                 if (isCacheValid) jarToLoad = secureJar
             } else if (dexEntry != null) {
                 val convertedJar = run {
-                    val target = File(PlatformPaths.pluginCacheDir, jarFile.nameWithoutExtension + "-jvm.jar")
+                    val target = File(cacheDirectory, jarFile.nameWithoutExtension + "-jvm.jar")
                     val legacy = File(jarFile.parentFile, jarFile.nameWithoutExtension + "-jvm.jar")
                     if (!target.exists() && legacy.exists()) {
                         try {
@@ -180,7 +193,8 @@ object PluginDexTranspiler {
                     target
                 }
                 val baseName = jarFile.nameWithoutExtension.substringBefore("-jvm").substringBefore("-secure")
-                val failedMarker = File(PlatformPaths.pluginCacheDir, "$baseName.d2j_failed")
+                val failedMarker = File(cacheDirectory, "$baseName.d2j_failed")
+                val failureKey = if (cacheDirectory == PlatformPaths.pluginCacheDir) baseName else failedMarker.absolutePath
                 val legacyFailedMarker = File(jarFile.parentFile, "$baseName.d2j_failed")
                 val isFailedMarkerPresent = failedMarker.exists() || legacyFailedMarker.exists()
 
@@ -191,8 +205,8 @@ object PluginDexTranspiler {
                     } catch (err: Throwable) {
                         AppLogger.d("[PluginLoader] Could not delete failedMarker for $baseName: ${err.message}")
                     }
-                    failedDexCache.remove(baseName)
-                } else if (isFailedMarkerPresent || failedDexCache.contains(baseName)) {
+                    failedDexCache.remove(failureKey)
+                } else if (isFailedMarkerPresent || failedDexCache.contains(failureKey)) {
                     throw IllegalStateException("Skipping previously failed Dalvik DEX translation for ${jarFile.name} (un-transpilable bytecode)")
                 }
 
@@ -203,7 +217,7 @@ object PluginDexTranspiler {
 
                 if (!isCacheValid) {
                     synchronized(dex2JarLock) {
-                        val isFailed = failedMarker.exists() || legacyFailedMarker.exists() || failedDexCache.contains(baseName)
+                        val isFailed = failedMarker.exists() || legacyFailedMarker.exists() || failedDexCache.contains(failureKey)
                         if (!forceRetry && isFailed) {
                             throw IllegalStateException("Skipping previously failed Dalvik DEX translation for ${jarFile.name}")
                         }
@@ -236,7 +250,7 @@ object PluginDexTranspiler {
                                     } catch (err: Throwable) {
                                         AppLogger.d("[PluginLoader] Could not write failedMarker for $baseName: ${err.message}")
                                     }
-                                    failedDexCache.add(baseName)
+                                    if (cacheDirectory == PlatformPaths.pluginCacheDir) failedDexCache.add(failureKey)
                                     if (t is VirtualMachineError) {
                                         System.gc()
                                     }
@@ -251,7 +265,7 @@ object PluginDexTranspiler {
                                 } catch (err: Throwable) {
                                     AppLogger.d("[PluginLoader] Could not write failedMarker for $baseName: ${err.message}")
                                 }
-                                failedDexCache.add(baseName)
+                                if (cacheDirectory == PlatformPaths.pluginCacheDir) failedDexCache.add(failureKey)
                                 throw IllegalStateException("DEX translation finished but no valid JAR was produced at ${convertedJar.absolutePath}")
                             } else if (translationSucceeded) {
                                 PluginBytecodeTransformer.transform(convertedJar)
@@ -272,7 +286,9 @@ object PluginDexTranspiler {
 
         val finalInternalName = internalNameFromManifest ?: nameFromManifest ?: pluginClassName.split(".").lastOrNull() ?: jarFile.nameWithoutExtension.removeSuffix("-jvm")
 
-        val isPluginTrusted = forceBypassSecurity || PluginTrustManager.isTrusted(jarToLoad, finalInternalName, pluginClassName, nameFromManifest)
+        val isPluginTrusted = forceBypassSecurity || PluginTrustManager.isTrusted(
+            verificationIdentity ?: jarToLoad, finalInternalName, pluginClassName, nameFromManifest,
+        )
         if (forceBypassSecurity) {
             PluginTrustManager.addTrusted(jarToLoad, finalInternalName, pluginClassName, nameFromManifest)
         }

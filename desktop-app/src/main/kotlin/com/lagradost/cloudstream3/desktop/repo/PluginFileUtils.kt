@@ -2,7 +2,11 @@ package com.lagradost.cloudstream3.desktop.repo
 
 import com.lagradost.common.logging.AppLogger
 import com.lagradost.common.platform.PlatformPaths
+import com.lagradost.runtime.loader.PluginBytecodeTransformer
+import com.lagradost.runtime.loader.PluginDexTranspiler
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import okhttp3.Request
 import java.io.File
@@ -97,17 +101,24 @@ internal object PluginFileUtils {
             val cacheDir = PlatformPaths.pluginCacheDir
             if (!cacheDir.exists()) return
             val extensionsRoot = getExtensionsDir()
-            val pluginStems = if (extensionsRoot.exists()) {
+            val installedArchives = if (extensionsRoot.exists()) {
                 extensionsRoot.walkTopDown()
                     .filter {
                         it.isFile &&
                             (it.extension.equals("jar", ignoreCase = true) || it.extension.equals("cs3", ignoreCase = true))
                     }
-                    .map { it.nameWithoutExtension.substringBefore("-jvm").substringBefore("-secure") }
-                    .toSet()
+                    .toList()
             } else {
-                emptySet()
+                emptyList()
             }
+            val pluginStems = installedArchives.map { it.nameWithoutExtension.substringBefore("-jvm").substringBefore("-secure") }.toSet()
+            val retainedCaches = installedArchives.map { PluginDexTranspiler.preparedUpdateCache(it, cacheDir).name }.toSet()
+            val preparedRoot = File(cacheDir, PluginDexTranspiler.PREPARED_UPDATES_DIR).canonicalFile
+            preparedRoot.listFiles()?.filter { directory ->
+                directory.isDirectory && directory.name.matches(Regex("[0-9a-f]{64}")) &&
+                    directory.name !in retainedCaches && directory.lastModified() < artifactCutoff &&
+                    directory.canonicalFile.parentFile == preparedRoot
+            }?.forEach { it.deleteRecursively() }
 
             cacheDir.listFiles()?.forEach { f ->
                 if (!f.isFile || f.lastModified() >= artifactCutoff) return@forEach
@@ -168,8 +179,7 @@ internal object PluginFileUtils {
      * Deliberately does not prefix-match, so uninstalling one plugin never touches
      * cache files belonging to a plugin whose name starts with the same stem.
      */
-    fun cacheArtifactsForStem(stem: String): List<File> {
-        val cacheDir = PlatformPaths.pluginCacheDir
+    fun cacheArtifactsForStem(stem: String, cacheDir: File = PlatformPaths.pluginCacheDir): List<File> {
         val exactNames = listOf(
             "$stem-jvm.jar",
             "$stem-secure.jar",
@@ -203,20 +213,25 @@ internal object PluginFileUtils {
      * Downloads a `.jar` or `.cs3` plugin to the correct repository directory.
      * Optionally fetches a pre-compiled JVM bytecode jar to bypass Dex2Jar.
      */
-    suspend fun downloadPlugin(repoName: String, plugin: SitePlugin): File? = withContext(Dispatchers.IO) {
-        val repoDir = resolveRepoDir(repoName) ?: run {
+    suspend fun downloadPlugin(
+        repoName: String,
+        plugin: SitePlugin,
+        stagedArchive: File? = null,
+        preparedJvmDirectory: File = PlatformPaths.pluginCacheDir,
+    ): File? = withContext(Dispatchers.IO) {
+        val repoDir = (stagedArchive?.parentFile ?: resolveRepoDir(repoName)) ?: run {
             AppLogger.e("Security Alert: Rejected unsafe repository name: '$repoName'")
             return@withContext null
         }
         if (!repoDir.exists()) repoDir.mkdirs()
 
         val safeInternalName = plugin.internalName.replace(Regex("[^a-zA-Z0-9._-]"), "_")
-        val destFile = File(repoDir, "$safeInternalName.jar")
+        val destFile = stagedArchive ?: File(repoDir, "$safeInternalName.jar")
         if (!destFile.canonicalFile.startsWith(repoDir.canonicalFile)) {
             AppLogger.e("Security Alert: Path traversal attempt detected in plugin internalName: '${plugin.internalName}'")
             return@withContext null
         }
-        val tempFile = File.createTempFile(destFile.name, ".tmp", getExtensionsDir())
+        val tempFile = File.createTempFile(destFile.name, ".tmp", repoDir)
 
         try {
             // Primary download URL first, followed by verified alternate repository mirrors for this plugin
@@ -232,6 +247,7 @@ internal object PluginFileUtils {
 
             var downloadSuccess = false
             for (candidateUrl in candidateUrls) {
+                ensureActive()
                 try {
                     val request = Request.Builder().url(candidateUrl).build()
                     PluginNetworkClient.redirectClient.newCall(request).execute().use { response ->
@@ -247,6 +263,7 @@ internal object PluginFileUtils {
                             val input = body.byteStream()
                             var read = input.read(buffer)
                             while (read != -1) {
+                                ensureActive()
                                 totalBytes += read
                                 if (totalBytes > 64 * 1024 * 1024L) {
                                     throw IllegalStateException("Plugin package exceeded 64 MB maximum buffer limit")
@@ -262,6 +279,7 @@ internal object PluginFileUtils {
                         val expectedNorm = normalizeHash(plugin.fileHash)
                         val actualNorm = normalizeHash(downloadHash)
                         if (expectedNorm != null && expectedNorm != actualNorm) {
+                            if (stagedArchive != null) throw IllegalStateException("Update checksum mismatch")
                             var hashValidAfterRefresh = false
                             try {
                                 val savedRepo = DesktopRepositoryManager.getSavedRepositories().find { it.name == repoName }
@@ -301,6 +319,7 @@ internal object PluginFileUtils {
                     downloadSuccess = true
                     break
                 } catch (e: Exception) {
+                    if (e is CancellationException) throw e
                     AppLogger.w("Failed to download '${plugin.internalName}' from $candidateUrl: ${e.message}. Trying next mirror if available...")
                 }
             }
@@ -313,7 +332,7 @@ internal object PluginFileUtils {
 
             // Remove legacy artifacts of the same plugin that differ only by extension
             // (e.g. an older .cs3 superseded by the canonical .jar). Exact stem match only.
-            repoDir.listFiles { f ->
+            if (stagedArchive == null) repoDir.listFiles { f ->
                 f.isFile &&
                     f != destFile &&
                     f.nameWithoutExtension.equals(safeInternalName, ignoreCase = true) &&
@@ -323,17 +342,18 @@ internal object PluginFileUtils {
             }
 
             // Clear any previously recorded failure marker for this extension now that fresh files are written
-            com.lagradost.runtime.loader.ExtensionLoader.clearFailedMarker(destFile)
+            if (stagedArchive == null) com.lagradost.runtime.loader.ExtensionLoader.clearFailedMarker(destFile)
 
             // [PERFORMANCE] If a pre-compiled JVM jar is provided, download it alongside the .cs3 file.
             // ExtensionLoader will detect this -jvm.jar file and completely skip the slow dex2jar conversion step!
             if (!plugin.jarUrl.isNullOrBlank() && !plugin.jarHash.isNullOrBlank()) {
-                val jvmDestFile = File(PlatformPaths.pluginCacheDir, "$safeInternalName-jvm.jar")
-                if (!jvmDestFile.canonicalFile.startsWith(PlatformPaths.pluginCacheDir.canonicalFile)) {
+                val jvmStem = if (stagedArchive != null) destFile.nameWithoutExtension else safeInternalName
+                val jvmDestFile = File(preparedJvmDirectory, "$jvmStem-jvm.jar")
+                if (!jvmDestFile.canonicalFile.startsWith(preparedJvmDirectory.canonicalFile)) {
                     AppLogger.e("Security Alert: Path traversal attempt detected in jarUrl destination: '${plugin.internalName}'")
                     return@withContext destFile
                 }
-                val jvmTempFile = File.createTempFile(jvmDestFile.name, ".tmp", PlatformPaths.pluginCacheDir)
+                val jvmTempFile = File.createTempFile(jvmDestFile.name, ".tmp", preparedJvmDirectory)
                 try {
                     val jvmRequest = Request.Builder().url(plugin.jarUrl).build()
                     PluginNetworkClient.redirectClient.newCall(jvmRequest).execute().use { response ->
@@ -348,6 +368,7 @@ internal object PluginFileUtils {
                                 val input = body.byteStream()
                                 var read = input.read(buffer)
                                 while (read != -1) {
+                                    ensureActive()
                                     totalBytes += read
                                     if (totalBytes > 64 * 1024 * 1024L) {
                                         throw IllegalStateException("JVM plugin exceeded 64 MB maximum buffer limit")
@@ -371,11 +392,15 @@ internal object PluginFileUtils {
                                 throw IllegalStateException("Corrupt pre-compiled JVM jar downloaded for '${plugin.internalName}'")
                             }
 
+                            if (stagedArchive != null && !PluginDexTranspiler.checkJarHasTransformerVersion(jvmTempFile)) {
+                                PluginBytecodeTransformer.transform(jvmTempFile)
+                            }
                             replaceFileWithRetry(jvmTempFile, jvmDestFile)
                             AppLogger.i("Successfully pre-seeded JVM bytecode for ${plugin.internalName}!")
                         }
                     }
                 } catch (e: Exception) {
+                    if (e is CancellationException) throw e
                     AppLogger.i("Failed to download pre-compiled JVM jar for ${plugin.internalName}: ${e.message}")
                 } finally {
                     jvmTempFile.delete()
@@ -384,6 +409,7 @@ internal object PluginFileUtils {
 
             return@withContext destFile
         } catch (e: Exception) {
+            if (e is CancellationException) throw e
             AppLogger.e("Failed to download or unzip plugin ${plugin.url}", e)
             return@withContext null
         } finally {

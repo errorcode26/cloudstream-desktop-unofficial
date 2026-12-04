@@ -160,8 +160,10 @@ object ExtensionLoader {
         fallbackPluginClassName: String? = null,
         forceBypassSecurity: Boolean = false,
         forceRetry: Boolean = false,
+        cacheDirectory: File = PluginDexTranspiler.runtimeCacheDirectory(jarFile),
+        verificationIdentity: File? = null,
     ): PluginDexTranspiler.TranspiledPluginInfo =
-        PluginDexTranspiler.transpileOrVerify(jarFile, fallbackPluginClassName, forceBypassSecurity, forceRetry)
+        PluginDexTranspiler.transpileOrVerify(jarFile, fallbackPluginClassName, forceBypassSecurity, forceRetry, cacheDirectory, verificationIdentity)
 
     fun getPluginAliases(
         jarFile: File? = null,
@@ -537,7 +539,7 @@ object ExtensionLoader {
 
     fun getPlugin(absolutePath: String): BasePlugin? = plugins[absolutePath]
 
-    fun rescanAndLoadNewPlugins(extensionsDir: File): Int {
+    fun rescanAndLoadNewPlugins(extensionsDir: File, load: (File) -> Unit = { loadAndInit(it) }): Int {
         if (!extensionsDir.exists()) return 0
 
         var loaded = 0
@@ -548,7 +550,7 @@ object ExtensionLoader {
             .forEach { jar ->
                 if (!isPluginLoaded(jar.absolutePath)) {
                     try {
-                        loadAndInit(jar)
+                        load(jar)
                         loaded++
                         AppLogger.i("Rescan: loaded ${jar.name}")
                     } catch (e: Throwable) {

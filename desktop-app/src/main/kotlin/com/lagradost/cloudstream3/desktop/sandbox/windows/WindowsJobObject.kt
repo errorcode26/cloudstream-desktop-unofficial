@@ -11,18 +11,27 @@ import com.sun.jna.win32.StdCallLibrary
 import com.sun.jna.win32.W32APIOptions
 import org.slf4j.LoggerFactory
 import java.io.Closeable
+import java.io.IOException
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * Windows Job Object wrapper for constraining child worker processes.
- * Enforces:
- * 1. Hard memory ceiling (default 1024 MB via JOB_OBJECT_LIMIT_JOB_MEMORY)
- * 2. Automatic termination of child processes when the parent desktop app closes (JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE)
+ * Requires a memory ceiling, a single-process limit, and termination when the job closes.
  */
-class WindowsJobObject(
-    val jobName: String? = null,
-    val memoryLimitBytes: Long = 2048L * 1024L * 1024L // 2 GB
+class WindowsJobObject internal constructor(
+    val jobName: String?,
+    val memoryLimitBytes: Long,
+    private val nativeJob: JobKernel32,
+    private val lastError: () -> Int,
+    private val closeJobHandle: (WinNT.HANDLE) -> Unit,
 ) : Closeable {
+    constructor(jobName: String? = null, memoryLimitBytes: Long = 2048L * 1024L * 1024L) : this(
+        jobName,
+        memoryLimitBytes,
+        JobKernel32.INSTANCE,
+        { Kernel32.INSTANCE.GetLastError() },
+        { Kernel32.INSTANCE.CloseHandle(it) },
+    )
 
     private val logger = LoggerFactory.getLogger(WindowsJobObject::class.java)
     private val closed = AtomicBoolean(false)
@@ -31,19 +40,26 @@ class WindowsJobObject(
         private set
 
     init {
-        initJobObject()
+        try {
+            initJobObject()
+        } catch (failure: Throwable) {
+            try {
+                close()
+            } catch (cleanupFailure: Throwable) {
+                failure.addSuppressed(cleanupFailure)
+            }
+            throw failure
+        }
     }
 
     private fun initJobObject() {
-        val hJob = JobKernel32.INSTANCE.CreateJobObjectW(
+        val hJob = nativeJob.CreateJobObjectW(
             null,
             jobName?.let { WString(it) }
         )
 
         if (hJob == null || WinNT.INVALID_HANDLE_VALUE == hJob) {
-            val err = Kernel32.INSTANCE.GetLastError()
-            logger.error("Failed to create Win32 Job Object '$jobName'. Error code: $err")
-            return
+            throw IOException("Failed to create worker Job Object (Win32 error ${lastError()})")
         }
 
         this.handle = hJob
@@ -57,7 +73,7 @@ class WindowsJobObject(
         }
         extendedLimits.write()
 
-        val success = JobKernel32.INSTANCE.SetInformationJobObject(
+        val success = nativeJob.SetInformationJobObject(
             hJob,
             JobObjectExtendedLimitInformation,
             extendedLimits.pointer,
@@ -65,11 +81,9 @@ class WindowsJobObject(
         )
 
         if (!success) {
-            val err = Kernel32.INSTANCE.GetLastError()
-            logger.error("Failed to set memory/lifecycle limits on Job Object. Error code: $err")
-        } else {
-            logger.info("Win32 Job Object initialized successfully (Cap: ${memoryLimitBytes / (1024 * 1024)} MB, KILL_ON_JOB_CLOSE: true)")
+            throw IOException("Failed to apply mandatory worker Job Object limits (Win32 error ${lastError()})")
         }
+        logger.info("Win32 Job Object initialized successfully (Cap: ${memoryLimitBytes / (1024 * 1024)} MB, KILL_ON_JOB_CLOSE: true)")
 
         // Apply 70% CPU hard cap to prevent runaway scraper loops from freezing system
         val cpuLimits = JOBOBJECT_CPU_RATE_CONTROL_INFORMATION().apply {
@@ -78,14 +92,14 @@ class WindowsJobObject(
         }
         cpuLimits.write()
 
-        val cpuSuccess = JobKernel32.INSTANCE.SetInformationJobObject(
+        val cpuSuccess = nativeJob.SetInformationJobObject(
             hJob,
             JobObjectCpuRateControlInformation,
             cpuLimits.pointer,
             cpuLimits.size()
         )
         if (!cpuSuccess) {
-            val err = Kernel32.INSTANCE.GetLastError()
+            val err = lastError()
             logger.warn("Could not set CPU rate limit on Job Object (error $err). Continuing without CPU throttling.")
         } else {
             logger.info("Win32 Job Object CPU rate hard cap enabled (70% max).")
@@ -102,14 +116,14 @@ class WindowsJobObject(
                 JOB_OBJECT_UILIMIT_EXITWINDOWS
         }
         uiLimits.write()
-        val uiSuccess = JobKernel32.INSTANCE.SetInformationJobObject(
+        val uiSuccess = nativeJob.SetInformationJobObject(
             hJob,
             JobObjectBasicUIRestrictions,
             uiLimits.pointer,
             uiLimits.size()
         )
         if (!uiSuccess) {
-            val err = Kernel32.INSTANCE.GetLastError()
+            val err = lastError()
             logger.warn("Could not set UI restrictions on Job Object (error $err). Continuing.")
         } else {
             logger.info("Win32 Job Object UI restrictions applied (Clipboard, Desktop blocked).")
@@ -141,7 +155,7 @@ class WindowsJobObject(
         }
 
         return try {
-            val assigned = JobKernel32.INSTANCE.AssignProcessToJobObject(hJob, hProcess)
+            val assigned = nativeJob.AssignProcessToJobObject(hJob, hProcess)
             if (!assigned) {
                 val err = Kernel32.INSTANCE.GetLastError()
                 logger.error("Failed to AssignProcessToJobObject for PID $pid. Error code: $err")
@@ -160,14 +174,14 @@ class WindowsJobObject(
     fun assignProcessHandle(hProcess: WinNT.HANDLE): Boolean {
         if (closed.get()) return false
         val hJob = handle ?: return false
-        return JobKernel32.INSTANCE.AssignProcessToJobObject(hJob, hProcess)
+        return nativeJob.AssignProcessToJobObject(hJob, hProcess)
     }
 
     override fun close() {
         if (!closed.compareAndSet(false, true)) return
         handle?.let {
             if (it != WinNT.INVALID_HANDLE_VALUE) {
-                Kernel32.INSTANCE.CloseHandle(it)
+                closeJobHandle(it)
             }
             handle = null
         }

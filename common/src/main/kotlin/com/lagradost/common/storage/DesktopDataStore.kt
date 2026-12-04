@@ -626,7 +626,7 @@ object DesktopDataStore {
 
     // ── Trusted Plugins Registry ────────────────────────────────────────────────
 
-    private const val TRUSTED_PLUGINS_KEY = "trusted_plugins_set"
+    const val TRUSTED_PLUGINS_KEY = "trusted_plugins_set"
 
     fun getTrustedPlugins(): Set<String> {
         if (isWorkerMode) {

@@ -1,8 +1,12 @@
 package com.lagradost.cloudstream3.desktop.ui.screens.extensions
 
+import com.lagradost.cloudstream3.desktop.core.preference.PreferenceKeys
 import com.lagradost.cloudstream3.desktop.di.AppContainerHolder
 import com.lagradost.cloudstream3.desktop.domain.plugins.interactor.*
 import com.lagradost.cloudstream3.desktop.domain.plugins.repository.PluginRepository
+import com.lagradost.cloudstream3.desktop.init.lowMemoryExtensionsEnabled
+import com.lagradost.cloudstream3.desktop.repo.DesktopRepositoryManager
+import com.lagradost.cloudstream3.desktop.repo.ExtensionRepositoryApprovals
 import com.lagradost.cloudstream3.desktop.repo.PluginFileUtils
 import com.lagradost.cloudstream3.desktop.repo.SitePlugin
 import com.lagradost.cloudstream3.desktop.ui.base.BaseMviViewModel
@@ -10,8 +14,10 @@ import com.lagradost.cloudstream3.desktop.ui.screens.extensions.contract.Extensi
 import com.lagradost.cloudstream3.desktop.ui.screens.extensions.contract.ExtensionsUiEvent
 import com.lagradost.cloudstream3.desktop.ui.screens.extensions.contract.ExtensionsUiState
 import com.lagradost.cloudstream3.desktop.sandbox.SandboxedPluginManager
+import com.lagradost.common.storage.DesktopDataStore
 import com.lagradost.runtime.loader.ExtensionLoader
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -41,10 +47,11 @@ class ExtensionsViewModel(
     private val syncPluginRepositories: SyncPluginRepositories = SyncPluginRepositories(pluginRepo),
     private val getPluginIconUseCase: GetPluginIcon = GetPluginIcon(pluginRepo),
 ) : BaseMviViewModel<ExtensionsUiState, ExtensionsUiEvent, ExtensionsUiEffect>(
-    initialState = ExtensionsUiState(),
+    initialState = ExtensionsUiState(lowMemoryExtensions = lowMemoryExtensionsEnabled()),
 ) {
     private var syncJob: kotlinx.coroutines.Job? = null
     private var refreshJob: kotlinx.coroutines.Job? = null
+    internal val repositoryRequests = ExtensionRepositoryApprovals.current.pending
     init {
         viewModelScope.launch {
             getPluginRepositories.subscribe().collect { repos ->
@@ -73,6 +80,13 @@ class ExtensionsViewModel(
                 updateState { copy(updatesHistory = history) }
             }
         }
+        viewModelScope.launch {
+            DesktopDataStore.keyUpdates.collect { key ->
+                if (key == PreferenceKeys.PREF_LOW_MEMORY_EXTENSIONS) {
+                    updateState { copy(lowMemoryExtensions = lowMemoryExtensionsEnabled()) }
+                }
+            }
+        }
     }
 
     override fun handleEvent(event: ExtensionsUiEvent) {
@@ -80,6 +94,10 @@ class ExtensionsViewModel(
             is ExtensionsUiEvent.OnFetchPlugins -> fetchPlugins()
             is ExtensionsUiEvent.OnLoadPluginsFromManager -> loadPluginsFromManager()
             is ExtensionsUiEvent.OnRefreshInstalled -> refreshInstalled()
+            is ExtensionsUiEvent.OnSetLowMemoryExtensions -> {
+                DesktopDataStore.setKey(PreferenceKeys.PREF_LOW_MEMORY_EXTENSIONS, event.enabled)
+                updateState { copy(lowMemoryExtensions = event.enabled) }
+            }
             is ExtensionsUiEvent.OnInspectRepository -> inspectRepository(event.repoName)
             is ExtensionsUiEvent.OnInstallPlugin -> installPlugin(event.repoName, event.plugin)
             is ExtensionsUiEvent.OnUninstallPlugins -> uninstallPlugins(event.plugins)
@@ -92,6 +110,8 @@ class ExtensionsViewModel(
             is ExtensionsUiEvent.OnClearPermissionRequest -> clearPermissionRequest()
             is ExtensionsUiEvent.OnGrantPermissionAndInstall -> grantPermissionAndInstall(event.repoName, event.plugin, event.permissionName)
             is ExtensionsUiEvent.OnAddRepositoryFromInput -> addRepositoryFromInput(event.input)
+            is ExtensionsUiEvent.OnApproveExtensionRepository -> approveExtensionRepository(event.url)
+            is ExtensionsUiEvent.OnDeclineExtensionRepository -> ExtensionRepositoryApprovals.current.decline(event.url)
             is ExtensionsUiEvent.OnSyncAllRepos -> syncAllRepos()
             is ExtensionsUiEvent.OnClearUpdateHistory -> clearUpdateHistory()
             is ExtensionsUiEvent.OnReloadPluginAfterSettings -> reloadPluginAfterSettings(event.file, event.pluginName)
@@ -101,6 +121,23 @@ class ExtensionsViewModel(
             is ExtensionsUiEvent.OnSetStremioAddonEnabled -> setStremioAddonEnabled(event.manifestUrl, event.enabled)
             is ExtensionsUiEvent.OnRefreshStremioAddon -> refreshStremioAddon(event.manifestUrl)
             is ExtensionsUiEvent.OnMoveStremioAddon -> moveStremioAddon(event.fromIndex, event.toIndex)
+        }
+    }
+
+    private fun approveExtensionRepository(url: String) {
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                if (!ExtensionRepositoryApprovals.current.approve(url)) return@launch
+                updateState { copy(statusText = "Repository added.") }
+                DesktopRepositoryManager.getCachedRepository(url)?.pluginLists.orEmpty().forEach { listUrl ->
+                    DesktopRepositoryManager.getCachedPlugins(listUrl)
+                }
+                DesktopRepositoryManager.incrementSyncGeneration()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                updateState { copy(statusText = "Could not finish adding the repository. Check the address or try again.") }
+            }
         }
     }
 
@@ -253,7 +290,7 @@ class ExtensionsViewModel(
             SandboxedPluginManager.loadPlugin(file, forceRetry = true)
         } else {
             ExtensionLoader.unloadPlugin(file.absolutePath)
-            ExtensionLoader.loadAndInit(file, forceBypassSecurity = bypassSecurity, forceRetry = true)
+            com.lagradost.cloudstream3.desktop.repo.PluginUpdateEngine.loadLocalPlugin(file, forceRetry = true, bypassSecurity = bypassSecurity)
         }
     }
 
@@ -548,7 +585,7 @@ class ExtensionsViewModel(
             file.copyTo(targetFile, overwrite = true)
             try {
                 ExtensionLoader.clearFailedMarker(targetFile)
-                ExtensionLoader.loadAndInit(targetFile, forceRetry = true)
+                com.lagradost.cloudstream3.desktop.repo.PluginUpdateEngine.loadLocalPlugin(targetFile, forceRetry = true)
             } catch (e: Exception) {
                 com.lagradost.common.logging.AppLogger.e("Error loading local plugin", e)
             }

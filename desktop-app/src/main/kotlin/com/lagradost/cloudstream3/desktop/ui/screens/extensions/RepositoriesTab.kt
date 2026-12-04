@@ -3,10 +3,13 @@ package com.lagradost.cloudstream3.desktop.ui.screens.extensions
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Add
@@ -22,9 +25,11 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.lagradost.cloudstream3.desktop.ui.components.DesktopButton
+import com.lagradost.cloudstream3.desktop.ui.components.CloudstreamAlertDialog
 import com.lagradost.cloudstream3.desktop.ui.components.DesktopFilledTonalButton
 import com.lagradost.cloudstream3.desktop.ui.components.DesktopIconButton
 import com.lagradost.cloudstream3.desktop.ui.components.DesktopOutlinedButton
+import com.lagradost.cloudstream3.desktop.ui.components.DesktopTextButton
 import com.lagradost.cloudstream3.desktop.ui.screens.extensions.contract.ExtensionsUiEvent
 import com.lagradost.cloudstream3.desktop.ui.theme.AppearanceConfig
 
@@ -244,6 +249,34 @@ fun RepositoriesTab(viewModel: ExtensionsViewModel) {
         }
     } else {
         val posterWidthDp by AppearanceConfig.posterWidthDp.collectAsState()
+        val requests by viewModel.repositoryRequests.collectAsState()
+        var reviewUrl by remember { mutableStateOf<String?>(null) }
+        requests.firstOrNull { it.url == reviewUrl }?.let { request ->
+            CloudstreamAlertDialog(
+                show = true,
+                onDismissRequest = { reviewUrl = null },
+                title = { Text("Add extension repository?") },
+                text = {
+                    Column(Modifier.heightIn(max = 230.dp).verticalScroll(rememberScrollState())) {
+                        Text(request.name, fontWeight = FontWeight.Medium)
+                        Spacer(Modifier.height(8.dp))
+                        SelectionContainer { Text(request.url, style = MaterialTheme.typography.bodySmall) }
+                    }
+                },
+                confirmButton = {
+                    DesktopButton(onClick = {
+                        reviewUrl = null
+                        viewModel.onEvent(ExtensionsUiEvent.OnApproveExtensionRepository(request.url))
+                    }) { Text("Add repository") }
+                },
+                dismissButton = {
+                    DesktopTextButton(onClick = {
+                        reviewUrl = null
+                        viewModel.onEvent(ExtensionsUiEvent.OnDeclineExtensionRepository(request.url))
+                    }) { Text("Decline") }
+                },
+            )
+        }
 
         BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
             val isCompactHeight = maxHeight < 700.dp
@@ -256,6 +289,14 @@ fun RepositoriesTab(viewModel: ExtensionsViewModel) {
             val sectionSpacerHeight = if (isCompactHeight) 4.dp else 8.dp
 
             Column(modifier = Modifier.fillMaxSize()) {
+                if (requests.isNotEmpty()) {
+                    DesktopOutlinedButton(
+                        onClick = { reviewUrl = requests.firstOrNull()?.url },
+                        modifier = Modifier.padding(bottom = inputBottomPadding),
+                    ) {
+                        Text(if (requests.size == 1) "Review repository request" else "Review repository requests (${requests.size})")
+                    }
+                }
                 // Compact inline add-repo bar
                 Row(
                     modifier = Modifier.fillMaxWidth().padding(bottom = inputBottomPadding),

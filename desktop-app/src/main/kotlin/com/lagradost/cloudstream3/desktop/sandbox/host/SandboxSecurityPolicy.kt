@@ -1,5 +1,7 @@
 package com.lagradost.cloudstream3.desktop.sandbox.host
 
+import com.lagradost.cloudstream3.desktop.core.preference.PreferenceKeys
+import com.lagradost.common.storage.DesktopDataStore
 import java.io.File
 import java.net.InetAddress
 import java.net.URI
@@ -8,6 +10,11 @@ object SandboxSecurityPolicy {
 
     val PROTECTED_HOST_KEYS = setOf(
         "trusted_plugins",
+        DesktopDataStore.TRUSTED_PLUGINS_KEY,
+        DesktopDataStore.PREF_ALLOW_CF_BYPASS,
+        PreferenceKeys.USER_PROVIDER_API,
+        PreferenceKeys.PREF_LOW_MEMORY_EXTENSIONS,
+        "user_custom_sites",
         "preferred_player",
         "home_active_providers",
         "preferred_provider_name",
@@ -24,11 +31,11 @@ object SandboxSecurityPolicy {
 
     fun sandboxSettingFilter(): (String) -> Boolean {
         val allowedExactKeys = setOf(
-            com.lagradost.common.storage.DesktopDataStore.PREF_ALLOW_CF_BYPASS,
+            DesktopDataStore.PREF_ALLOW_CF_BYPASS,
             com.lagradost.cloudstream3.network.CloudflareKiller.PREF_TLS_BOUND_HOSTS,
-            com.lagradost.cloudstream3.desktop.core.preference.PreferenceKeys.USER_PROVIDER_API,
+            PreferenceKeys.USER_PROVIDER_API,
             "user_custom_sites",
-            "trusted_plugins_set",
+            DesktopDataStore.TRUSTED_PLUGINS_KEY,
             "dns_provider",
             "dns_over_https",
             "pref_dns_mode",

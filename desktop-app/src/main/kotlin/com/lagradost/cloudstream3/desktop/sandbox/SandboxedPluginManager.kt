@@ -82,6 +82,13 @@ object SandboxedPluginManager : Closeable {
     internal suspend fun captureWorkerMemory() = activeHost?.captureWorkerMemory()
 
     suspend fun loadPlugin(jarFile: File, forceRetry: Boolean = false): List<MainAPI> {
+        return com.lagradost.cloudstream3.desktop.repo.PluginUpdateEngine.activateWithRollback(
+            archive = jarFile,
+            unloadCandidate = { unloadPlugin(jarFile) },
+        ) { loadPluginOnce(jarFile, forceRetry) }
+    }
+
+    private suspend fun loadPluginOnce(jarFile: File, forceRetry: Boolean): List<MainAPI> {
         val host = getHost()
 
         val allMetadata = try {

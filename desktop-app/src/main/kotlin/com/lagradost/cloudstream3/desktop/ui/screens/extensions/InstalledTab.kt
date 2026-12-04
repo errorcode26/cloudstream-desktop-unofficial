@@ -23,6 +23,7 @@ import com.lagradost.cloudstream3.desktop.ui.components.DesktopTextButton
 import com.lagradost.cloudstream3.desktop.ui.components.ExtensionCard
 import com.lagradost.cloudstream3.desktop.ui.screens.PluginSettingsDialog
 import com.lagradost.cloudstream3.desktop.ui.screens.extensions.contract.ExtensionsUiEvent
+import com.lagradost.cloudstream3.desktop.ui.screens.settings.SettingsToggleItem
 import com.lagradost.cloudstream3.desktop.ui.theme.AppearanceConfig
 import com.lagradost.runtime.loader.ExtensionLoader
 import kotlinx.coroutines.Dispatchers
@@ -141,6 +142,14 @@ fun InstalledTab(
                 }
             }
         }
+
+        SettingsToggleItem(
+            label = "Low-memory extension loading",
+            subtitle = "After restart, load your active extensions first. Other extensions load as you use them.",
+            checked = uiState.lowMemoryExtensions,
+            onCheckedChange = { viewModel.onEvent(ExtensionsUiEvent.OnSetLowMemoryExtensions(it)) },
+        )
+        Spacer(Modifier.height(12.dp))
 
         if (installedPlugins.size > 15) {
             Surface(

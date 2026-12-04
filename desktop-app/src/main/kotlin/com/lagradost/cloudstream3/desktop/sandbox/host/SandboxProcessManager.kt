@@ -40,7 +40,7 @@ class SandboxProcessManager(
     val containerName: String = "CloudStream.PluginWorker.Sandbox.v2",
     val memoryLimitBytes: Long = 3072L * 1024L * 1024L,
     private val scope: CoroutineScope,
-    private val createCallbackHandler: (CoroutineScope, (WorkerCallbackResponse) -> Unit) -> SandboxHostCallbackHandler,
+    private val createCallbackHandler: ((WorkerCallbackResponse) -> Unit) -> SandboxHostCallbackHandler,
 ) : Closeable {
 
     companion object {
@@ -301,6 +301,7 @@ class SandboxProcessManager(
         val workerClasspath = SandboxSecurityPolicy.pruneWorkerClasspath(classpath)
         val commandLine = "\"$javaExe\" " +
             "-Djava.awt.headless=true " +
+            "-Dlogback.configurationFile=logback-worker.xml " +
             "-Dcloudstream.sandbox.worker=true " +
             "-Dcloudstream.data.dir=\"${PlatformPaths.appDataDir.absolutePath}\" " +
             "-Djava.io.tmpdir=\"${sandboxTmp.absolutePath}\" " +
@@ -339,7 +340,7 @@ class SandboxProcessManager(
                 }
             }
         }
-        val handler = createCallbackHandler(callbackScope, reply)
+        val handler = createCallbackHandler(reply)
         synchronized(processStateLock) {
             this.currentProcess = process
             this.currentJobObject = job

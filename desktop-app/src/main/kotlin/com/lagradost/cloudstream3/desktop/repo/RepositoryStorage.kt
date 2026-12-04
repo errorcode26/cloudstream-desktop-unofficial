@@ -86,12 +86,13 @@ internal object RepositoryStorage {
         return data.copy(iconUrl = icon, name = name)
     }
 
-    suspend fun saveRepository(repository: RepositoryData): Boolean = syncMutex.withLock {
+    suspend fun saveRepository(repository: RepositoryData, updateExisting: Boolean = true): Boolean = syncMutex.withLock {
         val incoming = normalizeRepositoryData(repository)
         val current = readRepositoriesFromDisk().toMutableList()
         val index = current.indexOfFirst { it.url == incoming.url }
         val isNew = index < 0
         if (index >= 0) {
+            if (!updateExisting) return false
             val existing = current[index]
             val updatedName = if (incoming.name.isNotBlank() && incoming.name != incoming.url) incoming.name else existing.name
             val updatedIcon = incoming.iconUrl ?: existing.iconUrl

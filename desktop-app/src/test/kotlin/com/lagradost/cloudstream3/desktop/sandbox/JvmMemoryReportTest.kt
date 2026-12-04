@@ -1,10 +1,15 @@
 package com.lagradost.cloudstream3.desktop.sandbox
 
+import com.lagradost.cloudstream3.desktop.network.webview.WebView2ProcessReport
+import com.lagradost.cloudstream3.desktop.network.webview.WebView2Profile
+import com.lagradost.cloudstream3.desktop.network.webview.WebView2ProfileSample
+import com.lagradost.cloudstream3.desktop.player.webview.PlayerWebViewTiming
 import com.lagradost.cloudstream3.desktop.sandbox.host.SandboxedPluginHost
 import com.lagradost.cloudstream3.desktop.sandbox.protocol.JvmMemorySnapshot
 import com.lagradost.cloudstream3.desktop.sandbox.protocol.WorkerProtocolSerializer
 import com.lagradost.cloudstream3.desktop.sandbox.protocol.WorkerRequest
 import com.lagradost.cloudstream3.desktop.sandbox.worker.PluginWorkerMain
+import com.lagradost.cloudstream3.desktop.sandbox.windows.ProcessMemorySnapshot
 import com.sun.jna.Platform
 import kotlinx.coroutines.runBlocking
 import org.junit.jupiter.api.Test
@@ -52,5 +57,25 @@ class JvmMemoryReportTest {
         assertTrue(text.contains("Heap"))
         assertTrue(text.contains("Loaded classes"))
         assertTrue(text.contains("Plugin worker unavailable"))
+    }
+
+    @Test
+    fun `report distinguishes WebView2 process memory and UI lifecycle time`() {
+        val report = JvmMemoryReport(
+            capturedAt = java.time.Instant.EPOCH,
+            desktopPid = 42L,
+            desktopProcess = null,
+            desktopJvm = JvmMemorySnapshot.capture(),
+            worker = null,
+            webView2 = WebView2ProcessReport(
+                listOf(WebView2ProfileSample(WebView2Profile.PLAYER, 2, 1, ProcessMemorySnapshot(1048576L, 2097152L), 12.5)),
+            ),
+            playerWebViewTiming = PlayerWebViewTiming(readyAfterMillis = 120, closeCallMillis = 30),
+        ).format()
+
+        assertTrue(report.contains("Player controls / trailer · 2 processes"))
+        assertTrue(report.contains("Private commit 2.0 MiB (1/2 measured)"))
+        assertTrue(report.contains("12.5% of one core"))
+        assertTrue(report.contains("Time to UI ready 120 ms · Native close call 30 ms"))
     }
 }

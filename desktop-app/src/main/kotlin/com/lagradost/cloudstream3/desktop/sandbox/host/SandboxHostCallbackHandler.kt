@@ -1,14 +1,11 @@
 package com.lagradost.cloudstream3.desktop.sandbox.host
 
+import com.lagradost.cloudstream3.desktop.repo.ExtensionRepositoryApprovals
 import com.lagradost.cloudstream3.desktop.sandbox.protocol.WorkerCallbackRequest
 import com.lagradost.cloudstream3.desktop.sandbox.protocol.WorkerCallbackResponse
 import com.lagradost.cloudstream3.desktop.sandbox.protocol.WorkerProtocolSerializer
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.RequestBody.Companion.toRequestBody
@@ -22,10 +19,10 @@ data class ActiveLinkConsumer(
 )
 
 class SandboxHostCallbackHandler(
-    private val scope: CoroutineScope,
     private val activeLinkConsumers: ConcurrentHashMap<Long, ActiveLinkConsumer>,
     private val loadedPluginPaths: Set<String>,
     private val sendCallbackResponse: (WorkerCallbackResponse) -> Unit,
+    private val requestRepository: (String?, String?) -> Unit = ExtensionRepositoryApprovals.current::request,
 ) {
     companion object {
         internal fun filterRedirectHeaders(
@@ -58,7 +55,6 @@ class SandboxHostCallbackHandler(
             .build()
     }
     private val lastSolveAttempts = LinkedHashMap<String, Long>()
-    private var repoCatalogSyncJob: Job? = null
 
     @Synchronized
     private fun reserveSolve(host: String): Boolean {
@@ -68,22 +64,6 @@ class SandboxHostCallbackHandler(
         if (host in lastSolveAttempts || lastSolveAttempts.size >= 256) return false
         lastSolveAttempts[host] = now
         return true
-    }
-
-    @Synchronized
-    private fun scheduleBridgedCatalogSync() {
-        repoCatalogSyncJob?.cancel()
-        repoCatalogSyncJob = scope.launch(Dispatchers.IO) {
-            delay(3500L)
-            try {
-                com.lagradost.cloudstream3.desktop.repo.DesktopRepositoryManager.rebuildRemotePluginCatalog()
-                com.lagradost.cloudstream3.desktop.repo.DesktopRepositoryManager.incrementSyncGeneration()
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                logger.error("Debounced catalog sync failed on host", e)
-            }
-        }
     }
 
     private fun isSettingKeyAllowed(key: String): Boolean {
@@ -124,32 +104,7 @@ class SandboxHostCallbackHandler(
         }
 
         if (cbReq.action == WorkerCallbackRequest.ACTION_ADD_REPOSITORY) {
-            val url = cbReq.repoUrl?.trim() ?: return
-            if (url.isBlank() || SandboxSecurityPolicy.isBlockedOrPrivateUrl(url)) {
-                logger.warn("Rejected worker repository callback targeting a private or invalid URL: $url")
-                return
-            }
-            val rawName = cbReq.repoName?.trim()
-            if (rawName.isNullOrBlank() || rawName.equals("No name", ignoreCase = true)) {
-                logger.warn("Rejected worker repository callback with unparsed or empty repository name: '$rawName' ($url)")
-                return
-            }
-            val name = rawName
-            val icon = cbReq.repoIcon
-            val normalized = com.lagradost.cloudstream3.ui.settings.extensions.RepositoryData(iconUrl = icon, name = name, url = url)
-            logger.info("Host handling ACTION_ADD_REPOSITORY from worker for: $name ($url)")
-            withContext(Dispatchers.IO) {
-                try {
-                    val isNew = com.lagradost.cloudstream3.desktop.repo.DesktopRepositoryManager.saveRepository(normalized)
-                    if (isNew) {
-                        logger.info("Host saved newly bridged repository: $name. Scheduling debounced sync...")
-                        com.lagradost.cloudstream3.desktop.repo.DesktopRepositoryManager.incrementSyncGeneration()
-                        scheduleBridgedCatalogSync()
-                    }
-                } catch (t: Throwable) {
-                    logger.warn("Host failed to save bridged repository $name: ${t.message}")
-                }
-            }
+            requestRepository(cbReq.repoName, cbReq.repoUrl)
             return
         }
 

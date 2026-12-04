@@ -136,13 +136,13 @@ class ExtensionsViewModelTest {
         val report = DesktopRepositoryManager.SyncReport(
             reposRefreshed = 3,
             catalogPlugins = 25,
-            pluginsUpdated = 2,
+            updatesPrepared = 2,
             iconsCached = 10,
             newPluginsLoaded = 1,
         )
         assertEquals(3, report.reposRefreshed)
         assertEquals(25, report.catalogPlugins)
-        assertEquals(2, report.pluginsUpdated)
+        assertEquals(2, report.updatesPrepared)
         assertEquals(10, report.iconsCached)
         assertEquals(1, report.newPluginsLoaded)
         assertTrue(report.summary.contains("3 repos"))
