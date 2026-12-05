@@ -18,6 +18,7 @@ import com.lagradost.cloudstream3.desktop.ui.components.DesktopFilledTonalButton
 import com.lagradost.cloudstream3.desktop.ui.components.DesktopSwitch
 import com.lagradost.cloudstream3.desktop.ui.screens.settings.SettingsDropdownItem
 import com.lagradost.cloudstream3.desktop.ui.screens.settings.SettingsGroupCard
+import com.lagradost.cloudstream3.desktop.ui.screens.settings.SettingsScrollablePage
 import com.lagradost.cloudstream3.desktop.ui.screens.settings.SettingsSliderItem
 import com.lagradost.cloudstream3.desktop.ui.screens.settings.SettingsSubScreen
 import com.lagradost.cloudstream3.desktop.ui.screens.settings.SettingsToggleItem
@@ -46,15 +47,7 @@ fun SettingsPostersBadgesScreen(onNavigateToSubScreen: (SettingsSubScreen) -> Un
     val textDropShadowBlur by AppearanceConfig.textDropShadowBlur.collectAsState()
     val posterDepthEffectEnabled by AppearanceConfig.posterDepthEffectEnabled.collectAsState()
 
-    val scrollState = rememberScrollState()
-
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .verticalScroll(scrollState)
-            .padding(top = 8.dp, bottom = 32.dp),
-        verticalArrangement = Arrangement.spacedBy(20.dp),
-    ) {
+    SettingsScrollablePage {
         // Master Clean Mode Hero Card
         Card(
             modifier = Modifier.fillMaxWidth(),

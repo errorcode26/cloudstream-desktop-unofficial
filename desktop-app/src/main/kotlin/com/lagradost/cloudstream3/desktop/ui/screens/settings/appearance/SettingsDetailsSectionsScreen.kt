@@ -32,13 +32,13 @@ import com.lagradost.cloudstream3.desktop.ui.screens.details.contract.DetailsSec
 import com.lagradost.cloudstream3.desktop.ui.components.DesktopSwitch
 import com.lagradost.cloudstream3.desktop.ui.components.DesktopTextButton
 import com.lagradost.cloudstream3.desktop.ui.screens.settings.SettingsGroupCard
+import com.lagradost.cloudstream3.desktop.ui.screens.settings.SettingsScrollablePage
 import com.lagradost.cloudstream3.desktop.ui.theme.AppearanceConfig
 
 @Composable
 fun SettingsDetailsSectionsScreen() {
     val sectionOrder by AppearanceConfig.detailsSectionOrder.collectAsState()
     val disabledSections by AppearanceConfig.detailsDisabledSections.collectAsState()
-    val scrollState = rememberScrollState()
 
     var draggingSectionKey by remember { mutableStateOf<DetailsSectionKey?>(null) }
     var dragAccumulatedY by remember { mutableStateOf(0f) }
@@ -76,10 +76,7 @@ fun SettingsDetailsSectionsScreen() {
         }
     }
 
-    Column(
-        modifier = Modifier.fillMaxWidth().verticalScroll(scrollState).padding(top = 8.dp, bottom = 40.dp),
-        verticalArrangement = Arrangement.spacedBy(24.dp),
-    ) {
+    SettingsScrollablePage(verticalSpacing = 24.dp) {
         SettingsGroupCard(title = "Modular Sections & Drag Reorder") {
             Row(
                 modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp),

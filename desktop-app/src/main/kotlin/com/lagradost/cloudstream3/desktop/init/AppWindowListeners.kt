@@ -76,8 +76,10 @@ fun rememberFullscreenHelper(): FullscreenHelperState {
     val onKeyEvent = remember(controller, toggleFunc) {
         { keyEvent: KeyEvent ->
             if (keyEvent.key == Key.F1 && keyEvent.type == KeyEventType.KeyDown) {
-                com.lagradost.cloudstream3.desktop.ui.screens.settings.SettingsSession.selectedLeaf = com.lagradost.cloudstream3.desktop.ui.screens.settings.LeafTab.SHORTCUTS
-                com.lagradost.cloudstream3.desktop.ui.screens.settings.SettingsSession.activeSubScreen = null
+                com.lagradost.cloudstream3.desktop.ui.screens.settings.SettingsSession.selectedLeaf =
+                    com.lagradost.cloudstream3.desktop.ui.screens.settings.LeafTab.PLAYER
+                com.lagradost.cloudstream3.desktop.ui.screens.settings.SettingsSession.activeSubScreen =
+                    com.lagradost.cloudstream3.desktop.ui.screens.settings.SettingsSubScreen.KEYBOARD_SHORTCUTS
                 true
             } else if (keyEvent.key == Key.F11 && keyEvent.type == KeyEventType.KeyDown) {
                 toggleFunc()

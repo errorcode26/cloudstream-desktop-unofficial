@@ -64,36 +64,8 @@ fun SettingsAccounts(
     val torboxState = uiState.torboxAccountState
     var torboxKeyInput by remember(torboxApiKey) { mutableStateOf(torboxApiKey) }
     var showTorboxPassword by remember { mutableStateOf(false) }
-    // isValidatingTorboxKey in ViewModel
-    // isStartingTorboxAuth in ViewModel
-    // activeTorboxAuth in ViewModel
-    // torboxFeedbackMessage in ViewModel
-    // torboxFeedbackIsError in ViewModel
 
-    /* LaunchedEffect removed - torbox state is managed by SettingsViewModel
-        if (torboxApiKey.isNotBlank()) {
-            val user = TorboxApiClient.getUser(torboxApiKey)
-            torboxUser = user
-        } else {
-            torboxUser = null
-        }
-    }
-
-    */ val scrollState = rememberScrollState()
-    var containerCoordinates by remember { mutableStateOf<androidx.compose.ui.layout.LayoutCoordinates?>(null) }
-
-    CompositionLocalProvider(
-        LocalSettingsScrollState provides scrollState,
-        LocalScrollContainerCoordinates provides containerCoordinates,
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .onGloballyPositioned { containerCoordinates = it }
-                .verticalScroll(scrollState)
-                .padding(bottom = 32.dp),
-            verticalArrangement = Arrangement.spacedBy(24.dp),
-        ) {
+    SettingsScrollablePage(verticalSpacing = 24.dp) {
             val profiles by com.lagradost.cloudstream3.desktop.profile.ProfileManager.profiles.collectAsState()
             val activeProfile by com.lagradost.cloudstream3.desktop.profile.ProfileManager.activeProfile.collectAsState()
             val isPickerOnStartup by com.lagradost.cloudstream3.desktop.profile.ProfileManager.isPickerOnStartup.collectAsState()
@@ -125,7 +97,7 @@ fun SettingsAccounts(
                                             text = profile.name,
                                             style = MaterialTheme.typography.titleMedium,
                                             fontWeight = if (profile.id == activeProfile.id) FontWeight.Bold else FontWeight.Medium,
-                                            color = Color.White,
+                                            color = MaterialTheme.colorScheme.onSurface,
                                         )
                                         if (profile.id == activeProfile.id) {
                                             Surface(
@@ -665,7 +637,6 @@ fun SettingsAccounts(
                     )
                 }
             }
-        }
     }
 
     selectedApiForLogin?.let { targetApi ->
@@ -692,23 +663,8 @@ fun SettingsAccounts(
         TorboxAuthDialog(
             auth = auth,
             onDismiss = { viewModel.onEvent(SettingsUiEvent.CancelTorboxAuth) },
-            onAuthorized = { token -> viewModel.onEvent(SettingsUiEvent.CompleteTorboxAuth(token)) /*
-                scope.launch(Dispatchers.IO) {
-                    DesktopDataStore.setKey(DesktopDataStore.PREF_TORBOX_API_KEY, token)
-                    DesktopDataStore.setKey(DesktopDataStore.PREF_TORBOX_ENABLED, true)
-                    viewModel.onEvent(SettingsUiEvent.OnUpdateString(DesktopDataStore.PREF_TORBOX_API_KEY, token))
-                    viewModel.onEvent(SettingsUiEvent.OnUpdateBoolean(DesktopDataStore.PREF_TORBOX_ENABLED, true))
-                    torboxUser = TorboxApiClient.getUser(token)
-                }
-                // activeTorboxAuth = null
-                // torboxFeedbackMessage = "Successfully connected to Torbox via WebView!"
-                torboxFeedbackIsError = false */
-            },
-            onError = { err -> viewModel.onEvent(SettingsUiEvent.SetTorboxAuthError(err)) /*
-                torboxFeedbackMessage = err
-                // error */
-                // activeTorboxAuth = null
-            },
+            onAuthorized = { token -> viewModel.onEvent(SettingsUiEvent.CompleteTorboxAuth(token)) },
+            onError = { err -> viewModel.onEvent(SettingsUiEvent.SetTorboxAuthError(err)) },
         )
     }
 }
@@ -833,33 +789,7 @@ fun InAppLoginDialog(api: AuthAPI, onDismiss: () -> Unit, onSuccess: (AuthData) 
             ) {
                 if (isApiKeyOnly) {
                     DesktopOutlinedButton(
-                        onClick = {
-                            onTestApi(apiKeyStr); if (true) return@DesktopOutlinedButton; val cleanKey = apiKeyStr.trim()
-                            if (cleanKey.isBlank()) {
-                                val _dTestStatus = false to "API Key cannot be empty"
-                                return@DesktopOutlinedButton
-                            }
-                            val _dTesting = true
-                            val _dTestStatusNull: Pair<Boolean, String>? = null
-                            scope.launch(Dispatchers.IO) {
-                                val res = runCatching {
-                                    if (api.idPrefix == "subdl") {
-                                        val r = com.lagradost.cloudstream3.app.get("https://api.subdl.com/api/v1/subtitles?api_key=$cleanKey&film_name=matrix", timeout = 8000L).okhttpResponse
-                                        when (r.code) {
-                                            200 -> true to "Valid API Key (Connected successfully)"
-                                            400, 401, 403 -> false to "Invalid API Key (HTTP ${r.code})"
-                                            else -> false to "HTTP ${r.code}: Unexpected response"
-                                        }
-                                    } else if (api.idPrefix == "subsource") {
-                                        com.lagradost.cloudstream3.desktop.subtitles.SubsourceSubtitleProvider.testApiKey(cleanKey)
-                                    } else {
-                                        true to "API Key format verified"
-                                    }
-                                }.getOrElse { false to "Connection error: ${it.message}" }
-
-
-                            }
-                        },
+                        onClick = { onTestApi(apiKeyStr) },
                         enabled = !isTestingApi && apiKeyStr.isNotBlank(),
                     ) {
                         if (isTestingApi) {

@@ -321,16 +321,13 @@ fun BaseMpvPlayer(
             // 2. force-seekable MUST be "no" to prevent Matroska demuxer from seeking to end of file for Cues.
             // 3. Do not overwrite user-agent or http-header-fields (preserves yt-dlp signed client tokens).
             // 4. Configure generous MPV RAM caching for instant intra-cache seeking.
-            engine.setPropertyString("cache", "yes")
-            engine.setPropertyString("demuxer-max-bytes", maxOf(250_000_000L, userBufferBytes).toString())
-            engine.setPropertyString("demuxer-max-back-bytes", maxOf(120_000_000L, userBackBufferBytes).toString())
-            engine.setPropertyString("cache-secs", if (isLiveStream) "15" else maxOf(60, userBufferSecs).toString())
-            engine.setPropertyString("demuxer-readahead-secs", if (isLiveStream) "15" else maxOf(60, userBufferSecs).toString())
-            engine.setPropertyString("cache-pause-initial", "no")
-            engine.setPropertyString("cache-pause-wait", if (isLiveStream) "0.5" else "1.0")
-            engine.setPropertyString("demuxer-seekable-cache", "yes")
-            engine.setPropertyString("hr-seek", "default")
-            engine.setPropertyString("hr-seek-framedrop", "yes")
+            configureStreamCache(
+                engine = engine,
+                forwardBuf = maxOf(250_000_000L, userBufferBytes),
+                backBuf = maxOf(120_000_000L, userBackBufferBytes),
+                userBufferSecs = userBufferSecs,
+                isLiveStream = isLiveStream,
+            )
             engine.setPropertyString("force-seekable", "no")
             // Reconnect must be set at the stream (transport) layer, not the demuxer layer.
             // Handles CDN edge-cache 4xx/5xx drops and mid-segment connection resets.
@@ -359,13 +356,13 @@ fun BaseMpvPlayer(
                     engine.setPropertyString("hls-bitrate", "max")
                     val forwardBuf = if (isLiveStream) maxOf(150_000_000L, userBufferBytes) else maxOf(250_000_000L, userBufferBytes)
                     val backBuf = if (isLiveStream) maxOf(80_000_000L, userBackBufferBytes) else maxOf(120_000_000L, userBackBufferBytes)
-                    engine.setPropertyString("demuxer-max-bytes", forwardBuf.toString())
-                    engine.setPropertyString("demuxer-max-back-bytes", backBuf.toString())
-                    engine.setPropertyString("cache", "yes")
-                    engine.setPropertyString("cache-secs", if (isLiveStream) "15" else maxOf(60, userBufferSecs).toString())
-                    engine.setPropertyString("demuxer-readahead-secs", if (isLiveStream) "15" else maxOf(60, userBufferSecs).toString())
-                    engine.setPropertyString("cache-pause-initial", "no")
-                    engine.setPropertyString("cache-pause-wait", if (isLiveStream || isLoopback) "0.5" else "1.0")
+                    configureStreamCache(
+                        engine = engine,
+                        forwardBuf = forwardBuf,
+                        backBuf = backBuf,
+                        userBufferSecs = userBufferSecs,
+                        isLiveStream = isLiveStream,
+                    )
                     if (isLoopback) {
                         engine.setPropertyString("demuxer-lavf-o", "reconnect=1,reconnect_streamed=1,reconnect_delay_max=5$cencLavfOpts")
                         engine.setPropertyString("demuxer-lavf-probesize", "65536")
@@ -376,19 +373,16 @@ fun BaseMpvPlayer(
                         )
                         engine.setPropertyString("demuxer-lavf-probesize", "65536")
                     }
-                    engine.setPropertyString("demuxer-seekable-cache", "yes")
-                    engine.setPropertyString("hr-seek", "default")
-                    engine.setPropertyString("hr-seek-framedrop", "yes")
                     engine.setPropertyString("force-seekable", if (isLiveStream) "no" else "yes")
                 }
                 PlayerLinkHandler.StreamKind.DASH -> {
-                    engine.setPropertyString("demuxer-max-bytes", maxOf(250_000_000L, userBufferBytes).toString())
-                    engine.setPropertyString("demuxer-max-back-bytes", maxOf(120_000_000L, userBackBufferBytes).toString())
-                    engine.setPropertyString("cache", "yes")
-                    engine.setPropertyString("cache-secs", if (isLiveStream) "15" else maxOf(60, userBufferSecs).toString())
-                    engine.setPropertyString("demuxer-readahead-secs", if (isLiveStream) "15" else maxOf(60, userBufferSecs).toString())
-                    engine.setPropertyString("cache-pause-initial", "no")
-                    engine.setPropertyString("cache-pause-wait", if (isLiveStream || isLoopback) "0.5" else "1.0")
+                    configureStreamCache(
+                        engine = engine,
+                        forwardBuf = maxOf(250_000_000L, userBufferBytes),
+                        backBuf = maxOf(120_000_000L, userBackBufferBytes),
+                        userBufferSecs = userBufferSecs,
+                        isLiveStream = isLiveStream,
+                    )
                     if (isLoopback) {
                         engine.setPropertyString("demuxer-lavf-o", "reconnect=1,reconnect_streamed=1,reconnect_delay_max=5$cencLavfOpts")
                         engine.setPropertyString("demuxer-lavf-probesize", "65536")
@@ -396,19 +390,16 @@ fun BaseMpvPlayer(
                         engine.setPropertyString("demuxer-lavf-o", "http_persistent=0,fflags=+discardcorrupt,reconnect=1,reconnect_streamed=1,reconnect_delay_max=4$cencLavfOpts")
                         engine.setPropertyString("demuxer-lavf-probesize", "1048576")
                     }
-                    engine.setPropertyString("demuxer-seekable-cache", "yes")
-                    engine.setPropertyString("hr-seek", "default")
-                    engine.setPropertyString("hr-seek-framedrop", "yes")
                     engine.setPropertyString("force-seekable", if (isLiveStream) "no" else "yes")
                 }
                 PlayerLinkHandler.StreamKind.PROGRESSIVE -> {
-                    engine.setPropertyString("demuxer-max-bytes", maxOf(250_000_000L, userBufferBytes).toString())
-                    engine.setPropertyString("demuxer-max-back-bytes", maxOf(120_000_000L, userBackBufferBytes).toString())
-                    engine.setPropertyString("cache", "yes")
-                    engine.setPropertyString("cache-secs", if (isLiveStream) "15" else maxOf(60, userBufferSecs).toString())
-                    engine.setPropertyString("demuxer-readahead-secs", if (isLiveStream) "15" else maxOf(60, userBufferSecs).toString())
-                    engine.setPropertyString("cache-pause-initial", "no")
-                    engine.setPropertyString("cache-pause-wait", if (isLiveStream || isLoopback) "0.5" else "1.0")
+                    configureStreamCache(
+                        engine = engine,
+                        forwardBuf = maxOf(250_000_000L, userBufferBytes),
+                        backBuf = maxOf(120_000_000L, userBackBufferBytes),
+                        userBufferSecs = userBufferSecs,
+                        isLiveStream = isLiveStream,
+                    )
                     engine.setPropertyString(
                         "demuxer-lavf-o",
                         if (isLoopback) {
@@ -418,9 +409,6 @@ fun BaseMpvPlayer(
                         },
                     )
                     engine.setPropertyString("force-seekable", if (isLiveStream) "no" else "yes")
-                    engine.setPropertyString("demuxer-seekable-cache", "yes")
-                    engine.setPropertyString("hr-seek", "default")
-                    engine.setPropertyString("hr-seek-framedrop", "yes")
                 }
             }
 
@@ -832,6 +820,26 @@ fun BaseMpvPlayer(
     )
 
     videoRenderer(videoCanvas, null)
+}
+
+private fun configureStreamCache(
+    engine: DesktopMpvEngine,
+    forwardBuf: Long,
+    backBuf: Long,
+    userBufferSecs: Int,
+    isLiveStream: Boolean,
+) {
+    engine.setPropertyString("cache", "yes")
+    engine.setPropertyString("demuxer-max-bytes", forwardBuf.toString())
+    engine.setPropertyString("demuxer-max-back-bytes", backBuf.toString())
+    engine.setPropertyString("cache-secs", if (isLiveStream) "15" else maxOf(60, userBufferSecs).toString())
+    engine.setPropertyString("demuxer-readahead-secs", if (isLiveStream) "15" else maxOf(60, userBufferSecs).toString())
+    // Hold initial start until 5s (3s on live streams) of footage buffers before dismissing probing UI.
+    engine.setPropertyString("cache-pause-initial", "yes")
+    engine.setPropertyString("cache-pause-wait", if (isLiveStream) "3.0" else "5.0")
+    engine.setPropertyString("demuxer-seekable-cache", "yes")
+    engine.setPropertyString("hr-seek", "default")
+    engine.setPropertyString("hr-seek-framedrop", "yes")
 }
 
 private fun resolveMpvExecutable(isWindows: Boolean): File? {

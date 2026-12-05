@@ -19,10 +19,3 @@ fun SettingsExtensions(
         isInsideSettings = true,
     )
 }
-
-@Composable
-fun SettingsPluginsAndAddonsScreen(
-    onNavigate: (Config) -> Unit = {},
-) {
-    SettingsExtensions(onNavigate = onNavigate)
-}

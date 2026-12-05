@@ -75,53 +75,16 @@ fun SettingsStreamPrioritiesScreen(
 
     Column(
         modifier = Modifier
+            .widthIn(max = com.lagradost.cloudstream3.desktop.ui.DesktopDimens.ScreenMaxContentWidth)
             .fillMaxSize()
             .padding(top = 8.dp, bottom = 24.dp, end = 16.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
-        // Top Header Card
-        Surface(
-            shape = RoundedCornerShape(16.dp),
-            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f),
-            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.25f)),
-            modifier = Modifier.fillMaxWidth(),
-        ) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(20.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(16.dp),
-            ) {
-                Surface(
-                    shape = CircleShape,
-                    color = MaterialTheme.colorScheme.primary.copy(alpha = 0.15f),
-                    modifier = Modifier.size(48.dp),
-                ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        Icon(
-                            Icons.Default.Tune,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(24.dp),
-                        )
-                    }
-                }
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = "Stream Priorities",
-                        style = MaterialTheme.typography.titleLarge,
-                        fontWeight = FontWeight.Bold,
-                        color = MaterialTheme.colorScheme.onSurface,
-                    )
-                    Text(
-                        text = "Configure resolution hierarchy, audio track priority queue, and subtitle track priority queue for automatic stream selection.",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-            }
-        }
+        SettingsIntroBannerCard(
+            icon = Icons.Default.Tune,
+            title = "Stream Priorities",
+            subtitle = "Configure resolution hierarchy, audio track priority queue, and subtitle track priority queue for automatic stream selection.",
+        )
 
         // Tab Selector & Action Presets Row
         Row(

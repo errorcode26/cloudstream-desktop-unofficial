@@ -118,6 +118,8 @@ data class MihonMemorySnapshotDto(
     val heapUsedBytes: Long = 0L,
     val heapMaxBytes: Long = 0L,
     val nonHeapUsedBytes: Long = 0L,
+    val metaspaceUsedBytes: Long = 0L,
+    val metaspaceMaxBytes: Long = 0L,
     val loadedExtensions: Int = 0,
     val loadedSources: Int = 0,
 )

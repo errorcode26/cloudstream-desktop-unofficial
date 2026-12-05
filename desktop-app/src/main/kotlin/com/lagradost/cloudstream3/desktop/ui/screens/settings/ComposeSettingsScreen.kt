@@ -106,10 +106,6 @@ internal val MAIN_NAV_ITEMS: List<LeafTab> = listOf(
     LeafTab.ACCOUNTS,
     LeafTab.INTEGRATIONS,
     LeafTab.EXTENSIONS,
-    // LeafTab.ADDON_CATALOGS
-    /*
-                                        LeafTab.ADDON_CATALOGS -> SettingsExploreCatalogsScreen() /*
-    */ */
     LeafTab.NETWORK,
     LeafTab.DEVELOPER,
     LeafTab.ADVANCED,
@@ -461,7 +457,7 @@ fun ComposeSettingsScreen(
                                     ) {
                                     when (currentLeaf) {
                                         LeafTab.APPEARANCE -> SettingsAppearanceScreen(onNavigateToSubScreen = { activeSubScreen = it })
-                                        LeafTab.LAYOUT -> SettingsAppearanceLayoutScreen(onNavigateToSubScreen = { activeSubScreen = it })
+                                        LeafTab.LAYOUT -> SettingsNavDockScreen()
                                         LeafTab.PLAYER -> SettingsPlayerHubScreen(viewModel = settingsViewModel, onNavigateToSubScreen = { activeSubScreen = it })
                                         LeafTab.STREAM_PRIORITIES -> SettingsStreamPrioritiesScreen(viewModel = settingsViewModel)
                                         LeafTab.AUDIO -> SettingsPlayerAudioScreen(viewModel = settingsViewModel)
@@ -476,12 +472,7 @@ fun ComposeSettingsScreen(
                                             onNavigateToSubScreen = { activeSubScreen = it },
                                         )
                                         LeafTab.INTEGRATIONS -> SettingsIntegrations(onNavigateToSubScreen = { activeSubScreen = it })
-                                        LeafTab.ADDON_CATALOGS -> SettingsExploreCatalogsScreen() /*
-                                        LeafTab.EXTENSIONS,
-    // LeafTab.ADDON_CATALOGS
-    /*
-                                        LeafTab.ADDON_CATALOGS -> SettingsExploreCatalogsScreen() /*
-                                        */ */ */
+                                        LeafTab.ADDON_CATALOGS -> SettingsExploreCatalogsScreen(onNavigate = onNavigate)
                                         LeafTab.EXTENSIONS,
                                         LeafTab.ADDONS,
                                         -> SettingsExtensions(
@@ -492,9 +483,9 @@ fun ComposeSettingsScreen(
                                         LeafTab.DEVELOPER -> SettingsDeveloper(viewModel = settingsViewModel)
                                         LeafTab.UPDATES -> SettingsUpdatesScreen(viewModel = settingsViewModel)
                                         LeafTab.ABOUT -> SettingsAboutScreen()
-                                        LeafTab.THEME -> SettingsAppearanceThemeScreen()
+                                        LeafTab.THEME -> SettingsThemeWallpaperScreen()
                                         LeafTab.DETAILS -> SettingsDetailsSectionsScreen()
-                                        LeafTab.EFFECTS -> SettingsAppearanceEffectsScreen()
+                                        LeafTab.EFFECTS -> SettingsHomeFeedScreen(onNavigateToSubScreen = { activeSubScreen = it })
                                         LeafTab.SHORTCUTS -> SettingsShortcutsScreen()
                                     }
                                     }

@@ -1,5 +1,8 @@
 package com.lagradost.cloudstream3.desktop.ui.screens.manga
 
+import com.lagradost.cloudstream3.desktop.downloader.MangaChapterDownloadTask
+import com.lagradost.cloudstream3.desktop.downloader.MangaDownloadManager
+import com.lagradost.cloudstream3.desktop.sandbox.mihon.MihonResponseCache
 import com.lagradost.cloudstream3.desktop.sandbox.mihon.MihonSandboxedHost
 import com.lagradost.cloudstream3.desktop.ui.base.BaseMviViewModel
 import com.lagradost.mihon.ipc.MihonChapterDto
@@ -33,11 +36,37 @@ class MangaDetailsViewModel(
     private val saveChapterViewModeAction: suspend (MangaChapterViewMode) -> Unit = { mode ->
         MangaLibraryStore.saveChapterViewMode(mode)
     },
+    initialSortDescending: Boolean = MangaLibraryStore.currentReaderSettings().chapterSortDescending,
+    initialUnreadOnly: Boolean = MangaLibraryStore.currentReaderSettings().chapterUnreadOnly,
+    private val saveSortOrderAction: suspend (Boolean) -> Unit = { desc ->
+        MangaLibraryStore.saveDetailsPreferences(chapterSortDescending = desc)
+    },
+    private val saveUnreadOnlyAction: suspend (Boolean) -> Unit = { unread ->
+        MangaLibraryStore.saveDetailsPreferences(chapterUnreadOnly = unread)
+    },
+    private val markChaptersReadAction: suspend (Long, String, MihonMangaDto, Collection<MihonChapterDto>, Boolean) -> Unit = { sid, sName, m, chs, read ->
+        MangaLibraryStore.markChaptersRead(sid, sName, m, chs, read)
+    },
+    private val downloadsFlow: StateFlow<List<MangaChapterDownloadTask>> = MangaDownloadManager.tasks,
+    private val enqueueDownloadsAction: (Long, String, MihonMangaDto, List<MihonChapterDto>) -> Unit = { sid, sName, m, chs ->
+        MangaDownloadManager.enqueueChapters(sid, sName, m, chs)
+    },
+    private val deleteDownloadsAction: suspend (Collection<MangaChapterDownloadTask>) -> Unit = { tasks ->
+        MangaDownloadManager.deleteChapters(tasks)
+    },
+    private val pauseDownloadAction: (String) -> Unit = { taskId -> MangaDownloadManager.pauseChapter(taskId) },
+    private val resumeDownloadAction: (String) -> Unit = { taskId -> MangaDownloadManager.resumeChapter(taskId) },
+    private val cancelDownloadAction: (String) -> Unit = { taskId -> MangaDownloadManager.cancelAndRemoveTask(taskId) },
+    private val getDownloadedChaptersAction: (Long, String) -> List<MihonChapterDto> = { sid, mUrl ->
+        MangaDownloadManager.getDownloadedChaptersForManga(sid, mUrl)
+    },
 ) : BaseMviViewModel<MangaDetailsUiState, MangaDetailsUiEvent, MangaDetailsUiEffect>(
     initialState = MangaDetailsUiState(
         sourceId = sourceId,
         sourceName = sourceName,
         manga = initialManga,
+        sortDescending = initialSortDescending,
+        unreadOnly = initialUnreadOnly,
         chapterViewMode = initialChapterViewMode,
         isBookmarked = bookmarksFlow.value.any { it.compositeKey == MangaLibraryStore.compositeKey(sourceId, initialManga.url) },
         readingProgress = progressFlow.value[MangaLibraryStore.compositeKey(sourceId, initialManga.url)],
@@ -57,18 +86,41 @@ class MangaDetailsViewModel(
                 updateState { copy(readingProgress = map[targetKey]) }
             }
         }
-        loadDetailsAndChapters()
+        viewModelScope.launch {
+            downloadsFlow.collect { taskList ->
+                val forSeries = taskList
+                    .filter { it.mangaKey == targetKey }
+                    .associateBy { it.chapter.url }
+                updateState { copy(chapterDownloads = forSeries) }
+            }
+        }
+        loadDetailsAndChapters(forceRefresh = false)
     }
 
     override fun handleEvent(event: MangaDetailsUiEvent) {
         when (event) {
-            MangaDetailsUiEvent.OnRefresh -> loadDetailsAndChapters()
+            MangaDetailsUiEvent.OnRefresh -> loadDetailsAndChapters(forceRefresh = true)
             MangaDetailsUiEvent.OnToggleSortOrder -> {
+                val nextDesc = !uiState.value.sortDescending
                 updateState {
                     copy(
-                        sortDescending = !sortDescending,
+                        sortDescending = nextDesc,
                         chapters = chapters.reversed(),
                     )
+                }
+                viewModelScope.launch {
+                    runCatching {
+                        withContext(Dispatchers.IO) { saveSortOrderAction(nextDesc) }
+                    }
+                }
+            }
+            MangaDetailsUiEvent.OnToggleUnreadOnly -> {
+                val nextUnread = !uiState.value.unreadOnly
+                updateState { copy(unreadOnly = nextUnread) }
+                viewModelScope.launch {
+                    runCatching {
+                        withContext(Dispatchers.IO) { saveUnreadOnlyAction(nextUnread) }
+                    }
                 }
             }
             MangaDetailsUiEvent.OnToggleBookmark -> toggleBookmark()
@@ -83,13 +135,76 @@ class MangaDetailsViewModel(
             is MangaDetailsUiEvent.OnChapterFilterChanged -> {
                 updateState { copy(chapterFilterQuery = event.query) }
             }
+            is MangaDetailsUiEvent.OnMarkChapterRead -> {
+                val snap = uiState.value
+                viewModelScope.launch {
+                    runCatching {
+                        withContext(Dispatchers.IO) {
+                            markChaptersReadAction(sourceId, sourceName, snap.manga, listOf(event.chapter), event.read)
+                        }
+                    }
+                }
+            }
+            is MangaDetailsUiEvent.OnMarkPreviousChaptersRead -> {
+                val snap = uiState.value
+                val ascending = orderChaptersForDisplay(snap.chapters, descending = false)
+                val targetIdx = ascending.indexOfFirst { it.url == event.chapter.url }
+                if (targetIdx >= 0) {
+                    val targets = ascending.subList(0, targetIdx + 1)
+                    viewModelScope.launch {
+                        runCatching {
+                            withContext(Dispatchers.IO) {
+                                markChaptersReadAction(sourceId, sourceName, snap.manga, targets, true)
+                            }
+                        }
+                    }
+                }
+            }
+            is MangaDetailsUiEvent.OnDownloadChapters -> {
+                val snap = uiState.value
+                if (event.chapters.isNotEmpty()) {
+                    viewModelScope.launch(Dispatchers.IO) {
+                        enqueueDownloadsAction(sourceId, sourceName, snap.manga, event.chapters)
+                    }
+                }
+            }
+            is MangaDetailsUiEvent.OnDeleteDownloadedChapters -> {
+                val map = uiState.value.chapterDownloads
+                val tasks = event.chapters.mapNotNull { map[it.url] }
+                if (tasks.isNotEmpty()) {
+                    viewModelScope.launch(Dispatchers.IO) {
+                        deleteDownloadsAction(tasks)
+                        sendEffect(
+                            MangaDetailsUiEffect.ShowMessage(
+                                if (tasks.size == 1) "Deleted offline chapter '${tasks.first().chapter.name}'"
+                                else "Deleted ${tasks.size} downloaded chapters",
+                            ),
+                        )
+                    }
+                }
+            }
+            is MangaDetailsUiEvent.OnPauseChapterDownload -> {
+                val id = uiState.value.chapterDownloads[event.chapterUrl]?.id ?: return
+                pauseDownloadAction(id)
+            }
+            is MangaDetailsUiEvent.OnResumeChapterDownload -> {
+                val id = uiState.value.chapterDownloads[event.chapterUrl]?.id ?: return
+                resumeDownloadAction(id)
+            }
+            is MangaDetailsUiEvent.OnCancelChapterDownload -> {
+                val id = uiState.value.chapterDownloads[event.chapterUrl]?.id ?: return
+                cancelDownloadAction(id)
+            }
         }
     }
 
-    private fun loadDetailsAndChapters() {
+    private fun loadDetailsAndChapters(forceRefresh: Boolean = false) {
         val baseManga = uiState.value.manga
         loadJob?.cancel()
         loadJob = viewModelScope.launch {
+            if (forceRefresh) {
+                MihonResponseCache.invalidateManga(sourceId, baseManga.url)
+            }
             updateState {
                 copy(
                     isLoadingDetails = true,
@@ -119,22 +234,30 @@ class MangaDetailsViewModel(
 
                     val chaptersResult = runCatching { fetchChaptersAction(sourceId, mergedManga) }
                     val rawChapters = chaptersResult.getOrNull()
-                    val ordered = if (rawChapters != null) {
-                        orderChaptersForDisplay(rawChapters, uiState.value.sortDescending)
+                    val offlineFallbackChapters = if (rawChapters == null) {
+                        getDownloadedChaptersAction(sourceId, mergedManga.url)
+                    } else {
+                        emptyList()
+                    }
+                    val resolvedChapters = rawChapters ?: offlineFallbackChapters
+                    val ordered = if (resolvedChapters.isNotEmpty()) {
+                        orderChaptersForDisplay(resolvedChapters, uiState.value.sortDescending)
                     } else {
                         uiState.value.chapters
                     }
 
                     val firstError = detailsResult.exceptionOrNull()?.message
                         ?: chaptersResult.exceptionOrNull()?.message
+                    val usedOfflineFallback = rawChapters == null && offlineFallbackChapters.isNotEmpty()
 
                     updateState {
                         copy(
                             manga = mergedManga,
                             chapters = ordered,
+                            isOfflineFallback = usedOfflineFallback,
                             isLoadingDetails = false,
                             isLoadingChapters = false,
-                            errorMessage = if (rawChapters == null) firstError else null,
+                            errorMessage = if (rawChapters == null && !usedOfflineFallback) firstError else null,
                         )
                     }
                 }

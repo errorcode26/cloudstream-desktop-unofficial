@@ -1,5 +1,6 @@
 package com.lagradost.cloudstream3.desktop.ui.screens.settings
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -7,8 +8,10 @@ import androidx.compose.foundation.hoverable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowForward
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
@@ -24,23 +27,154 @@ import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.lagradost.cloudstream3.desktop.ui.DesktopDimens
 import com.lagradost.cloudstream3.desktop.ui.components.AppDropdownMenu
 import com.lagradost.cloudstream3.desktop.ui.components.DesktopDropdownMenuItem
 import com.lagradost.cloudstream3.desktop.ui.components.DesktopFilledTonalButton
 import com.lagradost.cloudstream3.desktop.ui.components.DesktopSwitch
+import com.lagradost.cloudstream3.desktop.ui.components.DesktopVerticalScrollbar
 import com.lagradost.cloudstream3.desktop.ui.components.LocalDesktopTheme
 import com.lagradost.cloudstream3.desktop.ui.components.collectIsKeyboardFocusedAsState
 import com.lagradost.cloudstream3.desktop.ui.components.desktopInteractiveFocus
 import com.lagradost.cloudstream3.desktop.ui.screens.settings.contract.SettingsUiEvent
 import com.lagradost.cloudstream3.desktop.ui.screens.settings.contract.SettingsUiState
-import com.lagradost.cloudstream3.desktop.ui.theme.AppearanceConfig
 import com.lagradost.common.storage.DesktopDataStore
 import kotlinx.coroutines.delay
 
 val LocalSettingsScrollState = compositionLocalOf<ScrollState?> { null }
 val LocalScrollContainerCoordinates = compositionLocalOf<LayoutCoordinates?> { null }
+
+/**
+ * Canonical scrollable Settings page container providing uniform max-width constraint,
+ * [DesktopVerticalScrollbar], and [LocalSettingsScrollState] / [LocalScrollContainerCoordinates]
+ * for search-triggered scroll-and-highlight navigation.
+ */
+@Composable
+fun SettingsScrollablePage(
+    modifier: Modifier = Modifier,
+    maxContentWidth: Dp = DesktopDimens.ScreenMaxContentWidth,
+    contentPadding: PaddingValues = PaddingValues(top = 8.dp, bottom = 32.dp, end = 14.dp),
+    verticalSpacing: Dp = 20.dp,
+    content: @Composable ColumnScope.() -> Unit,
+) {
+    val scrollState = rememberScrollState()
+    var containerCoordinates by remember { mutableStateOf<LayoutCoordinates?>(null) }
+
+    CompositionLocalProvider(
+        LocalSettingsScrollState provides scrollState,
+        LocalScrollContainerCoordinates provides containerCoordinates,
+    ) {
+        Box(modifier = modifier.fillMaxSize()) {
+            Column(
+                modifier = Modifier
+                    .widthIn(max = maxContentWidth)
+                    .fillMaxWidth()
+                    .onGloballyPositioned { containerCoordinates = it }
+                    .verticalScroll(scrollState)
+                    .padding(contentPadding),
+                verticalArrangement = Arrangement.spacedBy(verticalSpacing),
+                content = content,
+            )
+
+            DesktopVerticalScrollbar(
+                scrollState = scrollState,
+                modifier = Modifier
+                    .align(Alignment.CenterEnd)
+                    .fillMaxHeight(),
+            )
+        }
+    }
+}
+
+/**
+ * Unified intro banner header shared across Settings hubs and rich sub-screens.
+ */
+@Composable
+fun SettingsIntroBannerCard(
+    icon: ImageVector,
+    title: String,
+    subtitle: String,
+    modifier: Modifier = Modifier,
+    iconTint: Color = MaterialTheme.colorScheme.primary,
+    trailingContent: (@Composable RowScope.() -> Unit)? = null,
+) {
+    val theme = LocalDesktopTheme.current
+    val isLightMode = theme.isLightMode
+    val amoledMode = theme.isAmoled
+    val uiCardOpacity = theme.cardOpacity
+
+    Surface(
+        shape = RoundedCornerShape(16.dp),
+        color = when {
+            isLightMode -> theme.SurfaceCard
+            amoledMode -> Color.Black
+            else -> MaterialTheme.colorScheme.surfaceVariant.copy(alpha = uiCardOpacity)
+        },
+        border = BorderStroke(
+            1.dp,
+            when {
+                isLightMode -> theme.Divider
+                amoledMode -> Color.White.copy(alpha = 0.12f)
+                else -> MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f)
+            },
+        ),
+        shadowElevation = if (isLightMode) 1.dp else 0.dp,
+        modifier = modifier.fillMaxWidth(),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 20.dp, vertical = 18.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(14.dp),
+                modifier = Modifier.weight(1f).padding(end = if (trailingContent != null) 16.dp else 0.dp),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(44.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(iconTint.copy(alpha = 0.15f)),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        imageVector = icon,
+                        contentDescription = null,
+                        tint = iconTint,
+                        modifier = Modifier.size(22.dp),
+                    )
+                }
+                Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                    Text(
+                        text = title,
+                        style = MaterialTheme.typography.titleLarge,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onSurface,
+                    )
+                    Text(
+                        text = subtitle,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+
+            if (trailingContent != null) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    content = trailingContent,
+                )
+            }
+        }
+    }
+}
 
 fun Modifier.highlightAndScrollIfRequested(label: String): Modifier = composed {
     val isHighlighted = SettingsSession.highlightedSetting == label
@@ -335,7 +469,7 @@ fun SettingsChipGroupItem(
                     modifier = Modifier.desktopInteractiveFocus(interactionSource = chipInteraction, shape = chipShape),
                     colors = FilterChipDefaults.filterChipColors(
                         selectedContainerColor = MaterialTheme.colorScheme.primary,
-                        selectedLabelColor = Color.White,
+                        selectedLabelColor = MaterialTheme.colorScheme.onPrimary,
                     ),
                 )
             }
@@ -575,9 +709,9 @@ fun SettingsHubCard(
     onClick: () -> Unit,
 ) {
     val theme = LocalDesktopTheme.current
-    val isLightMode by AppearanceConfig.isLightMode.collectAsState()
-    val amoledMode by AppearanceConfig.amoledMode.collectAsState()
-    val uiCardOpacity by AppearanceConfig.uiCardOpacity.collectAsState()
+    val isLightMode = theme.isLightMode
+    val amoledMode = theme.isAmoled
+    val uiCardOpacity = theme.cardOpacity
     val cardInteraction = remember { MutableInteractionSource() }
     val cardShape = RoundedCornerShape(16.dp)
 
@@ -588,7 +722,7 @@ fun SettingsHubCard(
             amoledMode -> Color.Black
             else -> MaterialTheme.colorScheme.surfaceVariant.copy(alpha = uiCardOpacity)
         },
-        border = androidx.compose.foundation.BorderStroke(
+        border = BorderStroke(
             1.dp,
             when {
                 isLightMode -> theme.Divider
@@ -599,6 +733,7 @@ fun SettingsHubCard(
         shadowElevation = if (isLightMode) 1.dp else 0.dp,
         modifier = Modifier
             .fillMaxWidth()
+            .highlightAndScrollIfRequested(title)
             .clip(cardShape)
             .desktopInteractiveFocus(interactionSource = cardInteraction, shape = cardShape)
             .hoverable(cardInteraction)

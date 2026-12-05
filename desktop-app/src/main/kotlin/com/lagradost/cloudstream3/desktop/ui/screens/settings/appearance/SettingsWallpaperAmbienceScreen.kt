@@ -21,6 +21,7 @@ import com.lagradost.cloudstream3.desktop.ui.components.DesktopButton
 import com.lagradost.cloudstream3.desktop.ui.components.DesktopMaterialFilterChip
 import com.lagradost.cloudstream3.desktop.ui.components.DesktopOutlinedButton
 import com.lagradost.cloudstream3.desktop.ui.screens.settings.SettingsGroupCard
+import com.lagradost.cloudstream3.desktop.ui.screens.settings.SettingsScrollablePage
 import com.lagradost.cloudstream3.desktop.ui.screens.settings.SettingsSliderItem
 import com.lagradost.cloudstream3.desktop.ui.screens.settings.SettingsToggleItem
 import com.lagradost.cloudstream3.desktop.ui.theme.AppearanceConfig
@@ -43,15 +44,7 @@ fun SettingsWallpaperAmbienceScreen() {
     val bgImageTintAlpha by AppearanceConfig.backgroundImageTintAlpha.collectAsState()
     val uiCardOpacity by AppearanceConfig.uiCardOpacity.collectAsState()
 
-    val scrollState = rememberScrollState()
-
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .verticalScroll(scrollState)
-            .padding(top = 8.dp, bottom = 32.dp),
-        verticalArrangement = Arrangement.spacedBy(20.dp),
-    ) {
+    SettingsScrollablePage {
         // ── Performance ───────────────────────────────────────────────────────
         SettingsGroupCard(title = "Performance") {
             SettingsToggleItem(

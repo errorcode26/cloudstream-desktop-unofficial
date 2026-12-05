@@ -31,41 +31,17 @@ fun SettingsDeveloper(
         TabData("Logcat", Icons.AutoMirrored.Filled.List),
     )
 
-    Column(modifier = Modifier.fillMaxSize()) {
-        // Developer Mode Status Banner
-        Card(
-            modifier = Modifier.fillMaxWidth().padding(bottom = 16.dp),
-            shape = RoundedCornerShape(12.dp),
-            colors = CardDefaults.cardColors(
-                containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.3f),
-            ),
-        ) {
-            Row(
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
-            ) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Icon(
-                        imageVector = Icons.Default.Build,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.padding(end = 10.dp).size(20.dp),
-                    )
-                    Column {
-                        Text(
-                            text = "Developer Mode & Diagnostics",
-                            style = MaterialTheme.typography.titleSmall,
-                            fontWeight = FontWeight.Bold,
-                            color = MaterialTheme.colorScheme.onSurface,
-                        )
-                        Text(
-                            text = "Press F12 anywhere to open floating DevStudio inspector",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                }
+    Column(
+        modifier = Modifier
+            .widthIn(max = com.lagradost.cloudstream3.desktop.ui.DesktopDimens.ScreenMaxContentWidth)
+            .fillMaxSize(),
+        verticalArrangement = Arrangement.spacedBy(16.dp),
+    ) {
+        SettingsIntroBannerCard(
+            icon = Icons.Default.Build,
+            title = "Developer Mode & Diagnostics",
+            subtitle = "Press F12 anywhere to open floating DevStudio inspector",
+            trailingContent = {
                 DesktopTextButton(
                     onClick = { DevStudioState.open() },
                 ) {
@@ -73,12 +49,12 @@ fun SettingsDeveloper(
                     Spacer(Modifier.width(6.dp))
                     Text("Open Floating Window")
                 }
-            }
-        }
+            },
+        )
 
         // Tab bar
         Surface(
-            modifier = Modifier.fillMaxWidth().padding(bottom = 24.dp),
+            modifier = Modifier.fillMaxWidth(),
             shape = RoundedCornerShape(16.dp),
             color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
         ) {

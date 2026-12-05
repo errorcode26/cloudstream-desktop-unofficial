@@ -55,7 +55,9 @@ internal fun ComposeNativeWebPlayer(
     onPositionChange: (Long, Long) -> Unit,
     onCloseRequest: () -> Unit,
     onPresentationReady: () -> Unit,
+    onPresentationPainted: () -> Unit = {},
     isPresentationVisible: Boolean,
+    isHandoffShieldActive: Boolean = false,
     onSkipScraping: (() -> Unit)? = null,
     onFullscreenToggle: (() -> Unit)? = null,
     playerState: com.lagradost.cloudstream3.desktop.ui.screens.player.PlayerState? = null,
@@ -129,6 +131,7 @@ internal fun ComposeNativeWebPlayer(
     val currentOnPositionChange by rememberUpdatedState(onPositionChange)
     val currentOnCloseRequest by rememberUpdatedState(onCloseRequest)
     val currentOnPresentationReady by rememberUpdatedState(onPresentationReady)
+    val currentOnPresentationPainted by rememberUpdatedState(onPresentationPainted)
     val currentOnFullscreenToggle by rememberUpdatedState(onFullscreenToggle)
 
     val watchHistoryList by produceState<List<com.lagradost.common.storage.WatchHistory>>(initialValue = emptyList(), parentId) {
@@ -606,6 +609,14 @@ internal fun ComposeNativeWebPlayer(
         if (!isPresentationVisible || !isUiReady) return@LaunchedEffect
         withFrameNanos { }
         webViewSession.ifCurrent {
+            NativePlayerBridge.postMessage("{\"type\":\"presentation_sync\"}")
+        }
+    }
+
+    LaunchedEffect(isPresentationVisible, isHandoffShieldActive, isUiReady) {
+        if (!isPresentationVisible || isHandoffShieldActive || !isUiReady) return@LaunchedEffect
+        withFrameNanos { }
+        webViewSession.ifCurrent {
             NativePlayerBridge.postMessage("{\"type\":\"presentation_visible\"}")
             NativePlayerBridge.focusWebView()
         }
@@ -680,12 +691,20 @@ internal fun ComposeNativeWebPlayer(
                                 override fun onPlayerEvent(type: String, value: String) {
                                     if (type != "message" || !webViewSession.isCurrent()) return
                                     val message = runCatching { playerObjectMapper.readTree(value) }.getOrNull()
-                                    if (message?.get("type")?.asText() == "presentation_ready") {
-                                        scope.launch(Dispatchers.Main) {
-                                            if (webViewSession.isCurrent()) currentOnPresentationReady()
+                                    when (message?.get("type")?.asText()) {
+                                        "presentation_ready" -> {
+                                            scope.launch(Dispatchers.Main) {
+                                                if (webViewSession.isCurrent()) currentOnPresentationReady()
+                                            }
                                         }
-                                    } else if (webViewSession.isCurrent()) {
-                                        currentInboundDispatcher.dispatch(PlayerInboundEvent.fromJson(message, value))
+                                        "presentation_painted" -> {
+                                            scope.launch(Dispatchers.Main) {
+                                                if (webViewSession.isCurrent()) currentOnPresentationPainted()
+                                            }
+                                        }
+                                        else -> if (webViewSession.isCurrent()) {
+                                            currentInboundDispatcher.dispatch(PlayerInboundEvent.fromJson(message, value))
+                                        }
                                     }
                                 }
                             })

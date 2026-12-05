@@ -5,25 +5,46 @@ import okhttp3.EventListener
 import okhttp3.Response
 import java.io.IOException
 import java.lang.ref.WeakReference
+import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 
 /**
- * EventListener that automatically closes unconsumed [Response] bodies when a [Call] completes.
- * Prevents connection pool starvation and socket buffer leaks when coroutines cancel or exit early.
+ * EventListener that closes unconsumed [Response] bodies when a [Call] finishes
+ * and reports real transport milestones to [NetworkHealthMonitor].
  */
 class LeakSafeEventListener : EventListener() {
 
     private val liveResponses = ConcurrentHashMap<Call, WeakReference<Response>>()
+    private val trackedCalls = ConcurrentHashMap<Call, Long>()
+
+    override fun callStart(call: Call) {
+        val url = call.request().url
+        val path = url.encodedPath.lowercase(Locale.US)
+        val isBackgroundAsset = MEDIA_OR_IMAGE_EXTENSIONS.any { path.endsWith(it) }
+        val callId = NetworkHealthMonitor.startCallTracking(
+            host = url.host,
+            isBackgroundAsset = isBackgroundAsset,
+        )
+        if (callId >= 0L) {
+            trackedCalls[call] = callId
+        }
+    }
+
+    override fun responseHeadersStart(call: Call) {
+        trackedCalls[call]?.let { NetworkHealthMonitor.markResponseHeadersStarted(it) }
+    }
 
     override fun responseHeadersEnd(call: Call, response: Response) {
         liveResponses[call] = WeakReference(response)
     }
 
     override fun callEnd(call: Call) {
+        trackedCalls.remove(call)?.let { NetworkHealthMonitor.finishCallTracking(it, failed = false) }
         closeIfLeaked(call)
     }
 
     override fun callFailed(call: Call, ioe: IOException) {
+        trackedCalls.remove(call)?.let { NetworkHealthMonitor.finishCallTracking(it, failed = true) }
         closeIfLeaked(call)
     }
 
@@ -33,11 +54,14 @@ class LeakSafeEventListener : EventListener() {
         try {
             response.body.close()
         } catch (_: Throwable) {
-            // Best-effort: ignore errors on already-closed bodies
         }
     }
 
     companion object {
+        private val MEDIA_OR_IMAGE_EXTENSIONS = listOf(
+            ".jpg", ".jpeg", ".png", ".webp", ".gif", ".avif", ".svg",
+            ".mp4", ".m3u8", ".ts", ".mkv", ".webm", ".mp3", ".aac",
+        )
         val FACTORY: Factory = Factory { LeakSafeEventListener() }
     }
 }

@@ -1,12 +1,9 @@
 package com.lagradost.cloudstream3.desktop.ui.screens.settings
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.filled.*
@@ -15,6 +12,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -24,9 +22,9 @@ import com.lagradost.cloudstream3.desktop.stremio.StremioAddonManager
 import com.lagradost.cloudstream3.desktop.ui.components.AppToastManager
 import com.lagradost.cloudstream3.desktop.ui.components.DesktopButton
 import com.lagradost.cloudstream3.desktop.ui.components.DesktopFilledTonalButton
-import com.lagradost.cloudstream3.desktop.ui.components.DesktopOutlinedButton
+import com.lagradost.cloudstream3.desktop.ui.components.DesktopSwitch
+import com.lagradost.cloudstream3.desktop.ui.components.LocalDesktopTheme
 import com.lagradost.cloudstream3.desktop.ui.screens.details.TmdbEnrichmentService
-import com.lagradost.cloudstream3.desktop.ui.theme.AppearanceConfig
 
 /**
  * Main Metadata & Integrations Hub.
@@ -46,62 +44,14 @@ fun SettingsIntegrations(
     val animePrimary by MetadataConfig.animePrimaryProvider.collectAsState()
 
     val stremioAddons by StremioAddonManager.addons.collectAsState()
-    val uiCardOpacity by AppearanceConfig.uiCardOpacity.collectAsState()
 
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .verticalScroll(rememberScrollState()),
-        verticalArrangement = Arrangement.spacedBy(20.dp),
-    ) {
-        // Header
-        Surface(
-            shape = RoundedCornerShape(16.dp),
-            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = uiCardOpacity),
-            border = androidx.compose.foundation.BorderStroke(
-                1.dp,
-                MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f),
-            ),
-            modifier = Modifier.fillMaxWidth(),
-        ) {
-            Column(
-                modifier = Modifier.padding(22.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .size(38.dp)
-                            .clip(RoundedCornerShape(10.dp))
-                            .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.15f)),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Icon(
-                            Icons.Default.AutoAwesome,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(22.dp),
-                        )
-                    }
-                    Column {
-                        Text(
-                            text = "Metadata & Integrations Hub",
-                            style = MaterialTheme.typography.titleLarge,
-                            fontWeight = FontWeight.Bold,
-                            color = MaterialTheme.colorScheme.onSurface,
-                        )
-                        Text(
-                            text = "Manage native artwork engines, anime GraphQL providers, and community Stremio catalogs.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                }
-            }
-        }
+    SettingsScrollablePage {
+        SettingsIntroBannerCard(
+            icon = Icons.Default.AutoAwesome,
+            title = "Metadata & Integrations Hub",
+            subtitle = "Manage native artwork engines, anime GraphQL providers, and community Stremio catalogs.",
+            modifier = Modifier.highlightAndScrollIfRequested("Metadata & Integrations Hub"),
+        )
 
         // 1. TMDB Engine Studio Card
         IntegrationHubCard(
@@ -119,7 +69,6 @@ fun SettingsIntegrations(
                 "Lang: $tmdbLanguage",
             ),
             buttonLabel = "Configure TMDB Studio",
-            uiCardOpacity = uiCardOpacity,
             onConfigureClick = { onNavigateToSubScreen(SettingsSubScreen.INTEGRATIONS_TMDB) },
         )
 
@@ -139,20 +88,26 @@ fun SettingsIntegrations(
                 "Title: ${animeTitleLang.replaceFirstChar { it.uppercase() }}",
             ),
             buttonLabel = "Configure Anime Studio",
-            uiCardOpacity = uiCardOpacity,
             onConfigureClick = { onNavigateToSubScreen(SettingsSubScreen.INTEGRATIONS_ANIME) },
         )
 
         // 3. Stremio Addons Ecosystem Card
         val metadataAddons = remember(stremioAddons) { stremioAddons.filter { it.providesMetadata } }
+        val theme = LocalDesktopTheme.current
         Surface(
             shape = RoundedCornerShape(16.dp),
-            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = uiCardOpacity),
-            border = androidx.compose.foundation.BorderStroke(
+            color = when {
+                theme.isLightMode -> theme.SurfaceCard
+                theme.isAmoled -> Color.Black
+                else -> MaterialTheme.colorScheme.surfaceVariant.copy(alpha = theme.cardOpacity)
+            },
+            border = BorderStroke(
                 1.dp,
-                MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f),
+                if (theme.isLightMode) theme.Divider else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f),
             ),
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier
+                .fillMaxWidth()
+                .highlightAndScrollIfRequested("Stremio Community Addons"),
         ) {
             Row(
                 modifier = Modifier.padding(20.dp),
@@ -206,12 +161,18 @@ fun SettingsIntegrations(
         // 4. Explore & Catalog Shelves Card
         Surface(
             shape = RoundedCornerShape(16.dp),
-            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = uiCardOpacity),
-            border = androidx.compose.foundation.BorderStroke(
+            color = when {
+                theme.isLightMode -> theme.SurfaceCard
+                theme.isAmoled -> Color.Black
+                else -> MaterialTheme.colorScheme.surfaceVariant.copy(alpha = theme.cardOpacity)
+            },
+            border = BorderStroke(
                 1.dp,
-                MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f),
+                if (theme.isLightMode) theme.Divider else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f),
             ),
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier
+                .fillMaxWidth()
+                .highlightAndScrollIfRequested("Explore & Catalog Shelves"),
         ) {
             Row(
                 modifier = Modifier.padding(20.dp),
@@ -278,7 +239,6 @@ fun SettingsTmdbScreen() {
     val separateNetworks by MetadataConfig.separateNetworks.collectAsState()
     val maxTrailers by MetadataConfig.maxTrailers.collectAsState()
 
-    val uiCardOpacity by AppearanceConfig.uiCardOpacity.collectAsState()
     var editingTmdbKey by remember(customTmdbKey) { mutableStateOf(customTmdbKey) }
 
     val languages = listOf(
@@ -297,36 +257,27 @@ fun SettingsTmdbScreen() {
         "ar-SA" to "العربية (Arabic)",
     )
 
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .verticalScroll(rememberScrollState()),
-        verticalArrangement = Arrangement.spacedBy(20.dp),
-    ) {
+    SettingsScrollablePage {
         // Master Toggle Card
-        Surface(
-            shape = RoundedCornerShape(16.dp),
-            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = uiCardOpacity),
-            border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f)),
-            modifier = Modifier.fillMaxWidth(),
-        ) {
-            Row(
-                modifier = Modifier.fillMaxWidth().padding(20.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
-            ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text("Enable TMDB Metadata Engine", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-                    Text("Enriches movies and TV series with high-resolution backdrops, logos, cast, and trailers.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                }
-                Switch(checked = tmdbEnabled, onCheckedChange = { MetadataConfig.setTmdbEnabled(it) })
-            }
+        SettingsGroupCard(title = "The Movie Database (TMDB)") {
+            SettingsToggleItem(
+                label = "Enable TMDB Metadata Engine",
+                subtitle = "Enriches movies and TV series with high-resolution backdrops, logos, cast, and trailers.",
+                checked = tmdbEnabled,
+                onCheckedChange = { MetadataConfig.setTmdbEnabled(it) },
+            )
         }
 
         if (tmdbEnabled) {
             // API Key Card
             SettingsGroupCard(title = "TMDB API Key") {
-                Column(modifier = Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .highlightAndScrollIfRequested("TMDB API Key")
+                        .padding(vertical = 4.dp, horizontal = 4.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
                     OutlinedTextField(
                         value = editingTmdbKey,
                         onValueChange = { editingTmdbKey = it },
@@ -376,92 +327,82 @@ fun SettingsTmdbScreen() {
 
             // Localization Card
             SettingsGroupCard(title = "Localization & Artwork") {
-                Column(modifier = Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
-                    // Metadata Language
-                    SettingDropdownRow(
-                        label = "Overview & Title Language",
-                        subtitle = "Preferred language for plot summaries, taglines, and episode titles.",
-                        options = languages,
-                        currentValue = tmdbLanguage,
-                        onSelectionChanged = { MetadataConfig.setTmdbLanguage(it) },
-                    )
+                SettingsDropdownItem(
+                    label = "Overview & Title Language",
+                    subtitle = "Preferred language for plot summaries, taglines, and episode titles.",
+                    options = languages,
+                    currentValue = tmdbLanguage,
+                    onSelectionChanged = { MetadataConfig.setTmdbLanguage(it) },
+                )
 
-                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.25f))
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
 
-                    // Artwork Language Priority
-                    SettingDropdownRow(
-                        label = "Poster & Backdrop Language Priority",
-                        subtitle = "Order of preference for poster and backdrop image languages.",
-                        options = listOf(
-                            "en,en-US,null" to "International English (en, en-US, no text)",
-                            "null,en" to "Clean Textless Artwork First (null, en)",
-                            "auto" to "Match Localized Metadata Language",
-                        ),
-                        currentValue = tmdbImageLanguage,
-                        onSelectionChanged = { MetadataConfig.setTmdbImageLanguage(it) },
-                    )
-                }
+                SettingsDropdownItem(
+                    label = "Poster & Backdrop Language Priority",
+                    subtitle = "Order of preference for poster and backdrop image languages.",
+                    options = listOf(
+                        "en,en-US,null" to "International English (en, en-US, no text)",
+                        "null,en" to "Clean Textless Artwork First (null, en)",
+                        "auto" to "Match Localized Metadata Language",
+                    ),
+                    currentValue = tmdbImageLanguage,
+                    onSelectionChanged = { MetadataConfig.setTmdbImageLanguage(it) },
+                )
             }
 
             // Display Features Card
             SettingsGroupCard(title = "Display & Details Features") {
-                Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)) {
-                    SettingToggleRow(
-                        label = "Show Movie Financials (Budget & Box Office)",
-                        subtitle = "Display production budget and worldwide box office earnings in the hero specs.",
-                        checked = showFinancials,
-                        onCheckedChange = { MetadataConfig.setShowFinancials(it) },
-                    )
+                SettingsToggleItem(
+                    label = "Show Movie Financials (Budget & Box Office)",
+                    subtitle = "Display production budget and worldwide box office earnings in the hero specs.",
+                    checked = showFinancials,
+                    onCheckedChange = { MetadataConfig.setShowFinancials(it) },
+                )
 
-                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.25f))
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
 
-                    SettingToggleRow(
-                        label = "Separate Networks & Studios",
-                        subtitle = "Split broadcaster logos (HBO, Netflix, Apple TV+) from production companies.",
-                        checked = separateNetworks,
-                        onCheckedChange = { MetadataConfig.setSeparateNetworks(it) },
-                    )
+                SettingsToggleItem(
+                    label = "Separate Networks & Studios",
+                    subtitle = "Split broadcaster logos (HBO, Netflix, Apple TV+) from production companies.",
+                    checked = separateNetworks,
+                    onCheckedChange = { MetadataConfig.setSeparateNetworks(it) },
+                )
 
-                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.25f))
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
 
-                    SettingToggleRow(
-                        label = "Include Adult (18+) Content in TMDB Search",
-                        subtitle = "Allows matching against 18+ adult titles in TMDB catalog queries.",
-                        checked = tmdbIncludeAdult,
-                        onCheckedChange = { MetadataConfig.setTmdbIncludeAdult(it) },
-                    )
-                }
+                SettingsToggleItem(
+                    label = "Include Adult (18+) Content in TMDB Search",
+                    subtitle = "Allows matching against 18+ adult titles in TMDB catalog queries.",
+                    checked = tmdbIncludeAdult,
+                    onCheckedChange = { MetadataConfig.setTmdbIncludeAdult(it) },
+                )
             }
 
             // TVmaze Secondary TV Engine Card
             val tvmazeEnabled by MetadataConfig.tvmazeEnabled.collectAsState()
             SettingsGroupCard(title = "TVmaze TV Engine (Precision Schedules & Fallback)") {
-                Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)) {
-                    SettingToggleRow(
-                        label = "TVmaze TV Series Metadata",
-                        subtitle = "Zero-key secondary engine. Enriches streaming web channels (Prime Video, Apple TV+), exact upcoming air dates, and missing episode stills.",
-                        checked = tvmazeEnabled,
-                        onCheckedChange = { MetadataConfig.setTvmazeEnabled(it) },
-                    )
-                }
+                SettingsToggleItem(
+                    label = "TVmaze TV Series Metadata",
+                    subtitle = "Zero-key secondary engine. Enriches streaming web channels (Prime Video, Apple TV+), exact upcoming air dates, and missing episode stills.",
+                    checked = tvmazeEnabled,
+                    onCheckedChange = { MetadataConfig.setTvmazeEnabled(it) },
+                )
             }
 
             // Media & Trailers Card
             SettingsGroupCard(title = "Video Trailers & Clips") {
-                Column(modifier = Modifier.fillMaxWidth().padding(16.dp)) {
-                    SettingDropdownRow(
-                        label = "Maximum Trailers to Fetch",
-                        subtitle = "Limits the number of YouTube video clips loaded to keep details instant.",
-                        options = listOf(
-                            5 to "5 Trailers & Teasers",
-                            10 to "10 Trailers & Clips (Recommended)",
-                            15 to "15 Video Clips",
-                            25 to "25 Video Clips (Deep Library)",
-                        ),
-                        currentValue = maxTrailers,
-                        onSelectionChanged = { MetadataConfig.setMaxTrailers(it) },
-                    )
-                }
+                SettingsDropdownItem(
+                    label = "Maximum Trailers to Fetch",
+                    subtitle = "Limits the number of YouTube video clips loaded to keep details instant.",
+                    options = listOf(
+                        5 to "5 Trailers & Teasers",
+                        10 to "10 Trailers & Clips (Recommended)",
+                        15 to "15 Video Clips",
+                        25 to "25 Video Clips (Deep Library)",
+                    ),
+                    currentValue = maxTrailers,
+                    onSelectionChanged = { MetadataConfig.setMaxTrailers(it) },
+                )
             }
         }
     }
@@ -480,95 +421,82 @@ fun SettingsAnimeScreen() {
     val animeStudios by MetadataConfig.animeStudios.collectAsState()
     val animePrimary by MetadataConfig.animePrimaryProvider.collectAsState()
 
-    val uiCardOpacity by AppearanceConfig.uiCardOpacity.collectAsState()
-
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .verticalScroll(rememberScrollState()),
-        verticalArrangement = Arrangement.spacedBy(20.dp),
-    ) {
+    SettingsScrollablePage {
         // Engine Priority & Providers Card
         SettingsGroupCard(title = "Anime Metadata Providers") {
-            Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)) {
-                SettingToggleRow(
-                    label = "AniList (Official GraphQL Engine)",
-                    subtitle = "High-res banner artwork, Japanese voice actors with photos, and simulcast schedules.",
-                    checked = anilistEnabled,
-                    onCheckedChange = { MetadataConfig.setAniListEnabled(it) },
+            SettingsToggleItem(
+                label = "AniList (Official GraphQL Engine)",
+                subtitle = "High-res banner artwork, Japanese voice actors with photos, and simulcast schedules.",
+                checked = anilistEnabled,
+                onCheckedChange = { MetadataConfig.setAniListEnabled(it) },
+            )
+
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
+
+            SettingsToggleItem(
+                label = "Kitsu (REST API Fallback Engine)",
+                subtitle = "Secondary anime catalog for Romaji and alternative English title resolution.",
+                checked = kitsuEnabled,
+                onCheckedChange = { MetadataConfig.setKitsuEnabled(it) },
+            )
+
+            if (anilistEnabled && kitsuEnabled) {
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
+
+                SettingsDropdownItem(
+                    label = "Primary Anime Metadata Engine",
+                    subtitle = "Select which engine resolves anime metadata first.",
+                    options = listOf(
+                        "anilist" to "AniList (GraphQL) — Recommended",
+                        "kitsu" to "Kitsu (REST API)",
+                    ),
+                    currentValue = animePrimary,
+                    onSelectionChanged = { MetadataConfig.setAnimePrimaryProvider(it) },
                 )
-
-                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.25f))
-
-                SettingToggleRow(
-                    label = "Kitsu (REST API Fallback Engine)",
-                    subtitle = "Secondary anime catalog for Romaji and alternative English title resolution.",
-                    checked = kitsuEnabled,
-                    onCheckedChange = { MetadataConfig.setKitsuEnabled(it) },
-                )
-
-                if (anilistEnabled && kitsuEnabled) {
-                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.25f))
-
-                    SettingDropdownRow(
-                        label = "Primary Anime Metadata Engine",
-                        subtitle = "Select which engine resolves anime metadata first.",
-                        options = listOf(
-                            "anilist" to "AniList (GraphQL) — Recommended",
-                            "kitsu" to "Kitsu (REST API)",
-                        ),
-                        currentValue = animePrimary,
-                        onSelectionChanged = { MetadataConfig.setAnimePrimaryProvider(it) },
-                    )
-                }
             }
         }
 
         // Title Naming Preferences
         SettingsGroupCard(title = "Anime Title Naming") {
-            Column(modifier = Modifier.fillMaxWidth().padding(16.dp)) {
-                SettingDropdownRow(
-                    label = "Preferred Title Language",
-                    subtitle = "Format used for anime series titles across details and player.",
-                    options = listOf(
-                        "romaji" to "Romaji (e.g. Sousou no Frieren, Kimetsu no Yaiba)",
-                        "english" to "English (e.g. Frieren: Beyond Journey's End, Demon Slayer)",
-                        "native" to "Native Japanese (e.g. 葬送のフリーレン, 鬼滅の刃)",
-                    ),
-                    currentValue = animeTitleLang,
-                    onSelectionChanged = { MetadataConfig.setAnimeTitleLanguage(it) },
-                )
-            }
+            SettingsDropdownItem(
+                label = "Preferred Title Language",
+                subtitle = "Format used for anime series titles across details and player.",
+                options = listOf(
+                    "romaji" to "Romaji (e.g. Sousou no Frieren, Kimetsu no Yaiba)",
+                    "english" to "English (e.g. Frieren: Beyond Journey's End, Demon Slayer)",
+                    "native" to "Native Japanese (e.g. 葬送のフリーレン, 鬼滅の刃)",
+                ),
+                currentValue = animeTitleLang,
+                onSelectionChanged = { MetadataConfig.setAnimeTitleLanguage(it) },
+            )
         }
 
         // Anime Rich Metadata Features
         SettingsGroupCard(title = "Anime Rich Features") {
-            Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)) {
-                SettingToggleRow(
-                    label = "Japanese Voice Cast & Character Photos",
-                    subtitle = "Display anime character portraits linked with Japanese voice actor cards.",
-                    checked = animeVoiceCast,
-                    onCheckedChange = { MetadataConfig.setAnimeVoiceCast(it) },
-                )
+            SettingsToggleItem(
+                label = "Japanese Voice Cast & Character Photos",
+                subtitle = "Display anime character portraits linked with Japanese voice actor cards.",
+                checked = animeVoiceCast,
+                onCheckedChange = { MetadataConfig.setAnimeVoiceCast(it) },
+            )
 
-                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.25f))
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
 
-                SettingToggleRow(
-                    label = "Simulcast Schedules & Airing Countdowns",
-                    subtitle = "Synthesize locked episode cards with real-time countdowns for airing seasonal anime.",
-                    checked = animeSimulcast,
-                    onCheckedChange = { MetadataConfig.setAnimeSimulcast(it) },
-                )
+            SettingsToggleItem(
+                label = "Simulcast Schedules & Airing Countdowns",
+                subtitle = "Synthesize locked episode cards with real-time countdowns for airing seasonal anime.",
+                checked = animeSimulcast,
+                onCheckedChange = { MetadataConfig.setAnimeSimulcast(it) },
+            )
 
-                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.25f))
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
 
-                SettingToggleRow(
-                    label = "Animation Studio Badges",
-                    subtitle = "Display official animation studio badges (MAPPA, Ufotable, Madhouse, Bones).",
-                    checked = animeStudios,
-                    onCheckedChange = { MetadataConfig.setAnimeStudios(it) },
-                )
-            }
+            SettingsToggleItem(
+                label = "Animation Studio Badges",
+                subtitle = "Display official animation studio badges (MAPPA, Ufotable, Madhouse, Bones).",
+                checked = animeStudios,
+                onCheckedChange = { MetadataConfig.setAnimeStudios(it) },
+            )
         }
     }
 }
@@ -586,17 +514,23 @@ private fun IntegrationHubCard(
     onToggle: (Boolean) -> Unit,
     badges: List<String>,
     buttonLabel: String,
-    uiCardOpacity: Float,
     onConfigureClick: () -> Unit,
 ) {
+    val theme = LocalDesktopTheme.current
     Surface(
         shape = RoundedCornerShape(16.dp),
-        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = uiCardOpacity),
-        border = androidx.compose.foundation.BorderStroke(
+        color = when {
+            theme.isLightMode -> theme.SurfaceCard
+            theme.isAmoled -> Color.Black
+            else -> MaterialTheme.colorScheme.surfaceVariant.copy(alpha = theme.cardOpacity)
+        },
+        border = BorderStroke(
             1.dp,
-            MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f),
+            if (theme.isLightMode) theme.Divider else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f),
         ),
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier
+            .fillMaxWidth()
+            .highlightAndScrollIfRequested(title),
     ) {
         Column(
             modifier = Modifier.padding(20.dp),
@@ -635,7 +569,7 @@ private fun IntegrationHubCard(
                     )
                 }
                 Spacer(Modifier.width(12.dp))
-                Switch(checked = enabled, onCheckedChange = onToggle)
+                DesktopSwitch(checked = enabled, onCheckedChange = onToggle)
             }
 
             Row(
@@ -648,7 +582,7 @@ private fun IntegrationHubCard(
                         Surface(
                             shape = RoundedCornerShape(6.dp),
                             color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f),
-                            border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.3f)),
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.3f)),
                         ) {
                             Text(
                                 text = badge,
@@ -666,80 +600,6 @@ private fun IntegrationHubCard(
                     Text(buttonLabel, fontSize = 13.sp)
                     Spacer(Modifier.width(6.dp))
                     Icon(Icons.Default.ChevronRight, contentDescription = null, modifier = Modifier.size(16.dp))
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun SettingToggleRow(
-    label: String,
-    subtitle: String,
-    checked: Boolean,
-    onCheckedChange: (Boolean) -> Unit,
-) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clickable { onCheckedChange(!checked) }
-            .padding(vertical = 12.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.SpaceBetween,
-    ) {
-        Column(modifier = Modifier.weight(1f).padding(end = 16.dp)) {
-            Text(label, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
-            Text(subtitle, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        }
-        Switch(checked = checked, onCheckedChange = onCheckedChange)
-    }
-}
-
-@Composable
-private fun <T> SettingDropdownRow(
-    label: String,
-    subtitle: String,
-    options: List<Pair<T, String>>,
-    currentValue: T,
-    onSelectionChanged: (T) -> Unit,
-) {
-    var expanded by remember { mutableStateOf(false) }
-
-    Row(
-        modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.SpaceBetween,
-    ) {
-        Column(modifier = Modifier.weight(1f).padding(end = 16.dp)) {
-            Text(label, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
-            Text(subtitle, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        }
-
-        Box {
-            DesktopOutlinedButton(
-                onClick = { expanded = true },
-            ) {
-                Text(
-                    text = options.find { it.first == currentValue }?.second ?: currentValue.toString(),
-                    fontSize = 13.sp,
-                    maxLines = 1,
-                )
-                Spacer(Modifier.width(6.dp))
-                Icon(Icons.Default.ArrowDropDown, contentDescription = null, modifier = Modifier.size(16.dp))
-            }
-
-            DropdownMenu(
-                expanded = expanded,
-                onDismissRequest = { expanded = false },
-            ) {
-                options.forEach { (value, name) ->
-                    DropdownMenuItem(
-                        text = { Text(name, fontSize = 13.sp, fontWeight = if (value == currentValue) FontWeight.Bold else FontWeight.Normal) },
-                        onClick = {
-                            onSelectionChanged(value)
-                            expanded = false
-                        },
-                    )
                 }
             }
         }

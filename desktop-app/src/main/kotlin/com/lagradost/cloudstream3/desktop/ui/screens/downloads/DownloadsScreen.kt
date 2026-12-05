@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -37,7 +38,14 @@ import coil3.compose.AsyncImage
 import com.lagradost.cloudstream3.desktop.downloader.DesktopDownloadManager
 import com.lagradost.cloudstream3.desktop.downloader.DownloadStatus
 import com.lagradost.cloudstream3.desktop.downloader.DownloadTask
+import com.lagradost.cloudstream3.desktop.downloader.DownloadedMangaSeriesSummary
+import com.lagradost.cloudstream3.desktop.downloader.MangaChapterDownloadStatus
+import com.lagradost.cloudstream3.desktop.downloader.MangaChapterDownloadTask
+import com.lagradost.cloudstream3.desktop.ui.DesktopDimens
 import com.lagradost.cloudstream3.desktop.ui.components.CloudstreamAlertDialog
+import com.lagradost.cloudstream3.desktop.ui.components.DesktopTabHeader
+import com.lagradost.cloudstream3.desktop.ui.components.DesktopTabScaffold
+import com.lagradost.cloudstream3.desktop.ui.components.DesktopVerticalScrollbar
 import com.lagradost.cloudstream3.desktop.ui.components.collectIsKeyboardFocusedAsState
 import com.lagradost.cloudstream3.desktop.ui.components.desktopFocusableCard
 import com.lagradost.cloudstream3.desktop.ui.components.desktopTextInputFocus
@@ -53,11 +61,15 @@ import java.io.File
 fun DownloadsScreen(
     viewModel: DownloadsViewModel,
     onPlayOffline: (DownloadTask) -> Unit,
+    onOpenMangaSeries: (DownloadedMangaSeriesSummary) -> Unit = {},
+    onReadMangaChapter: (DownloadedMangaSeriesSummary, MangaChapterDownloadTask) -> Unit = { _, _ -> },
 ) {
     val scope = rememberCoroutineScope()
     val uiState by viewModel.uiState.collectAsState()
     var taskPendingDelete by remember { mutableStateOf<DownloadTask?>(null) }
     var showPendingDeleteShow by remember { mutableStateOf<String?>(null) }
+    var mangaSeriesPendingDelete by remember { mutableStateOf<DownloadedMangaSeriesSummary?>(null) }
+    var activeMangaChaptersSeriesKey by remember { mutableStateOf<String?>(null) }
     var showCancelAllDialog by remember { mutableStateOf(false) }
 
     LaunchedEffect(Unit) {
@@ -83,61 +95,39 @@ fun DownloadsScreen(
         }
     }
 
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .padding(
-                horizontal = com.lagradost.cloudstream3.desktop.ui.DesktopDimens.TabInnerHorizontalPadding,
-                vertical = com.lagradost.cloudstream3.desktop.ui.DesktopDimens.TabInnerVerticalPadding,
-            ),
-        verticalArrangement = Arrangement.spacedBy(16.dp),
-    ) {
-        // Top Header
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween,
-        ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
-            ) {
-                Text(
-                    text = "Downloads",
-                    style = MaterialTheme.typography.headlineMedium,
-                    fontWeight = FontWeight.Bold,
-                )
-
-                if (uiState.totalActiveSpeed > 0L) {
-                    Surface(
-                        shape = RoundedCornerShape(16.dp),
-                        color = Color(0xFF10B981).copy(alpha = 0.15f),
-                        border = androidx.compose.foundation.BorderStroke(1.dp, Color(0xFF10B981)),
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+    DesktopTabScaffold(
+        header = {
+            DesktopTabHeader(
+                title = "Downloads",
+                titleBadge = if (uiState.totalActiveSpeed > 0L) {
+                    {
+                        Surface(
+                            shape = RoundedCornerShape(16.dp),
+                            color = Color(0xFF10B981).copy(alpha = 0.15f),
+                            border = androidx.compose.foundation.BorderStroke(1.dp, Color(0xFF10B981)),
                         ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(8.dp)
-                                    .background(Color(0xFF10B981), CircleShape),
-                            )
-                            Text(
-                                text = "↓ ${formatSpeed(uiState.totalActiveSpeed)}",
-                                style = MaterialTheme.typography.labelMedium,
-                                fontWeight = FontWeight.Bold,
-                                color = Color(0xFF10B981),
-                            )
+                            Row(
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(8.dp)
+                                        .background(Color(0xFF10B981), CircleShape),
+                                )
+                                Text(
+                                    text = "↓ ${formatSpeed(uiState.totalActiveSpeed)}",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.Bold,
+                                    color = Color(0xFF10B981),
+                                )
+                            }
                         }
                     }
-                }
-            }
-
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                } else {
+                    null
+                },
             ) {
                 OutlinedTextField(
                     value = uiState.searchQuery,
@@ -225,21 +215,21 @@ fun DownloadsScreen(
                     Icon(Icons.Default.FolderOpen, contentDescription = "Open Downloads Folder", modifier = Modifier.size(22.dp))
                 }
             }
-        }
-
-        // Tab Filters & Batch Controls
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
+        },
+        filterBar = {
+            // Tab Filters & Batch Controls
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
             Row(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 DownloadsTab.entries.forEach { tab ->
                     val selected = uiState.activeTab == tab
-                    val badgeCount = if (tab == DownloadsTab.ACTIVE_QUEUE) uiState.activeTasks.size else null
+                    val badgeCount = if (tab == DownloadsTab.ACTIVE_QUEUE) uiState.totalActiveDownloadCount else null
 
                     com.lagradost.cloudstream3.desktop.ui.components.DesktopMaterialFilterChip(
                         selected = selected,
@@ -270,12 +260,13 @@ fun DownloadsScreen(
                 }
             }
 
-            if (uiState.activeTasks.isNotEmpty()) {
+            if (uiState.totalActiveDownloadCount > 0) {
                 Row(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    val hasActive = uiState.activeTasks.any { it.status == DownloadStatus.DOWNLOADING || it.status == DownloadStatus.QUEUED }
+                    val hasActive = uiState.activeTasks.any { it.status == DownloadStatus.DOWNLOADING || it.status == DownloadStatus.QUEUED } ||
+                        uiState.activeMangaTasks.any { it.isActiveOrQueued }
                     if (hasActive) {
                         com.lagradost.cloudstream3.desktop.ui.components.DesktopOutlinedButton(
                             onClick = { viewModel.onEvent(DownloadsUiEvent.PauseAll) },
@@ -288,7 +279,10 @@ fun DownloadsScreen(
                         }
                     }
 
-                    val hasPaused = uiState.activeTasks.any { it.status == DownloadStatus.PAUSED || it.status == DownloadStatus.FAILED }
+                    val hasPaused = uiState.activeTasks.any { it.status == DownloadStatus.PAUSED || it.status == DownloadStatus.FAILED } ||
+                        uiState.activeMangaTasks.any {
+                            it.status == MangaChapterDownloadStatus.PAUSED || it.status == MangaChapterDownloadStatus.FAILED
+                        }
                     if (hasPaused) {
                         com.lagradost.cloudstream3.desktop.ui.components.DesktopButton(
                             onClick = { viewModel.onEvent(DownloadsUiEvent.ResumeAll) },
@@ -313,51 +307,107 @@ fun DownloadsScreen(
                     }
                 }
             }
-        }
-
-        // Main Content Area
-        if (uiState.activeTab == DownloadsTab.ACTIVE_QUEUE) {
-            ActiveQueueView(
-                tasks = uiState.activeTasks,
-                onPause = { taskId -> viewModel.onEvent(DownloadsUiEvent.PauseTask(taskId)) },
-                onResume = { taskId -> viewModel.onEvent(DownloadsUiEvent.ResumeTask(taskId)) },
-                onCancel = { taskId ->
-                    val task = uiState.tasks.find { it.id == taskId }
-                    if (task != null) taskPendingDelete = task
-                },
-            )
-        } else {
-            // Show Active Queue Card at the top if there are downloading items
-            if (uiState.activeTasks.isNotEmpty() && uiState.activeTab == DownloadsTab.ALL) {
-                ActiveQueueCard(
-                    tasks = uiState.activeTasks,
-                    onPause = { taskId -> viewModel.onEvent(DownloadsUiEvent.PauseTask(taskId)) },
-                    onResume = { taskId -> viewModel.onEvent(DownloadsUiEvent.ResumeTask(taskId)) },
-                    onCancel = { taskId ->
-                        val task = uiState.tasks.find { it.id == taskId }
-                        if (task != null) taskPendingDelete = task
-                    },
-                    onViewAll = { viewModel.onEvent(DownloadsUiEvent.SelectTab(DownloadsTab.ACTIVE_QUEUE)) },
-                )
             }
-
-            val completed = uiState.filteredCompletedTasks
-            if (completed.isEmpty() && uiState.activeTasks.isEmpty()) {
-                EmptyDownloadsPlaceholder()
-            } else {
-                LazyVerticalGrid(
-                    columns = GridCells.Adaptive(minSize = 180.dp),
-                    horizontalArrangement = Arrangement.spacedBy(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(16.dp),
+        },
+    ) {
+        // Main Content Area
+        Column(modifier = Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(16.dp)) {
+            if (uiState.activeTab == DownloadsTab.ACTIVE_QUEUE) {
+                Column(
                     modifier = Modifier.fillMaxSize(),
+                    verticalArrangement = Arrangement.spacedBy(14.dp),
                 ) {
-                    items(completed, key = { it.id }) { task ->
-                        DownloadedItemCard(
-                            task = task,
-                            allCompletedTasks = completed,
-                            onPlay = { onPlayOffline(task) },
-                            onDelete = { taskPendingDelete = task },
-                            onDeleteShow = { showPendingDeleteShow = task.showName },
+                    if (uiState.activeMangaTasks.isNotEmpty()) {
+                        MangaActiveQueueCardList(
+                            tasks = uiState.activeMangaTasks,
+                            onPause = { taskId -> viewModel.onEvent(DownloadsUiEvent.PauseMangaTask(taskId)) },
+                            onResume = { taskId -> viewModel.onEvent(DownloadsUiEvent.ResumeMangaTask(taskId)) },
+                            onCancel = { taskId -> viewModel.onEvent(DownloadsUiEvent.CancelMangaTask(taskId)) },
+                        )
+                    }
+                    ActiveQueueView(
+                        tasks = uiState.activeTasks,
+                        onPause = { taskId -> viewModel.onEvent(DownloadsUiEvent.PauseTask(taskId)) },
+                        onResume = { taskId -> viewModel.onEvent(DownloadsUiEvent.ResumeTask(taskId)) },
+                        onCancel = { taskId ->
+                            val task = uiState.tasks.find { it.id == taskId }
+                            if (task != null) taskPendingDelete = task
+                        },
+                    )
+                }
+            } else {
+                // Show Active Queue Card at the top if there are downloading items
+                if (uiState.activeTasks.isNotEmpty() && uiState.activeTab == DownloadsTab.ALL) {
+                    ActiveQueueCard(
+                        tasks = uiState.activeTasks,
+                        onPause = { taskId -> viewModel.onEvent(DownloadsUiEvent.PauseTask(taskId)) },
+                        onResume = { taskId -> viewModel.onEvent(DownloadsUiEvent.ResumeTask(taskId)) },
+                        onCancel = { taskId ->
+                            val task = uiState.tasks.find { it.id == taskId }
+                            if (task != null) taskPendingDelete = task
+                        },
+                        onViewAll = { viewModel.onEvent(DownloadsUiEvent.SelectTab(DownloadsTab.ACTIVE_QUEUE)) },
+                    )
+                }
+
+                val showMangaQueueBanner = uiState.activeMangaTasks.isNotEmpty() &&
+                    (uiState.activeTab == DownloadsTab.MANGA || uiState.activeTab == DownloadsTab.ALL)
+                if (showMangaQueueBanner) {
+                    MangaActiveQueueCardList(
+                        tasks = uiState.activeMangaTasks.take(if (uiState.activeTab == DownloadsTab.MANGA) 8 else 3),
+                        onPause = { taskId -> viewModel.onEvent(DownloadsUiEvent.PauseMangaTask(taskId)) },
+                        onResume = { taskId -> viewModel.onEvent(DownloadsUiEvent.ResumeMangaTask(taskId)) },
+                        onCancel = { taskId -> viewModel.onEvent(DownloadsUiEvent.CancelMangaTask(taskId)) },
+                    )
+                }
+
+                val completedVideos = uiState.filteredCompletedTasks
+                val completedManga = if (uiState.activeTab == DownloadsTab.ALL || uiState.activeTab == DownloadsTab.MANGA) {
+                    uiState.completedMangaSeries
+                } else {
+                    emptyList()
+                }
+                val isEmptyView = completedVideos.isEmpty() &&
+                    completedManga.isEmpty() &&
+                    uiState.activeTasks.isEmpty() &&
+                    !showMangaQueueBanner
+
+                if (isEmptyView) {
+                    EmptyDownloadsPlaceholder()
+                } else {
+                    val gridState = rememberLazyGridState()
+                    Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+                        LazyVerticalGrid(
+                            columns = GridCells.Adaptive(minSize = 180.dp),
+                            state = gridState,
+                            contentPadding = PaddingValues(end = 14.dp, bottom = DesktopDimens.WatermarkBottomInset),
+                            horizontalArrangement = Arrangement.spacedBy(16.dp),
+                            verticalArrangement = Arrangement.spacedBy(16.dp),
+                            modifier = Modifier.fillMaxSize(),
+                        ) {
+                            items(completedVideos, key = { it.id }) { task ->
+                                DownloadedItemCard(
+                                    task = task,
+                                    allCompletedTasks = completedVideos,
+                                    onPlay = { onPlayOffline(task) },
+                                    onDelete = { taskPendingDelete = task },
+                                    onDeleteShow = { showPendingDeleteShow = task.showName },
+                                )
+                            }
+
+                            items(completedManga, key = { "manga_${it.mangaKey}" }) { summary ->
+                                DownloadedMangaSeriesCard(
+                                    summary = summary,
+                                    onOpenSeries = { onOpenMangaSeries(summary) },
+                                    onOpenChapters = { activeMangaChaptersSeriesKey = summary.mangaKey },
+                                    onDeleteSeries = { mangaSeriesPendingDelete = summary },
+                                )
+                            }
+                        }
+
+                        DesktopVerticalScrollbar(
+                            gridState = gridState,
+                            modifier = Modifier.align(Alignment.CenterEnd).fillMaxHeight(),
                         )
                     }
                 }
@@ -523,6 +573,59 @@ fun DownloadsScreen(
             confirmButton = {
                 com.lagradost.cloudstream3.desktop.ui.components.DesktopButton(onClick = { viewModel.onEvent(DownloadsUiEvent.DismissJunkMessage) }) {
                     Text("Done")
+                }
+            },
+        )
+    }
+
+    val activeMangaSeries = remember(activeMangaChaptersSeriesKey, uiState.completedMangaSeries) {
+        activeMangaChaptersSeriesKey?.let { key ->
+            uiState.completedMangaSeries.firstOrNull { it.mangaKey == key }
+        }
+    }
+    DownloadedMangaChaptersDialog(
+        summary = activeMangaSeries,
+        onDismiss = { activeMangaChaptersSeriesKey = null },
+        onReadChapter = { chapterTask ->
+            val currentSeries = activeMangaSeries ?: return@DownloadedMangaChaptersDialog
+            activeMangaChaptersSeriesKey = null
+            onReadMangaChapter(currentSeries, chapterTask)
+        },
+        onOpenSeriesDetails = {
+            val currentSeries = activeMangaSeries ?: return@DownloadedMangaChaptersDialog
+            activeMangaChaptersSeriesKey = null
+            onOpenMangaSeries(currentSeries)
+        },
+        onDeleteChapter = { chapterTask ->
+            viewModel.onEvent(DownloadsUiEvent.DeleteMangaChapter(chapterTask))
+        },
+    )
+
+    mangaSeriesPendingDelete?.let { targetSeries ->
+        CloudstreamAlertDialog(
+            show = true,
+            onDismissRequest = { mangaSeriesPendingDelete = null },
+            title = { Text("Delete Downloaded Manga?") },
+            text = {
+                Text(
+                    text = "Delete all ${targetSeries.chapters.size} downloaded chapters of \"${targetSeries.manga.title}\" and free up ${formatBytes(targetSeries.totalBytes)}?",
+                    style = MaterialTheme.typography.bodyMedium,
+                )
+            },
+            confirmButton = {
+                com.lagradost.cloudstream3.desktop.ui.components.DesktopButton(
+                    onClick = {
+                        mangaSeriesPendingDelete = null
+                        viewModel.onEvent(DownloadsUiEvent.DeleteMangaSeries(targetSeries.sourceId, targetSeries.manga.url))
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
+                ) {
+                    Text("Delete All")
+                }
+            },
+            dismissButton = {
+                com.lagradost.cloudstream3.desktop.ui.components.DesktopTextButton(onClick = { mangaSeriesPendingDelete = null }) {
+                    Text("Cancel")
                 }
             },
         )

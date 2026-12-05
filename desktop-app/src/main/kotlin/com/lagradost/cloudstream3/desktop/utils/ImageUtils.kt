@@ -98,7 +98,10 @@ object ImageUtils {
         val resolved = if (isBackdrop) (enhanceBackdropUrl(url) ?: url) else url
         try {
             val diskCache = coil3.SingletonImageLoader.get(coil3.PlatformContext.INSTANCE).diskCache
-            val snapshot = diskCache?.openSnapshot(resolved) ?: (if (resolved != url) diskCache?.openSnapshot(url) else null)
+            val posterUrl = if (isBackdrop) enhancePosterUrl(url) else null
+            val snapshot = diskCache?.openSnapshot(resolved)
+                ?: (if (posterUrl != null && posterUrl != resolved) diskCache?.openSnapshot(posterUrl) else null)
+                ?: (if (resolved != url) diskCache?.openSnapshot(url) else null)
             if (snapshot != null) {
                 val file = snapshot.data.toFile()
                 snapshot.close()

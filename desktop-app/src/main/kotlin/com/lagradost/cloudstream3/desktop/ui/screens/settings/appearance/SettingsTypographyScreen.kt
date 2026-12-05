@@ -19,6 +19,7 @@ import com.lagradost.cloudstream3.desktop.ui.components.DesktopIconButton
 import com.lagradost.cloudstream3.desktop.ui.components.DesktopOutlinedButton
 import com.lagradost.cloudstream3.desktop.ui.screens.settings.SettingsDropdownItem
 import com.lagradost.cloudstream3.desktop.ui.screens.settings.SettingsGroupCard
+import com.lagradost.cloudstream3.desktop.ui.screens.settings.SettingsScrollablePage
 import com.lagradost.cloudstream3.desktop.ui.theme.AppearanceConfig
 import com.lagradost.cloudstream3.desktop.ui.theme.CustomFontManager
 import kotlinx.coroutines.Dispatchers
@@ -31,15 +32,8 @@ fun SettingsTypographyScreen() {
     val userInstalledFonts by CustomFontManager.userInstalledFonts.collectAsState()
     var fontInstallFeedback by remember { mutableStateOf<String?>(null) }
     val coroutineScope = rememberCoroutineScope()
-    val scrollState = rememberScrollState()
 
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .verticalScroll(scrollState)
-            .padding(top = 8.dp, bottom = 32.dp),
-        verticalArrangement = Arrangement.spacedBy(20.dp),
-    ) {
+    SettingsScrollablePage {
         SettingsGroupCard(title = "App Font") {
             SettingsDropdownItem(
                 label = "Font Family",

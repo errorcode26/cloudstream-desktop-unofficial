@@ -1,6 +1,7 @@
 package com.lagradost.cloudstream3.desktop.ui.screens.manga
 
 import com.lagradost.cloudstream3.desktop.repo.mihon.MihonRepositoryManager
+import com.lagradost.cloudstream3.desktop.sandbox.mihon.MihonResponseCache
 import com.lagradost.cloudstream3.desktop.sandbox.mihon.MihonSandboxedHost
 import com.lagradost.cloudstream3.desktop.ui.base.BaseMviViewModel
 import com.lagradost.mihon.ipc.MihonFilterDto
@@ -33,10 +34,17 @@ class MangaHomeViewModel(
     private val fetchFiltersAction: suspend (Long) -> List<MihonFilterDto> = { sourceId ->
         MihonSandboxedHost.instance.getFilters(sourceId)
     },
+    initialSettings: MangaReaderSettings = MangaLibraryStore.currentReaderSettings(),
+    private val saveHomePrefsAction: suspend (MangaBrowseMode?, Long?) -> Unit = { mode, sid ->
+        MangaLibraryStore.saveHomePreferences(mode, sid)
+    },
 ) : BaseMviViewModel<MangaHomeUiState, MangaHomeUiEvent, MangaHomeUiEffect>(
     initialState = MangaHomeUiState(
         activeSources = activeSourcesFlow.value,
-        selectedSourceId = activeSourcesFlow.value.firstOrNull()?.id,
+        selectedSourceId = initialSettings.lastSelectedSourceId
+            ?.takeIf { savedId -> activeSourcesFlow.value.any { it.id == savedId } }
+            ?: activeSourcesFlow.value.firstOrNull()?.id,
+        browseMode = initialSettings.homeBrowseMode.takeIf { it != MangaBrowseMode.SEARCH } ?: MangaBrowseMode.DISCOVER,
         bookmarks = bookmarksFlow.value,
         progressMap = progressFlow.value,
     ),
@@ -53,10 +61,11 @@ class MangaHomeViewModel(
         viewModelScope.launch {
             activeSourcesFlow.collect { sources ->
                 val prevId = uiState.value.selectedSourceId
-                val nextSelected = if (prevId != null && sources.any { it.id == prevId }) {
-                    prevId
-                } else {
-                    sources.firstOrNull()?.id
+                val savedId = initialSettings.lastSelectedSourceId
+                val nextSelected = when {
+                    prevId != null && sources.any { it.id == prevId } -> prevId
+                    savedId != null && sources.any { it.id == savedId } -> savedId
+                    else -> sources.firstOrNull()?.id
                 }
                 val sourceChanged = nextSelected != prevId
                 updateState {
@@ -97,16 +106,27 @@ class MangaHomeViewModel(
                         runCatching { MihonRepositoryManager.refreshStateFlows() }
                         Unit
                     }
-                    uiState.value.selectedSourceId?.let { reloadCatalogPage() }
+                    val snap = uiState.value
+                    if (snap.selectedSourceId != null && snap.mangas.isEmpty() && snap.browseMode != MangaBrowseMode.BOOKMARKS) {
+                        reloadCatalogPage()
+                    }
                 }
             }
             is MangaHomeUiEvent.OnSelectSource -> {
                 if (uiState.value.selectedSourceId == event.sourceId && uiState.value.mangas.isNotEmpty()) return
+                val prevMode = uiState.value.browseMode
                 val targetSource = uiState.value.activeSources.firstOrNull { it.id == event.sourceId }
-                val adjustedMode = if (uiState.value.browseMode == MangaBrowseMode.LATEST && targetSource?.supportsLatest != true) {
+                val adjustedMode = if (prevMode == MangaBrowseMode.LATEST && targetSource?.supportsLatest != true) {
                     MangaBrowseMode.POPULAR
                 } else {
-                    uiState.value.browseMode
+                    prevMode
+                }
+                val modeToSave = if (adjustedMode != prevMode) adjustedMode else null
+                viewModelScope.launch {
+                    withContext(Dispatchers.IO) {
+                        runCatching { saveHomePrefsAction(modeToSave, event.sourceId) }
+                        runCatching { MihonRepositoryManager.recordActiveSourceSelection(event.sourceId) }
+                    }
                 }
                 updateState {
                     copy(
@@ -116,6 +136,7 @@ class MangaHomeViewModel(
                         latestMangas = emptyList(),
                         isLoadingLatest = false,
                         filters = emptyList(),
+                        defaultFilters = emptyList(),
                         currentPage = 1,
                         hasNextPage = false,
                         errorMessage = null,
@@ -137,6 +158,13 @@ class MangaHomeViewModel(
                         errorMessage = null,
                     )
                 }
+                if (event.mode != MangaBrowseMode.SEARCH) {
+                    viewModelScope.launch {
+                        runCatching {
+                            withContext(Dispatchers.IO) { saveHomePrefsAction(event.mode, null) }
+                        }
+                    }
+                }
                 if (event.mode != MangaBrowseMode.BOOKMARKS) {
                     reloadCatalogPage()
                 }
@@ -155,7 +183,10 @@ class MangaHomeViewModel(
                 reloadCatalogPage()
             }
             MangaHomeUiEvent.OnLoadNextPage -> loadNextPage()
-            MangaHomeUiEvent.OnRetry -> reloadCatalogPage()
+            MangaHomeUiEvent.OnRetry -> {
+                uiState.value.selectedSourceId?.let { MihonResponseCache.invalidateSourceCatalog(it) }
+                reloadCatalogPage()
+            }
             MangaHomeUiEvent.OnOpenFilters -> {
                 updateState { copy(showFilterDialog = true) }
                 val sourceId = uiState.value.selectedSourceId
@@ -208,7 +239,7 @@ class MangaHomeViewModel(
     private fun loadFiltersForSource(sourceId: Long) {
         val source = uiState.value.activeSources.firstOrNull { it.id == sourceId }
         if (source?.hasFilters != true) {
-            updateState { copy(filters = emptyList()) }
+            updateState { copy(filters = emptyList(), defaultFilters = emptyList()) }
             return
         }
         filterLoadJob?.cancel()
@@ -216,7 +247,7 @@ class MangaHomeViewModel(
             try {
                 val loaded = withContext(Dispatchers.IO) { fetchFiltersAction(sourceId) }
                 if (uiState.value.selectedSourceId == sourceId) {
-                    updateState { copy(filters = loaded) }
+                    updateState { copy(filters = loaded, defaultFilters = loaded) }
                 }
             } catch (e: CancellationException) {
                 throw e

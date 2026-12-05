@@ -208,6 +208,8 @@ class MihonMangaViewModelsTest {
             fetchFiltersAction = { sid ->
                 if (sid == 1L) listOf(MihonFilterDto(index = 0, type = "text", name = "Author", stateString = "")) else emptyList()
             },
+            initialSettings = MangaReaderSettings(),
+            saveHomePrefsAction = { _, _ -> },
         )
 
         try {
@@ -316,6 +318,11 @@ class MihonMangaViewModelsTest {
             },
             initialChapterViewMode = MangaChapterViewMode.COMPACT,
             saveChapterViewModeAction = { mode -> savedViewModes.add(mode) },
+            initialSortDescending = true,
+            initialUnreadOnly = false,
+            saveSortOrderAction = {},
+            saveUnreadOnlyAction = {},
+            markChaptersReadAction = { _, _, _, _, _ -> },
         )
 
         try {
@@ -378,6 +385,8 @@ class MihonMangaViewModelsTest {
             fetchImageAction = { _, _, _ -> MihonImageBytesDto(base64Data = encodedDummy, contentType = "image/png") },
             decodeBitmap = { ImageBitmap(width = 2, height = 2) },
             saveProgressAction = { progress -> savedProgress.add(progress) },
+            initialSettings = MangaReaderSettings(),
+            saveSettingsAction = {},
         )
 
         try {

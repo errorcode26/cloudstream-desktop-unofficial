@@ -73,6 +73,11 @@ object SandboxedPluginManager : Closeable {
         getHost().start()
     }
 
+    fun setPrimaryPlugins(jarFiles: Collection<File>) {
+        if (!isEnabled()) return
+        getHost().setPrimaryPlugins(jarFiles)
+    }
+
     fun getHost(): SandboxedPluginHost {
         return activeHost ?: synchronized(hostLock) {
             activeHost ?: SandboxedPluginHost().also { activeHost = it }

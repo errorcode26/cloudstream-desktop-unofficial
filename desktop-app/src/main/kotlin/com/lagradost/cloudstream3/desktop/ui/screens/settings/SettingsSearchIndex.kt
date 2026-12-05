@@ -44,44 +44,55 @@ object SettingsSearchIndex {
         SettingsSearchEntry("UI Container & Card Glass Opacity", LeafTab.APPEARANCE, listOf("glass", "opacity", "card opacity", "translucent", "transparency"), uiLabel = "UI Container & Card Glass Opacity", subScreen = SettingsSubScreen.APPEARANCE_WALLPAPER_AMBIENCE),
 
         SettingsSearchEntry("Details Page Sections & Layout", LeafTab.APPEARANCE, listOf("details", "order", "drag", "section", "layout", "modular", "reorder"), uiLabel = "Details Page Layout & Sections", subScreen = SettingsSubScreen.DETAILS_LAYOUT),
-        SettingsSearchEntry("Lock Unreleased Episodes", LeafTab.PLAYER, listOf("lock", "unreleased", "episodes", "future", "upcoming", "air date", "countdown", "schedule", "anime", "protect"), uiLabel = "Lock Unreleased Episodes"),
-        SettingsSearchEntry("Anti-Spoiler Mode", LeafTab.PLAYER, listOf("spoiler", "anti-spoiler", "hide", "blur", "thumbnails", "descriptions", "episodes"), uiLabel = "Anti-Spoiler Mode"),
-        SettingsSearchEntry("Details Current & End Time Badges", LeafTab.DETAILS, listOf("time", "current", "end time", "badges", "details", "clock"), uiLabel = "Show Current / End Time", subScreen = SettingsSubScreen.DETAILS_LAYOUT),
+        SettingsSearchEntry("Lock Unreleased Episodes", LeafTab.PLAYER, listOf("lock", "unreleased", "episodes", "future", "upcoming", "air date", "countdown", "schedule", "anime", "protect"), uiLabel = "Lock Unreleased Episodes", subScreen = SettingsSubScreen.PLAYER_AUTOPLAY_SKIP),
+        SettingsSearchEntry("Anti-Spoiler Mode", LeafTab.PLAYER, listOf("spoiler", "anti-spoiler", "hide", "blur", "thumbnails", "descriptions", "episodes"), uiLabel = "Anti-Spoiler Mode", subScreen = SettingsSubScreen.PLAYER_AUTOPLAY_SKIP),
+        SettingsSearchEntry("Details Current & End Time Badges", LeafTab.APPEARANCE, listOf("time", "current", "end time", "badges", "details", "clock"), uiLabel = "Show Current / End Time", subScreen = SettingsSubScreen.DETAILS_LAYOUT),
 
-        // Playback & Video Tab
-        SettingsSearchEntry("Hardware Decoding", LeafTab.PLAYER, listOf("hwdec", "hardware", "decoding", "acceleration", "gpu", "mpv"), uiLabel = "Hardware Acceleration"),
-        SettingsSearchEntry("Smooth Video / Interpolation", LeafTab.PLAYER, listOf("interpolation", "smooth", "motion", "video", "60fps", "display resample"), uiLabel = "Smooth Video (Display Resample)"),
+        // Playback & Video Tab (Modular Sub-Screens under LeafTab.PLAYER)
+        SettingsSearchEntry("Hardware Decoding", LeafTab.PLAYER, listOf("hwdec", "hardware", "decoding", "acceleration", "gpu", "mpv"), uiLabel = "Hardware Acceleration", subScreen = SettingsSubScreen.PLAYER_RENDERING_ENGINE),
+        SettingsSearchEntry("Graphics Rendering API", LeafTab.PLAYER, listOf("d3d11", "opengl", "gpu", "api", "vulkan", "fullscreen", "black screen"), uiLabel = "Graphics Rendering API", subScreen = SettingsSubScreen.PLAYER_RENDERING_ENGINE),
+        SettingsSearchEntry("Video Output Driver", LeafTab.PLAYER, listOf("vo", "gpu", "gpu-next", "libplacebo", "hdr", "driver"), uiLabel = "Video Output Driver", subScreen = SettingsSubScreen.PLAYER_RENDERING_ENGINE),
+        SettingsSearchEntry("Smooth Video / Interpolation", LeafTab.PLAYER, listOf("interpolation", "smooth", "motion", "video", "60fps", "display resample"), uiLabel = "Smooth Video (Display Resample)", subScreen = SettingsSubScreen.PLAYER_RENDERING_ENGINE),
         SettingsSearchEntry("Ambient Mode (Blurred Borders)", LeafTab.PLAYER, listOf("ambient", "blur", "borders", "letterbox", "black bars", "gpu-next", "libplacebo", "cinematic"), uiLabel = "Ambient Mode (Blurred Borders)", subScreen = SettingsSubScreen.PLAYER_RENDERING_ENGINE),
         SettingsSearchEntry("Ambient Blur Intensity", LeafTab.PLAYER, listOf("ambient", "blur", "radius", "intensity", "borders", "letterbox"), uiLabel = "Ambient Blur Intensity", subScreen = SettingsSubScreen.PLAYER_RENDERING_ENGINE),
-        // Stream Priorities Tab
-        SettingsSearchEntry("Stream & Quality Priorities", LeafTab.STREAM_PRIORITIES, listOf("priority", "quality", "source", "4k", "1080p", "ranking", "server", "sort"), uiLabel = "Stream Priorities"),
-        SettingsSearchEntry("Audio Language Priorities", LeafTab.STREAM_PRIORITIES, listOf("audio", "language", "priority", "dub", "order", "ranking", "preferred audio", "track"), uiLabel = "Audio Languages"),
-        SettingsSearchEntry("Subtitle Language Priorities", LeafTab.STREAM_PRIORITIES, listOf("subtitle", "language", "priority", "sub", "order", "ranking", "preferred subtitle"), uiLabel = "Subtitle Languages"),
+        SettingsSearchEntry("HDR Tone-Mapping Curve", LeafTab.PLAYER, listOf("hdr", "tone mapping", "spline", "mobius", "bt.2446a", "sdr"), uiLabel = "HDR Tone-Mapping Curve", subScreen = SettingsSubScreen.PLAYER_RENDERING_ENGINE),
+        SettingsSearchEntry("Debanding Filter", LeafTab.PLAYER, listOf("deband", "banding", "compression", "macroblocks", "gradients"), uiLabel = "Debanding Filter", subScreen = SettingsSubScreen.PLAYER_RENDERING_ENGINE),
+        SettingsSearchEntry("Video Cache Buffer RAM", LeafTab.PLAYER, listOf("buffer", "cache", "ram", "memory", "demuxer"), uiLabel = "Video Cache Buffer RAM", subScreen = SettingsSubScreen.PLAYER_RENDERING_ENGINE),
+        SettingsSearchEntry("Forward Buffer Duration", LeafTab.PLAYER, listOf("buffer", "duration", "readahead", "seconds"), uiLabel = "Forward Buffer Duration", subScreen = SettingsSubScreen.PLAYER_RENDERING_ENGINE),
+        SettingsSearchEntry("Seek Step Duration", LeafTab.PLAYER, listOf("seek", "step", "arrow keys", "jump", "seconds"), uiLabel = "Seek Step Duration", subScreen = SettingsSubScreen.PLAYER_RENDERING_ENGINE),
+        SettingsSearchEntry("Pause Metadata Overlay", LeafTab.PLAYER, listOf("pause", "osd", "overlay", "synopsis", "badges", "idle"), uiLabel = "Pause Metadata Overlay", subScreen = SettingsSubScreen.PLAYER_RENDERING_ENGINE),
+        SettingsSearchEntry("Show Clock in Player", LeafTab.PLAYER, listOf("clock", "time", "player", "osd", "topbar"), uiLabel = "Show Clock in Player", subScreen = SettingsSubScreen.PLAYER_RENDERING_ENGINE),
+        SettingsSearchEntry("Load Custom mpv.conf", LeafTab.PLAYER, listOf("mpv.conf", "custom", "mpv", "config", "advanced"), uiLabel = "Load Custom mpv.conf", subScreen = SettingsSubScreen.PLAYER_RENDERING_ENGINE),
 
-        SettingsSearchEntry("Open Local File", LeafTab.PLAYER, listOf("local", "file", "disk", "mp4", "mkv", "play file"), uiLabel = "Open Local Video File"),
-        SettingsSearchEntry("Open Network Stream", LeafTab.PLAYER, listOf("network", "stream", "url", "m3u8", "http", "direct link"), uiLabel = "Open Network Stream URL"),
-        SettingsSearchEntry("Auto-Play Streams", LeafTab.PLAYER, listOf("auto", "play", "next", "episode", "binge", "streams"), uiLabel = "Auto-Play Streams"),
-        SettingsSearchEntry("Auto Play Timeout", LeafTab.PLAYER, listOf("auto", "play", "timeout", "delay", "fallback"), uiLabel = "Playback Timeout"),
-        SettingsSearchEntry("Intro & Outro Skipping", LeafTab.PLAYER, listOf("skip", "intro", "outro", "openings", "endings", "aniskip"), uiLabel = "Enable Intro & Outro Discovery"),
-        SettingsSearchEntry("Auto-Skip Openings", LeafTab.PLAYER, listOf("skip", "openings", "intros", "aniskip"), uiLabel = "Auto-Skip Openings & Intros"),
-        SettingsSearchEntry("Auto-Skip Endings", LeafTab.PLAYER, listOf("skip", "endings", "outros", "credits"), uiLabel = "Auto-Skip Endings & Outros"),
+        // Stream Priorities Sub-Screen
+        SettingsSearchEntry("Stream & Quality Priorities", LeafTab.PLAYER, listOf("priority", "quality", "source", "4k", "1080p", "ranking", "server", "sort"), uiLabel = "Stream Priorities", subScreen = SettingsSubScreen.STREAM_PRIORITIES),
+        SettingsSearchEntry("Audio Language Priorities", LeafTab.PLAYER, listOf("audio", "language", "priority", "dub", "order", "ranking", "preferred audio", "track"), uiLabel = "Audio Languages", subScreen = SettingsSubScreen.STREAM_PRIORITIES),
+        SettingsSearchEntry("Subtitle Language Priorities", LeafTab.PLAYER, listOf("subtitle", "language", "priority", "sub", "order", "ranking", "preferred subtitle"), uiLabel = "Subtitle Languages", subScreen = SettingsSubScreen.STREAM_PRIORITIES),
+
+        // Auto-Play & Skip Sub-Screen
+        SettingsSearchEntry("Auto-Play Streams", LeafTab.PLAYER, listOf("auto", "play", "next", "episode", "binge", "streams"), uiLabel = "Auto-Play Streams", subScreen = SettingsSubScreen.PLAYER_AUTOPLAY_SKIP),
+        SettingsSearchEntry("Auto Play Timeout", LeafTab.PLAYER, listOf("auto", "play", "timeout", "delay", "fallback", "probe"), uiLabel = "Stream Probe & Failover Timeout", subScreen = SettingsSubScreen.PLAYER_AUTOPLAY_SKIP),
+        SettingsSearchEntry("Intro & Outro Skipping", LeafTab.PLAYER, listOf("skip", "intro", "outro", "openings", "endings", "aniskip"), uiLabel = "Enable Intro & Outro Discovery", subScreen = SettingsSubScreen.PLAYER_AUTOPLAY_SKIP),
+        SettingsSearchEntry("Auto-Skip Openings", LeafTab.PLAYER, listOf("skip", "openings", "intros", "aniskip"), uiLabel = "Auto-Skip Openings & Intros", subScreen = SettingsSubScreen.PLAYER_AUTOPLAY_SKIP),
+        SettingsSearchEntry("Auto-Skip Endings", LeafTab.PLAYER, listOf("skip", "endings", "outros", "credits"), uiLabel = "Auto-Skip Endings & Outros", subScreen = SettingsSubScreen.PLAYER_AUTOPLAY_SKIP),
         SettingsSearchEntry("Keyboard Shortcuts Reference", LeafTab.PLAYER, listOf("keyboard", "shortcuts", "hotkeys", "controls", "keys", "gestures"), uiLabel = "Keyboard Shortcuts Reference", subScreen = SettingsSubScreen.KEYBOARD_SHORTCUTS),
 
-        // Audio & Equalizer Tab
-        SettingsSearchEntry("Volume Normalization", LeafTab.AUDIO, listOf("audio", "normalization", "volume", "loudness", "night mode", "drc", "compression"), uiLabel = "Volume Normalization (Stable Audio)"),
-        SettingsSearchEntry("Equalizer Profile", LeafTab.AUDIO, listOf("audio", "equalizer", "eq", "preset", "bass", "treble", "vocal"), uiLabel = "Equalizer Profile"),
-        SettingsSearchEntry("Spatial Audio", LeafTab.AUDIO, listOf("audio", "spatializer", "surround", "3d", "stereo", "widener"), uiLabel = "3D Spatial Audio (Stereo Widener)"),
-        SettingsSearchEntry("Audio Sync / Delay Offset", LeafTab.AUDIO, listOf("audio", "delay", "sync", "offset", "lip sync", "bluetooth"), uiLabel = "Audio Sync (Delay Offset)"),
-        SettingsSearchEntry("Volume Overdrive", LeafTab.AUDIO, listOf("boost", "volume", "200", "overdrive", "loud"), uiLabel = "Volume Overdrive (Boost to 200%)"),
+        // Audio & Equalizer Sub-Screen
+        SettingsSearchEntry("Volume Normalization", LeafTab.PLAYER, listOf("audio", "normalization", "volume", "loudness", "night mode", "drc", "compression"), uiLabel = "Volume Normalization (Stable Audio)", subScreen = SettingsSubScreen.PLAYER_AUDIO_EQ),
+        SettingsSearchEntry("Equalizer Profile", LeafTab.PLAYER, listOf("audio", "equalizer", "eq", "preset", "bass", "treble", "vocal"), uiLabel = "Equalizer Profile", subScreen = SettingsSubScreen.PLAYER_AUDIO_EQ),
+        SettingsSearchEntry("Spatial Audio", LeafTab.PLAYER, listOf("audio", "spatializer", "surround", "3d", "stereo", "widener"), uiLabel = "3D Spatial Audio (Stereo Widener)", subScreen = SettingsSubScreen.PLAYER_AUDIO_EQ),
+        SettingsSearchEntry("Audio Sync / Delay Offset", LeafTab.PLAYER, listOf("audio", "delay", "sync", "offset", "lip sync", "bluetooth"), uiLabel = "Audio Sync (Delay Offset)", subScreen = SettingsSubScreen.PLAYER_AUDIO_EQ),
+        SettingsSearchEntry("Volume Overdrive", LeafTab.PLAYER, listOf("boost", "volume", "200", "overdrive", "loud"), uiLabel = "Volume Overdrive (Boost to 200%)", subScreen = SettingsSubScreen.PLAYER_AUDIO_EQ),
 
-        SettingsSearchEntry("Enable Subtitles by Default", LeafTab.SUBTITLES, listOf("subtitle", "enable", "on", "off", "visibility", "sub"), uiLabel = "Enable Subtitles by Default"),
-        SettingsSearchEntry("Subtitle Styling & Customization", LeafTab.SUBTITLES, listOf("subtitle", "font", "color", "size", "background", "border", "shadow", "ass", "srt"), uiLabel = "Subtitle Styling Studio"),
+        // Subtitles Sub-Screen
+        SettingsSearchEntry("Enable Subtitles by Default", LeafTab.PLAYER, listOf("subtitle", "enable", "on", "off", "visibility", "sub"), uiLabel = "Enable Subtitles by Default", subScreen = SettingsSubScreen.SUBTITLES),
+        SettingsSearchEntry("Subtitle Styling & Customization", LeafTab.PLAYER, listOf("subtitle", "font", "color", "size", "background", "border", "shadow", "ass", "srt"), uiLabel = "Subtitle Styling Studio", subScreen = SettingsSubScreen.SUBTITLES),
 
-        // Downloads Engine Tab
-        SettingsSearchEntry("Download Buttons", LeafTab.DOWNLOADS, listOf("download", "buttons", "offline", "storage"), uiLabel = "Show Download Buttons"),
-        SettingsSearchEntry("Download Storage Location", LeafTab.DOWNLOADS, listOf("download", "directory", "folder", "path", "storage"), uiLabel = "Download Storage Directory"),
-        SettingsSearchEntry("Parallel Turbo Download Threads", LeafTab.DOWNLOADS, listOf("download", "threads", "parallel", "chunks", "speed"), uiLabel = "Parallel Turbo Download Threads"),
-        SettingsSearchEntry("Maximum Concurrent Downloads", LeafTab.DOWNLOADS, listOf("download", "concurrent", "queue", "tasks", "simultaneous"), uiLabel = "Maximum Concurrent Active Downloads"),
+        // Downloads Engine Sub-Screen
+        SettingsSearchEntry("Download Buttons", LeafTab.PLAYER, listOf("download", "buttons", "offline", "storage"), uiLabel = "Show Download Buttons", subScreen = SettingsSubScreen.PLAYER_DOWNLOADS),
+        SettingsSearchEntry("Download Storage Location", LeafTab.PLAYER, listOf("download", "directory", "folder", "path", "storage"), uiLabel = "Download Storage Directory", subScreen = SettingsSubScreen.PLAYER_DOWNLOADS),
+        SettingsSearchEntry("Parallel Turbo Download Threads", LeafTab.PLAYER, listOf("download", "threads", "parallel", "chunks", "speed"), uiLabel = "Parallel Turbo Download Threads", subScreen = SettingsSubScreen.PLAYER_DOWNLOADS),
+        SettingsSearchEntry("Maximum Concurrent Downloads", LeafTab.PLAYER, listOf("download", "concurrent", "queue", "tasks", "simultaneous"), uiLabel = "Maximum Concurrent Active Downloads", subScreen = SettingsSubScreen.PLAYER_DOWNLOADS),
 
         // Extensions > Extensions tab
         SettingsSearchEntry("Browse Extensions", LeafTab.EXTENSIONS, listOf("extensions", "plugins", "browse", "install", "search", "add"), uiLabel = "Browse Extensions"),

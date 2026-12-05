@@ -621,20 +621,7 @@ private fun BinaryPackageItem(
 
 @Composable
 fun SettingsUpdatesScreen(viewModel: SettingsViewModel) {
-    val scrollState = rememberScrollState()
-    Box(modifier = Modifier.fillMaxSize()) {
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .verticalScroll(scrollState)
-                .padding(top = 16.dp, bottom = 40.dp),
-            verticalArrangement = Arrangement.spacedBy(20.dp),
-        ) {
-            SettingsUpdates(viewModel = viewModel)
-        }
-        DesktopVerticalScrollbar(
-            scrollState = scrollState,
-            modifier = Modifier.align(Alignment.CenterEnd).fillMaxHeight(),
-        )
+    SettingsScrollablePage {
+        SettingsUpdates(viewModel = viewModel)
     }
 }

@@ -18,6 +18,8 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -49,33 +51,30 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.ArrowForward
 import androidx.compose.material.icons.automirrored.filled.MenuBook
 import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.Clear
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.DownloadDone
 import androidx.compose.material.icons.filled.Extension
 import androidx.compose.material.icons.filled.FilterList
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenuItem
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TriStateCheckbox
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -88,11 +87,15 @@ import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.pointer.PointerIcon
 import androidx.compose.ui.input.pointer.pointerHoverIcon
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalLayoutDirection
-import androidx.compose.ui.state.ToggleableState
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
@@ -102,6 +105,8 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
+import com.lagradost.cloudstream3.desktop.downloader.MangaChapterDownloadStatus
+import com.lagradost.cloudstream3.desktop.downloader.MangaDownloadManager
 import com.lagradost.cloudstream3.desktop.ui.DesktopDimens
 import com.lagradost.cloudstream3.desktop.ui.LocalHazeState
 import com.lagradost.cloudstream3.desktop.ui.LocalSafeArea
@@ -111,7 +116,6 @@ import com.lagradost.cloudstream3.desktop.ui.components.CategoryRowWithHeader
 import com.lagradost.cloudstream3.desktop.ui.components.CloudstreamAlertDialog
 import com.lagradost.cloudstream3.desktop.ui.components.CloudstreamCustomDialog
 import com.lagradost.cloudstream3.desktop.ui.components.DesktopButton
-import com.lagradost.cloudstream3.desktop.ui.components.DesktopMaterialFilterChip
 import com.lagradost.cloudstream3.desktop.ui.components.DesktopOutlinedButton
 import com.lagradost.cloudstream3.desktop.ui.components.DesktopTextButton
 import com.lagradost.cloudstream3.desktop.ui.components.DesktopVerticalScrollbar
@@ -120,6 +124,7 @@ import com.lagradost.cloudstream3.desktop.ui.components.LocalDesktopTheme
 import com.lagradost.cloudstream3.desktop.ui.components.ToastType
 import com.lagradost.cloudstream3.desktop.ui.components.collectIsKeyboardFocusedAsState
 import com.lagradost.cloudstream3.desktop.ui.components.desktopInteractiveFocus
+import com.lagradost.cloudstream3.desktop.ui.components.desktopTextInputFocus
 import com.lagradost.cloudstream3.desktop.ui.components.getTextShadow
 import com.lagradost.cloudstream3.desktop.ui.components.handleEscapeKey
 import com.lagradost.cloudstream3.desktop.ui.components.posterDepthEffect
@@ -129,7 +134,6 @@ import com.lagradost.cloudstream3.desktop.ui.theme.AppearanceConfig
 import com.lagradost.cloudstream3.desktop.ui.theme.LocalDesktopButtonShapes
 import com.lagradost.cloudstream3.desktop.ui.theme.PosterTextAlignment
 import com.lagradost.cloudstream3.desktop.ui.theme.PosterTitlePosition
-import com.lagradost.mihon.ipc.MihonFilterDto
 import com.lagradost.mihon.ipc.MihonMangaDto
 import dev.chrisbanes.haze.HazeStyle
 import dev.chrisbanes.haze.HazeTint
@@ -164,10 +168,26 @@ fun MangaHomeScreen(
     val discoverListState = rememberLazyListState()
     var showClearContinueConfirm by remember { mutableStateOf(false) }
 
+    val downloadTasks by MangaDownloadManager.tasks.collectAsState()
+    val offlineChaptersByMangaKey by remember(downloadTasks) {
+        derivedStateOf {
+            downloadTasks
+                .asSequence()
+                .filter { it.status == MangaChapterDownloadStatus.COMPLETED }
+                .groupingBy { MangaLibraryStore.compositeKey(it.sourceId, it.manga.url) }
+                .eachCount()
+        }
+    }
+    val activeFilterCount by remember(state.filters, state.defaultFilters) {
+        derivedStateOf { countActiveMangaFilters(state.filters, state.defaultFilters) }
+    }
+    val activeFilterSummary by remember(state.filters, state.defaultFilters) {
+        derivedStateOf { summarizeActiveMangaFilters(state.filters, state.defaultFilters, maxItems = 6) }
+    }
+
     val dockPaddingStart = safeArea.calculateStartPadding(layoutDirection) + 20.dp
     val dockPaddingEnd = safeArea.calculateEndPadding(layoutDirection) + 20.dp
     val headerTopPadding = safeArea.calculateTopPadding().coerceAtLeast(52.dp)
-    val contentTopPadding = headerTopPadding + 68.dp
     val bottomInset = safeArea.calculateBottomPadding().coerceAtLeast(16.dp) + 24.dp
     val spacingDp = homeSpacingDp.dp
     val verticalSpacingDp = if (homeVerticalSpacingDp > 0) homeVerticalSpacingDp.dp else 16.dp
@@ -273,7 +293,7 @@ fun MangaHomeScreen(
     val hazeSourceModifier = if (hazeState != null) Modifier.hazeSource(state = hazeState) else Modifier
     val canExitSearch = state.browseMode == MangaBrowseMode.SEARCH
 
-    Box(
+    BoxWithConstraints(
         modifier = Modifier
             .fillMaxSize()
             .handleEscapeKey(enabled = canExitSearch) {
@@ -282,6 +302,10 @@ fun MangaHomeScreen(
                 viewModel.onEvent(MangaHomeUiEvent.OnSelectMode(MangaBrowseMode.DISCOVER))
             },
     ) {
+        val availableHeaderWidth = maxWidth - dockPaddingStart - dockPaddingEnd
+        val isCompactHeader = availableHeaderWidth < 1020.dp
+        val contentTopPadding = headerTopPadding + if (isCompactHeader) 108.dp else 68.dp
+
         // Scrollable Full-Bleed Content Layer (sampled as Haze source for floating bar)
         Box(
             modifier = Modifier
@@ -290,6 +314,18 @@ fun MangaHomeScreen(
         ) {
             when {
                 state.browseMode == MangaBrowseMode.BOOKMARKS -> {
+                    val trimmedBookmarkQuery = state.searchQuery.trim()
+                    val filteredBookmarks = remember(state.bookmarks, trimmedBookmarkQuery) {
+                        if (trimmedBookmarkQuery.isBlank()) {
+                            state.bookmarks
+                        } else {
+                            state.bookmarks.filter { bm ->
+                                bm.manga.title.contains(trimmedBookmarkQuery, ignoreCase = true) ||
+                                    bm.sourceName.contains(trimmedBookmarkQuery, ignoreCase = true)
+                            }
+                        }
+                    }
+
                     if (state.bookmarks.isEmpty()) {
                         EmptyMangaState(
                             icon = Icons.Default.Bookmark,
@@ -297,6 +333,29 @@ fun MangaHomeScreen(
                             subtitle = "Open any manga title and select Bookmark to save it in this profile.",
                             actionLabel = if (state.activeSources.isNotEmpty()) "Browse Discover" else null,
                             onAction = { viewModel.onEvent(MangaHomeUiEvent.OnSelectMode(MangaBrowseMode.DISCOVER)) },
+                            modifier = Modifier.padding(top = contentTopPadding, bottom = bottomInset),
+                        )
+                    } else if (filteredBookmarks.isEmpty()) {
+                        val activeSource = state.selectedSource
+                        EmptyMangaState(
+                            icon = Icons.Default.Search,
+                            title = "No Bookmarks Match \"$trimmedBookmarkQuery\"",
+                            subtitle = "No saved manga matched that filter in this profile.",
+                            actionLabel = if (activeSource != null) "Search \"$trimmedBookmarkQuery\" on ${activeSource.name}" else "Clear Filter",
+                            onAction = {
+                                if (activeSource != null) {
+                                    focusManager.clearFocus()
+                                    viewModel.onEvent(MangaHomeUiEvent.OnSubmitSearch)
+                                } else {
+                                    viewModel.onEvent(MangaHomeUiEvent.OnSearchQueryChanged(""))
+                                }
+                            },
+                            secondaryActionLabel = if (activeSource != null) "Clear Filter" else null,
+                            onSecondaryAction = if (activeSource != null) {
+                                { viewModel.onEvent(MangaHomeUiEvent.OnSearchQueryChanged("")) }
+                            } else {
+                                null
+                            },
                             modifier = Modifier.padding(top = contentTopPadding, bottom = bottomInset),
                         )
                     } else {
@@ -313,8 +372,56 @@ fun MangaHomeScreen(
                             verticalArrangement = Arrangement.spacedBy(verticalSpacingDp),
                             modifier = Modifier.fillMaxSize(),
                         ) {
-                            items(state.bookmarks, key = { it.compositeKey }) { bookmark ->
+                            if (trimmedBookmarkQuery.isNotBlank()) {
+                                item(span = { GridItemSpan(maxLineSpan) }, key = "bookmarks_filter_banner") {
+                                    Surface(
+                                        shape = RoundedCornerShape(12.dp),
+                                        color = theme.SurfaceCard.copy(alpha = 0.72f),
+                                        border = BorderStroke(1.dp, theme.Divider.copy(alpha = 0.55f)),
+                                        modifier = Modifier.fillMaxWidth().padding(bottom = 4.dp),
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                        ) {
+                                            Text(
+                                                text = "Showing ${filteredBookmarks.size} of ${state.bookmarks.size} bookmarks matching \"$trimmedBookmarkQuery\"",
+                                                style = MaterialTheme.typography.labelLarge,
+                                                color = theme.TextPrimary,
+                                                fontWeight = FontWeight.SemiBold,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                                modifier = Modifier.weight(1f),
+                                            )
+                                            Row(
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                            ) {
+                                                state.selectedSource?.let { src ->
+                                                    DesktopOutlinedButton(
+                                                        onClick = {
+                                                            focusManager.clearFocus()
+                                                            viewModel.onEvent(MangaHomeUiEvent.OnSubmitSearch)
+                                                        },
+                                                        modifier = Modifier.height(30.dp),
+                                                    ) {
+                                                        Text("Search ${src.name}", fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                                                    }
+                                                }
+                                                DesktopTextButton(
+                                                    onClick = { viewModel.onEvent(MangaHomeUiEvent.OnSearchQueryChanged("")) },
+                                                ) {
+                                                    Text("Clear", fontSize = 11.sp, color = MaterialTheme.colorScheme.primary)
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            items(filteredBookmarks, key = { it.compositeKey }) { bookmark ->
                                 val progress = state.progressMap[bookmark.compositeKey]
+                                val offlineCount = offlineChaptersByMangaKey[bookmark.compositeKey] ?: 0
                                 MangaPosterCard(
                                     title = bookmark.manga.title,
                                     thumbnailUrl = bookmark.manga.thumbnailUrl,
@@ -322,6 +429,7 @@ fun MangaHomeScreen(
                                     badge = bookmark.sourceName,
                                     subtitle = progress?.chapterName,
                                     progressFraction = progressFraction(progress),
+                                    offlineChapterCount = offlineCount,
                                     onClick = {
                                         onNavigate(
                                             Config.MangaDetails(
@@ -451,6 +559,7 @@ fun MangaHomeScreen(
                                                 badge = entry.progress.chapterName,
                                                 subtitle = entry.sourceName,
                                                 progressFraction = progressFraction(entry.progress),
+                                                offlineChapterCount = offlineChaptersByMangaKey[entry.compositeKey] ?: 0,
                                                 onRemove = {
                                                     viewModel.onEvent(MangaHomeUiEvent.OnRemoveContinueReading(entry.compositeKey))
                                                 },
@@ -500,6 +609,7 @@ fun MangaHomeScreen(
                                                 badge = null,
                                                 subtitle = progress?.chapterName,
                                                 progressFraction = progressFraction(progress),
+                                                offlineChapterCount = offlineChaptersByMangaKey[key] ?: 0,
                                                 onClick = {
                                                     onNavigate(
                                                         Config.MangaDetails(
@@ -558,6 +668,7 @@ fun MangaHomeScreen(
                                                     badge = null,
                                                     subtitle = progress?.chapterName,
                                                     progressFraction = progressFraction(progress),
+                                                    offlineChapterCount = offlineChaptersByMangaKey[key] ?: 0,
                                                     onClick = {
                                                         onNavigate(
                                                             Config.MangaDetails(
@@ -604,6 +715,7 @@ fun MangaHomeScreen(
                                                 badge = bookmark.sourceName,
                                                 subtitle = progress?.chapterName,
                                                 progressFraction = progressFraction(progress),
+                                                offlineChapterCount = offlineChaptersByMangaKey[bookmark.compositeKey] ?: 0,
                                                 onClick = {
                                                     onNavigate(
                                                         Config.MangaDetails(
@@ -631,18 +743,54 @@ fun MangaHomeScreen(
                 }
 
                 state.mangas.isEmpty() -> {
+                    val hasSourceFilters = state.selectedSource?.hasFilters == true
+                    val emptySubtitle = when {
+                        state.browseMode == MangaBrowseMode.SEARCH && activeFilterSummary.isNotEmpty() -> {
+                            val prefix = if (state.searchQuery.isNotBlank()) "\"${state.searchQuery.trim()}\" with " else ""
+                            "No titles matched $prefix${activeFilterSummary.joinToString(", ")}."
+                        }
+                        state.browseMode == MangaBrowseMode.SEARCH -> {
+                            "Try another query, adjust source filters, or return to Discover."
+                        }
+                        else -> "No titles were returned by ${state.selectedSource?.name ?: "this source"}."
+                    }
                     EmptyMangaState(
                         icon = Icons.Default.Search,
-                        title = "No Results Found",
-                        subtitle = "Try another query, adjust filters, or switch back to Discover.",
-                        actionLabel = if (state.browseMode == MangaBrowseMode.SEARCH) "Back to Discover" else "Reload",
+                        title = if (activeFilterCount > 0) "No Matching Manga Found" else "No Results Found",
+                        subtitle = emptySubtitle,
+                        actionLabel = when {
+                            state.browseMode == MangaBrowseMode.SEARCH && hasSourceFilters -> "Edit Filters"
+                            state.browseMode == MangaBrowseMode.SEARCH -> "Back to Discover"
+                            else -> "Reload"
+                        },
                         onAction = {
-                            if (state.browseMode == MangaBrowseMode.SEARCH) {
-                                viewModel.onEvent(MangaHomeUiEvent.OnSearchQueryChanged(""))
-                                viewModel.onEvent(MangaHomeUiEvent.OnSelectMode(MangaBrowseMode.DISCOVER))
-                            } else {
-                                viewModel.onEvent(MangaHomeUiEvent.OnRetry)
+                            when {
+                                state.browseMode == MangaBrowseMode.SEARCH && hasSourceFilters -> {
+                                    viewModel.onEvent(MangaHomeUiEvent.OnOpenFilters)
+                                }
+                                state.browseMode == MangaBrowseMode.SEARCH -> {
+                                    viewModel.onEvent(MangaHomeUiEvent.OnSearchQueryChanged(""))
+                                    viewModel.onEvent(MangaHomeUiEvent.OnSelectMode(MangaBrowseMode.DISCOVER))
+                                }
+                                else -> viewModel.onEvent(MangaHomeUiEvent.OnRetry)
                             }
+                        },
+                        secondaryActionLabel = when {
+                            state.browseMode == MangaBrowseMode.SEARCH && activeFilterCount > 0 -> "Reset Filters"
+                            state.browseMode == MangaBrowseMode.SEARCH && hasSourceFilters -> "Back to Discover"
+                            else -> null
+                        },
+                        onSecondaryAction = when {
+                            state.browseMode == MangaBrowseMode.SEARCH && activeFilterCount > 0 -> {
+                                { viewModel.onEvent(MangaHomeUiEvent.OnResetFilters) }
+                            }
+                            state.browseMode == MangaBrowseMode.SEARCH && hasSourceFilters -> {
+                                {
+                                    viewModel.onEvent(MangaHomeUiEvent.OnSearchQueryChanged(""))
+                                    viewModel.onEvent(MangaHomeUiEvent.OnSelectMode(MangaBrowseMode.DISCOVER))
+                                }
+                            }
+                            else -> null
                         },
                         modifier = Modifier.padding(top = contentTopPadding, bottom = bottomInset),
                     )
@@ -668,42 +816,21 @@ fun MangaHomeScreen(
                     ) {
                         if (state.browseMode == MangaBrowseMode.SEARCH) {
                             item(span = { GridItemSpan(maxLineSpan) }, key = "search_header_row") {
-                                Row(
-                                    modifier = Modifier.fillMaxWidth().padding(bottom = 4.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                                ) {
-                                    Surface(
-                                        onClick = {
-                                            viewModel.onEvent(MangaHomeUiEvent.OnSearchQueryChanged(""))
-                                            viewModel.onEvent(MangaHomeUiEvent.OnSelectMode(MangaBrowseMode.DISCOVER))
-                                        },
-                                        shape = LocalDesktopButtonShapes.current.compact,
-                                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f),
-                                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.2f)),
-                                    ) {
-                                        Row(
-                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(5.dp),
-                                        ) {
-                                            Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = null, modifier = Modifier.size(14.dp))
-                                            Text("Discover", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
-                                        }
-                                    }
-                                    Text(
-                                        text = if (state.searchQuery.isBlank()) {
-                                            "$sourceName  ›  Filtered Catalog"
-                                        } else {
-                                            "$sourceName  ›  Results for \"${state.searchQuery}\""
-                                        },
-                                        style = MaterialTheme.typography.titleSmall,
-                                        fontWeight = FontWeight.SemiBold,
-                                        color = theme.TextPrimary,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
-                                }
+                                SearchResultsSummaryBanner(
+                                    sourceName = sourceName,
+                                    searchQuery = state.searchQuery,
+                                    resultCount = state.mangas.size,
+                                    hasNextPage = state.hasNextPage,
+                                    hasSourceFilters = activeSource?.hasFilters == true,
+                                    activeFilterCount = activeFilterCount,
+                                    activeFilterSummary = activeFilterSummary,
+                                    onBackToDiscover = {
+                                        viewModel.onEvent(MangaHomeUiEvent.OnSearchQueryChanged(""))
+                                        viewModel.onEvent(MangaHomeUiEvent.OnSelectMode(MangaBrowseMode.DISCOVER))
+                                    },
+                                    onEditFilters = { viewModel.onEvent(MangaHomeUiEvent.OnOpenFilters) },
+                                    onResetFilters = { viewModel.onEvent(MangaHomeUiEvent.OnResetFilters) },
+                                )
                             }
                         }
 
@@ -718,6 +845,7 @@ fun MangaHomeScreen(
                                 badge = null,
                                 subtitle = progress?.chapterName,
                                 progressFraction = progressFraction(progress),
+                                offlineChapterCount = offlineChaptersByMangaKey[key] ?: 0,
                                 onClick = {
                                     onNavigate(
                                         Config.MangaDetails(
@@ -778,6 +906,8 @@ fun MangaHomeScreen(
 
             MangaFloatingHeaderControls(
                 state = state,
+                activeFilterCount = activeFilterCount,
+                isCompactHeader = isCompactHeader,
                 dockPaddingStart = dockPaddingStart,
                 dockPaddingEnd = dockPaddingEnd,
                 topPadding = headerTopPadding,
@@ -827,6 +957,7 @@ fun MangaHomeScreen(
         MangaFilterDialogContent(
             sourceName = state.selectedSource?.name ?: "Source Filters",
             initialFilters = state.filters,
+            defaultFilters = state.defaultFilters,
             onReset = { viewModel.onEvent(MangaHomeUiEvent.OnResetFilters) },
             onApply = { updated -> viewModel.onEvent(MangaHomeUiEvent.OnApplyFilters(updated)) },
             onClose = { viewModel.onEvent(MangaHomeUiEvent.OnCloseFilters) },
@@ -834,9 +965,159 @@ fun MangaHomeScreen(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun SearchResultsSummaryBanner(
+    sourceName: String,
+    searchQuery: String,
+    resultCount: Int,
+    hasNextPage: Boolean,
+    hasSourceFilters: Boolean,
+    activeFilterCount: Int,
+    activeFilterSummary: List<String>,
+    onBackToDiscover: () -> Unit,
+    onEditFilters: () -> Unit,
+    onResetFilters: () -> Unit,
+) {
+    val theme = LocalDesktopTheme.current
+    val compactShape = LocalDesktopButtonShapes.current.compact
+
+    Surface(
+        shape = RoundedCornerShape(14.dp),
+        color = theme.SurfaceCard.copy(alpha = 0.72f),
+        border = BorderStroke(1.dp, theme.Divider.copy(alpha = 0.5f)),
+        modifier = Modifier.fillMaxWidth().padding(bottom = 6.dp),
+    ) {
+        Column(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Row(
+                    modifier = Modifier.weight(1f),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Surface(
+                        onClick = onBackToDiscover,
+                        shape = compactShape,
+                        color = theme.SurfaceElevated.copy(alpha = 0.8f),
+                        border = BorderStroke(1.dp, theme.Divider.copy(alpha = 0.5f)),
+                        modifier = Modifier.pointerHoverIcon(PointerIcon.Hand),
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp),
+                        ) {
+                            Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = null, modifier = Modifier.size(14.dp))
+                            Text("Discover", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                        }
+                    }
+
+                    Text(
+                        text = if (searchQuery.isBlank()) {
+                            "$sourceName  ›  Filtered Catalog"
+                        } else {
+                            "$sourceName  ›  \"${searchQuery.trim()}\""
+                        },
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.SemiBold,
+                        color = theme.TextPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false),
+                    )
+
+                    Surface(
+                        shape = RoundedCornerShape(6.dp),
+                        color = theme.SurfaceElevated.copy(alpha = 0.65f),
+                    ) {
+                        Text(
+                            text = "$resultCount${if (hasNextPage) "+" else ""} titles",
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = theme.TextMuted,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                        )
+                    }
+                }
+
+                if (hasSourceFilters) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        if (activeFilterCount > 0) {
+                            DesktopTextButton(onClick = onResetFilters) {
+                                Text("Reset Filters", fontSize = 11.sp, color = theme.TextMuted)
+                            }
+                        }
+                        DesktopOutlinedButton(
+                            onClick = onEditFilters,
+                            modifier = Modifier.height(30.dp),
+                        ) {
+                            Icon(Icons.Default.FilterList, contentDescription = null, modifier = Modifier.size(14.dp))
+                            Spacer(Modifier.width(5.dp))
+                            Text(
+                                text = if (activeFilterCount > 0) "Filters ($activeFilterCount)" else "Edit Filters",
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                        }
+                    }
+                }
+            }
+
+            if (activeFilterSummary.isNotEmpty()) {
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    activeFilterSummary.forEach { summary ->
+                        val isExcluded = summary.startsWith("-") || summary.startsWith("Exclude:")
+                        Surface(
+                            shape = RoundedCornerShape(6.dp),
+                            color = if (isExcluded) {
+                                MaterialTheme.colorScheme.error.copy(alpha = 0.14f)
+                            } else {
+                                MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
+                            },
+                            border = BorderStroke(
+                                1.dp,
+                                if (isExcluded) {
+                                    MaterialTheme.colorScheme.error.copy(alpha = 0.35f)
+                                } else {
+                                    MaterialTheme.colorScheme.primary.copy(alpha = 0.32f)
+                                },
+                            ),
+                        ) {
+                            Text(
+                                text = summary,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = if (isExcluded) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 @Composable
 private fun MangaFloatingHeaderControls(
     state: MangaHomeUiState,
+    activeFilterCount: Int,
+    isCompactHeader: Boolean,
     dockPaddingStart: Dp,
     dockPaddingEnd: Dp,
     topPadding: Dp,
@@ -854,7 +1135,6 @@ private fun MangaFloatingHeaderControls(
     val isLightMode = theme.isLightMode
     val performanceModeEnabled by AppearanceConfig.performanceModeEnabled.collectAsState()
     val switcherShapes = LocalDesktopButtonShapes.current
-    val barShape = RoundedCornerShape(24.dp)
 
     var showSourceMenu by remember { mutableStateOf(false) }
 
@@ -889,18 +1169,19 @@ private fun MangaFloatingHeaderControls(
         )
     }
 
-    BoxWithConstraints(
+    val headerHeight = if (isCompactHeader) 92.dp else 50.dp
+    val barShape = RoundedCornerShape(if (isCompactHeader) 20.dp else 25.dp)
+
+    Box(
         modifier = Modifier
             .fillMaxWidth()
             .padding(start = dockPaddingStart, end = dockPaddingEnd, top = topPadding),
         contentAlignment = Alignment.Center,
     ) {
-        val isWide = maxWidth >= 960.dp
-
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(48.dp)
+                .height(headerHeight)
                 .shadow(elevation = if (isAmoled) 0.dp else 16.dp, shape = barShape, clip = false)
                 .clip(barShape)
                 .then(hazeModifier)
@@ -914,19 +1195,12 @@ private fun MangaFloatingHeaderControls(
                     ),
                     shape = barShape,
                 )
-                .padding(horizontal = 14.dp),
+                .padding(horizontal = 14.dp, vertical = if (isCompactHeader) 8.dp else 0.dp),
             contentAlignment = Alignment.Center,
         ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
-            ) {
-                // Left Cluster: Brand + Source Switcher + Mode Switcher
+            val sourceAndModeCluster: @Composable (Modifier) -> Unit = { clusterModifier ->
                 Row(
-                    modifier = Modifier
-                        .weight(1f, fill = false)
-                        .horizontalScroll(rememberScrollState()),
+                    modifier = clusterModifier.horizontalScroll(rememberScrollState()),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
@@ -1109,110 +1383,218 @@ private fun MangaFloatingHeaderControls(
                         }
                     }
                 }
+            }
 
-                Spacer(Modifier.width(12.dp))
-
-                // Right Cluster: Inline Search Pill + Filters + Refresh + Extensions
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    if (state.activeSources.isNotEmpty()) {
-                        Surface(
-                            shape = switcherShapes.medium,
-                            color = if (isLightMode) theme.SurfaceElevated.copy(alpha = 0.72f) else Color.White.copy(alpha = 0.07f),
-                            border = BorderStroke(
-                                0.5.dp,
-                                if (state.browseMode == MangaBrowseMode.SEARCH) {
-                                    MaterialTheme.colorScheme.primary.copy(alpha = 0.65f)
-                                } else if (isLightMode) {
-                                    theme.Divider.copy(alpha = 0.5f)
-                                } else {
-                                    Color.White.copy(alpha = 0.14f)
-                                },
-                            ),
-                            modifier = Modifier
-                                .width(if (isWide) 235.dp else 170.dp)
-                                .height(32.dp),
+            val searchBoxCluster: @Composable (Modifier) -> Unit = { searchModifier ->
+                if (state.activeSources.isNotEmpty() || state.browseMode == MangaBrowseMode.BOOKMARKS) {
+                    val isBookmarkSearch = state.browseMode == MangaBrowseMode.BOOKMARKS
+                    val searchActive = state.browseMode == MangaBrowseMode.SEARCH || (isBookmarkSearch && state.searchQuery.isNotBlank())
+                    val placeholderText = if (isBookmarkSearch) {
+                        "Filter bookmarks..."
+                    } else {
+                        "Search ${state.selectedSource?.name ?: "manga"}..."
+                    }
+                    Surface(
+                        shape = switcherShapes.medium,
+                        color = if (isLightMode) theme.SurfaceElevated.copy(alpha = 0.78f) else Color.White.copy(alpha = 0.08f),
+                        border = BorderStroke(
+                            1.dp,
+                            when {
+                                searchActive -> MaterialTheme.colorScheme.primary.copy(alpha = 0.7f)
+                                isLightMode -> theme.Divider.copy(alpha = 0.55f)
+                                else -> Color.White.copy(alpha = 0.16f)
+                            },
+                        ),
+                        modifier = searchModifier.height(34.dp),
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxSize().padding(start = 10.dp, end = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
                         ) {
-                            Row(
-                                modifier = Modifier.fillMaxSize().padding(horizontal = 10.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Default.Search,
-                                    contentDescription = null,
-                                    tint = if (state.browseMode == MangaBrowseMode.SEARCH) MaterialTheme.colorScheme.primary else theme.TextMuted,
-                                    modifier = Modifier
-                                        .size(15.dp)
-                                        .clickable { onSubmitSearch() },
-                                )
-                                Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
-                                    if (state.searchQuery.isEmpty()) {
-                                        Text(
-                                            text = "Search manga...",
-                                            fontSize = 12.sp,
-                                            color = theme.TextMuted,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                        )
-                                    }
-                                    BasicTextField(
-                                        value = state.searchQuery,
-                                        onValueChange = onSearchQueryChanged,
-                                        singleLine = true,
-                                        textStyle = TextStyle(color = theme.TextPrimary, fontSize = 12.sp),
-                                        cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
-                                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                                        keyboardActions = KeyboardActions(onSearch = { onSubmitSearch() }),
-                                        modifier = Modifier.fillMaxWidth(),
+                            Icon(
+                                imageVector = Icons.Default.Search,
+                                contentDescription = null,
+                                tint = if (searchActive) MaterialTheme.colorScheme.primary else theme.TextMuted,
+                                modifier = Modifier
+                                    .size(15.dp)
+                                    .pointerHoverIcon(PointerIcon.Hand)
+                                    .clickable {
+                                        if (!isBookmarkSearch || state.selectedSource != null) {
+                                            onSubmitSearch()
+                                        }
+                                    },
+                            )
+                            Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
+                                if (state.searchQuery.isEmpty()) {
+                                    Text(
+                                        text = placeholderText,
+                                        fontSize = 12.sp,
+                                        color = theme.TextMuted,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
                                     )
                                 }
-                                if (state.searchQuery.isNotEmpty() || state.browseMode == MangaBrowseMode.SEARCH) {
-                                    Icon(
-                                        imageVector = Icons.Default.Clear,
-                                        contentDescription = "Clear search",
-                                        tint = theme.TextMuted,
-                                        modifier = Modifier
-                                            .size(14.dp)
-                                            .clip(CircleShape)
-                                            .clickable {
-                                                onSearchQueryChanged("")
-                                                if (state.browseMode == MangaBrowseMode.SEARCH) {
-                                                    onSelectMode(MangaBrowseMode.DISCOVER)
-                                                }
-                                            },
-                                    )
+                                BasicTextField(
+                                    value = state.searchQuery,
+                                    onValueChange = onSearchQueryChanged,
+                                    singleLine = true,
+                                    textStyle = TextStyle(color = theme.TextPrimary, fontSize = 12.5.sp),
+                                    cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+                                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                                    keyboardActions = KeyboardActions(onSearch = { onSubmitSearch() }),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .desktopTextInputFocus(
+                                            shape = RoundedCornerShape(6.dp),
+                                            showRing = false,
+                                        )
+                                        .onPreviewKeyEvent { keyEvent ->
+                                            if (keyEvent.type == KeyEventType.KeyDown &&
+                                                (keyEvent.key == Key.Enter || keyEvent.key == Key.NumPadEnter)
+                                            ) {
+                                                onSubmitSearch()
+                                                true
+                                            } else {
+                                                false
+                                            }
+                                        },
+                                )
+                            }
+                            if (state.searchQuery.isNotEmpty() || state.browseMode == MangaBrowseMode.SEARCH) {
+                                Icon(
+                                    imageVector = Icons.Default.Clear,
+                                    contentDescription = "Clear search",
+                                    tint = theme.TextMuted,
+                                    modifier = Modifier
+                                        .size(15.dp)
+                                        .clip(CircleShape)
+                                        .pointerHoverIcon(PointerIcon.Hand)
+                                        .clickable {
+                                            onSearchQueryChanged("")
+                                            if (state.browseMode == MangaBrowseMode.SEARCH) {
+                                                onSelectMode(MangaBrowseMode.DISCOVER)
+                                            }
+                                        },
+                                )
+                            }
+                            if (state.searchQuery.isNotBlank() && state.selectedSource != null) {
+                                Surface(
+                                    onClick = onSubmitSearch,
+                                    shape = switcherShapes.compact,
+                                    color = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.height(22.dp).pointerHoverIcon(PointerIcon.Hand),
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 7.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(3.dp),
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.AutoMirrored.Filled.ArrowForward,
+                                            contentDescription = "Submit Search",
+                                            tint = MaterialTheme.colorScheme.onPrimary,
+                                            modifier = Modifier.size(12.dp),
+                                        )
+                                    }
                                 }
                             }
                         }
                     }
+                }
+            }
 
-                    if (state.selectedSource?.hasFilters == true) {
+            if (isCompactHeader) {
+                Column(
+                    modifier = Modifier.fillMaxSize(),
+                    verticalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        sourceAndModeCluster(Modifier.weight(1f))
+                        Spacer(Modifier.width(8.dp))
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            if (state.activeSources.isNotEmpty()) {
+                                HeaderIconCapsuleButton(
+                                    icon = Icons.Default.Refresh,
+                                    label = null,
+                                    contentDescription = "Reload",
+                                    onClick = onRefresh,
+                                )
+                            }
+                            HeaderIconCapsuleButton(
+                                icon = Icons.Default.Extension,
+                                label = "Sources",
+                                contentDescription = "Mihon Extensions",
+                                onClick = onOpenExtensions,
+                            )
+                        }
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        searchBoxCluster(Modifier.weight(1f))
+                        if (state.selectedSource?.hasFilters == true) {
+                            HeaderIconCapsuleButton(
+                                icon = Icons.Default.FilterList,
+                                label = if (activeFilterCount > 0) "Filters ($activeFilterCount)" else "Filters",
+                                contentDescription = "Source Filters",
+                                isActive = activeFilterCount > 0,
+                                onClick = onOpenFilters,
+                            )
+                        }
+                    }
+                }
+            } else {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    sourceAndModeCluster(Modifier.weight(1f, fill = false))
+
+                    Spacer(Modifier.width(12.dp))
+
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        searchBoxCluster(Modifier.width(265.dp))
+
+                        if (state.selectedSource?.hasFilters == true) {
+                            HeaderIconCapsuleButton(
+                                icon = Icons.Default.FilterList,
+                                label = if (activeFilterCount > 0) "Filters ($activeFilterCount)" else "Filters",
+                                contentDescription = "Source Filters",
+                                isActive = activeFilterCount > 0,
+                                onClick = onOpenFilters,
+                            )
+                        }
+
+                        if (state.activeSources.isNotEmpty()) {
+                            HeaderIconCapsuleButton(
+                                icon = Icons.Default.Refresh,
+                                label = null,
+                                contentDescription = "Reload",
+                                onClick = onRefresh,
+                            )
+                        }
+
                         HeaderIconCapsuleButton(
-                            icon = Icons.Default.FilterList,
-                            label = if (isWide) "Filters" else null,
-                            contentDescription = "Source Filters",
-                            onClick = onOpenFilters,
+                            icon = Icons.Default.Extension,
+                            label = "Sources",
+                            contentDescription = "Mihon Extensions",
+                            onClick = onOpenExtensions,
                         )
                     }
-
-                    if (state.activeSources.isNotEmpty()) {
-                        HeaderIconCapsuleButton(
-                            icon = Icons.Default.Refresh,
-                            label = null,
-                            contentDescription = "Reload",
-                            onClick = onRefresh,
-                        )
-                    }
-
-                    HeaderIconCapsuleButton(
-                        icon = Icons.Default.Extension,
-                        label = if (isWide) "Sources" else null,
-                        contentDescription = "Mihon Extensions",
-                        onClick = onOpenExtensions,
-                    )
                 }
             }
         }
@@ -1224,6 +1606,7 @@ private fun HeaderIconCapsuleButton(
     icon: androidx.compose.ui.graphics.vector.ImageVector,
     label: String?,
     contentDescription: String,
+    isActive: Boolean = false,
     onClick: () -> Unit,
 ) {
     val theme = LocalDesktopTheme.current
@@ -1236,17 +1619,21 @@ private fun HeaderIconCapsuleButton(
         onClick = onClick,
         interactionSource = interaction,
         shape = shape,
-        color = if (isHovered) {
-            if (isLightMode) Color.Black.copy(alpha = 0.08f) else Color.White.copy(alpha = 0.13f)
-        } else {
-            if (isLightMode) theme.SurfaceElevated.copy(alpha = 0.7f) else Color.White.copy(alpha = 0.07f)
+        color = when {
+            isActive -> MaterialTheme.colorScheme.primary.copy(alpha = if (isHovered) 0.24f else 0.16f)
+            isHovered -> if (isLightMode) Color.Black.copy(alpha = 0.08f) else Color.White.copy(alpha = 0.13f)
+            else -> if (isLightMode) theme.SurfaceElevated.copy(alpha = 0.7f) else Color.White.copy(alpha = 0.07f)
         },
         border = BorderStroke(
             0.5.dp,
-            if (isLightMode) theme.Divider.copy(alpha = 0.5f) else Color.White.copy(alpha = 0.14f),
+            when {
+                isActive -> MaterialTheme.colorScheme.primary.copy(alpha = 0.65f)
+                isLightMode -> theme.Divider.copy(alpha = 0.5f)
+                else -> Color.White.copy(alpha = 0.14f)
+            },
         ),
         modifier = Modifier
-            .height(32.dp)
+            .height(34.dp)
             .pointerHoverIcon(PointerIcon.Hand)
             .desktopInteractiveFocus(interactionSource = interaction, shape = shape),
     ) {
@@ -1258,7 +1645,7 @@ private fun HeaderIconCapsuleButton(
             Icon(
                 imageVector = icon,
                 contentDescription = contentDescription,
-                tint = theme.TextPrimary,
+                tint = if (isActive) MaterialTheme.colorScheme.primary else theme.TextPrimary,
                 modifier = Modifier.size(15.dp),
             )
             if (label != null) {
@@ -1266,7 +1653,7 @@ private fun HeaderIconCapsuleButton(
                     text = label,
                     fontSize = 12.sp,
                     fontWeight = FontWeight.SemiBold,
-                    color = theme.TextPrimary,
+                    color = if (isActive) MaterialTheme.colorScheme.primary else theme.TextPrimary,
                 )
             }
         }
@@ -1286,6 +1673,7 @@ private fun MangaPosterCard(
     badge: String?,
     subtitle: String? = null,
     progressFraction: Float? = null,
+    offlineChapterCount: Int = 0,
     onRemove: (() -> Unit)? = null,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
@@ -1397,6 +1785,34 @@ private fun MangaPosterCard(
                                 color = Color.White,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+
+                    if (offlineChapterCount > 0 && !(onRemove != null && isActiveVisual)) {
+                        Row(
+                            modifier = Modifier
+                                .align(Alignment.TopEnd)
+                                .padding(7.dp)
+                                .clip(RoundedCornerShape(6.dp))
+                                .background(Color(0xFF0F291E).copy(alpha = 0.86f))
+                                .border(0.5.dp, Color(0xFF4ADE80).copy(alpha = 0.5f), RoundedCornerShape(6.dp))
+                                .padding(horizontal = 6.dp, vertical = 2.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(3.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.DownloadDone,
+                                contentDescription = "$offlineChapterCount chapters offline",
+                                tint = Color(0xFF4ADE80),
+                                modifier = Modifier.size(10.dp),
+                            )
+                            Text(
+                                text = "$offlineChapterCount",
+                                fontSize = 9.5.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = Color.White,
+                                maxLines = 1,
                             )
                         }
                     }
@@ -1529,11 +1945,13 @@ private fun EmptyMangaState(
     subtitle: String,
     actionLabel: String?,
     onAction: () -> Unit,
+    secondaryActionLabel: String? = null,
+    onSecondaryAction: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     Box(modifier = modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
         Card(
-            modifier = Modifier.widthIn(max = 440.dp).fillMaxWidth().padding(24.dp),
+            modifier = Modifier.widthIn(max = 460.dp).fillMaxWidth().padding(24.dp),
             shape = RoundedCornerShape(20.dp),
             colors = CardDefaults.cardColors(
                 containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
@@ -1563,233 +1981,22 @@ private fun EmptyMangaState(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     textAlign = TextAlign.Center,
                 )
-                if (actionLabel != null) {
+                if (actionLabel != null || (secondaryActionLabel != null && onSecondaryAction != null)) {
                     Spacer(Modifier.height(6.dp))
-                    DesktopButton(onClick = onAction, modifier = Modifier.height(40.dp)) {
-                        Text(actionLabel, fontWeight = FontWeight.SemiBold)
-                    }
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun MangaFilterDialogContent(
-    sourceName: String,
-    initialFilters: List<MihonFilterDto>,
-    onReset: () -> Unit,
-    onApply: (List<MihonFilterDto>) -> Unit,
-    onClose: () -> Unit,
-) {
-    val editable = remember(initialFilters) {
-        mutableStateListOf<MihonFilterDto>().apply { addAll(initialFilters) }
-    }
-    val listState = rememberLazyListState()
-
-    Column(
-        modifier = Modifier.fillMaxSize().padding(24.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp),
-    ) {
-        Text("$sourceName — Search Filters", fontSize = 20.sp, fontWeight = FontWeight.Bold)
-
-        Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
-            if (editable.isEmpty()) {
-                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    Text("No filters returned by this source.", color = MaterialTheme.colorScheme.onSurfaceVariant)
-                }
-            } else {
-                LazyColumn(
-                    state = listState,
-                    contentPadding = PaddingValues(end = 14.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                    modifier = Modifier.fillMaxSize(),
-                ) {
-                    itemsIndexed(editable, key = { idx, f -> "${idx}_${f.type}_${f.name}" }) { idx, filter ->
-                        MangaFilterRow(
-                            filter = filter,
-                            onChange = { updated -> editable[idx] = updated },
-                        )
-                    }
-                }
-                DesktopVerticalScrollbar(
-                    listState = listState,
-                    modifier = Modifier.align(Alignment.CenterEnd).fillMaxHeight(),
-                )
-            }
-        }
-
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.End),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            DesktopOutlinedButton(onClick = onReset, modifier = Modifier.height(40.dp)) {
-                Text("Reset")
-            }
-            DesktopOutlinedButton(onClick = onClose, modifier = Modifier.height(40.dp)) {
-                Text("Cancel")
-            }
-            DesktopButton(onClick = { onApply(editable.toList()) }, modifier = Modifier.height(40.dp)) {
-                Text("Apply Filters")
-            }
-        }
-    }
-}
-
-@Composable
-private fun MangaFilterRow(
-    filter: MihonFilterDto,
-    onChange: (MihonFilterDto) -> Unit,
-) {
-    val theme = LocalDesktopTheme.current
-    when (filter.type) {
-        "header" -> {
-            Text(
-                text = filter.name,
-                fontSize = 13.sp,
-                fontWeight = FontWeight.Bold,
-                color = MaterialTheme.colorScheme.primary,
-                modifier = Modifier.padding(top = 8.dp),
-            )
-        }
-        "separator" -> HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.3f))
-        "checkbox" -> {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(8.dp))
-                    .clickable { onChange(filter.copy(stateBoolean = !(filter.stateBoolean ?: false))) }
-                    .padding(horizontal = 8.dp, vertical = 4.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                Checkbox(
-                    checked = filter.stateBoolean ?: false,
-                    onCheckedChange = { onChange(filter.copy(stateBoolean = it)) },
-                )
-                Text(filter.name, fontSize = 13.sp)
-            }
-        }
-        "tristate" -> {
-            val stateVal = filter.stateInt ?: 0
-            val toggleState = when (stateVal) {
-                1 -> ToggleableState.On
-                2 -> ToggleableState.Indeterminate
-                else -> ToggleableState.Off
-            }
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(8.dp))
-                    .clickable { onChange(filter.copy(stateInt = (stateVal + 1) % 3)) }
-                    .padding(horizontal = 8.dp, vertical = 4.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                TriStateCheckbox(
-                    state = toggleState,
-                    onClick = { onChange(filter.copy(stateInt = (stateVal + 1) % 3)) },
-                )
-                Column {
-                    Text(filter.name, fontSize = 13.sp)
-                    Text(
-                        when (stateVal) {
-                            1 -> "Included"
-                            2 -> "Excluded"
-                            else -> "Ignored"
-                        },
-                        fontSize = 10.sp,
-                        color = theme.TextMuted,
-                    )
-                }
-            }
-        }
-        "text" -> {
-            OutlinedTextField(
-                value = filter.stateString ?: "",
-                onValueChange = { onChange(filter.copy(stateString = it)) },
-                label = { Text(filter.name) },
-                singleLine = true,
-                modifier = Modifier.fillMaxWidth(),
-            )
-        }
-        "select" -> {
-            var expanded by remember { mutableStateOf(false) }
-            val idx = (filter.stateInt ?: 0).coerceIn(0, (filter.values.size - 1).coerceAtLeast(0))
-            val currentLabel = filter.values.getOrElse(idx) { "" }
-            Row(
-                modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text(filter.name, fontSize = 13.sp, fontWeight = FontWeight.Medium)
-                Box {
-                    DesktopOutlinedButton(onClick = { expanded = true }, modifier = Modifier.height(36.dp)) {
-                        Text(currentLabel.ifBlank { "Select" }, fontSize = 12.sp)
-                        Spacer(Modifier.width(4.dp))
-                        Icon(Icons.Default.ArrowDropDown, contentDescription = null, modifier = Modifier.size(16.dp))
-                    }
-                    AppDropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
-                        filter.values.forEachIndexed { valueIdx, label ->
-                            DropdownMenuItem(
-                                text = { Text(label, fontSize = 12.sp) },
-                                onClick = {
-                                    onChange(filter.copy(stateInt = valueIdx))
-                                    expanded = false
-                                },
-                            )
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        if (actionLabel != null) {
+                            DesktopButton(onClick = onAction, modifier = Modifier.height(40.dp)) {
+                                Text(actionLabel, fontWeight = FontWeight.SemiBold)
+                            }
                         }
-                    }
-                }
-            }
-        }
-        "sort" -> {
-            val activeIdx = filter.sortIndex ?: 0
-            val ascending = filter.sortAscending ?: false
-            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Text(filter.name, fontSize = 13.sp, fontWeight = FontWeight.Medium)
-                Row(
-                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    filter.values.forEachIndexed { idx, label ->
-                        val selected = idx == activeIdx
-                        DesktopMaterialFilterChip(
-                            selected = selected,
-                            onClick = {
-                                val nextAsc = if (selected) !ascending else false
-                                onChange(filter.copy(sortIndex = idx, sortAscending = nextAsc))
-                            },
-                            label = {
-                                val arrow = if (selected) (if (ascending) " ↑" else " ↓") else ""
-                                Text("$label$arrow", fontSize = 11.sp)
-                            },
-                        )
-                    }
-                }
-            }
-        }
-        "group" -> {
-            Surface(
-                shape = RoundedCornerShape(10.dp),
-                color = theme.SurfaceElevated.copy(alpha = 0.5f),
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                Column(
-                    modifier = Modifier.padding(12.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    Text(filter.name, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
-                    filter.children.forEachIndexed { childIdx, child ->
-                        MangaFilterRow(
-                            filter = child,
-                            onChange = { updatedChild ->
-                                val mutable = filter.children.toMutableList()
-                                mutable[childIdx] = updatedChild
-                                onChange(filter.copy(children = mutable))
-                            },
-                        )
+                        if (secondaryActionLabel != null && onSecondaryAction != null) {
+                            DesktopOutlinedButton(onClick = onSecondaryAction, modifier = Modifier.height(40.dp)) {
+                                Text(secondaryActionLabel, fontWeight = FontWeight.SemiBold)
+                            }
+                        }
                     }
                 }
             }

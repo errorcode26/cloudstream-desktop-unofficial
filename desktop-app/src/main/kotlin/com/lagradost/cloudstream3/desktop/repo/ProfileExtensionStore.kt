@@ -23,6 +23,7 @@ object ProfileExtensionStore {
 
     const val PROFILE_REPOS_KEY = "profile_repos_v1"
     const val PROFILE_EXTENSIONS_KEY = "profile_extensions_v1"
+    const val PROFILE_QUARANTINED_KEY = "profile_quarantined_plugins_v1"
     const val CAS_INDEX_KEY = "cas_blob_index_v1"
     const val MIGRATION_DONE_KEY = "cas_profile_migration_v1_done"
 
@@ -268,12 +269,70 @@ object ProfileExtensionStore {
         sweepUnreferencedBlobsLocked()
     }
 
+    suspend fun restoreProfileEntry(
+        entry: ProfileExtensionEntry,
+        profileId: Int = DesktopDataStore.activeProfileId,
+    ) = mutex.withLock {
+        upsertProfileExtensionLocked(profileId, entry)
+    }
+
+    fun quarantineIdentityKey(jarFile: File): String? {
+        extractHashFromCasFile(jarFile)?.let { return "cas:$it" }
+        return runCatching { jarFile.canonicalPath.replace('\\', '/').lowercase() }.getOrNull()
+    }
+
+    fun getProfileQuarantinedMap(profileId: Int = DesktopDataStore.activeProfileId): Map<String, String> {
+        val raw = DesktopDataStore.getProfileKey<String>(PROFILE_QUARANTINED_KEY, profileId) ?: return emptyMap()
+        if (raw.isBlank()) return emptyMap()
+        return runCatching {
+            PluginNetworkClient.mapper.readValue(raw, object : TypeReference<Map<String, String>>() {})
+        }.getOrDefault(emptyMap())
+    }
+
+    fun markQuarantinedForProfile(
+        jarFile: File,
+        error: String,
+        profileId: Int = DesktopDataStore.activeProfileId,
+    ) {
+        val key = quarantineIdentityKey(jarFile) ?: return
+        val map = getProfileQuarantinedMap(profileId).toMutableMap()
+        map[key] = error.take(400)
+        DesktopDataStore.setProfileKey(PROFILE_QUARANTINED_KEY, PluginNetworkClient.mapper.writeValueAsString(map), profileId)
+    }
+
+    fun clearQuarantineForProfile(
+        jarFile: File,
+        profileId: Int = DesktopDataStore.activeProfileId,
+    ) {
+        val key = quarantineIdentityKey(jarFile) ?: return
+        val map = getProfileQuarantinedMap(profileId).toMutableMap()
+        if (map.remove(key) != null) {
+            DesktopDataStore.setProfileKey(PROFILE_QUARANTINED_KEY, PluginNetworkClient.mapper.writeValueAsString(map), profileId)
+        }
+    }
+
+    fun isQuarantinedForProfile(
+        jarFile: File,
+        profileId: Int = DesktopDataStore.activeProfileId,
+    ): Boolean {
+        val key = quarantineIdentityKey(jarFile) ?: return false
+        if (getProfileQuarantinedMap(profileId).containsKey(key)) return true
+        // Only fall back to adjacent disk .load_failed markers for non-CAS legacy archives;
+        // shared .cas files must stay isolated per profile.
+        if (extractHashFromCasFile(jarFile) != null) return false
+        val parent = jarFile.parentFile ?: return false
+        return File(parent, "${jarFile.name}.load_failed").exists() ||
+            File(parent, "${jarFile.nameWithoutExtension}.load_failed").exists() ||
+            File(parent, "${jarFile.nameWithoutExtension}.d2j_failed").exists()
+    }
+
     /**
      * Deletes all per-profile extension/repo metadata for [profileId] and runs RefCount GC.
      */
     suspend fun removeProfileDataAndSweep(profileId: Int): CasGcReport = mutex.withLock {
         DesktopDataStore.removeProfileKey(PROFILE_EXTENSIONS_KEY, profileId)
         DesktopDataStore.removeProfileKey(PROFILE_REPOS_KEY, profileId)
+        DesktopDataStore.removeProfileKey(PROFILE_QUARANTINED_KEY, profileId)
         DesktopDataStore.clearTrustedPluginsForProfile(profileId)
         DesktopDataStore.removeProfileKey(PREF_ACTIVE_PROVIDERS_LEGACY, profileId)
         DesktopDataStore.removeProfileKey(PREF_SELECTED_PROVIDER_LEGACY, profileId)

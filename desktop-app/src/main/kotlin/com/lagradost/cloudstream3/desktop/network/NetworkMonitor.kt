@@ -29,9 +29,25 @@ object NetworkMonitor {
 
     suspend fun checkConnectivity(): Boolean = withContext(Dispatchers.IO) {
         _isChecking.value = true
+        var measuredRttMs = 0L
         val online = try {
-            testSocket("1.1.1.1", 53) || testSocket("8.8.8.8", 53) || testHttp()
-        } catch (e: Exception) {
+            val probe1Start = System.nanoTime()
+            if (testSocket("1.1.1.1", 53)) {
+                measuredRttMs = (System.nanoTime() - probe1Start) / 1_000_000L
+                true
+            } else {
+                val probe2Start = System.nanoTime()
+                if (testSocket("8.8.8.8", 53)) {
+                    measuredRttMs = (System.nanoTime() - probe2Start) / 1_000_000L
+                    true
+                } else {
+                    val httpStart = System.nanoTime()
+                    val ok = testHttp()
+                    measuredRttMs = (System.nanoTime() - httpStart) / 1_000_000L
+                    ok
+                }
+            }
+        } catch (_: Exception) {
             false
         } finally {
             _isChecking.value = false
@@ -41,6 +57,7 @@ object NetworkMonitor {
             _isOnline.value = online
             AppLogger.i("Network state changed: isOnline = $online")
         }
+        NetworkHealthMonitor.recordProbeResult(online, measuredRttMs)
         online
     }
 

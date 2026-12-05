@@ -36,21 +36,7 @@ fun SettingsDiagnostics(
     val lastRunTime = diagState.lastRunTime
     var copiedNet by remember { mutableStateOf(false) }
 
-    val scrollState = rememberScrollState()
-    var containerCoordinates by remember { mutableStateOf<androidx.compose.ui.layout.LayoutCoordinates?>(null) }
-
-    CompositionLocalProvider(
-        LocalSettingsScrollState provides scrollState,
-        LocalScrollContainerCoordinates provides containerCoordinates,
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .onGloballyPositioned { containerCoordinates = it }
-                .verticalScroll(scrollState)
-                .padding(end = 16.dp),
-            verticalArrangement = Arrangement.spacedBy(24.dp),
-        ) {
+    SettingsScrollablePage(verticalSpacing = 24.dp) {
             Text(
                 text = "Network Diagnostics",
                 style = MaterialTheme.typography.headlineSmall,
@@ -221,8 +207,7 @@ fun SettingsDiagnostics(
                 }
             }
 
-            Spacer(modifier = Modifier.height(32.dp))
-        }
+            Spacer(modifier = Modifier.height(8.dp))
     }
 }
 

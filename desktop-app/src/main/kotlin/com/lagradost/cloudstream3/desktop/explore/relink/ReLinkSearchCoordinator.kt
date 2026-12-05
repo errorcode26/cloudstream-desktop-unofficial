@@ -11,6 +11,8 @@ import com.lagradost.runtime.executor.SafePluginInvoker
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import java.util.Locale
 import java.util.concurrent.CopyOnWriteArrayList
@@ -19,6 +21,7 @@ object ReLinkSearchCoordinator {
     private val NON_ALPHANUMERIC_REGEX = Regex("[^a-z0-9]")
     private val WHITESPACE_REGEX = Regex("\\s+")
     private val STOP_WORDS = setOf("the", "a", "an", "and", "of", "in", "to", "for", "with", "on", "at", "by", "from", "season", "episode")
+    private val searchSemaphore = Semaphore(4)
 
     fun isTitleRelevant(targetTitle: String, candidateTitle: String): Boolean {
         val targetNorm = NON_ALPHANUMERIC_REGEX.replace(
@@ -103,33 +106,37 @@ object ReLinkSearchCoordinator {
 
         val jobs = activeProviders.map { provider ->
             launch(Dispatchers.IO) {
-                try {
-                    val res = SafePluginInvoker.invokeOrNull(
-                        tag = "ReLink:Search:${provider.name}",
-                        timeoutMs = 4000L,
-                    ) {
-                        provider.search(cleanTitle, 1)
-                    }
+                searchSemaphore.withPermit {
+                    try {
+                        val res = SafePluginInvoker.invokeOrNull(
+                            tag = "ReLink:Search:${provider.name}",
+                            timeoutMs = 4000L,
+                        ) {
+                            provider.search(cleanTitle, 1)
+                        }
 
-                    val items = res?.items
-                    if (!items.isNullOrEmpty()) {
-                        val valid = items.filter { isTitleRelevant(cleanTitle, it.name) }.map { resp ->
-                            val meta = CardTitleSanitizer.sanitize(resp.name)
-                            ProviderMatch(
-                                providerName = provider.name,
-                                searchResponse = resp,
-                                displayTitle = meta.displayTitle,
-                                qualityText = meta.qualityText,
-                                hasSub = meta.hasSub,
-                                hasDub = meta.hasDub,
-                            )
+                        val items = res?.items
+                        if (!items.isNullOrEmpty()) {
+                            val valid = items.filter { isTitleRelevant(cleanTitle, it.name) }.map { resp ->
+                                val meta = CardTitleSanitizer.sanitize(resp.name)
+                                ProviderMatch(
+                                    providerName = provider.name,
+                                    searchResponse = resp,
+                                    displayTitle = meta.displayTitle,
+                                    qualityText = meta.qualityText,
+                                    hasSub = meta.hasSub,
+                                    hasDub = meta.hasDub,
+                                )
+                            }
+                            if (valid.isNotEmpty()) {
+                                aggregatedMatches.addAll(valid)
+                                if (!refresh) onUpdate(aggregatedMatches.toList())
+                            }
                         }
-                        if (valid.isNotEmpty()) {
-                            aggregatedMatches.addAll(valid)
-                            if (!refresh) onUpdate(aggregatedMatches.toList())
-                        }
+                    } catch (e: Exception) {
+                        com.lagradost.common.logging.AppLogger.d("ReLinkSearchCoordinator", "Provider search error for ${provider.name}: ${e.message}")
                     }
-                } catch (e: Exception) { com.lagradost.common.logging.AppLogger.d("ReLinkSearchCoordinator", "Provider search error for ${provider.name}: ${e.message}") }
+                }
             }
         }
         jobs.forEach { it.join() }

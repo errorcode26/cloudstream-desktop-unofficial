@@ -39,6 +39,7 @@ fun AppStartupSplashScreen() {
 
     val targetProgress by AppReadyState.progress.collectAsState()
     val statusText by AppReadyState.statusText.collectAsState()
+    val networkHealth by com.lagradost.cloudstream3.desktop.network.NetworkHealthMonitor.snapshot.collectAsState()
 
     val animatedProgress by animateFloatAsState(
         targetValue = targetProgress,
@@ -104,6 +105,17 @@ fun AppStartupSplashScreen() {
                 letterSpacing = 1.sp,
                 fontFamily = FontFamily.SansSerif,
             )
+
+            if (networkHealth.isSlow) {
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    text = "Slow network — ${networkHealth.reason}",
+                    color = Color(0xFFFFB74D).copy(alpha = 0.90f),
+                    fontSize = 11.sp,
+                    letterSpacing = 0.4.sp,
+                    fontFamily = FontFamily.SansSerif,
+                )
+            }
         }
     }
 }

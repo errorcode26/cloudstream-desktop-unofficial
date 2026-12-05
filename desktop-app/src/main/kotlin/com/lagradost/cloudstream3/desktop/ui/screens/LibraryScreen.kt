@@ -21,6 +21,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.lagradost.cloudstream3.desktop.explore.ui.ExploreProviderDialog
@@ -31,6 +32,8 @@ import com.lagradost.cloudstream3.desktop.ui.components.CloudstreamAlertDialog
 import com.lagradost.cloudstream3.desktop.ui.components.DesktopButton
 import com.lagradost.cloudstream3.desktop.ui.components.DesktopMaterialFilterChip
 import com.lagradost.cloudstream3.desktop.ui.components.DesktopOutlinedButton
+import com.lagradost.cloudstream3.desktop.ui.components.DesktopTabHeader
+import com.lagradost.cloudstream3.desktop.ui.components.DesktopTabScaffold
 import com.lagradost.cloudstream3.desktop.ui.components.DesktopTextButton
 import com.lagradost.cloudstream3.desktop.ui.components.DesktopVerticalScrollbar
 import com.lagradost.cloudstream3.desktop.ui.components.GlobalContextMenuState
@@ -83,102 +86,111 @@ fun ComposeLibraryScreen(
     BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
         val isCompact = maxWidth < 600.dp
 
-        Column(modifier = Modifier.fillMaxSize()) {
-            // Top-level source switcher strictly separating Local Bookmarks from remote Tracker Lists & Torbox Cloud
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(
-                        horizontal = if (isCompact) 4.dp else DesktopDimens.TabInnerHorizontalPadding,
-                        vertical = DesktopDimens.TabInnerVerticalPadding,
-                    )
-                    .horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                DesktopMaterialFilterChip(
-                    selected = currentSection == LibrarySection.LocalBookmarks,
-                    onClick = { viewModel.onEvent(LibraryUiEvent.OnSelectSection(LibrarySection.LocalBookmarks)) },
-                    shape = chipShape,
-                    leadingIcon = {
-                        Icon(Icons.Default.Bookmarks, contentDescription = null, modifier = Modifier.size(16.dp))
-                    },
-                    label = {
-                        Text(
-                            text = if (uiState.bookmarks.isNotEmpty()) "Local Bookmarks (${uiState.bookmarks.size})" else "Local Bookmarks",
-                            fontWeight = if (currentSection == LibrarySection.LocalBookmarks) FontWeight.SemiBold else FontWeight.Medium,
-                        )
-                    },
-                    colors = FilterChipDefaults.filterChipColors(
-                        selectedContainerColor = MaterialTheme.colorScheme.primary,
-                        selectedLabelColor = Color.White,
-                        selectedLeadingIconColor = Color.White,
-                    ),
-                )
-
-                uiState.connectedTrackers.forEach { tracker ->
-                    val target = LibrarySection.Tracker(tracker.id)
-                    val selected = currentSection == target
-                    val brandColor = Color(tracker.accentColorHex)
-                    val count = uiState.trackerTotalCountByProvider[tracker.id]
-                        ?: uiState.trackerEntriesByProvider[tracker.id]?.size
-                    DesktopMaterialFilterChip(
-                        selected = selected,
-                        onClick = { viewModel.onEvent(LibraryUiEvent.OnSelectSection(target)) },
-                        shape = chipShape,
-                        leadingIcon = {
-                            Icon(Icons.Default.Sync, contentDescription = null, modifier = Modifier.size(15.dp))
-                        },
-                        label = {
-                            Text(
-                                text = if (count != null && count > 0) "${tracker.displayName} ($count)" else tracker.displayName,
-                                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-                            )
-                        },
-                        colors = FilterChipDefaults.filterChipColors(
-                            selectedContainerColor = brandColor,
-                            selectedLabelColor = Color.White,
-                            selectedLeadingIconColor = Color.White,
-                        ),
-                    )
+        DesktopTabScaffold(
+            contentPadding = PaddingValues(
+                horizontal = if (isCompact) 4.dp else DesktopDimens.TabInnerHorizontalPadding,
+                vertical = DesktopDimens.TabInnerVerticalPadding,
+            ),
+            verticalSpacing = 8.dp,
+            header = {
+                DesktopTabHeader(title = "Library") {
+                    if (uiState.connectedTrackers.isEmpty()) {
+                        DesktopOutlinedButton(
+                            onClick = {
+                                SettingsSession.selectedLeaf = LeafTab.ACCOUNTS
+                                SettingsSession.activeSubScreen = null
+                                onNavigate(Config.Settings)
+                            },
+                            modifier = Modifier.height(34.dp),
+                        ) {
+                            Text("+ Connect Trackers")
+                        }
+                    }
                 }
-
-                if (uiState.isTorboxConfigured) {
-                    val selected = currentSection == LibrarySection.TorboxCloud
+            },
+            filterBar = {
+                // Top-level source switcher strictly separating Local Bookmarks from remote Tracker Lists & Torbox Cloud
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
                     DesktopMaterialFilterChip(
-                        selected = selected,
-                        onClick = { viewModel.onEvent(LibraryUiEvent.OnSelectSection(LibrarySection.TorboxCloud)) },
+                        selected = currentSection == LibrarySection.LocalBookmarks,
+                        onClick = { viewModel.onEvent(LibraryUiEvent.OnSelectSection(LibrarySection.LocalBookmarks)) },
                         shape = chipShape,
                         leadingIcon = {
-                            Icon(Icons.Default.Cloud, contentDescription = null, modifier = Modifier.size(15.dp))
+                            Icon(Icons.Default.Bookmarks, contentDescription = null, modifier = Modifier.size(16.dp))
                         },
                         label = {
                             Text(
-                                text = "Torbox Cloud",
-                                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                                text = if (uiState.bookmarks.isNotEmpty()) "Local Bookmarks (${uiState.bookmarks.size})" else "Local Bookmarks",
+                                fontWeight = if (currentSection == LibrarySection.LocalBookmarks) FontWeight.SemiBold else FontWeight.Medium,
                             )
                         },
                         colors = FilterChipDefaults.filterChipColors(
                             selectedContainerColor = MaterialTheme.colorScheme.primary,
-                            selectedLabelColor = Color.White,
-                            selectedLeadingIconColor = Color.White,
+                            selectedLabelColor = MaterialTheme.colorScheme.onPrimary,
+                            selectedLeadingIconColor = MaterialTheme.colorScheme.onPrimary,
                         ),
                     )
-                }
 
-                if (uiState.connectedTrackers.isEmpty()) {
-                    DesktopTextButton(
-                        onClick = {
-                            SettingsSession.selectedLeaf = LeafTab.ACCOUNTS
-                            SettingsSession.activeSubScreen = null
-                            onNavigate(Config.Settings)
-                        },
-                        modifier = Modifier.height(34.dp),
-                    ) {
-                        Text("+ Connect Trackers")
+                    uiState.connectedTrackers.forEach { tracker ->
+                        val target = LibrarySection.Tracker(tracker.id)
+                        val selected = currentSection == target
+                        val brandColor = Color(tracker.accentColorHex)
+                        val brandContentColor = if (brandColor.luminance() > 0.5f) Color.Black else Color.White
+                        val count = uiState.trackerTotalCountByProvider[tracker.id]
+                            ?: uiState.trackerEntriesByProvider[tracker.id]?.size
+                        DesktopMaterialFilterChip(
+                            selected = selected,
+                            onClick = { viewModel.onEvent(LibraryUiEvent.OnSelectSection(target)) },
+                            shape = chipShape,
+                            leadingIcon = {
+                                Icon(Icons.Default.Sync, contentDescription = null, modifier = Modifier.size(15.dp))
+                            },
+                            label = {
+                                Text(
+                                    text = if (count != null && count > 0) "${tracker.displayName} ($count)" else tracker.displayName,
+                                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                                )
+                            },
+                            colors = FilterChipDefaults.filterChipColors(
+                                selectedContainerColor = brandColor,
+                                selectedLabelColor = brandContentColor,
+                                selectedLeadingIconColor = brandContentColor,
+                            ),
+                        )
+                    }
+
+                    if (uiState.isTorboxConfigured) {
+                        val selected = currentSection == LibrarySection.TorboxCloud
+                        DesktopMaterialFilterChip(
+                            selected = selected,
+                            onClick = { viewModel.onEvent(LibraryUiEvent.OnSelectSection(LibrarySection.TorboxCloud)) },
+                            shape = chipShape,
+                            leadingIcon = {
+                                Icon(Icons.Default.Cloud, contentDescription = null, modifier = Modifier.size(15.dp))
+                            },
+                            label = {
+                                Text(
+                                    text = "Torbox Cloud",
+                                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                                )
+                            },
+                            colors = FilterChipDefaults.filterChipColors(
+                                selectedContainerColor = MaterialTheme.colorScheme.primary,
+                                selectedLabelColor = MaterialTheme.colorScheme.onPrimary,
+                                selectedLeadingIconColor = MaterialTheme.colorScheme.onPrimary,
+                            ),
+                        )
                     }
                 }
-            }
+            },
+        ) {
+            Column(modifier = Modifier.fillMaxSize()) {
 
             if (currentSection == LibrarySection.TorboxCloud) {
                 val torboxViewModel = remember { TorboxCloudLibraryViewModel() }
@@ -204,14 +216,12 @@ fun ComposeLibraryScreen(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(
-                            horizontal = if (isCompact) 8.dp else DesktopDimens.TabInnerHorizontalPadding,
-                            vertical = 4.dp,
-                        )
+                        .padding(vertical = 4.dp)
                         .horizontalScroll(rememberScrollState()),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
+                    val chipContentColor = if (activeBrandColor.luminance() > 0.5f) Color.Black else Color.White
                     activeTabs.forEach { tab ->
                         val count = activeCounts[tab] ?: 0
                         DesktopMaterialFilterChip(
@@ -226,7 +236,7 @@ fun ComposeLibraryScreen(
                             },
                             colors = FilterChipDefaults.filterChipColors(
                                 selectedContainerColor = activeBrandColor,
-                                selectedLabelColor = Color.White,
+                                selectedLabelColor = chipContentColor,
                             ),
                         )
                     }
@@ -263,6 +273,7 @@ fun ComposeLibraryScreen(
                     }
                     LibrarySection.TorboxCloud -> Unit
                 }
+            }
             }
         }
 

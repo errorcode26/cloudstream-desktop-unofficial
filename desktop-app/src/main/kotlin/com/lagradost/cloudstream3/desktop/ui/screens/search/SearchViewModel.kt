@@ -53,7 +53,44 @@ class SearchViewModel(
     private var loadMoreJob: kotlinx.coroutines.Job? = null
     private var lastSearchedQuery: String = ""
     private val searchSemaphore = kotlinx.coroutines.sync.Semaphore(8)
+    private val lazyMountSemaphore = kotlinx.coroutines.sync.Semaphore(2)
     private var suppressSuggestions: Boolean = false
+
+    private suspend fun resolveSearchProvider(provider: com.lagradost.cloudstream3.MainAPI): com.lagradost.cloudstream3.MainAPI? {
+        if (provider !is LazyPluginProvider) return provider
+
+        activeProviderRepository.allRealProviders.value
+            .firstOrNull { it.name == provider.name && it !is LazyPluginProvider }
+            ?.let { return it }
+
+        val jarPath = provider.sourcePlugin ?: return null
+        val jar = File(jarPath)
+        if (!jar.isFile) return null
+
+        return lazyMountSemaphore.withPermit {
+            activeProviderRepository.allRealProviders.value
+                .firstOrNull { it.name == provider.name && it !is LazyPluginProvider }
+                ?.let { return@withPermit it }
+
+            val loaded = withContext(Dispatchers.IO) {
+                try {
+                    if (com.lagradost.cloudstream3.desktop.sandbox.SandboxedPluginManager.isEnabled()) {
+                        com.lagradost.cloudstream3.desktop.sandbox.SandboxedPluginManager.loadPlugin(jar)
+                    } else {
+                        com.lagradost.cloudstream3.desktop.repo.PluginUpdateEngine.loadLocalPlugin(jar)
+                    }
+                    activeProviderRepository.refreshProviders()
+                    true
+                } catch (e: Throwable) {
+                    AppLogger.e("Search: Failed to mount lazy plugin ${jar.name}", e)
+                    false
+                }
+            }
+            if (!loaded) return@withPermit null
+            activeProviderRepository.allRealProviders.value
+                .firstOrNull { it.name == provider.name && it !is LazyPluginProvider }
+        }
+    }
 
     init {
         // Collect real providers reactively and purge any stale uninstalled plugins
@@ -413,61 +450,16 @@ class SearchViewModel(
                     validProviders
                 }
 
-                // Check for unmounted LazyPluginProvider stubs and mount them on-demand
-                val lazyProviders = targetProviders.filterIsInstance<LazyPluginProvider>()
-                if (lazyProviders.isNotEmpty()) {
-                    withContext(Dispatchers.IO) {
-                        val jarsToLoad = lazyProviders.mapNotNull { it.sourcePlugin?.let { p -> File(p) } }.distinct()
-                        var anyMounted = false
-                        for (jar in jarsToLoad) {
-                            val canonical = try {
-                                jar.canonicalPath
-                            } catch (_: Throwable) {
-                                jar.absolutePath
-                            }
-                            val isAlreadyLoaded = ExtensionLoader.isPluginLoaded(jar.absolutePath) ||
-                                ExtensionLoader.isPluginLoaded(canonical)
-                            if (jar.exists() && !isAlreadyLoaded) {
-                                try {
-                                    if (com.lagradost.cloudstream3.desktop.sandbox.SandboxedPluginManager.isEnabled()) {
-                                        com.lagradost.cloudstream3.desktop.sandbox.SandboxedPluginManager.loadPlugin(jar)
-                                    } else {
-                                        com.lagradost.cloudstream3.desktop.repo.PluginUpdateEngine.loadLocalPlugin(jar)
-                                    }
-                                    anyMounted = true
-                                    AppLogger.i("Search: Mounted lazy plugin on-demand: ${jar.name}")
-                                } catch (e: Throwable) {
-                                    AppLogger.e("Search: Failed to mount lazy plugin ${jar.name}", e)
-                                }
-                            }
-                        }
-                        if (anyMounted) {
-                            activeProviderRepository.refreshProviders()
-                        }
-                    }
-                }
-
-                // Resolve real providers after mounting, filtering out any remaining unmounted stubs
-                val currentRealProviders = activeProviderRepository.allRealProviders.value.filter {
-                    (it.hasMainPage || it.supportedTypes.isNotEmpty()) &&
-                        (p2pReady || !com.lagradost.cloudstream3.desktop.torrent.DesktopTorrentEngine.isPureTorrentProvider(it)) &&
-                        it !is LazyPluginProvider
-                }
-
-                val activeProviders = if (selectedNames.isNotEmpty()) {
-                    currentRealProviders.filter { it.name in selectedNames }
-                } else {
-                    currentRealProviders
-                }
-
-                if (activeProviders.isEmpty()) {
+                val orderedTargets = targetProviders.sortedBy { it is LazyPluginProvider }
+                if (orderedTargets.isEmpty()) {
                     return@launch
                 }
 
                 val tempResults = java.util.concurrent.ConcurrentHashMap<String, Pair<com.lagradost.cloudstream3.MainAPI, List<SearchResponse>>>()
 
-                activeProviders.map { p ->
+                orderedTargets.map { candidate ->
                     launch {
+                        val p = resolveSearchProvider(candidate) ?: return@launch
                         searchSemaphore.withPermit {
                             AppLogger.i("Plugin:${p.name}", "Searching query: '$query'")
                             val res = SafePluginInvoker.invokeOrNull(
@@ -539,48 +531,12 @@ class SearchViewModel(
                 }
 
                 val p2pReady = com.lagradost.cloudstream3.desktop.torrent.DesktopTorrentEngine.isP2pReady
-                var activeProviders = activeProviderRepository.allRealProviders.value.filter {
+                val candidateProviders = activeProviderRepository.allRealProviders.value.filter {
                     (it.hasMainPage || it.supportedTypes.isNotEmpty()) &&
                         (p2pReady || !com.lagradost.cloudstream3.desktop.torrent.DesktopTorrentEngine.isPureTorrentProvider(it))
-                }
+                }.sortedBy { it is LazyPluginProvider }
 
-                // Check for unmounted stubs and mount them
-                val lazyProviders = activeProviders.filterIsInstance<LazyPluginProvider>()
-                if (lazyProviders.isNotEmpty()) {
-                    val jarsToLoad = lazyProviders.mapNotNull { it.sourcePlugin?.let { p -> File(p) } }.distinct()
-                    var anyMounted = false
-                    for (jar in jarsToLoad) {
-                        val canonical = try {
-                            jar.canonicalPath
-                        } catch (_: Throwable) {
-                            jar.absolutePath
-                        }
-                        val isAlreadyLoaded = ExtensionLoader.isPluginLoaded(jar.absolutePath) || ExtensionLoader.isPluginLoaded(canonical)
-                        if (jar.exists() && !isAlreadyLoaded) {
-                            try {
-                                if (com.lagradost.cloudstream3.desktop.sandbox.SandboxedPluginManager.isEnabled()) {
-                                    com.lagradost.cloudstream3.desktop.sandbox.SandboxedPluginManager.loadPlugin(jar)
-                                } else {
-                                    com.lagradost.cloudstream3.desktop.repo.PluginUpdateEngine.loadLocalPlugin(jar)
-                                }
-                                anyMounted = true
-                            } catch (e: Throwable) {
-                                AppLogger.e("Search: Failed to mount lazy plugin ${jar.name}", e)
-                            }
-                        }
-                    }
-                    if (anyMounted) {
-                        activeProviderRepository.refreshProviders()
-                        activeProviders = activeProviderRepository.allRealProviders.value.filter {
-                            (it.hasMainPage || it.supportedTypes.isNotEmpty()) &&
-                                (p2pReady || !com.lagradost.cloudstream3.desktop.torrent.DesktopTorrentEngine.isPureTorrentProvider(it)) &&
-                                it !is LazyPluginProvider
-                        }
-                    }
-                }
-
-                val realProviders = activeProviders.filter { it !is LazyPluginProvider }
-                if (realProviders.isEmpty()) {
+                if (candidateProviders.isEmpty()) {
                     updateState { copy(isSearchingProviders = false) }
                     return@launch
                 }
@@ -591,8 +547,9 @@ class SearchViewModel(
                 val targetWords = targetNorm.split(WHITESPACE_REGEX).filter { it.length > 1 && it !in MATCH_STOP_WORDS }
                 val aggregatedMatches = CopyOnWriteArrayList<ProviderMatch>()
 
-                val jobs = realProviders.map { provider ->
+                val jobs = candidateProviders.map { candidate ->
                     launch {
+                        val provider = resolveSearchProvider(candidate) ?: return@launch
                         searchSemaphore.withPermit {
                             try {
                                 val res = SafePluginInvoker.invokeOrNull(

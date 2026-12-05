@@ -139,7 +139,6 @@ private fun StorageTelemetryCard(
 fun SettingsAdvanced(viewModel: SettingsViewModel) {
     val uiState by viewModel.uiState.collectAsState()
     val scope = rememberCoroutineScope()
-    var containerCoordinates by remember { mutableStateOf<androidx.compose.ui.layout.LayoutCoordinates?>(null) }
 
     LaunchedEffect(Unit) {
         viewModel.effectFlow.collect { effect ->
@@ -156,10 +155,7 @@ fun SettingsAdvanced(viewModel: SettingsViewModel) {
     }
 
     Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .onGloballyPositioned { containerCoordinates = it }
-            .padding(bottom = 32.dp),
+        modifier = Modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(24.dp),
     ) {
         // ── 1. Storage & Cache Telemetry ──────────────────────────────
@@ -442,22 +438,7 @@ fun SettingsAdvanced(viewModel: SettingsViewModel) {
 
 @Composable
 fun SettingsAdvancedScreen(viewModel: SettingsViewModel) {
-    val scrollState = rememberScrollState()
-    var containerCoordinates by remember { mutableStateOf<androidx.compose.ui.layout.LayoutCoordinates?>(null) }
-
-    CompositionLocalProvider(
-        LocalSettingsScrollState provides scrollState,
-        LocalScrollContainerCoordinates provides containerCoordinates,
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .onGloballyPositioned { containerCoordinates = it }
-                .verticalScroll(scrollState)
-                .padding(top = 20.dp, bottom = 40.dp),
-            verticalArrangement = Arrangement.spacedBy(24.dp),
-        ) {
-            SettingsAdvanced(viewModel = viewModel)
-        }
+    SettingsScrollablePage(verticalSpacing = 24.dp) {
+        SettingsAdvanced(viewModel = viewModel)
     }
 }

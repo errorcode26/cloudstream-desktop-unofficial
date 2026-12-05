@@ -2,6 +2,7 @@ package com.lagradost.cloudstream3.desktop.ui.screens.manga
 
 import androidx.compose.runtime.Immutable
 import androidx.compose.ui.graphics.ImageBitmap
+import com.lagradost.cloudstream3.desktop.downloader.MangaChapterDownloadTask
 import com.lagradost.cloudstream3.desktop.ui.base.UiEffect
 import com.lagradost.cloudstream3.desktop.ui.base.UiEvent
 import com.lagradost.cloudstream3.desktop.ui.base.UiState
@@ -60,6 +61,7 @@ data class MangaHomeUiState(
     val bookmarks: List<MangaBookmarkEntry> = emptyList(),
     val progressMap: Map<String, MangaReadingProgress> = emptyMap(),
     val filters: List<MihonFilterDto> = emptyList(),
+    val defaultFilters: List<MihonFilterDto> = emptyList(),
     val showFilterDialog: Boolean = false,
     val currentPage: Int = 1,
     val hasNextPage: Boolean = false,
@@ -105,10 +107,13 @@ data class MangaDetailsUiState(
     val manga: MihonMangaDto,
     val chapters: List<MihonChapterDto> = emptyList(),
     val sortDescending: Boolean = true,
+    val unreadOnly: Boolean = false,
     val chapterViewMode: MangaChapterViewMode = MangaChapterViewMode.CARDS,
     val chapterFilterQuery: String = "",
     val isBookmarked: Boolean = false,
     val readingProgress: MangaReadingProgress? = null,
+    val chapterDownloads: Map<String, MangaChapterDownloadTask> = emptyMap(),
+    val isOfflineFallback: Boolean = false,
     val isLoadingDetails: Boolean = true,
     val isLoadingChapters: Boolean = true,
     val errorMessage: String? = null,
@@ -117,9 +122,17 @@ data class MangaDetailsUiState(
 sealed interface MangaDetailsUiEvent : UiEvent {
     data object OnRefresh : MangaDetailsUiEvent
     data object OnToggleSortOrder : MangaDetailsUiEvent
+    data object OnToggleUnreadOnly : MangaDetailsUiEvent
     data object OnToggleBookmark : MangaDetailsUiEvent
     data class OnSetChapterViewMode(val mode: MangaChapterViewMode) : MangaDetailsUiEvent
     data class OnChapterFilterChanged(val query: String) : MangaDetailsUiEvent
+    data class OnMarkChapterRead(val chapter: MihonChapterDto, val read: Boolean) : MangaDetailsUiEvent
+    data class OnMarkPreviousChaptersRead(val chapter: MihonChapterDto) : MangaDetailsUiEvent
+    data class OnDownloadChapters(val chapters: List<MihonChapterDto>) : MangaDetailsUiEvent
+    data class OnDeleteDownloadedChapters(val chapters: List<MihonChapterDto>) : MangaDetailsUiEvent
+    data class OnPauseChapterDownload(val chapterUrl: String) : MangaDetailsUiEvent
+    data class OnResumeChapterDownload(val chapterUrl: String) : MangaDetailsUiEvent
+    data class OnCancelChapterDownload(val chapterUrl: String) : MangaDetailsUiEvent
 }
 
 sealed interface MangaDetailsUiEffect : UiEffect {
@@ -130,6 +143,7 @@ sealed interface MangaDetailsUiEffect : UiEffect {
 data class MangaReaderPageState(
     val index: Int,
     val page: MihonPageDto,
+    val offlineFilePath: String? = null,
     val bitmap: ImageBitmap? = null,
     val isLoading: Boolean = false,
     val errorMessage: String? = null,
@@ -158,6 +172,7 @@ data class MangaReaderUiState(
     val showShortcutsSheet: Boolean = false,
     val isLoadingPages: Boolean = true,
     val isRefreshingChapters: Boolean = false,
+    val isOfflineChapter: Boolean = false,
     val errorMessage: String? = null,
 ) : UiState {
     val currentChapterPos: Int

@@ -410,9 +410,26 @@ class EmbeddedPlayerViewModel(
                     else -> baseTimeoutMs
                 }
                 if (!isTimeoutDisabled) timeoutJob = viewModelScope.launch {
-                    delay(timeoutMs)
+                    var lastObservedBufferMs = playerState.bufferMs.value
+                    var stalledMs = 0L
+                    val stepMs = 1_000L
+                    while (stalledMs < timeoutMs) {
+                        delay(stepMs)
+                        val phaseSnapshot = uiState.value.phase
+                        if (phaseSnapshot !is PlayerPhase.Probing || phaseSnapshot.link.url != timedOutUrl) {
+                            return@launch
+                        }
+                        val currentBufferMs = playerState.bufferMs.value
+                        if (currentBufferMs > lastObservedBufferMs) {
+                            // Stream is actively pre-buffering toward the 5s start gate; reset stall budget.
+                            lastObservedBufferMs = currentBufferMs
+                            stalledMs = 0L
+                        } else {
+                            stalledMs += stepMs
+                        }
+                    }
                     if (uiState.value.phase is PlayerPhase.Probing && (uiState.value.phase as? PlayerPhase.Probing)?.link?.url == timedOutUrl) {
-                        AppLogger.w("EmbeddedPlayerViewModel", "Stream connection timed out after ${timeoutMs}ms, advancing to next candidate: ${timedOutUrl.take(80)}")
+                        AppLogger.w("EmbeddedPlayerViewModel", "Stream connection stalled for ${timeoutMs}ms, advancing to next candidate: ${timedOutUrl.take(80)}")
                         handlePlaybackError(timedOutUrl, "Connection Timed Out (${timeoutMs / 1000}s)")
                     }
                 }

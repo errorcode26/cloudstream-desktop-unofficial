@@ -35,6 +35,7 @@ import com.lagradost.cloudstream3.desktop.ui.components.HeroPrimaryCtaButton
 import com.lagradost.cloudstream3.desktop.ui.components.desktopInteractiveFocus
 import com.lagradost.cloudstream3.desktop.ui.components.desktopTextInputFocus
 import com.lagradost.cloudstream3.desktop.ui.screens.settings.SettingsGroupCard
+import com.lagradost.cloudstream3.desktop.ui.screens.settings.SettingsScrollablePage
 import com.lagradost.cloudstream3.desktop.ui.theme.AppearanceConfig
 import com.lagradost.cloudstream3.desktop.ui.theme.BuiltInPresets
 import com.lagradost.cloudstream3.desktop.ui.theme.ButtonShapeStyle
@@ -98,15 +99,7 @@ fun SettingsThemeWallpaperScreen() {
         )
     }
 
-    val scrollState = rememberScrollState()
-
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .verticalScroll(scrollState)
-            .padding(top = 8.dp, bottom = 32.dp),
-        verticalArrangement = Arrangement.spacedBy(20.dp),
-    ) {
+    SettingsScrollablePage {
         val currentThemeMode = when {
             isLightMode -> ThemeMode.LIGHT
             amoledMode -> ThemeMode.AMOLED

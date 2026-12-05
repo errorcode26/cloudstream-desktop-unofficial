@@ -244,7 +244,7 @@ fun main(args: Array<String> = emptyArray()) {
                                 val repoJob = async { runCatching { com.lagradost.cloudstream3.desktop.repo.DesktopRepositoryManager.initialize() } }
                                 val apiJob = async { runCatching { com.lagradost.cloudstream3.APIHolder.initAll() } }
 
-                                // Active plugin initializes concurrently in parallel with Network initialization
+                                // Active extension checks & initialization require initialized network/DNS first
                                 val networkJob = async {
                                     runCatching { initNetwork() }.onFailure { AppLogger.e("Network init failure", it) }
                                     AppReadyState.updateProgress(0.60f, "Connecting network...")
@@ -253,8 +253,9 @@ fun main(args: Array<String> = emptyArray()) {
                                     providersJob.await()
                                     repoJob.await()
                                     apiJob.await()
+                                    networkJob.await()
                                     sandboxWarmupJob.await()
-                                    AppReadyState.updateProgress(0.80f, "Mounting active extensions...")
+                                    AppReadyState.updateProgress(0.75f, "Checking active extension updates...")
                                     runCatching { initPlugins() }.onFailure { AppLogger.e("Plugin init failure", it) }
                                 }
 
@@ -305,10 +306,8 @@ fun main(args: Array<String> = emptyArray()) {
 
 
 
-                        // Paced background warmup: start 4s after boot to give active provider's initial catalog priority
                         kotlinx.coroutines.delay(4_000L)
                         if (!com.lagradost.cloudstream3.desktop.init.SafeModeState.isSafeMode.value) {
-                            com.lagradost.cloudstream3.desktop.init.warmupRemainingPluginsProgressively()
                             runCatching {
                                 com.lagradost.cloudstream3.desktop.backup.DesktopBackupEngine.createDailyAutoBackupIfDue()
                             }.onFailure { err ->

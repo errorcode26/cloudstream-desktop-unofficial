@@ -8,7 +8,10 @@ import androidx.compose.material.icons.filled.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
+import com.lagradost.cloudstream3.desktop.ui.screens.settings.SettingsDropdownItem
+import com.lagradost.cloudstream3.desktop.ui.screens.settings.SettingsGroupCard
 import com.lagradost.cloudstream3.desktop.ui.screens.settings.SettingsHubCard
+import com.lagradost.cloudstream3.desktop.ui.screens.settings.SettingsScrollablePage
 import com.lagradost.cloudstream3.desktop.ui.screens.settings.SettingsSubScreen
 import com.lagradost.cloudstream3.desktop.ui.theme.AppearanceConfig
 
@@ -24,7 +27,6 @@ fun SettingsAppearanceScreen(onNavigateToSubScreen: (SettingsSubScreen) -> Unit 
     val providerBadgeDisplayMode by AppearanceConfig.providerBadgeDisplayMode.collectAsState()
     val heroEnabled by AppearanceConfig.heroEnabled.collectAsState()
     val dockPosition by AppearanceConfig.dockPosition.collectAsState()
-    val scrollState = rememberScrollState()
 
     val themeBadge = when {
         isLightMode -> "Light Theme"
@@ -39,13 +41,7 @@ fun SettingsAppearanceScreen(onNavigateToSubScreen: (SettingsSubScreen) -> Unit 
         else -> "No Effects"
     }
 
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .verticalScroll(scrollState)
-            .padding(top = 16.dp, bottom = 32.dp),
-        verticalArrangement = Arrangement.spacedBy(16.dp),
-    ) {
+    SettingsScrollablePage(verticalSpacing = 16.dp) {
         // 1 — Theme & Colors
         SettingsHubCard(
             icon = Icons.Default.Palette,

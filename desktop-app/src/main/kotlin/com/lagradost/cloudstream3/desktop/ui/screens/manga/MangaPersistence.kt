@@ -3,6 +3,7 @@ package com.lagradost.cloudstream3.desktop.ui.screens.manga
 import androidx.compose.runtime.Immutable
 import com.lagradost.common.logging.AppLogger
 import com.lagradost.common.storage.DesktopDataStore
+import com.lagradost.mihon.ipc.MihonChapterDto
 import com.lagradost.mihon.ipc.MihonMangaDto
 import com.lagradost.mihon.ipc.MihonProtocolSerializer
 import kotlinx.coroutines.Dispatchers
@@ -38,6 +39,7 @@ data class MangaReadingProgress(
     val sourceName: String = "",
     val mangaTitle: String = "",
     val thumbnailUrl: String? = null,
+    val readChapterUrls: Set<String> = emptySet(),
 ) {
     val compositeKey: String get() = "$sourceId|$mangaUrl"
 }
@@ -52,6 +54,10 @@ data class MangaReaderSettings(
     val backdrop: MangaReaderBackdrop = MangaReaderBackdrop.THEME,
     val showCornerIndicator: Boolean = true,
     val chapterViewMode: MangaChapterViewMode = MangaChapterViewMode.CARDS,
+    val chapterSortDescending: Boolean = true,
+    val chapterUnreadOnly: Boolean = false,
+    val homeBrowseMode: MangaBrowseMode = MangaBrowseMode.DISCOVER,
+    val lastSelectedSourceId: Long? = null,
 )
 
 object MangaLibraryStore {
@@ -60,6 +66,8 @@ object MangaLibraryStore {
     const val PROFILE_MANGA_READER_SETTINGS_KEY = "mihon_reader_settings_v1"
 
     private val mutex = Mutex()
+    @Volatile
+    private var loadedProfileId: Int? = null
     private val _bookmarks = MutableStateFlow<List<MangaBookmarkEntry>>(emptyList())
     val bookmarks: StateFlow<List<MangaBookmarkEntry>> = _bookmarks.asStateFlow()
 
@@ -76,37 +84,86 @@ object MangaLibraryStore {
 
     fun refreshForActiveProfile() {
         val profileId = DesktopDataStore.activeProfileId
+        loadedProfileId = profileId
         _bookmarks.value = readBookmarksLocked(profileId)
         _progressMap.value = readProgressLocked(profileId).associateBy { it.compositeKey }
         _readerSettings.value = readReaderSettingsLocked(profileId)
     }
 
-    fun currentReaderSettings(): MangaReaderSettings = _readerSettings.value
+    fun resetForTesting() {
+        loadedProfileId = null
+        _bookmarks.value = emptyList()
+        _progressMap.value = emptyMap()
+        _readerSettings.value = MangaReaderSettings()
+    }
+
+    fun currentReaderSettings(): MangaReaderSettings {
+        val profileId = DesktopDataStore.activeProfileId
+        if (loadedProfileId != profileId) {
+            refreshForActiveProfile()
+        }
+        return _readerSettings.value
+    }
 
     suspend fun saveReaderSettings(settings: MangaReaderSettings) = withContext(Dispatchers.IO) {
         mutex.withLock {
             val profileId = DesktopDataStore.activeProfileId
-            val merged = settings.copy(chapterViewMode = _readerSettings.value.chapterViewMode)
-            _readerSettings.value = merged
-            DesktopDataStore.setProfileKey(
-                PROFILE_MANGA_READER_SETTINGS_KEY,
-                MihonProtocolSerializer.encode(merged),
-                profileId,
+            val current = readReaderSettingsLocked(profileId)
+            val merged = settings.copy(
+                chapterViewMode = current.chapterViewMode,
+                chapterSortDescending = current.chapterSortDescending,
+                chapterUnreadOnly = current.chapterUnreadOnly,
+                homeBrowseMode = current.homeBrowseMode,
+                lastSelectedSourceId = current.lastSelectedSourceId,
             )
+            saveSettingsLocked(merged, profileId)
         }
     }
 
-    suspend fun saveChapterViewMode(mode: MangaChapterViewMode) = withContext(Dispatchers.IO) {
+    suspend fun saveChapterViewMode(mode: MangaChapterViewMode) =
+        saveDetailsPreferences(chapterViewMode = mode)
+
+    suspend fun saveDetailsPreferences(
+        chapterViewMode: MangaChapterViewMode? = null,
+        chapterSortDescending: Boolean? = null,
+        chapterUnreadOnly: Boolean? = null,
+    ) = withContext(Dispatchers.IO) {
         mutex.withLock {
             val profileId = DesktopDataStore.activeProfileId
-            val updated = _readerSettings.value.copy(chapterViewMode = mode)
-            _readerSettings.value = updated
-            DesktopDataStore.setProfileKey(
-                PROFILE_MANGA_READER_SETTINGS_KEY,
-                MihonProtocolSerializer.encode(updated),
-                profileId,
+            val current = readReaderSettingsLocked(profileId)
+            val updated = current.copy(
+                chapterViewMode = chapterViewMode ?: current.chapterViewMode,
+                chapterSortDescending = chapterSortDescending ?: current.chapterSortDescending,
+                chapterUnreadOnly = chapterUnreadOnly ?: current.chapterUnreadOnly,
             )
+            saveSettingsLocked(updated, profileId)
         }
+    }
+
+    suspend fun saveHomePreferences(
+        browseMode: MangaBrowseMode? = null,
+        selectedSourceId: Long? = null,
+    ) = withContext(Dispatchers.IO) {
+        mutex.withLock {
+            val profileId = DesktopDataStore.activeProfileId
+            val current = readReaderSettingsLocked(profileId)
+            val persistedMode = browseMode?.takeIf { it != MangaBrowseMode.SEARCH } ?: current.homeBrowseMode
+            val updated = current.copy(
+                homeBrowseMode = persistedMode,
+                lastSelectedSourceId = selectedSourceId ?: current.lastSelectedSourceId,
+            )
+            saveSettingsLocked(updated, profileId)
+        }
+    }
+
+    private fun saveSettingsLocked(settings: MangaReaderSettings, profileId: Int) {
+        loadedProfileId = profileId
+        _readerSettings.value = settings
+        DesktopDataStore.setProfileKey(
+            PROFILE_MANGA_READER_SETTINGS_KEY,
+            MihonProtocolSerializer.encode(settings),
+            profileId,
+        )
     }
 
     fun isBookmarked(
@@ -145,12 +202,59 @@ object MangaLibraryStore {
             val profileId = DesktopDataStore.activeProfileId
             val current = readProgressLocked(profileId).toMutableList()
             val key = progress.compositeKey
+            val existing = current.firstOrNull { it.compositeKey == key }
+            val mergedReadSet = (existing?.readChapterUrls.orEmpty() + progress.readChapterUrls).toMutableSet()
+            if (progress.totalPages > 0 && progress.pageIndex >= progress.totalPages - 1) {
+                mergedReadSet.add(progress.chapterUrl)
+            }
+            val updatedProgress = progress.copy(readChapterUrls = mergedReadSet)
             current.removeAll { it.compositeKey == key }
-            current.add(0, progress)
-            // Keep at most 500 recent reading progress records per profile
+            current.add(0, updatedProgress)
             val trimmed = if (current.size > 500) current.take(500) else current
             saveProgressLocked(trimmed, profileId)
             _progressMap.value = trimmed.associateBy { it.compositeKey }
+        }
+    }
+
+    suspend fun markChaptersRead(
+        sourceId: Long,
+        sourceName: String,
+        manga: MihonMangaDto,
+        chapters: Collection<MihonChapterDto>,
+        read: Boolean,
+    ) = withContext(Dispatchers.IO) {
+        if (chapters.isEmpty()) return@withContext
+        mutex.withLock {
+            val profileId = DesktopDataStore.activeProfileId
+            val current = readProgressLocked(profileId).toMutableList()
+            val key = compositeKey(sourceId, manga.url)
+            val existing = current.firstOrNull { it.compositeKey == key }
+            val targetUrls = chapters.map { it.url }.toSet()
+            val updatedReadSet = if (read) {
+                existing?.readChapterUrls.orEmpty() + targetUrls
+            } else {
+                existing?.readChapterUrls.orEmpty() - targetUrls
+            }
+            val latestChapter = chapters.last()
+            val nextEntry = existing?.copy(
+                readChapterUrls = updatedReadSet,
+                updatedAt = System.currentTimeMillis(),
+            ) ?: MangaReadingProgress(
+                sourceId = sourceId,
+                mangaUrl = manga.url,
+                chapterUrl = latestChapter.url,
+                chapterName = latestChapter.name,
+                pageIndex = 0,
+                totalPages = 0,
+                sourceName = sourceName,
+                mangaTitle = manga.title,
+                thumbnailUrl = manga.thumbnailUrl,
+                readChapterUrls = updatedReadSet,
+            )
+            current.removeAll { it.compositeKey == key }
+            current.add(0, nextEntry)
+            saveProgressLocked(current, profileId)
+            _progressMap.value = current.associateBy { it.compositeKey }
         }
     }
 
@@ -174,7 +278,9 @@ object MangaLibraryStore {
     }
 
     private fun readBookmarksLocked(profileId: Int): List<MangaBookmarkEntry> {
-        val raw = DesktopDataStore.getProfileKey<String>(PROFILE_MANGA_BOOKMARKS_KEY, profileId) ?: return emptyList()
+        val raw = runCatching {
+            DesktopDataStore.getProfileKey<String>(PROFILE_MANGA_BOOKMARKS_KEY, profileId)
+        }.getOrNull() ?: return emptyList()
         return runCatching {
             MihonProtocolSerializer.decode<List<MangaBookmarkEntry>>(raw)
         }.onFailure {
@@ -194,7 +300,9 @@ object MangaLibraryStore {
     }
 
     private fun readProgressLocked(profileId: Int): List<MangaReadingProgress> {
-        val raw = DesktopDataStore.getProfileKey<String>(PROFILE_MANGA_PROGRESS_KEY, profileId) ?: return emptyList()
+        val raw = runCatching {
+            DesktopDataStore.getProfileKey<String>(PROFILE_MANGA_PROGRESS_KEY, profileId)
+        }.getOrNull() ?: return emptyList()
         return runCatching {
             MihonProtocolSerializer.decode<List<MangaReadingProgress>>(raw)
         }.onFailure {
@@ -214,8 +322,9 @@ object MangaLibraryStore {
     }
 
     private fun readReaderSettingsLocked(profileId: Int): MangaReaderSettings {
-        val raw = DesktopDataStore.getProfileKey<String>(PROFILE_MANGA_READER_SETTINGS_KEY, profileId)
-            ?: return MangaReaderSettings()
+        val raw = runCatching {
+            DesktopDataStore.getProfileKey<String>(PROFILE_MANGA_READER_SETTINGS_KEY, profileId)
+        }.getOrNull() ?: return MangaReaderSettings()
         return runCatching {
             MihonProtocolSerializer.decode<MangaReaderSettings>(raw)
         }.onFailure {

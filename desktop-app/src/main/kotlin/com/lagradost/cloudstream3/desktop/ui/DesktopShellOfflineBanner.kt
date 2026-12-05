@@ -19,10 +19,10 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material.icons.filled.WifiOff
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -37,6 +37,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
+import com.lagradost.cloudstream3.desktop.network.NetworkHealthMonitor
 import com.lagradost.cloudstream3.desktop.network.NetworkMonitor
 import kotlinx.coroutines.launch
 
@@ -46,10 +47,14 @@ internal fun DesktopShellOfflineBanner(
 ) {
     val isOnline by NetworkMonitor.isOnline.collectAsState()
     val isCheckingNetwork by NetworkMonitor.isChecking.collectAsState()
+    val networkHealth by NetworkHealthMonitor.snapshot.collectAsState()
     val coroutineScope = rememberCoroutineScope()
 
+    val showOffline = !isOnline
+    val showSlow = isOnline && networkHealth.isSlow
+
     AnimatedVisibility(
-        visible = !isOnline,
+        visible = showOffline || showSlow,
         enter = fadeIn() + slideInVertically { -it },
         exit = fadeOut() + slideOutVertically { -it },
         modifier = modifier.padding(top = 58.dp).zIndex(99f),
@@ -67,38 +72,46 @@ internal fun DesktopShellOfflineBanner(
                 horizontalArrangement = Arrangement.spacedBy(14.dp),
             ) {
                 Icon(
-                    imageVector = Icons.Default.WifiOff,
-                    contentDescription = "Offline Mode",
+                    imageVector = if (showOffline) Icons.Default.WifiOff else Icons.Default.Warning,
+                    contentDescription = if (showOffline) "Offline Mode" else "Slow Network",
                     tint = Color(0xFFFFB74D),
                     modifier = Modifier.size(20.dp),
                 )
                 Column {
                     Text(
-                        text = "Offline Mode Active",
+                        text = if (showOffline) "Offline Mode Active" else "Slow Network Detected",
                         color = Color.White,
                         fontWeight = FontWeight.Bold,
                         fontSize = 13.sp,
                     )
                     Text(
-                        text = "No internet connection detected. Local playback, saved bookmarks, and downloaded content are available.",
+                        text = if (showOffline) {
+                            "No internet connection detected. Local playback, saved bookmarks, and downloaded content are available."
+                        } else {
+                            networkHealth.reason.ifBlank {
+                                "Connection latency is high (${NetworkHealthMonitor.formatSeconds(networkHealth.measuredDelayMs)})."
+                            }
+                        },
                         color = Color.White.copy(alpha = 0.8f),
                         fontSize = 11.sp,
                     )
                 }
                 Spacer(modifier = Modifier.width(6.dp))
-                com.lagradost.cloudstream3.desktop.ui.components.DesktopFilledTonalButton(
-                    onClick = { GlobalMediaLauncher.openLocalFileDialog() },
-                    shape = com.lagradost.cloudstream3.desktop.ui.theme.LocalDesktopButtonShapes.current.compact,
-                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
-                    modifier = Modifier.height(32.dp),
-                    colors = ButtonDefaults.filledTonalButtonColors(
-                        containerColor = Color(0xFF3B2810),
-                        contentColor = Color(0xFFFFCC80),
-                    ),
-                ) {
-                    Icon(Icons.Default.PlayArrow, contentDescription = null, modifier = Modifier.size(14.dp))
-                    Spacer(Modifier.width(4.dp))
-                    Text("Play Local File", fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                if (showOffline) {
+                    com.lagradost.cloudstream3.desktop.ui.components.DesktopFilledTonalButton(
+                        onClick = { GlobalMediaLauncher.openLocalFileDialog() },
+                        shape = com.lagradost.cloudstream3.desktop.ui.theme.LocalDesktopButtonShapes.current.compact,
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                        modifier = Modifier.height(32.dp),
+                        colors = ButtonDefaults.filledTonalButtonColors(
+                            containerColor = Color(0xFF3B2810),
+                            contentColor = Color(0xFFFFCC80),
+                        ),
+                    ) {
+                        Icon(Icons.Default.PlayArrow, contentDescription = null, modifier = Modifier.size(14.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("Play Local File", fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                    }
                 }
                 com.lagradost.cloudstream3.desktop.ui.components.DesktopFilledTonalButton(
                     onClick = {
@@ -117,7 +130,7 @@ internal fun DesktopShellOfflineBanner(
                     } else {
                         Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(13.dp))
                         Spacer(Modifier.width(4.dp))
-                        Text("Retry", fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                        Text(if (showOffline) "Retry" else "Check", fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
                     }
                 }
             }

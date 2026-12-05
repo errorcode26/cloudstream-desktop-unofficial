@@ -27,11 +27,14 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.lagradost.cloudstream3.desktop.ui.DesktopDimens
 import com.lagradost.cloudstream3.desktop.ui.PremiumIcons
 import com.lagradost.cloudstream3.desktop.ui.components.DesktopButton
 import com.lagradost.cloudstream3.desktop.ui.components.DesktopFilledTonalButton
 import com.lagradost.cloudstream3.desktop.ui.components.DesktopIconButton
 import com.lagradost.cloudstream3.desktop.ui.components.DesktopOutlinedButton
+import com.lagradost.cloudstream3.desktop.ui.components.DesktopTabHeader
+import com.lagradost.cloudstream3.desktop.ui.components.DesktopTabScaffold
 import com.lagradost.cloudstream3.desktop.ui.components.DesktopTextButton
 import com.lagradost.cloudstream3.desktop.ui.components.FocusLayerBoundary
 import com.lagradost.cloudstream3.desktop.ui.components.desktopInteractiveFocus
@@ -105,170 +108,176 @@ fun ComposeExtensionScreen(
         }
     }
 
-    BoxWithConstraints(
-        modifier = Modifier
-            .fillMaxSize()
-            .padding(
-                if (isInsideSettings) {
-                    PaddingValues(0.dp)
-                } else {
-                    PaddingValues(
-                        horizontal = com.lagradost.cloudstream3.desktop.ui.DesktopDimens.TabInnerHorizontalPadding,
-                        vertical = com.lagradost.cloudstream3.desktop.ui.DesktopDimens.TabInnerVerticalPadding,
-                    )
-                },
-            ),
-    ) {
+    BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
         val isCompactHeight = maxHeight < 780.dp
         val isCompactWidth = maxWidth < 950.dp
         val tabHorizontalPadding = if (isCompactWidth) 10.dp else 14.dp
         val tabVerticalPadding = if (isCompactHeight) 6.dp else 9.dp
-        val topBarBottomPadding = if (isCompactHeight) 8.dp else 16.dp
-        val dividerBottomPadding = if (isCompactHeight) 8.dp else 16.dp
+        val dividerBottomPadding = if (isCompactHeight) 8.dp else 12.dp
         val bannerBottomPadding = if (isCompactHeight) 8.dp else 14.dp
+        val isSyncingActiveTab = if (selectedTab == 4) mihonUiState.isSyncingRepos else uiState.isSyncing
 
         var isRecommendationDismissed by remember { mutableStateOf(false) }
 
-        Column(modifier = Modifier.fillMaxSize()) {
-            // Horizontal Top Bar: Tabs as Rows on Top + Sync All Action
-            Row(
-                modifier = Modifier.fillMaxWidth().padding(bottom = topBarBottomPadding),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Row(
-                    modifier = Modifier.weight(1f, fill = false).horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(if (isCompactWidth) 6.dp else 8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    tabs.forEachIndexed { index, tab ->
-                        val isSelected = selectedTab == index
-                        val isStremioTab = tab.isExternal
-                        val tabInteraction = remember { MutableInteractionSource() }
-                        val tabShape = com.lagradost.cloudstream3.desktop.ui.theme.LocalDesktopButtonShapes.current.medium
-
-                        Surface(
-                            onClick = { selectedTab = index },
-                            interactionSource = tabInteraction,
-                            shape = tabShape,
-                            color = when {
-                                isSelected && isStremioTab -> Color(0xFF00B4D8).copy(alpha = 0.20f)
-                                isSelected -> MaterialTheme.colorScheme.primaryContainer
-                                else -> MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f)
-                            },
-                            border = when {
-                                isSelected && isStremioTab -> BorderStroke(1.dp, Color(0xFF00B4D8).copy(alpha = 0.6f))
-                                isSelected -> BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.5f))
-                                else -> null
-                            },
-                            modifier = Modifier.desktopInteractiveFocus(
-                                interactionSource = tabInteraction,
-                                shape = tabShape,
-                            ),
+        val actionBarContent: @Composable RowScope.() -> Unit = {
+            if (selectedTab != 3) {
+                if (uiState.activeProfileName.isNotBlank()) {
+                    Surface(
+                        shape = RoundedCornerShape(8.dp),
+                        color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.72f),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.2f)),
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
                         ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                modifier = Modifier.padding(horizontal = tabHorizontalPadding, vertical = tabVerticalPadding),
-                            ) {
-                                Icon(
-                                    imageVector = tab.icon,
-                                    contentDescription = null,
-                                    tint = when {
-                                        isSelected && isStremioTab -> Color(0xFF00B4D8)
-                                        isSelected -> MaterialTheme.colorScheme.onPrimaryContainer
-                                        else -> MaterialTheme.colorScheme.onSurfaceVariant
-                                    },
-                                    modifier = Modifier.size(16.dp),
-                                )
-
-                                Text(
-                                    text = tab.title,
-                                    color = when {
-                                        isSelected && isStremioTab -> Color(0xFF00B4D8)
-                                        isSelected -> MaterialTheme.colorScheme.onPrimaryContainer
-                                        else -> MaterialTheme.colorScheme.onSurfaceVariant
-                                    },
-                                    fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
-                                    style = MaterialTheme.typography.bodyMedium,
-                                )
-                            }
+                            Icon(
+                                imageVector = Icons.Default.Person,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onSecondaryContainer,
+                                modifier = Modifier.size(14.dp),
+                            )
+                            Text(
+                                text = "Profile: ${uiState.activeProfileName}",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.onSecondaryContainer,
+                            )
                         }
                     }
                 }
 
-                // Active profile pill + Sync All Action Button (Visible on CS3 and Mihon tabs)
-                if (selectedTab != 3) {
-                    val isSyncingActiveTab = if (selectedTab == 4) mihonUiState.isSyncingRepos else uiState.isSyncing
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        if (uiState.activeProfileName.isNotBlank()) {
-                            Surface(
-                                shape = RoundedCornerShape(8.dp),
-                                color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.72f),
-                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.2f)),
-                            ) {
-                                Row(
-                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Default.Person,
-                                        contentDescription = null,
-                                        tint = MaterialTheme.colorScheme.onSecondaryContainer,
-                                        modifier = Modifier.size(14.dp),
-                                    )
-                                    Text(
-                                        text = "Profile: ${uiState.activeProfileName}",
-                                        style = MaterialTheme.typography.labelMedium,
-                                        fontWeight = FontWeight.SemiBold,
-                                        color = MaterialTheme.colorScheme.onSecondaryContainer,
-                                    )
-                                }
-                            }
-                        }
-
-                        DesktopFilledTonalButton(
-                            onClick = {
-                                if (!isSyncingActiveTab) {
-                                    if (selectedTab == 4) {
-                                        activeMihonViewModel.onEvent(MihonExtensionsUiEvent.OnSyncAllRepositories)
-                                    } else {
-                                        viewModel.onEvent(ExtensionsUiEvent.OnSyncAllRepos)
-                                    }
-                                }
-                            },
-                            contentPadding = if (isCompactHeight) PaddingValues(horizontal = 10.dp, vertical = 6.dp) else ButtonDefaults.ContentPadding,
-                            colors = ButtonDefaults.filledTonalButtonColors(
-                                containerColor = MaterialTheme.colorScheme.primaryContainer,
-                                contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
-                            ),
-                        ) {
-                            if (isSyncingActiveTab) {
-                                CircularProgressIndicator(
-                                    modifier = Modifier.size(16.dp),
-                                    strokeWidth = 2.dp,
-                                    color = MaterialTheme.colorScheme.onPrimaryContainer,
-                                )
-                                Spacer(Modifier.width(8.dp))
-                                Text("Refreshing...")
+                DesktopFilledTonalButton(
+                    onClick = {
+                        if (!isSyncingActiveTab) {
+                            if (selectedTab == 4) {
+                                activeMihonViewModel.onEvent(MihonExtensionsUiEvent.OnSyncAllRepositories)
                             } else {
-                                Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
-                                Spacer(Modifier.width(8.dp))
-                                Text("Refresh All")
+                                viewModel.onEvent(ExtensionsUiEvent.OnSyncAllRepos)
                             }
                         }
+                    },
+                    contentPadding = if (isCompactHeight) PaddingValues(horizontal = 10.dp, vertical = 6.dp) else ButtonDefaults.ContentPadding,
+                    colors = ButtonDefaults.filledTonalButtonColors(
+                        containerColor = MaterialTheme.colorScheme.primaryContainer,
+                        contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                    ),
+                ) {
+                    if (isSyncingActiveTab) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(16.dp),
+                            strokeWidth = 2.dp,
+                            color = MaterialTheme.colorScheme.onPrimaryContainer,
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Text("Refreshing...")
+                    } else {
+                        Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Text("Refresh All")
                     }
                 }
             }
+        }
 
-            HorizontalDivider(
-                modifier = Modifier.padding(bottom = dividerBottomPadding),
-                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f),
-            )
+        DesktopTabScaffold(
+            contentPadding = if (isInsideSettings) {
+                PaddingValues(0.dp)
+            } else {
+                PaddingValues(
+                    horizontal = DesktopDimens.TabInnerHorizontalPadding,
+                    vertical = DesktopDimens.TabInnerVerticalPadding,
+                )
+            },
+            verticalSpacing = if (isCompactHeight) 8.dp else 12.dp,
+            header = if (!isInsideSettings) {
+                {
+                    DesktopTabHeader(title = "Extensions", actions = actionBarContent)
+                }
+            } else {
+                null
+            },
+            filterBar = {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Row(
+                        modifier = Modifier.weight(1f, fill = false).horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(if (isCompactWidth) 6.dp else 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        tabs.forEachIndexed { index, tab ->
+                            val isSelected = selectedTab == index
+                            val isExternalTab = tab.isExternal
+                            val accentColor = if (isExternalTab) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.primary
+                            val tabInteraction = remember { MutableInteractionSource() }
+                            val tabShape = com.lagradost.cloudstream3.desktop.ui.theme.LocalDesktopButtonShapes.current.medium
+
+                            Surface(
+                                onClick = { selectedTab = index },
+                                interactionSource = tabInteraction,
+                                shape = tabShape,
+                                color = when {
+                                    isSelected && isExternalTab -> accentColor.copy(alpha = 0.20f)
+                                    isSelected -> MaterialTheme.colorScheme.primaryContainer
+                                    else -> MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f)
+                                },
+                                border = if (isSelected) BorderStroke(1.dp, accentColor.copy(alpha = 0.55f)) else null,
+                                modifier = Modifier.desktopInteractiveFocus(
+                                    interactionSource = tabInteraction,
+                                    shape = tabShape,
+                                ),
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    modifier = Modifier.padding(horizontal = tabHorizontalPadding, vertical = tabVerticalPadding),
+                                ) {
+                                    Icon(
+                                        imageVector = tab.icon,
+                                        contentDescription = null,
+                                        tint = when {
+                                            isSelected && isExternalTab -> accentColor
+                                            isSelected -> MaterialTheme.colorScheme.onPrimaryContainer
+                                            else -> MaterialTheme.colorScheme.onSurfaceVariant
+                                        },
+                                        modifier = Modifier.size(16.dp),
+                                    )
+
+                                    Text(
+                                        text = tab.title,
+                                        color = when {
+                                            isSelected && isExternalTab -> accentColor
+                                            isSelected -> MaterialTheme.colorScheme.onPrimaryContainer
+                                            else -> MaterialTheme.colorScheme.onSurfaceVariant
+                                        },
+                                        fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
+                                        style = MaterialTheme.typography.bodyMedium,
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    if (isInsideSettings) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.padding(start = 12.dp),
+                            content = actionBarContent,
+                        )
+                    }
+                }
+            },
+        ) {
+            Column(modifier = Modifier.fillMaxSize()) {
+                HorizontalDivider(
+                    modifier = Modifier.padding(bottom = dividerBottomPadding),
+                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f),
+                )
 
             if (!isRecommendationDismissed && selectedTab in 0..2) {
                 Surface(
@@ -349,6 +358,7 @@ fun ComposeExtensionScreen(
                 }
             }
         }
+    }
 
         // ── Global Security & Permission Dialogs (Available on all tabs) ─────
         uiState.pluginRequiringBypass?.let { (bypassRepo, bypassPlugin, reason) ->

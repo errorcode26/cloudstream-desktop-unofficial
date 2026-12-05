@@ -64,15 +64,45 @@ fun PluginFailureDialog() {
                     coroutineScope.launch(Dispatchers.IO) {
                         try {
                             val f = report.file
-                            com.lagradost.cloudstream3.desktop.sandbox.SandboxedPluginManager.unloadPlugin(f)
-                            com.lagradost.runtime.loader.ExtensionLoader.unloadPlugin(f.absolutePath)
-                            f.delete()
-                            File(f.parentFile, "${f.name}.load_failed").delete()
-                            File(f.parentFile, "${f.nameWithoutExtension}.load_failed").delete()
-                            File(f.parentFile, "${f.nameWithoutExtension}.d2j_failed").delete()
-                            File(f.parentFile, "${f.nameWithoutExtension}-jvm.jar").delete()
-                            File(f.parentFile, "${f.nameWithoutExtension}-secure.jar").delete()
-                            com.lagradost.cloudstream3.desktop.repo.ActiveProviderRepository.refreshProviders()
+                            val profileId = report.profileId
+                            val entry = com.lagradost.cloudstream3.desktop.repo.ProfileExtensionStore.getEntryForJar(f, profileId)
+                            val manifest = com.lagradost.cloudstream3.desktop.repo.DesktopRepositoryManager.readPluginManifest(f)
+                            val internalName = report.internalName
+                                ?: entry?.internalName
+                                ?: manifest?.get("internalName")?.toString()?.takeIf { it.isNotBlank() }
+                                ?: f.nameWithoutExtension
+
+                            com.lagradost.cloudstream3.desktop.repo.ProfileExtensionStore.clearQuarantineForProfile(f, profileId)
+                            com.lagradost.runtime.loader.PluginTrustManager.removeTrusted(f, internalName, manifestName = report.pluginName, profileId = profileId)
+
+                            if (profileId == com.lagradost.common.storage.DesktopDataStore.activeProfileId) {
+                                com.lagradost.cloudstream3.desktop.sandbox.SandboxedPluginManager.unloadPlugin(f)
+                                com.lagradost.runtime.loader.ExtensionLoader.unloadPlugin(f.absolutePath)
+                            }
+
+                            val isCasManaged = com.lagradost.cloudstream3.desktop.repo.ProfileExtensionStore.extractHashFromCasFile(f) != null
+                            if (isCasManaged || entry != null) {
+                                com.lagradost.cloudstream3.desktop.repo.ProfileExtensionStore.uninstallFromProfile(
+                                    profileId = profileId,
+                                    internalNames = listOf(internalName),
+                                    filePaths = listOf(f),
+                                )
+                            } else {
+                                f.delete()
+                                File(f.parentFile, "${f.name}.load_failed").delete()
+                                File(f.parentFile, "${f.nameWithoutExtension}.load_failed").delete()
+                                File(f.parentFile, "${f.nameWithoutExtension}.d2j_failed").delete()
+                                File(f.parentFile, "${f.nameWithoutExtension}-jvm.jar").delete()
+                                File(f.parentFile, "${f.nameWithoutExtension}-secure.jar").delete()
+                            }
+
+                            if (profileId == com.lagradost.common.storage.DesktopDataStore.activeProfileId) {
+                                com.lagradost.runtime.loader.ExtensionLoader.setActiveProfileJars(
+                                    com.lagradost.cloudstream3.desktop.repo.ProfileExtensionStore.getActiveExtensionFiles(profileId),
+                                )
+                                com.lagradost.runtime.loader.ExtensionLoader.filterActiveProviders()
+                                com.lagradost.cloudstream3.desktop.repo.ActiveProviderRepository.refreshProviders()
+                            }
                             AppToastManager.showSuccess("Uninstalled '${report.pluginName}'")
                         } catch (t: Throwable) {
                             AppToastManager.showError("Failed to remove extension: ${t.message}")

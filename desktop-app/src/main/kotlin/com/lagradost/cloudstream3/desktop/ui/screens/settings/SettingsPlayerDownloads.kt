@@ -35,7 +35,6 @@ import java.io.File
 fun SettingsPlayerDownloadsScreen(viewModel: SettingsViewModel) {
     val uiState by viewModel.uiState.collectAsState()
     val scope = rememberCoroutineScope()
-    val scrollState = rememberScrollState()
 
     val currentPath = uiState.downloadPath.ifEmpty { DesktopDownloadManager.downloadsDir.absolutePath }
     val currentScreenshotPath = uiState.screenshotPath.ifEmpty { PlatformPaths.screenshotsDir.absolutePath }
@@ -43,13 +42,7 @@ fun SettingsPlayerDownloadsScreen(viewModel: SettingsViewModel) {
     val downloadThreads = uiState.floatSettings[DesktopDataStore.PREF_DOWNLOAD_THREADS] ?: 8f
     val maxConcurrent = uiState.floatSettings[DesktopDataStore.PREF_DOWNLOAD_MAX_CONCURRENT] ?: 2f
 
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .verticalScroll(scrollState)
-            .padding(top = 8.dp, bottom = 32.dp),
-        verticalArrangement = Arrangement.spacedBy(20.dp),
-    ) {
+    SettingsScrollablePage {
         SettingsGroupCard(title = "Download Visibility & Storage Location") {
             MviSettingsToggle(
                 key = DesktopDataStore.PREF_ENABLE_DOWNLOAD_BUTTONS,

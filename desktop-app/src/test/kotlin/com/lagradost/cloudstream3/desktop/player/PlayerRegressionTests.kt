@@ -1055,4 +1055,99 @@ class PlayerRegressionTests {
             LocalStreamProxyState.reset()
         }
     }
+
+    @Test
+    fun `initial buffer gate holds playback ready until 5s buffered and VO configured`() {
+        assertFalse(
+            MpvEventLoop.isInitialBufferReady(
+                hasStartedFile = true,
+                waitingForReset = false,
+                pausedForCache = false,
+                demuxerCacheSec = 1.8,
+                posSec = 0.0,
+                durSec = 1800.0,
+                cacheEof = false,
+                voConfigured = true,
+                isAudioOnly = false,
+                isPausedByUser = false,
+                isLive = false,
+            ),
+            "Should stay in probing until at least 5.0s of VOD footage is buffered",
+        )
+
+        assertFalse(
+            MpvEventLoop.isInitialBufferReady(
+                hasStartedFile = true,
+                waitingForReset = false,
+                pausedForCache = true,
+                demuxerCacheSec = 5.2,
+                posSec = 0.0,
+                durSec = 1800.0,
+                cacheEof = false,
+                voConfigured = true,
+                isAudioOnly = false,
+                isPausedByUser = false,
+                isLive = false,
+            ),
+            "Should wait while mpv reports paused-for-cache=yes",
+        )
+
+        assertFalse(
+            MpvEventLoop.isInitialBufferReady(
+                hasStartedFile = true,
+                waitingForReset = false,
+                pausedForCache = false,
+                demuxerCacheSec = 5.5,
+                posSec = 0.0,
+                durSec = 1800.0,
+                cacheEof = false,
+                voConfigured = false,
+                isAudioOnly = false,
+                isPausedByUser = false,
+                isLive = false,
+            ),
+            "Video stream should wait for initial VO configuration / decoded frame",
+        )
+
+        assertTrue(
+            MpvEventLoop.isInitialBufferReady(
+                hasStartedFile = true,
+                waitingForReset = false,
+                pausedForCache = false,
+                demuxerCacheSec = 5.0,
+                posSec = 0.0,
+                durSec = 1800.0,
+                cacheEof = false,
+                voConfigured = true,
+                isAudioOnly = false,
+                isPausedByUser = false,
+                isLive = false,
+            ),
+            "Should clear gate once 5.0s is buffered and VO is configured",
+        )
+
+        assertTrue(
+            MpvEventLoop.isInitialBufferReady(
+                hasStartedFile = true,
+                waitingForReset = false,
+                pausedForCache = false,
+                demuxerCacheSec = 2.1,
+                posSec = 0.0,
+                durSec = 2.4,
+                cacheEof = true,
+                voConfigured = true,
+                isAudioOnly = false,
+                isPausedByUser = false,
+                isLive = false,
+            ),
+            "Short clip reaching demuxer EOF under 5s must still start playback cleanly",
+        )
+
+        assertTrue(
+            MpvEventLoop.isDemuxerCacheEof("""{"cache-duration":2.1,"eof":true,"underrun":false}"""),
+        )
+        assertFalse(
+            MpvEventLoop.isDemuxerCacheEof("""{"cache-duration":2.1,"eof":false}"""),
+        )
+    }
 }

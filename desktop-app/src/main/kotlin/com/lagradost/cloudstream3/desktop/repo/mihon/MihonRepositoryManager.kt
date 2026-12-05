@@ -1,10 +1,16 @@
 package com.lagradost.cloudstream3.desktop.repo.mihon
 
+import com.lagradost.cloudstream3.desktop.core.preference.PreferenceKeys
+import com.lagradost.cloudstream3.desktop.init.PluginWarmupState
+import com.lagradost.cloudstream3.desktop.network.NetworkHealthMonitor
+import com.lagradost.cloudstream3.desktop.network.NetworkMonitor
 import com.lagradost.cloudstream3.desktop.profile.ProfileManager
+import com.lagradost.cloudstream3.desktop.repo.ExtensionRetryUtils
 import com.lagradost.cloudstream3.desktop.repo.PluginFileUtils
 import com.lagradost.cloudstream3.desktop.repo.PluginNetworkClient
 import com.lagradost.cloudstream3.desktop.sandbox.host.SandboxSecurityPolicy
 import com.lagradost.cloudstream3.desktop.sandbox.mihon.MihonSandboxedHost
+import com.lagradost.cloudstream3.desktop.ui.components.AppToastManager
 import com.lagradost.common.logging.AppLogger
 import com.lagradost.common.platform.PlatformPaths
 import com.lagradost.common.storage.DesktopDataStore
@@ -21,6 +27,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.Request
 import java.io.File
 import java.io.IOException
@@ -71,6 +78,19 @@ object MihonRepositoryManager {
 
     @Volatile
     internal var urlBlockedCheck: (String) -> Boolean = SandboxSecurityPolicy::isBlockedOrPrivateUrl
+
+    @Volatile
+    internal var onlineCheckHook: () -> Boolean = { NetworkMonitor.isOnline.value }
+
+    @Volatile
+    internal var primaryExtensionsHook: (Collection<String>) -> Unit = { pkgs ->
+        MihonSandboxedHost.instance.setPrimaryExtensions(pkgs)
+    }
+
+    @Volatile
+    internal var registerArchiveResolverHook: ((Long) -> MihonSandboxedHost.ExtensionMount?) -> Unit = { resolver ->
+        MihonSandboxedHost.instance.registerSourceArchiveResolver(resolver)
+    }
 
     private val _savedRepos = MutableStateFlow<List<MihonSavedRepoEntry>>(emptyList())
     val savedRepos: StateFlow<List<MihonSavedRepoEntry>> = _savedRepos.asStateFlow()
@@ -176,15 +196,10 @@ object MihonRepositoryManager {
 
     suspend fun initialize() = withContext(Dispatchers.IO) {
         loadCatalogCacheFromDisk()
-        refreshStateFlows(DesktopDataStore.activeProfileId)
-        val installed = _installedExtensions.value
-        for (entry in installed) {
-            val file = casFileFor(entry.sha256, entry.archiveExtension)
-            if (file.isFile) {
-                runCatching { workerLoadHook(file) }
-                    .onFailure { AppLogger.w("Mihon startup load failed for ${entry.pkgName}: ${it.message}") }
-            }
-        }
+        val profileId = DesktopDataStore.activeProfileId
+        refreshStateFlows(profileId)
+        ensureArchiveResolverRegistered()
+        initializeActiveExtensionOnly(profileId)
     }
 
     fun refreshStateFlows(profileId: Int = DesktopDataStore.activeProfileId) {
@@ -197,13 +212,150 @@ object MihonRepositoryManager {
     suspend fun reloadForActiveProfile() = withContext(Dispatchers.IO) {
         val profileId = DesktopDataStore.activeProfileId
         refreshStateFlows(profileId)
+        ensureArchiveResolverRegistered()
         runCatching { workerProfileResetHook(profileId) }
-        val installed = getProfileExtensions(profileId)
-        for (entry in installed) {
-            val casFile = casFileFor(entry.sha256, entry.archiveExtension)
-            if (casFile.isFile) {
-                runCatching { workerLoadHook(casFile) }
-                    .onFailure { AppLogger.w("Mihon profile-switch load failed for ${entry.pkgName}: ${it.message}") }
+        initializeActiveExtensionOnly(profileId)
+    }
+
+    fun recordActiveSourceSelection(
+        sourceId: Long,
+        profileId: Int = DesktopDataStore.activeProfileId,
+    ) {
+        DesktopDataStore.setProfileKey(PreferenceKeys.PREF_MIHON_LAST_ACTIVE_SOURCE_ID, sourceId, profileId)
+        val owner = getProfileExtensions(profileId)
+            .firstOrNull { ext -> ext.sources.any { it.id == sourceId } }
+        if (owner != null) {
+            DesktopDataStore.setProfileKey(PreferenceKeys.PREF_MIHON_LAST_ACTIVE_PKG, owner.pkgName, profileId)
+            primaryExtensionsHook(listOf(owner.pkgName))
+        }
+    }
+
+    internal fun resolveMountForSource(
+        sourceId: Long,
+        profileId: Int = DesktopDataStore.activeProfileId,
+    ): MihonSandboxedHost.ExtensionMount? {
+        val entry = getProfileExtensions(profileId)
+            .firstOrNull { ext -> ext.sources.any { it.id == sourceId } }
+            ?: return null
+        val file = casFileFor(entry.sha256, entry.archiveExtension)
+        if (!file.isFile) return null
+        return MihonSandboxedHost.ExtensionMount(archiveFile = file, pkgName = entry.pkgName)
+    }
+
+    private fun ensureArchiveResolverRegistered() {
+        registerArchiveResolverHook { sourceId ->
+            resolveMountForSource(sourceId, DesktopDataStore.activeProfileId)
+        }
+    }
+
+    internal fun selectActiveExtensionForProfile(
+        profileId: Int,
+        installed: List<MihonInstalledExtensionEntry>,
+    ): MihonInstalledExtensionEntry? {
+        if (installed.isEmpty()) return null
+        val lastPkg = DesktopDataStore.getProfileKey<String>(PreferenceKeys.PREF_MIHON_LAST_ACTIVE_PKG, profileId)
+        if (!lastPkg.isNullOrBlank()) {
+            installed.firstOrNull { it.pkgName.equals(lastPkg, ignoreCase = true) }?.let { return it }
+        }
+        val lastSourceId = DesktopDataStore.getProfileKey<Long>(PreferenceKeys.PREF_MIHON_LAST_ACTIVE_SOURCE_ID, profileId)
+        if (lastSourceId != null && lastSourceId > 0L) {
+            installed.firstOrNull { ext -> ext.sources.any { it.id == lastSourceId } }?.let { return it }
+        }
+        return if (installed.size == 1) installed.first() else null
+    }
+
+    private suspend fun initializeActiveExtensionOnly(profileId: Int) {
+        val installed = _installedExtensions.value
+        val activeEntry = selectActiveExtensionForProfile(profileId, installed) ?: run {
+            primaryExtensionsHook(emptyList())
+            return
+        }
+        primaryExtensionsHook(listOf(activeEntry.pkgName))
+
+        if (onlineCheckHook()) {
+            val updated = runCatching {
+                checkAndApplyActiveExtensionUpdate(activeEntry, profileId)
+            }.onFailure {
+                AppLogger.d("MihonRepositoryManager", "Active extension update check note for ${activeEntry.pkgName}: ${it.message}")
+            }.getOrDefault(false)
+            if (updated) return
+        }
+
+        val file = casFileFor(activeEntry.sha256, activeEntry.archiveExtension)
+        if (file.isFile) {
+            try {
+                ExtensionRetryUtils.retryOnTransientError(
+                    maxAttempts = 2,
+                    initialDelayMs = 350L,
+                    onRetry = { _, _ -> runCatching { workerUnloadHook(activeEntry.pkgName) } },
+                ) {
+                    workerLoadHook(file)
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                runCatching { workerUnloadHook(activeEntry.pkgName) }
+                AppLogger.w("Mihon startup load failed for ${activeEntry.pkgName}: ${e.message}")
+                AppToastManager.showError(
+                    "Failed to load '${activeEntry.name}': ${ExtensionRetryUtils.formatFailureReason(e)}",
+                )
+            }
+        }
+    }
+
+    suspend fun checkAndApplyActiveExtensionUpdate(
+        entry: MihonInstalledExtensionEntry,
+        profileId: Int = DesktopDataStore.activeProfileId,
+    ): Boolean = withContext(Dispatchers.IO) {
+        if (!onlineCheckHook()) return@withContext false
+        val repoUrl = entry.repoUrl.trim()
+        if (repoUrl.isBlank() || repoUrl.equals("local", ignoreCase = true) || urlBlockedCheck(repoUrl)) {
+            return@withContext false
+        }
+
+        PluginWarmupState.setCheckingUpdates()
+        var terminalStateSet = false
+        try {
+            val catalog = NetworkHealthMonitor.trackOperation("Checking updates for ${entry.name}") {
+                ExtensionRetryUtils.retryOnTransientError(maxAttempts = 2) {
+                    withTimeoutOrNull(4_000L) {
+                        val fetched = workerFetchRepoHook(repoUrl)
+                        mutex.withLock {
+                            val updated = _catalogByRepo.value.toMutableMap()
+                            updated[repoUrl] = fetched.extensions
+                            _catalogByRepo.value = updated
+                            saveCatalogCacheToDisk(updated)
+                        }
+                        fetched
+                    } ?: throw IOException("Repository update check timed out")
+                }
+            }
+            val remote = catalog.extensions.firstOrNull { it.pkgName.equals(entry.pkgName, ignoreCase = true) }
+                ?: return@withContext false
+
+            if (remote.versionCode <= entry.versionCode) return@withContext false
+
+            PluginWarmupState.setUpdateInstalling(entry.name, entry.versionCode, remote.versionCode)
+            ExtensionRetryUtils.retryOnTransientError(maxAttempts = 2) {
+                installFromRepo(remote, profileId)
+            }
+            PluginWarmupState.setUpdateSuccess(entry.name, remote.versionCode)
+            terminalStateSet = true
+            AppToastManager.showInfo("${entry.name} updated to v${remote.versionName}.")
+            true
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Throwable) {
+            AppLogger.w("Mihon active extension update failed for '${entry.pkgName}': ${e.message}")
+            PluginWarmupState.setUpdateFailed(entry.name)
+            terminalStateSet = true
+            AppToastManager.showError(
+                "Update failed for '${entry.name}': ${ExtensionRetryUtils.formatFailureReason(e)}",
+            )
+            false
+        } finally {
+            if (!terminalStateSet) {
+                PluginWarmupState.reset()
             }
         }
     }
@@ -526,6 +678,7 @@ object MihonRepositoryManager {
     ) {
         dest.parentFile?.mkdirs()
         val client = PluginNetworkClient.redirectClient.newBuilder()
+            .eventListenerFactory(com.lagradost.cloudstream3.desktop.network.LeakSafeEventListener.FACTORY)
             .callTimeout(java.time.Duration.ofSeconds(60))
             .build()
         val req = Request.Builder().url(url).get().build()

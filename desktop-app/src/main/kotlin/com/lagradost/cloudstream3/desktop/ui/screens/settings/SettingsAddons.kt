@@ -140,14 +140,14 @@ fun SettingsAddons(
                             Surface(
                                 modifier = Modifier.size(if (isCompactHeight) 34.dp else 40.dp),
                                 shape = RoundedCornerShape(10.dp),
-                                color = Color(0xFF00B4D8).copy(alpha = 0.15f),
-                                border = BorderStroke(1.dp, Color(0xFF00B4D8).copy(alpha = 0.35f)),
+                                color = MaterialTheme.colorScheme.primary.copy(alpha = 0.15f),
+                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)),
                             ) {
                                 Box(contentAlignment = Alignment.Center) {
                                     Icon(
                                         imageVector = Icons.Default.Public,
                                         contentDescription = null,
-                                        tint = Color(0xFF00B4D8),
+                                        tint = MaterialTheme.colorScheme.primary,
                                         modifier = Modifier.size(if (isCompactHeight) 18.dp else 22.dp),
                                     )
                                 }

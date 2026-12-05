@@ -40,30 +40,19 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.HelpOutline
-import androidx.compose.material.icons.automirrored.filled.List
 import androidx.compose.material.icons.automirrored.filled.NavigateBefore
 import androidx.compose.material.icons.automirrored.filled.NavigateNext
-import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.Fullscreen
-import androidx.compose.material.icons.filled.FullscreenExit
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.SwapVert
-import androidx.compose.material.icons.filled.ZoomIn
-import androidx.compose.material.icons.filled.ZoomOut
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Slider
-import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -102,16 +91,13 @@ import androidx.compose.ui.input.pointer.pointerHoverIcon
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.lagradost.cloudstream3.desktop.ui.DesktopDimens
 import com.lagradost.cloudstream3.desktop.ui.LocalFullscreenController
-import com.lagradost.cloudstream3.desktop.ui.components.AppDropdownMenu
 import com.lagradost.cloudstream3.desktop.ui.components.AppToastManager
 import com.lagradost.cloudstream3.desktop.ui.components.DesktopButton
 import com.lagradost.cloudstream3.desktop.ui.components.DesktopDrilldownScaffold
@@ -121,6 +107,9 @@ import com.lagradost.cloudstream3.desktop.ui.components.DesktopOutlinedButton
 import com.lagradost.cloudstream3.desktop.ui.components.DesktopVerticalScrollbar
 import com.lagradost.cloudstream3.desktop.ui.components.LocalDesktopTheme
 import com.lagradost.cloudstream3.desktop.ui.components.ToastType
+import com.lagradost.cloudstream3.desktop.ui.theme.AppearanceConfig
+import dev.chrisbanes.haze.HazeState
+import dev.chrisbanes.haze.hazeSource
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
 import kotlin.math.abs
@@ -141,9 +130,11 @@ fun MangaReaderScreen(
 ) {
     val state by viewModel.uiState.collectAsState()
     val theme = LocalDesktopTheme.current
+    val performanceMode by AppearanceConfig.performanceModeEnabled.collectAsState()
     val fullscreenController = LocalFullscreenController.current
-    val isFullscreen = fullscreenController?.isFullscreen == true
     val coroutineScope = rememberCoroutineScope()
+    val hudHazeState = remember { HazeState() }
+    val useCanvasBlur = !theme.isAmoled && !performanceMode
 
     val webtoonListState = rememberLazyListState()
     val pagedVerticalScroll = rememberScrollState()
@@ -300,7 +291,6 @@ fun MangaReaderScreen(
         },
         contentPadding = PaddingValues(0.dp),
         modifier = Modifier
-            .background(canvasBackground)
             .focusRequester(readerFocusRequester)
             .focusable()
             .onPreviewKeyEvent { keyEvent ->
@@ -478,11 +468,14 @@ fun MangaReaderScreen(
                 }
             },
     ) {
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                // Ctrl+Wheel zooms smoothly across all modes; Right-click toggles HUD; Middle-click toggles fullscreen
-                .pointerInput(state.readingMode, state.zoomScale, state.fitMode) {
+        Box(modifier = Modifier.fillMaxSize()) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(canvasBackground)
+                    .then(if (useCanvasBlur) Modifier.hazeSource(state = hudHazeState) else Modifier)
+                    // Ctrl+Wheel zooms smoothly across all modes; Right-click toggles HUD; Middle-click toggles fullscreen
+                    .pointerInput(state.readingMode, state.zoomScale, state.fitMode) {
                     awaitPointerEventScope {
                         while (true) {
                             val event = awaitPointerEvent(PointerEventPass.Initial)
@@ -971,338 +964,73 @@ fun MangaReaderScreen(
                     }
                 }
             }
+            }
 
-            // Minimal Corner Progress Pill while reading HUD is hidden
-            AnimatedVisibility(
+            ReaderHudEdgeScrims(
+                visible = state.showOverlayControls && !state.showChapterDrawer && !state.showShortcutsSheet,
+            )
+
+            ReaderCornerProgressPill(
                 visible = !state.showOverlayControls && state.showCornerIndicator && state.pages.isNotEmpty(),
-                enter = fadeIn(),
-                exit = fadeOut(),
-                modifier = Modifier
-                    .align(Alignment.BottomEnd)
-                    .padding(end = 18.dp, bottom = DesktopDimens.WatermarkBottomInset),
-            ) {
-                Surface(
-                    shape = RoundedCornerShape(14.dp),
-                    color = theme.SurfaceCard.copy(alpha = 0.68f),
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.22f)),
-                    modifier = Modifier.clickable {
-                        viewModel.onEvent(MangaReaderUiEvent.OnToggleOverlayControls)
-                    },
-                ) {
-                    val pageLabel = if (state.readingMode.isDoublePage && activeSpreadRange.first != activeSpreadRange.last) {
-                        "${activeSpreadRange.first + 1}-${activeSpreadRange.last + 1}"
-                    } else {
-                        "${state.currentPageIndex + 1}"
-                    }
-                    Text(
-                        text = "${state.currentChapter.name}  •  $pageLabel / ${state.pages.size}",
-                        fontSize = 11.sp,
-                        color = theme.TextMuted,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp).widthIn(max = 260.dp),
-                    )
-                }
-            }
+                state = state,
+                spreadRange = activeSpreadRange,
+                hazeState = hudHazeState,
+                onClick = { viewModel.onEvent(MangaReaderUiEvent.OnToggleOverlayControls) },
+                modifier = Modifier.align(Alignment.BottomEnd),
+            )
 
-            // Floating Top Reader Pill Bar (clears DesktopFloatingTopActions left/right pills)
-            AnimatedVisibility(
+            MangaReaderTopHud(
                 visible = state.showOverlayControls,
-                enter = fadeIn(),
-                exit = fadeOut(),
-                modifier = Modifier
-                    .align(Alignment.TopCenter)
-                    .padding(top = 8.dp, start = 104.dp, end = 164.dp),
-            ) {
-                Surface(
-                    shape = RoundedCornerShape(22.dp),
-                    color = theme.SurfaceCard.copy(alpha = 0.92f),
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.30f)),
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Column(modifier = Modifier.weight(1f, fill = false).widthIn(min = 120.dp, max = 320.dp)) {
-                            Text(
-                                text = state.manga.title,
-                                fontSize = 13.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                            Text(
-                                text = "${state.currentChapter.name} • ${state.currentPageIndex + 1} / ${state.pages.size.coerceAtLeast(1)}",
-                                fontSize = 11.sp,
-                                color = theme.TextMuted,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        }
-
-                        // Chapter List Side Drawer Toggle
-                        DesktopFilledTonalButton(
-                            onClick = { viewModel.onEvent(MangaReaderUiEvent.OnSetChapterDrawerOpen(!state.showChapterDrawer)) },
-                            modifier = Modifier.height(34.dp),
-                            contentPadding = PaddingValues(horizontal = 10.dp),
-                        ) {
-                            Icon(Icons.AutoMirrored.Filled.List, contentDescription = null, modifier = Modifier.size(15.dp))
-                            Spacer(Modifier.width(5.dp))
-                            Text("Chapters (${state.chaptersAscending.size})", fontSize = 11.sp)
-                        }
-
-                        // Reading Mode Selector (Webtoon / Single LTR / Single RTL / Double LTR / Double RTL)
-                        Box {
-                            DesktopOutlinedButton(
-                                onClick = { showModeMenu = true },
-                                modifier = Modifier.height(34.dp),
-                                contentPadding = PaddingValues(horizontal = 10.dp),
-                            ) {
-                                Text(state.readingMode.label, fontSize = 11.sp)
-                                Spacer(Modifier.width(4.dp))
-                                Icon(Icons.Default.ArrowDropDown, contentDescription = null, modifier = Modifier.size(16.dp))
-                            }
-                            AppDropdownMenu(expanded = showModeMenu, onDismissRequest = { showModeMenu = false }) {
-                                MangaReadingMode.entries.forEach { mode ->
-                                    DropdownMenuItem(
-                                        text = {
-                                            Text(
-                                                text = mode.label,
-                                                fontSize = 12.sp,
-                                                fontWeight = if (mode == state.readingMode) FontWeight.Bold else FontWeight.Normal,
-                                            )
-                                        },
-                                        onClick = {
-                                            viewModel.onEvent(MangaReaderUiEvent.OnSetReadingMode(mode))
-                                            showModeMenu = false
-                                        },
-                                    )
-                                }
-                            }
-                        }
-
-                        // Fit Mode / Webtoon Gap / Canvas Backdrop quick toggles
-                        if (state.readingMode.isPaged) {
-                            DesktopOutlinedButton(
-                                onClick = { cycleFitMode() },
-                                modifier = Modifier.height(34.dp),
-                                contentPadding = PaddingValues(horizontal = 10.dp),
-                            ) {
-                                Text(state.fitMode.label, fontSize = 11.sp)
-                            }
-                        } else {
-                            DesktopOutlinedButton(
-                                onClick = {
-                                    val nextGap = when (state.webtoonGapDp) {
-                                        0 -> 6
-                                        6 -> 12
-                                        else -> 0
-                                    }
-                                    viewModel.onEvent(MangaReaderUiEvent.OnSetWebtoonGap(nextGap))
-                                },
-                                modifier = Modifier.height(34.dp),
-                                contentPadding = PaddingValues(horizontal = 10.dp),
-                            ) {
-                                Text(if (state.webtoonGapDp == 0) "Gap: None" else "Gap: ${state.webtoonGapDp}dp", fontSize = 11.sp)
-                            }
-                        }
-
-                        DesktopOutlinedButton(
-                            onClick = {
-                                val entries = MangaReaderBackdrop.entries
-                                val next = entries[(entries.indexOf(state.backdrop) + 1) % entries.size]
-                                viewModel.onEvent(MangaReaderUiEvent.OnSetBackdrop(next))
-                            },
-                            modifier = Modifier.height(34.dp),
-                            contentPadding = PaddingValues(horizontal = 10.dp),
-                        ) {
-                            Text(state.backdrop.label, fontSize = 11.sp)
-                        }
-
-                        DesktopIconButton(
-                            onClick = { viewModel.onEvent(MangaReaderUiEvent.OnSetShortcutsSheetOpen(!state.showShortcutsSheet)) },
-                            modifier = Modifier.size(34.dp),
-                        ) {
-                            Icon(Icons.AutoMirrored.Filled.HelpOutline, contentDescription = "Keyboard and mouse controls", modifier = Modifier.size(17.dp))
-                        }
-
-                        if (fullscreenController != null) {
-                            DesktopIconButton(
-                                onClick = { fullscreenController.toggle() },
-                                modifier = Modifier.size(34.dp),
-                            ) {
-                                Icon(
-                                    imageVector = if (isFullscreen) Icons.Default.FullscreenExit else Icons.Default.Fullscreen,
-                                    contentDescription = if (isFullscreen) "Exit Fullscreen" else "Fullscreen",
-                                    modifier = Modifier.size(18.dp),
-                                )
-                            }
-                        }
+                state = state,
+                spreadRange = activeSpreadRange,
+                hazeState = hudHazeState,
+                showModeMenu = showModeMenu,
+                onSetModeMenuOpen = { showModeMenu = it },
+                onToggleChapterDrawer = { viewModel.onEvent(MangaReaderUiEvent.OnSetChapterDrawerOpen(!state.showChapterDrawer)) },
+                onSelectReadingMode = { mode -> viewModel.onEvent(MangaReaderUiEvent.OnSetReadingMode(mode)) },
+                onCycleFitMode = { cycleFitMode() },
+                onCycleWebtoonGap = {
+                    val nextGap = when (state.webtoonGapDp) {
+                        0 -> 6
+                        6 -> 12
+                        else -> 0
                     }
-                }
-            }
+                    viewModel.onEvent(MangaReaderUiEvent.OnSetWebtoonGap(nextGap))
+                },
+                onCycleBackdrop = {
+                    val entries = MangaReaderBackdrop.entries
+                    val next = entries[(entries.indexOf(state.backdrop) + 1) % entries.size]
+                    viewModel.onEvent(MangaReaderUiEvent.OnSetBackdrop(next))
+                },
+                onReloadChapter = { viewModel.onEvent(MangaReaderUiEvent.OnReloadChapter) },
+                onToggleShortcutsSheet = { viewModel.onEvent(MangaReaderUiEvent.OnSetShortcutsSheetOpen(!state.showShortcutsSheet)) },
+                onHideHud = { viewModel.onEvent(MangaReaderUiEvent.OnToggleOverlayControls) },
+                modifier = Modifier.align(Alignment.TopCenter),
+            )
 
-            // Bottom Floating Scrubber & Chapter Navigation Bar (clears WatermarkBottomInset)
-            AnimatedVisibility(
+            MangaReaderBottomHud(
                 visible = state.showOverlayControls && state.pages.isNotEmpty(),
-                enter = fadeIn(),
-                exit = fadeOut(),
-                modifier = Modifier
-                    .align(Alignment.BottomCenter)
-                    .padding(horizontal = 24.dp)
-                    .padding(bottom = DesktopDimens.WatermarkBottomInset + 8.dp),
-            ) {
-                Surface(
-                    shape = RoundedCornerShape(20.dp),
-                    color = theme.SurfaceCard.copy(alpha = 0.92f),
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.30f)),
-                    modifier = Modifier.widthIn(min = 420.dp, max = 860.dp),
-                ) {
-                    Column(
-                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        if (state.pages.size > 1) {
-                            val activePage = sliderPreviewPage ?: state.currentPageIndex
-                            val sliderDir = if (state.readingMode.isRtl) LayoutDirection.Rtl else LayoutDirection.Ltr
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                                modifier = Modifier.fillMaxWidth(),
-                            ) {
-                                Text(
-                                    text = if (state.readingMode.isRtl) "${state.pages.size}" else "1",
-                                    fontSize = 11.sp,
-                                    color = theme.TextMuted,
-                                )
-                                CompositionLocalProvider(LocalLayoutDirection provides sliderDir) {
-                                    Slider(
-                                        value = activePage.toFloat(),
-                                        onValueChange = { raw -> sliderPreviewPage = raw.roundToInt().coerceIn(0, state.pages.lastIndex) },
-                                        onValueChangeFinished = {
-                                            val target = sliderPreviewPage
-                                            sliderPreviewPage = null
-                                            if (target != null) {
-                                                viewModel.onEvent(MangaReaderUiEvent.OnJumpToPage(target))
-                                            }
-                                            runCatching { readerFocusRequester.requestFocus() }
-                                        },
-                                        valueRange = 0f..state.pages.lastIndex.toFloat(),
-                                        colors = SliderDefaults.colors(
-                                            thumbColor = MaterialTheme.colorScheme.primary,
-                                            activeTrackColor = MaterialTheme.colorScheme.primary,
-                                            inactiveTrackColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f),
-                                        ),
-                                        modifier = Modifier.weight(1f).height(22.dp),
-                                    )
-                                }
-                                Text(
-                                    text = if (state.readingMode.isRtl) "1" else "${state.pages.size}",
-                                    fontSize = 11.sp,
-                                    color = theme.TextMuted,
-                                )
-                            }
-                        }
-
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            DesktopOutlinedButton(
-                                onClick = { viewModel.onEvent(MangaReaderUiEvent.OnPreviousChapter) },
-                                enabled = state.hasPreviousChapter,
-                                modifier = Modifier.height(34.dp),
-                                contentPadding = PaddingValues(horizontal = 12.dp),
-                            ) {
-                                Icon(Icons.AutoMirrored.Filled.NavigateBefore, contentDescription = null, modifier = Modifier.size(16.dp))
-                                Text("Prev Ch", fontSize = 11.sp)
-                            }
-
-                            Row(
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                DesktopFilledTonalButton(
-                                    onClick = { viewModel.onEvent(MangaReaderUiEvent.OnPreviousPage) },
-                                    enabled = state.currentPageIndex > 0 || state.hasPreviousChapter,
-                                    modifier = Modifier.height(34.dp),
-                                    contentPadding = PaddingValues(horizontal = 10.dp),
-                                ) {
-                                    Icon(Icons.AutoMirrored.Filled.NavigateBefore, contentDescription = "Previous page", modifier = Modifier.size(16.dp))
-                                    Text("Prev", fontSize = 11.sp)
-                                }
-
-                                val displayPage = sliderPreviewPage ?: state.currentPageIndex
-                                val spreadSuffix = if (state.readingMode.isDoublePage &&
-                                    sliderPreviewPage == null &&
-                                    activeSpreadRange.first != activeSpreadRange.last
-                                ) {
-                                    "${activeSpreadRange.first + 1}-${activeSpreadRange.last + 1}"
-                                } else {
-                                    "${displayPage + 1}"
-                                }
-                                Text(
-                                    text = "$spreadSuffix / ${state.pages.size}",
-                                    fontSize = 12.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    modifier = Modifier.padding(horizontal = 4.dp),
-                                )
-
-                                DesktopFilledTonalButton(
-                                    onClick = { viewModel.onEvent(MangaReaderUiEvent.OnNextPage) },
-                                    enabled = state.currentPageIndex < state.pages.lastIndex || state.hasNextChapter,
-                                    modifier = Modifier.height(34.dp),
-                                    contentPadding = PaddingValues(horizontal = 10.dp),
-                                ) {
-                                    Text("Next", fontSize = 11.sp)
-                                    Icon(Icons.AutoMirrored.Filled.NavigateNext, contentDescription = "Next page", modifier = Modifier.size(16.dp))
-                                }
-                            }
-
-                            Row(
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                DesktopIconButton(
-                                    onClick = { adjustZoom(-0.15f) },
-                                    modifier = Modifier.size(32.dp),
-                                ) {
-                                    Icon(Icons.Default.ZoomOut, contentDescription = "Zoom out", modifier = Modifier.size(16.dp))
-                                }
-                                Text(
-                                    text = "${(state.zoomScale * 100).roundToInt()}%",
-                                    fontSize = 11.sp,
-                                    color = theme.TextPrimary,
-                                    modifier = Modifier
-                                        .clip(RoundedCornerShape(6.dp))
-                                        .clickable { viewModel.onEvent(MangaReaderUiEvent.OnResetZoom) }
-                                        .padding(horizontal = 6.dp, vertical = 4.dp),
-                                )
-                                DesktopIconButton(
-                                    onClick = { adjustZoom(+0.15f) },
-                                    modifier = Modifier.size(32.dp),
-                                ) {
-                                    Icon(Icons.Default.ZoomIn, contentDescription = "Zoom in", modifier = Modifier.size(16.dp))
-                                }
-
-                                Spacer(Modifier.width(4.dp))
-
-                                DesktopOutlinedButton(
-                                    onClick = { viewModel.onEvent(MangaReaderUiEvent.OnNextChapter) },
-                                    enabled = state.hasNextChapter,
-                                    modifier = Modifier.height(34.dp),
-                                    contentPadding = PaddingValues(horizontal = 12.dp),
-                                ) {
-                                    Text("Next Ch", fontSize = 11.sp)
-                                    Icon(Icons.AutoMirrored.Filled.NavigateNext, contentDescription = null, modifier = Modifier.size(16.dp))
-                                }
-                            }
-                        }
+                state = state,
+                spreadRange = activeSpreadRange,
+                previewPage = sliderPreviewPage,
+                hazeState = hudHazeState,
+                onPreviewPageChanged = { sliderPreviewPage = it },
+                onCommitPreviewPage = {
+                    val target = sliderPreviewPage
+                    sliderPreviewPage = null
+                    if (target != null) {
+                        viewModel.onEvent(MangaReaderUiEvent.OnJumpToPage(target))
                     }
-                }
-            }
+                    runCatching { readerFocusRequester.requestFocus() }
+                },
+                onPreviousChapter = { viewModel.onEvent(MangaReaderUiEvent.OnPreviousChapter) },
+                onNextChapter = { viewModel.onEvent(MangaReaderUiEvent.OnNextChapter) },
+                onPreviousPage = { viewModel.onEvent(MangaReaderUiEvent.OnPreviousPage) },
+                onNextPage = { viewModel.onEvent(MangaReaderUiEvent.OnNextPage) },
+                onAdjustZoom = { delta -> adjustZoom(delta) },
+                onResetZoom = { viewModel.onEvent(MangaReaderUiEvent.OnResetZoom) },
+                modifier = Modifier.align(Alignment.BottomCenter),
+            )
 
             // Virtualized Slide-Over Chapter Drawer (supports huge chapter lists cleanly)
             AnimatedVisibility(
@@ -1320,6 +1048,7 @@ fun MangaReaderScreen(
                 ReaderChapterDrawer(
                     chaptersAscending = state.chaptersAscending,
                     currentChapterUrl = state.currentChapter.url,
+                    hazeState = hudHazeState,
                     onSelectChapter = { ch -> viewModel.onEvent(MangaReaderUiEvent.OnOpenChapter(ch, initialPageIndex = 0)) },
                     onClose = { viewModel.onEvent(MangaReaderUiEvent.OnSetChapterDrawerOpen(false)) },
                 )
@@ -1488,6 +1217,7 @@ private fun ChapterCompletionCard(
 private fun ReaderChapterDrawer(
     chaptersAscending: List<com.lagradost.mihon.ipc.MihonChapterDto>,
     currentChapterUrl: String,
+    hazeState: HazeState?,
     onSelectChapter: (com.lagradost.mihon.ipc.MihonChapterDto) -> Unit,
     onClose: () -> Unit,
 ) {
@@ -1515,10 +1245,9 @@ private fun ReaderChapterDrawer(
         }
     }
 
-    Surface(
+    ReaderGlassContainer(
         shape = RoundedCornerShape(18.dp),
-        color = theme.SurfaceCard.copy(alpha = 0.96f),
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.34f)),
+        hazeState = hazeState,
         modifier = Modifier.width(340.dp).fillMaxHeight(),
     ) {
         Column(modifier = Modifier.fillMaxSize().padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {

@@ -466,10 +466,15 @@ object MihonEngine {
         val mem = ManagementFactory.getMemoryMXBean()
         val heap = mem.heapMemoryUsage
         val nonHeap = mem.nonHeapMemoryUsage
+        val metaspace = ManagementFactory.getMemoryPoolMXBeans()
+            .firstOrNull { it.name == "Metaspace" }
+            ?.usage
         return MihonMemorySnapshotDto(
             heapUsedBytes = heap.used,
             heapMaxBytes = heap.max,
             nonHeapUsedBytes = nonHeap.used,
+            metaspaceUsedBytes = metaspace?.used ?: 0L,
+            metaspaceMaxBytes = metaspace?.max ?: 0L,
             loadedExtensions = loadedExtensions.size,
             loadedSources = loadedSources.size,
         )

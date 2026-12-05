@@ -34,8 +34,8 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.test.ExperimentalTestApi
-import androidx.compose.ui.test.assertIsFocused
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsFocused
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.onNodeWithTag
@@ -61,6 +61,8 @@ import com.lagradost.cloudstream3.desktop.ui.screens.settings.SettingsNavigation
 import com.lagradost.cloudstream3.desktop.ui.screens.settings.SettingsNavigationRow
 import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertFalse
+import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.io.TempDir
@@ -169,6 +171,83 @@ class ShellAndDetailsFocusNavigationTest {
             assertEquals(1, mounts)
             assertEquals(0, disposals)
         }
+    }
+
+    @Test
+    fun handoffWaitsForBackdropAndSupportsEntryShieldCover(@TempDir directory: Path) = runComposeUiTest {
+        val backdropFile = directory.resolve("backdrop.png").toFile()
+        ImageIO.write(BufferedImage(128, 72, BufferedImage.TYPE_INT_ARGB), "png", backdropFile)
+        val backdropDecoding = CompletableDeferred<Unit>()
+        val backdropRelease = CompletableDeferred<Unit>()
+        val preparing = mutableStateOf(true)
+        val visible = mutableStateOf(false)
+        val entryCover = mutableStateOf<CompletableDeferred<Unit>?>(null)
+        val showNativeEntryCover = mutableStateOf(false)
+        var entranceFinished = false
+
+        val loader = ImageLoader.Builder(PlatformContext.INSTANCE).components {
+            add(object : Interceptor {
+                override suspend fun intercept(chain: Interceptor.Chain): coil3.request.ImageResult {
+                    backdropDecoding.complete(Unit)
+                    backdropRelease.await()
+                    return chain.proceed()
+                }
+            })
+        }.build()
+
+        setContent {
+            DisposableEffect(loader) { onDispose { loader.shutdown() } }
+            MaterialTheme {
+                Box(Modifier.size(640.dp, 360.dp)) {
+                    PlayerHandoffOverlay(
+                        artwork = PlayerHandoffArtwork(
+                            title = "Sample Show",
+                            backdropUri = backdropFile.toURI().toString(),
+                        ),
+                        preparing = preparing.value,
+                        playerVisible = visible.value,
+                        returnCoverDrawn = entryCover.value,
+                        showNativeReturnCover = showNativeEntryCover.value,
+                        onEntranceFinished = { entranceFinished = true },
+                        imageLoader = loader,
+                    )
+                }
+            }
+        }
+
+        waitUntil(timeoutMillis = 5_000) { backdropDecoding.isCompleted }
+        mainClock.advanceTimeBy(350)
+        runOnIdle {
+            assertFalse(entranceFinished)
+        }
+
+        backdropRelease.complete(Unit)
+        waitUntil(timeoutMillis = 5_000) {
+            mainClock.advanceTimeBy(50)
+            entranceFinished
+        }
+        assertTrue(entranceFinished)
+
+        val drawn = CompletableDeferred<Unit>()
+        runOnIdle {
+            showNativeEntryCover.value = true
+            entryCover.value = drawn
+        }
+        waitUntil(timeoutMillis = 5_000) { drawn.isCompleted }
+
+        // Revealing moves overlay to alpha 0 while keeping shield alive, then lifting shield leaves artwork cached until close.
+        runOnIdle {
+            showNativeEntryCover.value = false
+            preparing.value = false
+            visible.value = true
+            entryCover.value = null
+        }
+        waitForIdle()
+
+        // Closing playback fades handoff back to 0 and unmounts cleanly.
+        runOnIdle { visible.value = false }
+        mainClock.advanceTimeBy(350)
+        onNodeWithText("Sample Show").assertDoesNotExist()
     }
 
     @Test
@@ -515,6 +594,79 @@ class ShellAndDetailsFocusNavigationTest {
         onNodeWithText("Desktop Source Code").performKeyInput { pressKey(Key.DirectionLeft) }
         waitForIdle()
         onNodeWithTag("sidebar_about").assertIsFocused()
+    }
+
+    @Test
+    @Suppress("DEPRECATION_ERROR")
+    fun handoffPosterBlurAndBackdropCandidatesMatchWebViewRules() {
+        assertFalse(
+            isPosterBlurForViewport(
+                imageWidth = 1920f,
+                imageHeight = 1080f,
+                viewportWidthPx = 2400f,
+                viewportHeightPx = 1350f,
+                density = 1.25f,
+                playerZoom = 1.0f,
+            ),
+            "1920x1080 backdrop at 1.25x DPI (1920x1080 CSS px) fills viewport without poster blur",
+        )
+
+        assertTrue(
+            isPosterBlurForViewport(
+                imageWidth = 1920f,
+                imageHeight = 1080f,
+                viewportWidthPx = 2560f,
+                viewportHeightPx = 1440f,
+                density = 1.0f,
+                playerZoom = 1.0f,
+            ),
+            "1920x1080 backdrop on 2560x1440 CSS viewport triggers poster-blur parity",
+        )
+
+        assertTrue(
+            isPosterBlurForViewport(
+                imageWidth = 1000f,
+                imageHeight = 1500f,
+                viewportWidthPx = 1920f,
+                viewportHeightPx = 1080f,
+                density = 1.0f,
+                playerZoom = 1.0f,
+            ),
+            "Portrait artwork always enables poster-blur + vignette",
+        )
+
+        val video = VideoLaunchData(
+            initialIndex = 0,
+            title = "Sample Episode",
+            subtitles = emptyList(),
+            startPositionMs = 0L,
+            history = com.lagradost.common.storage.WatchHistory(
+                parentId = "p1",
+                showName = "Sample Show",
+                showUrl = "https://cdn.example.invalid/show",
+                apiName = "Test",
+                posterUrl = "//cdn.example.invalid/show-poster.jpg",
+                episodeThumbnailUrl = null,
+                screenshotUrl = null,
+                episode = 1,
+                season = 1,
+                episodeId = "ep-1",
+                position = 0L,
+                duration = 0L,
+                updateTime = 0L,
+                episodeName = "Episode 1",
+            ),
+            episodes = listOf(
+                com.lagradost.cloudstream3.Episode(
+                    data = "ep-1",
+                    name = "Episode 1",
+                    posterUrl = "//cdn.example.invalid/ep1-still.jpg",
+                ),
+            ),
+        )
+        val candidates = PlayerHandoffArtwork.backdropCandidatesFor(video)
+        assertTrue("https://cdn.example.invalid/ep1-still.jpg" in candidates)
+        assertTrue("https://cdn.example.invalid/show-poster.jpg" in candidates)
     }
 }
 

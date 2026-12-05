@@ -1,11 +1,16 @@
 package com.lagradost.cloudstream3.desktop.sandbox.host
 
+import com.lagradost.cloudstream3.desktop.core.preference.PreferenceKeys
+import com.lagradost.cloudstream3.desktop.network.NetworkHealthMonitor
+import com.lagradost.cloudstream3.desktop.sandbox.cache.BoundedExtensionWorkingSet
+import com.lagradost.cloudstream3.desktop.sandbox.cache.WorkingSetMemoryUsage
 import com.lagradost.cloudstream3.desktop.sandbox.protocol.SandboxAuditReport
 import com.lagradost.cloudstream3.desktop.sandbox.protocol.SandboxedProviderMetadata
 import com.lagradost.cloudstream3.desktop.sandbox.protocol.WorkerProtocolSerializer
 import com.lagradost.cloudstream3.desktop.sandbox.protocol.WorkerRequest
 import com.lagradost.cloudstream3.desktop.sandbox.protocol.WorkerResponse
 import com.lagradost.common.logging.AppLogger
+import com.lagradost.common.storage.DesktopDataStore
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -41,6 +46,10 @@ class SandboxedPluginHost(
 ) : Closeable {
 
     companion object {
+        internal const val DEFAULT_MAX_RESIDENT_PLUGINS = 10
+        internal const val LOW_MEMORY_MAX_RESIDENT_PLUGINS = 4
+        internal const val MAX_CRASH_RESTORE_PLUGINS = 2
+
         typealias ActiveLinkConsumer = com.lagradost.cloudstream3.desktop.sandbox.host.ActiveLinkConsumer
 
         fun isBlockedOrPrivateUrl(rawUrl: String): Boolean =
@@ -48,6 +57,9 @@ class SandboxedPluginHost(
 
         fun pruneWorkerClasspath(rawClasspath: String): String =
             SandboxSecurityPolicy.pruneWorkerClasspath(rawClasspath)
+
+        internal fun normalizeJarKey(jarFile: File): String =
+            try { jarFile.canonicalPath } catch (_: Throwable) { jarFile.absolutePath }
     }
 
     private val logger = LoggerFactory.getLogger(SandboxedPluginHost::class.java)
@@ -57,6 +69,18 @@ class SandboxedPluginHost(
     private val nextRequestId = AtomicLong(1)
     private val loadedPluginPaths = ConcurrentHashMap.newKeySet<String>()
     private val activeLinkConsumers = ConcurrentHashMap<Long, ActiveLinkConsumer>()
+    private val providerToJarKey = ConcurrentHashMap<String, String>()
+    private val cachedMetadataByJar = ConcurrentHashMap<String, List<SandboxedProviderMetadata>>()
+
+    internal val workingSet = BoundedExtensionWorkingSet<String>(
+        maxResidentProvider = {
+            if (DesktopDataStore.getKey<Boolean>(PreferenceKeys.PREF_LOW_MEMORY_EXTENSIONS) == true) {
+                LOW_MEMORY_MAX_RESIDENT_PLUGINS
+            } else {
+                DEFAULT_MAX_RESIDENT_PLUGINS
+            }
+        },
+    )
 
     private val processManager: SandboxProcessManager = SandboxProcessManager(
         containerName = containerName,
@@ -104,7 +128,14 @@ class SandboxedPluginHost(
         }
 
         loadedPluginPaths.retainAll { File(it).exists() }
-        for (path in loadedPluginPaths) {
+        val restoreKeys = workingSet.keysToRestoreAfterCrash(MAX_CRASH_RESTORE_PLUGINS)
+            .filter { File(it).exists() }
+        val restoreSet = restoreKeys.toSet()
+        loadedPluginPaths.retainAll(restoreSet)
+        workingSet.snapshotResidentKeys().forEach { key ->
+            if (key !in restoreSet) workingSet.markUnloaded(key)
+        }
+        for (path in restoreKeys) {
             runCatching {
                 processManager.sendDirectAwaitLocked(
                     WorkerRequest(
@@ -114,8 +145,43 @@ class SandboxedPluginHost(
                     ),
                     20_000L
                 )
+            }.onSuccess {
+                loadedPluginPaths.add(path)
+                workingSet.markResident(path)
+            }.onFailure {
+                workingSet.markUnloaded(path)
             }
         }
+    }
+
+    fun setPrimaryPlugins(jarFiles: Collection<File>) {
+        workingSet.setPrimaryKeys(jarFiles.map(::normalizeJarKey))
+    }
+
+    fun registerProviderMapping(providerName: String, jarFile: File) {
+        providerToJarKey[providerName] = normalizeJarKey(jarFile)
+    }
+
+    private fun resolveJarKeyForProvider(providerName: String): String? {
+        providerToJarKey[providerName]?.let { return it }
+        val matching = synchronized(com.lagradost.cloudstream3.APIHolder.allProviders) {
+            com.lagradost.cloudstream3.APIHolder.allProviders.firstOrNull { it.name == providerName }?.sourcePlugin
+        } ?: return null
+        if (matching == "built-in") return null
+        val key = normalizeJarKey(File(matching))
+        providerToJarKey[providerName] = key
+        return key
+    }
+
+    private suspend fun queryWorkerMemoryUsage(): WorkingSetMemoryUsage? {
+        val snap = runCatching { captureWorkerMemory() }.getOrNull() ?: return null
+        val jvm = snap.jvm ?: return null
+        return WorkingSetMemoryUsage(
+            heapUsedBytes = jvm.heap.usedBytes,
+            heapMaxBytes = jvm.heap.maxBytes,
+            nonHeapUsedBytes = jvm.metaspace?.usedBytes ?: 0L,
+            nonHeapMaxBytes = jvm.metaspace?.maxBytes ?: 0L,
+        )
     }
 
     private suspend fun sendRequest(request: WorkerRequest, timeoutMs: Long = 30_000L): WorkerResponse {
@@ -147,7 +213,25 @@ class SandboxedPluginHost(
         return resp.success
     }
 
-    suspend fun loadPlugin(jarFile: File, forceRetry: Boolean = false): List<SandboxedProviderMetadata>? = pluginLifecycleMutex.withLock {
+    suspend fun loadPlugin(jarFile: File, forceRetry: Boolean = false): List<SandboxedProviderMetadata>? {
+        val key = normalizeJarKey(jarFile)
+        var loadedResult: List<SandboxedProviderMetadata>? = null
+        workingSet.mountIfNeeded(
+            key = key,
+            forceReload = forceRetry,
+            ensureMounted = { mountKey ->
+                loadedResult = loadPluginIntoWorker(File(mountKey), forceRetry)
+            },
+            onEvict = { evictKey ->
+                unloadPluginFromWorkerOnly(evictKey)
+            },
+            queryMemory = ::queryWorkerMemoryUsage,
+        )
+        return loadedResult ?: cachedMetadataByJar[key]
+    }
+
+    private suspend fun loadPluginIntoWorker(jarFile: File, forceRetry: Boolean): List<SandboxedProviderMetadata>? = pluginLifecycleMutex.withLock {
+        val key = normalizeJarKey(jarFile)
         val req = WorkerRequest(
             id = nextRequestId.getAndIncrement(),
             action = WorkerRequest.ACTION_LOAD_PLUGIN,
@@ -189,7 +273,7 @@ class SandboxedPluginHost(
                 isPermanent = isPermanentFailure
             )
         }
-        loadedPluginPaths.add(jarFile.absolutePath)
+        loadedPluginPaths.add(key)
         val payload = resp.payloadJson ?: return@withLock emptyList()
         val loadResult = try {
             WorkerProtocolSerializer.mapper.readValue(payload, com.lagradost.cloudstream3.desktop.sandbox.protocol.SandboxedPluginLoadResult::class.java)
@@ -244,33 +328,62 @@ class SandboxedPluginHost(
             )
         }
 
+        cachedMetadataByJar[key] = loadResult.providers
+        loadResult.providers.forEach { provider ->
+            if (provider.name.isNotBlank()) {
+                providerToJarKey[provider.name] = key
+            }
+        }
         loadResult.providers
     }
 
-    suspend fun search(providerName: String, query: String, page: Int = 1): String? {
-        val req = WorkerRequest(
-            id = nextRequestId.getAndIncrement(),
-            action = WorkerRequest.ACTION_SEARCH,
-            providerName = providerName,
-            query = query,
-            page = page,
-        )
-        val resp = sendRequest(req, timeoutMs = 18_000L)
-        if (!resp.success) throw IOException(resp.error ?: "Search failed")
-        return resp.payloadJson
+    private suspend fun <T> withProviderLease(
+        providerName: String,
+        operationLabel: String,
+        block: suspend () -> T,
+    ): T {
+        val jarKey = resolveJarKeyForProvider(providerName)
+        return NetworkHealthMonitor.trackOperation(operationLabel) {
+            if (jarKey != null && File(jarKey).isFile) {
+                workingSet.withLease(
+                    key = jarKey,
+                    ensureMounted = { mountKey -> loadPluginIntoWorker(File(mountKey), forceRetry = false) },
+                    onEvict = { evictKey -> unloadPluginFromWorkerOnly(evictKey) },
+                    queryMemory = ::queryWorkerMemoryUsage,
+                    block = block,
+                )
+            } else {
+                block()
+            }
+        }
     }
 
-    suspend fun load(providerName: String, url: String): String? {
-        val req = WorkerRequest(
-            id = nextRequestId.getAndIncrement(),
-            action = WorkerRequest.ACTION_LOAD,
-            providerName = providerName,
-            url = url
-        )
-        val resp = sendRequest(req, timeoutMs = 23_000L)
-        if (!resp.success) throw IOException(resp.error ?: "Load failed")
-        return resp.payloadJson
-    }
+    suspend fun search(providerName: String, query: String, page: Int = 1): String? =
+        withProviderLease(providerName, "Searching $providerName") {
+            val req = WorkerRequest(
+                id = nextRequestId.getAndIncrement(),
+                action = WorkerRequest.ACTION_SEARCH,
+                providerName = providerName,
+                query = query,
+                page = page,
+            )
+            val resp = sendRequest(req, timeoutMs = 18_000L)
+            if (!resp.success) throw IOException(resp.error ?: "Search failed")
+            resp.payloadJson
+        }
+
+    suspend fun load(providerName: String, url: String): String? =
+        withProviderLease(providerName, "Loading $providerName") {
+            val req = WorkerRequest(
+                id = nextRequestId.getAndIncrement(),
+                action = WorkerRequest.ACTION_LOAD,
+                providerName = providerName,
+                url = url
+            )
+            val resp = sendRequest(req, timeoutMs = 23_000L)
+            if (!resp.success) throw IOException(resp.error ?: "Load failed")
+            resp.payloadJson
+        }
 
     suspend fun loadLinks(
         providerName: String,
@@ -278,7 +391,7 @@ class SandboxedPluginHost(
         isCasting: Boolean = false,
         subtitleCallback: ((com.lagradost.cloudstream3.SubtitleFile) -> Unit)? = null,
         callback: ((com.lagradost.cloudstream3.utils.ExtractorLink) -> Unit)? = null
-    ): String? {
+    ): String? = withProviderLease(providerName, "Resolving links ($providerName)") {
         val req = WorkerRequest(
             id = nextRequestId.getAndIncrement(),
             action = WorkerRequest.ACTION_LOAD_LINKS,
@@ -292,7 +405,7 @@ class SandboxedPluginHost(
                 onSubtitle = subtitleCallback
             )
         }
-        return try {
+        try {
             val resp = sendRequest(req, timeoutMs = 30_000L)
             if (!resp.success) throw IOException(resp.error ?: "LoadLinks failed")
             resp.payloadJson
@@ -307,7 +420,7 @@ class SandboxedPluginHost(
         requestName: String,
         requestData: String,
         horizontalImages: Boolean = false
-    ): String? {
+    ): String? = withProviderLease(providerName, "Loading $providerName catalog") {
         val req = WorkerRequest(
             id = nextRequestId.getAndIncrement(),
             action = WorkerRequest.ACTION_MAIN_PAGE,
@@ -319,7 +432,7 @@ class SandboxedPluginHost(
         )
         val resp = sendRequest(req, timeoutMs = 20_000L)
         if (!resp.success) throw IOException(resp.error ?: "MainPage failed")
-        return resp.payloadJson
+        resp.payloadJson
     }
 
     suspend fun getLoadedProviders(): List<SandboxedProviderMetadata> {
@@ -344,29 +457,36 @@ class SandboxedPluginHost(
         }
     }
 
-    suspend fun unloadPlugin(jarFile: File): Boolean = pluginLifecycleMutex.withLock {
-        val canonical = try { jarFile.canonicalPath } catch (t: Throwable) {
-            logger.debug("Failed canonicalPath resolution for ${jarFile.name}: ${t.message}")
-            jarFile.absolutePath
-        }
+    suspend fun unloadPlugin(jarFile: File): Boolean {
+        val canonical = normalizeJarKey(jarFile)
+        workingSet.markUnloaded(canonical)
+        cachedMetadataByJar.remove(canonical)
+        providerToJarKey.entries.removeIf { it.value == canonical }
         loadedPluginPaths.remove(jarFile.absolutePath)
         loadedPluginPaths.remove(canonical)
+        return unloadPluginFromWorkerOnly(canonical)
+    }
+
+    private suspend fun unloadPluginFromWorkerOnly(canonicalPath: String): Boolean = pluginLifecycleMutex.withLock {
+        val file = File(canonicalPath)
+        loadedPluginPaths.remove(file.absolutePath)
+        loadedPluginPaths.remove(canonicalPath)
 
         if (!processManager.isAlive()) return@withLock true
 
         val req = WorkerRequest(
             id = nextRequestId.getAndIncrement(),
             action = WorkerRequest.ACTION_UNLOAD_PLUGIN,
-            pluginPath = jarFile.absolutePath
+            pluginPath = file.absolutePath
         )
         try {
             val resp = sendRequest(req, timeoutMs = 5_000L)
             if (!resp.success) {
-                logger.warn("Worker unload rejected for ${jarFile.name}: ${resp.error}; recycling worker to release locks.")
+                logger.warn("Worker unload rejected for ${file.name}: ${resp.error}; recycling worker to release locks.")
                 recycleWorker()
             }
         } catch (t: Throwable) {
-            logger.warn("Worker unload timed out or failed for ${jarFile.name} (${t.message}); recycling worker to release locks.")
+            logger.warn("Worker unload timed out or failed for ${file.name} (${t.message}); recycling worker to release locks.")
             recycleWorker()
         }
         return@withLock true

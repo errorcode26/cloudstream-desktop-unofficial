@@ -2,6 +2,7 @@ package com.lagradost.cloudstream3.desktop.ui.screens.downloads
 
 import com.lagradost.cloudstream3.desktop.downloader.DesktopDownloadManager
 import com.lagradost.cloudstream3.desktop.downloader.DownloadTask
+import com.lagradost.cloudstream3.desktop.downloader.MangaDownloadManager
 import com.lagradost.cloudstream3.desktop.ui.base.BaseMviViewModel
 import com.lagradost.cloudstream3.desktop.ui.components.AppToastManager
 import com.lagradost.cloudstream3.desktop.ui.screens.downloads.contract.DownloadsTab
@@ -54,6 +55,11 @@ class DownloadsViewModel(
                     updateState { copy(totalActiveSpeed = speed) }
                 }
             }
+            viewModelScope.launch {
+                MangaDownloadManager.tasks.collect { mangaList ->
+                    updateState { copy(mangaTasks = mangaList) }
+                }
+            }
         }
     }
 
@@ -66,9 +72,34 @@ class DownloadsViewModel(
             is DownloadsUiEvent.CancelTask -> DesktopDownloadManager.cancel(event.taskId)
             is DownloadsUiEvent.DeleteTask -> deleteTaskInternal(event.task, event.deleteFile)
             is DownloadsUiEvent.DeleteShow -> deleteShowInternal(event.showName, event.deleteFiles)
-            is DownloadsUiEvent.PauseAll -> DesktopDownloadManager.pauseAll()
-            is DownloadsUiEvent.ResumeAll -> DesktopDownloadManager.resumeAll()
-            is DownloadsUiEvent.CancelAll -> DesktopDownloadManager.cancelAll()
+            is DownloadsUiEvent.PauseMangaTask -> MangaDownloadManager.pauseChapter(event.taskId)
+            is DownloadsUiEvent.ResumeMangaTask -> MangaDownloadManager.resumeChapter(event.taskId)
+            is DownloadsUiEvent.CancelMangaTask -> MangaDownloadManager.cancelAndRemoveTask(event.taskId)
+            is DownloadsUiEvent.DeleteMangaChapter -> {
+                viewModelScope.launch(ioDispatcher) {
+                    MangaDownloadManager.deleteChapters(listOf(event.task))
+                    val msg = "Deleted '${event.task.chapter.name}'"
+                    sendEffect(DownloadsUiEffect.ShowToast(msg))
+                }
+            }
+            is DownloadsUiEvent.DeleteMangaSeries -> {
+                viewModelScope.launch(ioDispatcher) {
+                    MangaDownloadManager.deleteManga(event.sourceId, event.mangaUrl)
+                    sendEffect(DownloadsUiEffect.ShowToast("Deleted downloaded manga chapters"))
+                }
+            }
+            is DownloadsUiEvent.PauseAll -> {
+                DesktopDownloadManager.pauseAll()
+                MangaDownloadManager.pauseAll()
+            }
+            is DownloadsUiEvent.ResumeAll -> {
+                DesktopDownloadManager.resumeAll()
+                MangaDownloadManager.resumeAll()
+            }
+            is DownloadsUiEvent.CancelAll -> {
+                DesktopDownloadManager.cancelAll()
+                MangaDownloadManager.cancelAll()
+            }
             is DownloadsUiEvent.CleanOrphanedJunk -> cleanOrphanedJunkInternal()
             is DownloadsUiEvent.DismissJunkMessage -> updateState { copy(reclaimedBytesMessage = null) }
             is DownloadsUiEvent.ToggleSettingsDialog -> toggleSettings(event.open)
@@ -167,6 +198,7 @@ class DownloadsViewModel(
             prefIoMutex.withLock {
                 if (pathEpoch.get() == epoch) {
                     writeStringPref(DesktopDataStore.PREF_DOWNLOAD_PATH, newPath)
+                    MangaDownloadManager.reloadFromDisk()
                 }
             }
         }

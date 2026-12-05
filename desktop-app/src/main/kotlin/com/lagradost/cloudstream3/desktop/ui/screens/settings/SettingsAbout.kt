@@ -356,30 +356,7 @@ private fun openUrl(url: String) {
 
 @Composable
 fun SettingsAboutScreen() {
-
-    val scrollState = rememberScrollState()
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .verticalScroll(scrollState)
-            .padding(top = 16.dp, bottom = 40.dp),
-        verticalArrangement = Arrangement.spacedBy(20.dp),
-    ) {
-        SettingsAbout()
-    }
-}
-
-@Composable
-fun SettingsAboutAndUpdates(viewModel: SettingsViewModel) {
-    val scrollState = rememberScrollState()
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .verticalScroll(scrollState)
-            .padding(top = 16.dp, bottom = 40.dp),
-        verticalArrangement = Arrangement.spacedBy(20.dp),
-    ) {
-        SettingsUpdates(viewModel = viewModel)
+    SettingsScrollablePage {
         SettingsAbout()
     }
 }

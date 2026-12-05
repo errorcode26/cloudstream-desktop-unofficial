@@ -4,9 +4,12 @@ import com.lagradost.cloudstream3.APIHolder
 import com.lagradost.cloudstream3.desktop.core.preference.PreferenceKeys
 import com.lagradost.cloudstream3.desktop.repo.DesktopRepositoryManager
 import com.lagradost.cloudstream3.desktop.repo.ActiveProviderRepository
+import com.lagradost.cloudstream3.desktop.repo.ExtensionRetryUtils
 import com.lagradost.cloudstream3.desktop.repo.PluginUpdateEngine
+import com.lagradost.cloudstream3.desktop.repo.ProfileExtensionStore
 import com.lagradost.cloudstream3.desktop.sandbox.SandboxedPluginManager
 import com.lagradost.cloudstream3.desktop.sandbox.host.PluginLoadFailureException
+import com.lagradost.cloudstream3.desktop.ui.components.AppToastManager
 import com.lagradost.cloudstream3.desktop.stremio.StremioApi
 import com.lagradost.cloudstream3.desktop.utils.appScope
 import com.lagradost.cloudstream3.metaproviders.CrossTmdbProvider
@@ -187,7 +190,7 @@ suspend fun reloadPluginsForActiveProfile() = withContext(Dispatchers.IO) {
             }
         }
 
-        ExtensionLoader.setActiveProfileJars(targetFiles)
+        ExtensionLoader.setActiveProfileJars(targetFiles.filter { !isQuarantined(it, activeProfileId) })
 
         if (!SafeModeState.isSafeMode.value && diff.mountMissing.isNotEmpty()) {
             val priorityJars = selectPriorityJarsForProfile(activeProfileId, targetFiles)
@@ -208,10 +211,6 @@ suspend fun reloadPluginsForActiveProfile() = withContext(Dispatchers.IO) {
                 com.lagradost.cloudstream3.desktop.repo.mihon.MihonRepositoryManager.reloadForActiveProfile()
             }.onFailure { AppLogger.w("Profile switch Mihon reload failed: ${it.message}") }
         }
-
-        if (!SafeModeState.isSafeMode.value && !lowMemoryExtensionsEnabled()) {
-            warmupRemainingPluginsProgressively()
-        }
     }
 }
 
@@ -221,24 +220,12 @@ private fun selectPriorityJarsForProfile(profileId: Int, activeFiles: List<File>
     val lastSelectedKey = DesktopDataStore.getProfileKey<String>(PreferenceKeys.PREF_SELECTED_PROVIDER, profileId)
     val activeKeys = DesktopDataStore.getProfileKey<List<String>>(PreferenceKeys.PREF_ACTIVE_PROVIDERS, profileId) ?: emptyList()
 
-    val jarsToLoad = linkedSetOf<File>()
     if (!lastActiveJarPath.isNullOrBlank()) {
-        val f = File(lastActiveJarPath)
-        val norm = ExtensionLoader.normalizeJarPath(f)
-        activeFiles.firstOrNull { ExtensionLoader.normalizeJarPath(it) == norm }?.let { jarsToLoad.add(it) }
+        val norm = ExtensionLoader.normalizeJarPath(File(lastActiveJarPath))
+        activeFiles.firstOrNull { ExtensionLoader.normalizeJarPath(it) == norm }?.let { return listOf(it) }
     }
 
-    val historyKeys = if (lowMemoryExtensionsEnabled()) emptyList() else try {
-        DesktopDataStore.getAllWatchHistory(profileId = profileId)
-            .filter { it.duration <= 0 || it.position < (it.duration * 0.95) }
-            .take(3)
-            .map { it.apiName }
-            .distinct()
-    } catch (_: Throwable) {
-        emptyList()
-    }
-
-    val keysToMatch = (listOfNotNull(lastSelectedKey) + activeKeys + historyKeys).distinct()
+    val keysToMatch = (listOfNotNull(lastSelectedKey) + activeKeys).distinct()
     for (key in keysToMatch) {
         val folderOrProvider = if (key.contains("::")) key.substringBefore("::") else key
         val providerName = if (key.contains("::")) key.substringAfter("::") else key
@@ -253,31 +240,35 @@ private fun selectPriorityJarsForProfile(profileId: Int, activeFiles: List<File>
                 manifestInternal.equals(providerName, ignoreCase = true) ||
                 jar.nameWithoutExtension.equals(providerName, ignoreCase = true)
         }
-        if (match != null) jarsToLoad.add(match)
+        if (match != null) return listOf(match)
     }
 
-    if (jarsToLoad.isEmpty()) {
-        jarsToLoad.add(activeFiles.last())
-    }
-    return jarsToLoad.toList()
+    return listOf(activeFiles.last())
 }
 
 /**
  * Loads only the active plugin JAR at startup, deferring all others until requested on-demand.
  */
-fun isQuarantined(file: java.io.File): Boolean {
-    val parent = file.parentFile ?: return false
-    return java.io.File(parent, "${file.name}.load_failed").exists() ||
-        java.io.File(parent, "${file.nameWithoutExtension}.load_failed").exists() ||
-        java.io.File(parent, "${file.nameWithoutExtension}.d2j_failed").exists()
-}
+fun isQuarantined(
+    file: java.io.File,
+    profileId: Int = DesktopDataStore.activeProfileId,
+): Boolean = ProfileExtensionStore.isQuarantinedForProfile(file, profileId)
 
-fun handlePermanentPluginFailure(jarFile: java.io.File, error: String) {
-    try {
-        val marker = java.io.File(jarFile.parentFile, "${jarFile.name}.load_failed")
-        marker.writeText("Failed to load: $error\nTimestamp: ${System.currentTimeMillis()}")
-    } catch (t: Throwable) {
-        AppLogger.w("Failed to write .load_failed marker for ${jarFile.name}: ${t.message}")
+fun handlePermanentPluginFailure(
+    jarFile: java.io.File,
+    error: String,
+    profileId: Int = DesktopDataStore.activeProfileId,
+) {
+    val isCasManaged = ProfileExtensionStore.extractHashFromCasFile(jarFile) != null
+    if (isCasManaged) {
+        ProfileExtensionStore.markQuarantinedForProfile(jarFile, error, profileId)
+    } else {
+        try {
+            val marker = java.io.File(jarFile.parentFile, "${jarFile.name}.load_failed")
+            marker.writeText("Failed to load: $error\nTimestamp: ${System.currentTimeMillis()}")
+        } catch (t: Throwable) {
+            AppLogger.w("Failed to write .load_failed marker for ${jarFile.name}: ${t.message}")
+        }
     }
 
     try {
@@ -289,19 +280,100 @@ fun handlePermanentPluginFailure(jarFile: java.io.File, error: String) {
         }
     } catch (e: Throwable) { AppLogger.d("PluginInit", "Plugin unload note: ${e.message}") }
 
-    val manifest = DesktopRepositoryManager.readPluginManifest(jarFile)
-    val displayName = manifest?.get("name")?.toString()?.takeIf { it.isNotBlank() }
+    val entry = ProfileExtensionStore.getEntryForJar(jarFile, profileId)
+    val manifest = if (entry == null) DesktopRepositoryManager.readPluginManifest(jarFile) else null
+    val displayName = entry?.name?.takeIf { it.isNotBlank() }
+        ?: manifest?.get("name")?.toString()?.takeIf { it.isNotBlank() }
         ?: jarFile.nameWithoutExtension.removeSuffix("-jvm").removeSuffix("-secure")
+    val internalName = entry?.internalName
+        ?: manifest?.get("internalName")?.toString()?.takeIf { it.isNotBlank() }
 
-    PluginFailureState.reportFailure(displayName, jarFile, error)
+    AppToastManager.showError("Failed to load '$displayName': ${ExtensionRetryUtils.formatFailureMessage(error)}")
+    PluginFailureState.reportFailure(displayName, jarFile, error, profileId, internalName)
+}
+
+private fun resolveDisplayName(jarFile: File): String {
+    val entry = ProfileExtensionStore.getEntryForJar(jarFile)
+    val manifest = if (entry == null) DesktopRepositoryManager.readPluginManifest(jarFile) else null
+    return entry?.name?.takeIf { it.isNotBlank() }
+        ?: manifest?.get("name")?.toString()?.takeIf { it.isNotBlank() }
+        ?: jarFile.nameWithoutExtension.removeSuffix("-jvm").removeSuffix("-secure")
+}
+
+private suspend fun unloadHalfMountedPlugin(jarFile: File) {
+    runCatching {
+        if (SandboxedPluginManager.isEnabled()) {
+            SandboxedPluginManager.unloadPlugin(jarFile)
+        } else {
+            ExtensionLoader.unloadPlugin(jarFile.absolutePath)
+        }
+    }
+}
+
+private suspend fun mountPluginWithRetryAndDiagnostics(
+    jarFile: File,
+    timeoutMs: Long = 35_000L,
+): Boolean {
+    val profileId = DesktopDataStore.activeProfileId
+    val displayName = resolveDisplayName(jarFile)
+    return try {
+        ExtensionRetryUtils.retryOnTransientError(
+            maxAttempts = 2,
+            initialDelayMs = 400L,
+            onRetry = { attempt, err ->
+                AppLogger.w("Plugin load retry #$attempt for '${jarFile.name}': ${err.message}")
+                unloadHalfMountedPlugin(jarFile)
+            },
+        ) {
+            val loadedOk = withTimeout(timeoutMs) {
+                if (SandboxedPluginManager.isEnabled()) {
+                    SandboxedPluginManager.loadPlugin(jarFile)
+                    true
+                } else {
+                    PluginUpdateEngine.loadLocalPlugin(jarFile)
+                    true
+                }
+            }
+            if (loadedOk) {
+                loadClonedSites()
+            }
+            loadedOk
+        }
+    } catch (e: PluginLoadFailureException) {
+        unloadHalfMountedPlugin(jarFile)
+        if (e.isPermanent) {
+            handlePermanentPluginFailure(jarFile, e.errorMessage, profileId)
+        } else {
+            AppLogger.w("Transient load failure for ${jarFile.name}: ${e.errorMessage}")
+            AppToastManager.showError(
+                "Failed to load '$displayName': ${ExtensionRetryUtils.formatFailureMessage(e.errorMessage)}",
+            )
+        }
+        false
+    } catch (e: TimeoutCancellationException) {
+        unloadHalfMountedPlugin(jarFile)
+        AppLogger.w("Load timed out for ${jarFile.name} after ${timeoutMs}ms")
+        AppToastManager.showError("Failed to load '$displayName': Initialization timed out")
+        false
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Throwable) {
+        unloadHalfMountedPlugin(jarFile)
+        AppLogger.e("Failed to load plugin ${jarFile.name}", e)
+        AppToastManager.showError(
+            "Failed to load '$displayName': ${ExtensionRetryUtils.formatFailureReason(e)}",
+        )
+        false
+    }
 }
 
 private suspend fun loadInstalledPlugins() {
-    val activeFiles = com.lagradost.cloudstream3.desktop.repo.ProfileExtensionStore.getActiveExtensionFiles()
+    val activeProfileId = DesktopDataStore.activeProfileId
+    val activeFiles = ProfileExtensionStore.getActiveExtensionFiles(activeProfileId)
     ExtensionLoader.setActiveProfileJars(activeFiles)
 
     val jarFiles = activeFiles
-        .filter { !isQuarantined(it) }
+        .filter { !isQuarantined(it, activeProfileId) }
         .sortedBy { it.lastModified() }
 
     if (jarFiles.isEmpty()) {
@@ -309,61 +381,38 @@ private suspend fun loadInstalledPlugins() {
         return
     }
 
-    val jarsToLoad = selectPriorityJarsForProfile(DesktopDataStore.activeProfileId, jarFiles)
+    val jarsToLoad = selectPriorityJarsForProfile(activeProfileId, jarFiles)
+    SandboxedPluginManager.setPrimaryPlugins(jarsToLoad)
 
     var loaded = 0
     for (jarFile in jarsToLoad) {
-        if (isQuarantined(jarFile)) continue
+        if (isQuarantined(jarFile, activeProfileId)) continue
         try {
-            var pluginLoaded = false
-            if (SandboxedPluginManager.isEnabled()) {
-                val proxies = try {
-                    withTimeoutOrNull(45_000L) {
-                        SandboxedPluginManager.loadPlugin(jarFile)
-                    } ?: run {
-                        AppLogger.w("Startup load took longer than 45s for ${jarFile.name}; skipping at boot to avoid blocking UI.")
-                        null
-                    }
-                } catch (e: com.lagradost.cloudstream3.desktop.sandbox.host.PluginLoadFailureException) {
-                    if (e.isPermanent) {
-                        handlePermanentPluginFailure(jarFile, e.errorMessage)
-                    } else {
-                        AppLogger.w("Transient load failure for ${jarFile.name}: ${e.errorMessage}")
-                    }
-                    null
-                } catch (t: Throwable) {
-                    AppLogger.w("Startup load error for ${jarFile.name}: ${t.message}")
-                    null
-                }
-                if (proxies != null) {
-                    pluginLoaded = true
-                    loadClonedSites()
-                } else {
-                    AppLogger.w("Blocked untrusted plugin ${jarFile.name}: AppContainer sandbox failed to load providers. Un-sandboxed execution is prohibited.")
-                }
-            }
-            if (!pluginLoaded && !SandboxedPluginManager.isEnabled()) {
-                com.lagradost.cloudstream3.desktop.repo.PluginUpdateEngine.loadLocalPlugin(jarFile)
-            }
-            if (pluginLoaded) {
-                loaded++
-                AppLogger.i("Loaded active plugin at startup: ${jarFile.name}")
-                // Asynchronously check and apply active plugin updates without blocking boot
-                appScope.launch(Dispatchers.IO) {
-                    delay(1_200L)
-                    try {
-                        DesktopRepositoryManager.checkAndApplyActivePluginUpdate(jarFile)
-                    } catch (e: Throwable) {
-                        AppLogger.d("PluginInit", "Active plugin update check note: ${e.message}")
-                    }
+            if (com.lagradost.cloudstream3.desktop.network.NetworkMonitor.isOnline.value) {
+                AppReadyState.updateProgress(0.76f, "Checking active extension updates...")
+                try {
+                    DesktopRepositoryManager.checkAndApplyActivePluginUpdate(jarFile)
+                } catch (e: Throwable) {
+                    AppLogger.d("PluginInit", "Active plugin update check note: ${e.message}")
                 }
             }
 
+            AppReadyState.updateProgress(0.84f, "Mounting active extension...")
+            val currentJar = ProfileExtensionStore.getActiveExtensionFiles(activeProfileId)
+                .firstOrNull { current ->
+                    ProfileExtensionStore.getEntryForJar(current, activeProfileId)?.internalName
+                        .equals(ProfileExtensionStore.getEntryForJar(jarFile, activeProfileId)?.internalName, ignoreCase = true)
+                } ?: jarFile
+
+            if (mountPluginWithRetryAndDiagnostics(currentJar, timeoutMs = 45_000L)) {
+                loaded++
+                AppLogger.i("Loaded active plugin at startup: ${currentJar.name}")
+            }
         } catch (e: Throwable) {
             AppLogger.e("Failed to load active plugin: ${jarFile.name}", e)
         }
     }
-    AppLogger.i("Startup plugin loading complete: $loaded active plugin(s) loaded (of ${jarFiles.size} installed)")
+    AppLogger.i("Startup plugin loading complete: $loaded active plugin(s) loaded (of ${jarFiles.size} installed; remaining deferred until requested)")
 }
 
 /**
@@ -376,30 +425,12 @@ internal suspend fun loadPluginForJarOnDemand(jarFile: File): Boolean = onDemand
     if (!jarFile.isFile || isQuarantined(jarFile)) return@withLock false
     if (ExtensionLoader.isPluginLoaded(jarFile.absolutePath)) return@withLock true
 
-    // Finish an accepted load and register its providers before a cancelled search releases the loader.
     withContext(NonCancellable) {
-        try {
-            if (SandboxedPluginManager.isEnabled()) {
-                SandboxedPluginManager.loadPlugin(jarFile)
-            } else {
-                PluginUpdateEngine.loadLocalPlugin(jarFile)
-            }
-            loadClonedSites()
+        val loaded = mountPluginWithRetryAndDiagnostics(jarFile, timeoutMs = 35_000L)
+        if (loaded) {
             ActiveProviderRepository.refreshProviders()
-            true
-        } catch (e: PluginLoadFailureException) {
-            if (e.isPermanent) handlePermanentPluginFailure(jarFile, e.errorMessage)
-            else AppLogger.w("Transient load failure for ${jarFile.name}: ${e.errorMessage}")
-            false
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            AppLogger.e("Failed to load plugin on-demand: ${jarFile.name}", e)
-            false
-        } catch (e: LinkageError) {
-            AppLogger.e("Failed to link plugin on-demand: ${jarFile.name}", e)
-            false
         }
+        loaded
     }
 }
 
@@ -456,41 +487,12 @@ fun loadAllRemainingPlugins(): Int {
                 },
             )
         if (!isAlreadyLoaded && !isQuarantined(jarFile)) {
-            try {
-                var pluginLoaded = false
-                if (SandboxedPluginManager.isEnabled()) {
-                    val proxies = try {
-                        kotlinx.coroutines.runBlocking {
-                            SandboxedPluginManager.loadPlugin(jarFile)
-                        }
-                    } catch (e: com.lagradost.cloudstream3.desktop.sandbox.host.PluginLoadFailureException) {
-                        if (e.isPermanent) {
-                            handlePermanentPluginFailure(jarFile, e.errorMessage)
-                        } else {
-                            AppLogger.w("Transient load failure for ${jarFile.name}: ${e.errorMessage}")
-                        }
-                        null
-                    } catch (t: Throwable) {
-                        AppLogger.w("Remaining plugin sandbox load error for ${jarFile.name}: ${t.message}")
-                        null
-                    }
-                    if (proxies != null) {
-                        pluginLoaded = true
-                        loadClonedSites()
-                    } else {
-                        AppLogger.w("Blocked untrusted plugin ${jarFile.name}: Sandbox unavailable.")
-                    }
-                }
-                if (!pluginLoaded && !SandboxedPluginManager.isEnabled()) {
-                    com.lagradost.cloudstream3.desktop.repo.PluginUpdateEngine.loadLocalPlugin(jarFile)
-                    pluginLoaded = true
-                    loadClonedSites()
-                }
-                if (pluginLoaded) count++
-                if (pluginLoaded)
-                    com.lagradost.cloudstream3.desktop.repo.ActiveProviderRepository.refreshProviders()
-            } catch (e: Throwable) {
-                AppLogger.w("Failed to load plugin on-demand: ${jarFile.name}: ${e.message}")
+            val loaded = kotlinx.coroutines.runBlocking {
+                mountPluginWithRetryAndDiagnostics(jarFile, timeoutMs = 35_000L)
+            }
+            if (loaded) {
+                count++
+                com.lagradost.cloudstream3.desktop.repo.ActiveProviderRepository.refreshProviders()
             }
         }
     }
@@ -610,103 +612,15 @@ private val isWarmingUpActive = java.util.concurrent.atomic.AtomicBoolean(false)
  * Uses cooperative yielding and delays between each plugin to prevent CPU spikes or RAM ballooning.
  */
 suspend fun warmupRemainingPluginsProgressively() {
-    if (SafeModeState.isSafeMode.value || lowMemoryExtensionsEnabled()) return
-    if (!isWarmingUpActive.compareAndSet(false, true)) return
-
-    try {
-        val uninitialized = remainingPluginArchives().sortedBy(File::lastModified)
-
-        if (uninitialized.isEmpty()) {
-            PluginWarmupState.update(PluginWarmupProgress(isWarmingUp = false, isComplete = true))
-            return
-        }
-
-        val total = uninitialized.size
-        PluginWarmupState.update(
-            PluginWarmupProgress(
-                current = 0,
-                total = total,
-                currentPluginName = "",
-                isWarmingUp = true,
-                isComplete = false,
-            ),
-        )
-
-        // Initial grace period to allow the Home Screen to fetch its content with full network/CPU bandwidth
-        delay(1_000L)
-
-        var loadedCount = 0
-        for ((index, jarFile) in uninitialized.withIndex()) {
-            if (SafeModeState.isSafeMode.value) {
-                AppLogger.w("Safe mode enabled during plugin warmup; aborting remainder.")
-                break
-            }
-
-            val manifest = DesktopRepositoryManager.readPluginManifest(jarFile)
-            val pluginName = manifest?.get("name")?.toString() ?: jarFile.nameWithoutExtension
-
-            PluginWarmupState.update(
-                PluginWarmupProgress(
-                    current = index + 1,
-                    total = total,
-                    currentPluginName = pluginName,
-                    isWarmingUp = true,
-                    isComplete = false,
-                ),
-            )
-
-            onDemandPluginMutex.withLock {
-                if (ExtensionLoader.isPluginLoaded(jarFile.absolutePath) || isQuarantined(jarFile)) return@withLock
-                try {
-                    withTimeout(25_000L) {
-                        if (SandboxedPluginManager.isEnabled()) {
-                            SandboxedPluginManager.loadPlugin(jarFile)
-                        } else {
-                            com.lagradost.cloudstream3.desktop.repo.PluginUpdateEngine.loadLocalPlugin(jarFile)
-                        }
-                    }
-                    loadedCount++
-                    AppLogger.d("Background warmed up plugin (${index + 1}/$total): ${jarFile.name}")
-                } catch (e: TimeoutCancellationException) {
-                    AppLogger.w("Background warmup timed out for ${jarFile.name} after 25s; skipping to next plugin.")
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (e: com.lagradost.cloudstream3.desktop.sandbox.host.PluginLoadFailureException) {
-                    if (e.isPermanent) {
-                        handlePermanentPluginFailure(jarFile, e.errorMessage)
-                    } else {
-                        AppLogger.w("Transient warmup failure for ${jarFile.name}: ${e.errorMessage}")
-                    }
-                } catch (e: Throwable) {
-                    AppLogger.w("Failed to warmup plugin in background: ${jarFile.name}: ${e.message}")
-                }
-            }
-
-            // Batch refresh providers periodically and on the final plugin to minimize recompositions
-            if (loadedCount > 0 && (loadedCount % 4 == 0 || index == uninitialized.lastIndex)) {
-                try {
-                    com.lagradost.cloudstream3.desktop.repo.ActiveProviderRepository.refreshProviders()
-                } catch (e: Throwable) { AppLogger.w("PluginInit", "Warmup refreshProviders note: ${e.message}") }
-            }
-
-            // Pacing delay to avoid CPU/RAM spikes and give JVM GC breathing room
-            yield()
-            delay(1_500L)
-        }
-
-        AppLogger.i("Background plugin warmup finished: $loadedCount plugin(s) warmed up.")
-    } finally {
-        PluginWarmupState.update(
-            PluginWarmupProgress(
-                current = PluginWarmupState.progress.value.total,
-                total = PluginWarmupState.progress.value.total,
-                currentPluginName = "",
-                isWarmingUp = false,
-                isComplete = true,
-            ),
-        )
-        isWarmingUpActive.set(false)
-    }
+    PluginWarmupState.update(
+        PluginWarmupProgress(
+            current = 0,
+            total = 0,
+            currentPluginName = "",
+            isWarmingUp = false,
+            isComplete = true,
+        ),
+    )
 }
 
 /**

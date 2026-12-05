@@ -24,9 +24,6 @@ import com.lagradost.common.storage.DesktopDataStore
 
 @Composable
 fun SettingsNetworkScreen(viewModel: SettingsViewModel) {
-    val scrollState = rememberScrollState()
-    var containerCoordinates by remember { mutableStateOf<androidx.compose.ui.layout.LayoutCoordinates?>(null) }
-
     LaunchedEffect(Unit) {
         viewModel.effectFlow.collect { effect ->
             when (effect) {
@@ -41,35 +38,20 @@ fun SettingsNetworkScreen(viewModel: SettingsViewModel) {
         }
     }
 
-    CompositionLocalProvider(
-        LocalSettingsScrollState provides scrollState,
-        LocalScrollContainerCoordinates provides containerCoordinates,
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .onGloballyPositioned { containerCoordinates = it }
-                .verticalScroll(scrollState)
-                .padding(top = 20.dp, bottom = 40.dp),
-            verticalArrangement = Arrangement.spacedBy(24.dp),
-        ) {
-            SettingsNetwork(viewModel = viewModel)
-        }
+    SettingsScrollablePage(verticalSpacing = 24.dp) {
+        SettingsNetwork(viewModel = viewModel)
     }
 }
 
 @Composable
 fun SettingsNetwork(viewModel: SettingsViewModel) {
     val uiState by viewModel.uiState.collectAsState()
-    var containerCoordinates by remember { mutableStateOf<androidx.compose.ui.layout.LayoutCoordinates?>(null) }
     var showCookiesDialog by remember { mutableStateOf(false) }
     var showManualSolverDialog by remember { mutableStateOf(false) }
     var showIgnoredDomainsDialog by remember { mutableStateOf(false) }
 
     Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .onGloballyPositioned { containerCoordinates = it },
+        modifier = Modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
         DnsSettingsSection(

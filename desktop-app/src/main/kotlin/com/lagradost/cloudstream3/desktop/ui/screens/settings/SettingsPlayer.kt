@@ -31,7 +31,6 @@ fun SettingsPlayerHubScreen(
     onNavigateToSubScreen: (SettingsSubScreen) -> Unit = {},
 ) {
     val uiState by viewModel.uiState.collectAsState()
-    val scrollState = rememberScrollState()
 
     // Live state computations for dynamic badges
     val hwdec = uiState.stringSettings[PlayerConfig.PREF_HWDEC] ?: "auto-safe"
@@ -68,13 +67,7 @@ fun SettingsPlayerHubScreen(
     val downloadThreads = (uiState.floatSettings[DesktopDataStore.PREF_DOWNLOAD_THREADS] ?: 8f).toInt()
     val downloadBadge = "$downloadThreads Threads"
 
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .verticalScroll(scrollState)
-            .padding(top = 16.dp, bottom = 32.dp),
-        verticalArrangement = Arrangement.spacedBy(16.dp),
-    ) {
+    SettingsScrollablePage(verticalSpacing = 16.dp) {
         // Card 1: Video & Hardware Engine
         SettingsHubCard(
             icon = Icons.Outlined.PlayCircle,
@@ -146,15 +139,8 @@ fun SettingsPlayerHubScreen(
 @Composable
 fun SettingsPlayerRenderingScreen(viewModel: SettingsViewModel) {
     val uiState by viewModel.uiState.collectAsState()
-    val scrollState = rememberScrollState()
 
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .verticalScroll(scrollState)
-            .padding(top = 8.dp, bottom = 32.dp),
-        verticalArrangement = Arrangement.spacedBy(20.dp),
-    ) {
+    SettingsScrollablePage {
         SettingsGroupCard(title = "Hardware Acceleration & Frame Pacing") {
             MviSettingsDropdown(
                 key = PlayerConfig.PREF_HWDEC,
@@ -473,18 +459,9 @@ fun SettingsPlayerAutoPlayScreen(
     trackingRepo: TrackingRepository = com.lagradost.cloudstream3.desktop.di.AppContainerHolder.container.trackingRepository,
 ) {
     val uiState by viewModel.uiState.collectAsState()
-    val scrollState = rememberScrollState()
-
-    val autoPlay = uiState.booleanSettings[PlayerConfig.PREF_AUTO_PLAY] ?: true
     val skipEnabled = uiState.booleanSettings[PlayerConfig.PREF_ENABLE_SKIP_INTERVALS] ?: true
 
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .verticalScroll(scrollState)
-            .padding(top = 8.dp, bottom = 32.dp),
-        verticalArrangement = Arrangement.spacedBy(20.dp),
-    ) {
+    SettingsScrollablePage {
         SettingsGroupCard(title = "Stream Auto-Play & Timeout") {
             MviSettingsToggle(
                 key = PlayerConfig.PREF_AUTO_PLAY,

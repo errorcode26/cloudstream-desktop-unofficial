@@ -16,17 +16,10 @@ import com.lagradost.cloudstream3.desktop.player.PlayerConfig
 @Composable
 fun SettingsPlayerAudioScreen(viewModel: SettingsViewModel) {
     val uiState by viewModel.uiState.collectAsState()
-    val scrollState = rememberScrollState()
     val audioNorm = uiState.booleanSettings[PlayerConfig.PREF_AUDIO_NORMALIZATION] ?: false
     val audioDelay = uiState.floatSettings[PlayerConfig.PREF_AUDIO_DELAY] ?: 0f
 
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .verticalScroll(scrollState)
-            .padding(top = 8.dp, bottom = 32.dp),
-        verticalArrangement = Arrangement.spacedBy(20.dp),
-    ) {
+    SettingsScrollablePage {
         SettingsGroupCard(title = "Dynamic Range & Equalizer") {
             MviSettingsToggle(
                 key = PlayerConfig.PREF_AUDIO_NORMALIZATION,

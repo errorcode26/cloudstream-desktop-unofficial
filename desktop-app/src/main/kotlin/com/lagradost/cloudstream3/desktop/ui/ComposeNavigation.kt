@@ -19,6 +19,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -47,6 +48,7 @@ import com.lagradost.cloudstream3.desktop.ui.components.FocusLayerBoundary
 import com.lagradost.cloudstream3.desktop.ui.components.RootFocusCoordinator
 import com.lagradost.cloudstream3.desktop.ui.components.desktopDirectionalFocusNavigation
 import com.lagradost.cloudstream3.desktop.ui.components.handleBubbledEscapeKey
+import com.lagradost.cloudstream3.desktop.ui.navigation.Config
 import com.lagradost.cloudstream3.desktop.ui.navigation.RootComponent
 import com.lagradost.cloudstream3.desktop.ui.screens.ComposeDetailsScreen
 import com.lagradost.cloudstream3.desktop.ui.screens.ComposeHomeScreen
@@ -57,6 +59,7 @@ import com.lagradost.common.storage.DesktopDataStore
 import com.lagradost.common.storage.WatchHistory
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withTimeoutOrNull
 
 data class VideoLaunchData(
@@ -109,7 +112,7 @@ class FullscreenController(
 }
 val LocalFullscreenController = androidx.compose.runtime.staticCompositionLocalOf<FullscreenController?> { null }
 
-private enum class PlayerPresentation { Preparing, Visible, CoveringReturn, Closing }
+private enum class PlayerPresentation { Preparing, CoveringEntry, Revealing, Visible, CoveringReturn, Closing }
 
 @androidx.compose.ui.ExperimentalComposeUiApi
 @Composable
@@ -119,10 +122,12 @@ fun CloudstreamApp(rootComponent: RootComponent) {
     var playerSession by remember { androidx.compose.runtime.mutableLongStateOf(0L) }
     var webReadySession by remember { androidx.compose.runtime.mutableLongStateOf(-1L) }
     var entranceFinishedSession by remember { androidx.compose.runtime.mutableLongStateOf(-1L) }
+    var entryPaintedSession by remember { androidx.compose.runtime.mutableLongStateOf(-1L) }
     var playerPresentation by remember { mutableStateOf(PlayerPresentation.Preparing) }
     var handoffArtwork by remember { mutableStateOf<PlayerHandoffArtwork?>(null) }
     var returnCoverDrawn by remember { mutableStateOf<CompletableDeferred<Unit>?>(null) }
     var playerTransitionStartedAt by remember { androidx.compose.runtime.mutableLongStateOf(0L) }
+    val composeOwner = LocalComposeWindow.current
 
     fun transitionElapsedMs() = java.util.concurrent.TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - playerTransitionStartedAt)
 
@@ -131,11 +136,24 @@ fun CloudstreamApp(rootComponent: RootComponent) {
             pendingVideo = video
             if (playerPresentation == PlayerPresentation.CoveringReturn || playerPresentation == PlayerPresentation.Closing) return
             playerTransitionStartedAt = System.nanoTime()
-            if (playerPresentation == PlayerPresentation.Visible) {
-                returnCoverDrawn = CompletableDeferred()
-                playerPresentation = PlayerPresentation.CoveringReturn
-            } else {
-                playerPresentation = PlayerPresentation.Closing
+            when (playerPresentation) {
+                PlayerPresentation.Visible -> {
+                    returnCoverDrawn = CompletableDeferred()
+                    playerPresentation = PlayerPresentation.CoveringReturn
+                }
+                PlayerPresentation.Revealing -> {
+                    // DesktopPlayerShield is already raised over the HWND seam during Revealing.
+                    if (returnCoverDrawn == null) {
+                        returnCoverDrawn = CompletableDeferred()
+                        playerPresentation = PlayerPresentation.CoveringReturn
+                    } else {
+                        playerPresentation = PlayerPresentation.Closing
+                    }
+                }
+                else -> {
+                    returnCoverDrawn = null
+                    playerPresentation = PlayerPresentation.Closing
+                }
             }
         } else if (video != null) {
             playerSession++
@@ -151,7 +169,15 @@ fun CloudstreamApp(rootComponent: RootComponent) {
             webReadySession == playerSession && entranceFinishedSession == playerSession
         ) {
             AppLogger.i("Player:Handoff", "Session $playerSession loading screen ready in ${transitionElapsedMs()} ms.")
-            playerPresentation = PlayerPresentation.Visible
+            val useEntryShield = composeOwner != null &&
+                composeOwner.isShowing &&
+                System.getProperty("os.name").startsWith("Windows")
+            if (useEntryShield) {
+                returnCoverDrawn = CompletableDeferred()
+                playerPresentation = PlayerPresentation.CoveringEntry
+            } else {
+                playerPresentation = PlayerPresentation.Visible
+            }
         }
     }
 
@@ -165,6 +191,24 @@ fun CloudstreamApp(rootComponent: RootComponent) {
                     "The player controls did not start. Try opening the video again.",
                 )
                 requestVideo(null)
+            }
+            PlayerPresentation.CoveringEntry -> {
+                // Keep SwingPanel offscreen until the layered native shield holds an opaque copy of the artwork.
+                withTimeoutOrNull(400) {
+                    returnCoverDrawn?.await()
+                    withFrameNanos { }
+                }
+                playerPresentation = PlayerPresentation.Revealing
+            }
+            PlayerPresentation.Revealing -> {
+                val targetSession = playerSession
+                // Keep DesktopPlayerShield over the HWND while SwingPanel moves onto (0,0) and WebView2 commits an on-screen frame.
+                withTimeoutOrNull(450) {
+                    snapshotFlow { entryPaintedSession == targetSession }.first { it }
+                    withFrameNanos { }
+                }
+                returnCoverDrawn = null
+                playerPresentation = PlayerPresentation.Visible
             }
             PlayerPresentation.CoveringReturn -> {
                 // Keep the HWND onscreen until Compose has drawn its opaque replacement.
@@ -566,7 +610,10 @@ fun CloudstreamApp(rootComponent: RootComponent) {
 
                                 val activeVideo = currentVideo
                                 val playerVisible = playerPresentation == PlayerPresentation.Visible
+                                val coveringEntry = playerPresentation == PlayerPresentation.CoveringEntry
+                                val revealingEntry = playerPresentation == PlayerPresentation.Revealing
                                 val coveringReturn = playerPresentation == PlayerPresentation.CoveringReturn
+                                val showPlayerSurface = playerVisible || revealingEntry || coveringReturn
                                 val removingCoveredPlayer = playerPresentation == PlayerPresentation.Closing && returnCoverDrawn != null
                                 if (activeVideo != null && !removingCoveredPlayer) {
                                     val launchData = activeVideo
@@ -581,13 +628,19 @@ fun CloudstreamApp(rootComponent: RootComponent) {
                                             initialLogoCandidates = handoffArtwork?.logoCandidates.orEmpty(),
                                             viewModel = playerViewModel,
                                             modifier = Modifier
-                                                .zIndex(if (playerVisible) 1f else 0f)
-                                                .offset { IntOffset(if (playerVisible || coveringReturn) 0 else hiddenOffset, 0) },
-                                            isPresentationVisible = playerVisible || coveringReturn,
+                                                .zIndex(if (playerVisible || revealingEntry) 1f else 0f)
+                                                .offset { IntOffset(if (showPlayerSurface) 0 else hiddenOffset, 0) },
+                                            isPresentationVisible = showPlayerSurface,
+                                            isHandoffShieldActive = revealingEntry,
                                             isExiting = playerPresentation == PlayerPresentation.Closing,
                                             onPresentationReady = {
                                                 if (playerSession == session && playerPresentation == PlayerPresentation.Preparing) {
                                                     webReadySession = session
+                                                }
+                                            },
+                                            onPresentationPainted = {
+                                                if (playerSession == session && playerPresentation == PlayerPresentation.Revealing) {
+                                                    entryPaintedSession = session
                                                 }
                                             },
                                             onClose = {
@@ -605,7 +658,7 @@ fun CloudstreamApp(rootComponent: RootComponent) {
                                         )
                                     }
                                 }
-                                RetainedBrowsingLayer(covered = activeVideo != null && playerVisible) {
+                                RetainedBrowsingLayer(covered = activeVideo != null && (playerVisible || revealingEntry)) {
                                     CompositionLocalProvider(
                                         androidx.compose.ui.platform.LocalDensity provides scaledDensity,
                                     ) {
@@ -755,6 +808,28 @@ fun CloudstreamApp(rootComponent: RootComponent) {
                                                         val scope = androidx.compose.runtime.rememberCoroutineScope()
                                                         com.lagradost.cloudstream3.desktop.ui.screens.downloads.DownloadsScreen(
                                                             viewModel = child.component.viewModel,
+                                                            onOpenMangaSeries = { summary ->
+                                                                rootComponent.bringToFront(
+                                                                    Config.MangaDetails(
+                                                                        sourceId = summary.sourceId,
+                                                                        sourceName = summary.sourceName,
+                                                                        manga = summary.manga,
+                                                                    ),
+                                                                )
+                                                            },
+                                                            onReadMangaChapter = { summary, chapterTask ->
+                                                                val asc = summary.chapters.map { it.chapter }
+                                                                rootComponent.bringToFront(
+                                                                    Config.MangaReader(
+                                                                        sourceId = summary.sourceId,
+                                                                        sourceName = summary.sourceName,
+                                                                        manga = summary.manga,
+                                                                        chapter = chapterTask.chapter,
+                                                                        chapters = asc,
+                                                                        initialPageIndex = 0,
+                                                                    ),
+                                                                )
+                                                            },
                                                             onPlayOffline = { task ->
                                                                 scope.launch(kotlinx.coroutines.Dispatchers.IO) {
                                                                     val file = java.io.File(task.filePath)
@@ -944,11 +1019,11 @@ fun CloudstreamApp(rootComponent: RootComponent) {
                                     val session = playerSession
                                     PlayerHandoffOverlay(
                                         artwork = handoffArtwork,
-                                        preparing = activeVideo != null && playerPresentation == PlayerPresentation.Preparing,
-                                        playerVisible = activeVideo != null && playerVisible,
+                                        preparing = activeVideo != null && (playerPresentation == PlayerPresentation.Preparing || coveringEntry),
+                                        playerVisible = activeVideo != null && (playerVisible || revealingEntry),
                                         playerZoom = globalUiScale,
                                         returnCoverDrawn = returnCoverDrawn,
-                                        showNativeReturnCover = coveringReturn,
+                                        showNativeReturnCover = coveringReturn || coveringEntry,
                                         onEntranceFinished = { entranceFinishedSession = session },
                                     )
                                 }

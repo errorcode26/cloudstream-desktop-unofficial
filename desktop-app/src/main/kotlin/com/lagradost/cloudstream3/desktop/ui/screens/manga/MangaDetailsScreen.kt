@@ -39,13 +39,26 @@ import androidx.compose.material.icons.automirrored.filled.ViewList
 import androidx.compose.material.icons.filled.Apps
 import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.BookmarkBorder
+import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Clear
+import androidx.compose.material.icons.filled.DeleteOutline
+import androidx.compose.material.icons.filled.DoneAll
+import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.DownloadDone
 import androidx.compose.material.icons.filled.GridView
+import androidx.compose.material.icons.filled.HourglassTop
+import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.MyLocation
+import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.SwapVert
+import androidx.compose.material.icons.filled.VisibilityOff
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
@@ -57,8 +70,10 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -74,8 +89,13 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.lagradost.cloudstream3.desktop.downloader.MangaChapterDownloadStatus
+import com.lagradost.cloudstream3.desktop.downloader.MangaChapterDownloadTask
+import com.lagradost.cloudstream3.desktop.downloader.MangaDownloadManager
 import com.lagradost.cloudstream3.desktop.ui.DesktopDimens
+import com.lagradost.cloudstream3.desktop.ui.components.AppDropdownMenu
 import com.lagradost.cloudstream3.desktop.ui.components.AppToastManager
+import com.lagradost.cloudstream3.desktop.ui.components.CloudstreamAlertDialog
 import com.lagradost.cloudstream3.desktop.ui.components.DesktopButton
 import com.lagradost.cloudstream3.desktop.ui.components.DesktopDrilldownScaffold
 import com.lagradost.cloudstream3.desktop.ui.components.DesktopOutlinedButton
@@ -124,28 +144,55 @@ fun MangaDetailsScreen(
         }
     }
 
-    val continueChapter: Pair<MihonChapterDto, Int>? = remember(state.chapters, state.readingProgress) {
+    val readChapterUrls = state.readingProgress?.readChapterUrls.orEmpty()
+    val readCount = remember(state.chapters, readChapterUrls) {
+        state.chapters.count { it.url in readChapterUrls }
+    }
+    val downloadedCount = remember(state.chapterDownloads) {
+        state.chapterDownloads.values.count { it.status == MangaChapterDownloadStatus.COMPLETED }
+    }
+    val activeDownloadCount = remember(state.chapterDownloads) {
+        state.chapterDownloads.values.count { it.isActiveOrQueued }
+    }
+    var showBulkDownloadMenu by remember { mutableStateOf(false) }
+    var showDeleteAllDownloadedConfirm by remember { mutableStateOf(false) }
+
+    val continueTarget: Triple<MihonChapterDto, Int, Boolean>? = remember(state.chapters, state.readingProgress, readChapterUrls) {
         val progress = state.readingProgress
-        val matched = if (progress != null) {
-            state.chapters.firstOrNull { it.url == progress.chapterUrl }?.let { it to progress.pageIndex }
+        val asc = MangaDetailsViewModel.orderChaptersForDisplay(state.chapters, descending = false)
+        if (progress != null) {
+            val currentIdx = asc.indexOfFirst { it.url == progress.chapterUrl }
+            if (currentIdx >= 0) {
+                val current = asc[currentIdx]
+                val isCompleted = current.url in readChapterUrls ||
+                    (progress.totalPages > 0 && progress.pageIndex >= progress.totalPages - 1)
+                if (!isCompleted) {
+                    Triple(current, progress.pageIndex, true)
+                } else {
+                    val nextUnread = asc.drop(currentIdx + 1).firstOrNull { it.url !in readChapterUrls }
+                    if (nextUnread != null) {
+                        Triple(nextUnread, 0, true)
+                    } else {
+                        Triple(current, 0, false)
+                    }
+                }
+            } else {
+                asc.firstOrNull { it.url !in readChapterUrls }?.let { Triple(it, 0, readChapterUrls.isNotEmpty()) }
+                    ?: asc.firstOrNull()?.let { Triple(it, 0, false) }
+            }
         } else {
-            null
-        }
-        matched ?: run {
-            val asc = MangaDetailsViewModel.orderChaptersForDisplay(state.chapters, descending = false)
-            asc.firstOrNull()?.let { it to 0 }
+            asc.firstOrNull()?.let { Triple(it, 0, false) }
         }
     }
 
-    val filteredChapters = remember(state.chapters, state.chapterFilterQuery) {
+    val filteredChapters = remember(state.chapters, state.chapterFilterQuery, state.unreadOnly, readChapterUrls) {
         val q = state.chapterFilterQuery.trim()
-        if (q.isBlank()) {
-            state.chapters
-        } else {
-            state.chapters.filter { ch ->
+        state.chapters.filter { ch ->
+            val matchesRead = !state.unreadOnly || ch.url !in readChapterUrls
+            val matchesQuery = q.isBlank() ||
                 ch.name.contains(q, ignoreCase = true) ||
-                    (cleanScanlator(ch.scanlator)?.contains(q, ignoreCase = true) == true)
-            }
+                (cleanScanlator(ch.scanlator)?.contains(q, ignoreCase = true) == true)
+            matchesRead && matchesQuery
         }
     }
 
@@ -166,6 +213,38 @@ fun MangaDetailsScreen(
 
     DesktopDrilldownScaffold(
         onBack = onBack,
+        dialogs = {
+            CloudstreamAlertDialog(
+                show = showDeleteAllDownloadedConfirm,
+                onDismissRequest = { showDeleteAllDownloadedConfirm = false },
+                title = { Text("Delete Offline Chapters?") },
+                text = {
+                    Text(
+                        "Remove all $downloadedCount downloaded chapters of '${state.manga.title}' from disk?",
+                        style = MaterialTheme.typography.bodyMedium,
+                    )
+                },
+                confirmButton = {
+                    DesktopButton(
+                        onClick = {
+                            showDeleteAllDownloadedConfirm = false
+                            val completed = state.chapterDownloads.values
+                                .filter { it.status == MangaChapterDownloadStatus.COMPLETED }
+                                .map { it.chapter }
+                            viewModel.onEvent(MangaDetailsUiEvent.OnDeleteDownloadedChapters(completed))
+                        },
+                        colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
+                    ) {
+                        Text("Delete All")
+                    }
+                },
+                dismissButton = {
+                    DesktopTextButton(onClick = { showDeleteAllDownloadedConfirm = false }) {
+                        Text("Cancel")
+                    }
+                },
+            )
+        },
         backgroundOverlay = {
             if (!state.manga.thumbnailUrl.isNullOrBlank()) {
                 Box(modifier = Modifier.fillMaxSize()) {
@@ -333,6 +412,13 @@ fun MangaDetailsScreen(
                                             modifier = Modifier.fillMaxWidth().height(4.dp).clip(RoundedCornerShape(2.dp)),
                                         )
                                     }
+                                    if (readCount > 0 && state.chapters.isNotEmpty()) {
+                                        Text(
+                                            text = "$readCount of ${state.chapters.size} chapters read",
+                                            fontSize = 10.sp,
+                                            color = theme.TextMuted,
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -341,7 +427,7 @@ fun MangaDetailsScreen(
                         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             DesktopButton(
                                 onClick = {
-                                    val target = continueChapter ?: return@DesktopButton
+                                    val target = continueTarget ?: return@DesktopButton
                                     onNavigate(
                                         Config.MangaReader(
                                             sourceId = state.sourceId,
@@ -353,15 +439,18 @@ fun MangaDetailsScreen(
                                         ),
                                     )
                                 },
-                                enabled = continueChapter != null,
+                                enabled = continueTarget != null,
                                 modifier = Modifier.fillMaxWidth().height(40.dp),
                             ) {
                                 Icon(Icons.Default.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
                                 Spacer(Modifier.width(6.dp))
-                                val label = if (state.readingProgress != null && continueChapter != null) {
-                                    "Continue ${continueChapter.first.name}"
-                                } else {
-                                    "Start Reading"
+                                val label = when {
+                                    continueTarget == null -> "Start Reading"
+                                    continueTarget.third && continueTarget.second > 0 ->
+                                        "Continue ${continueTarget.first.name}"
+                                    continueTarget.third ->
+                                        "Next: ${continueTarget.first.name}"
+                                    else -> "Start Reading"
                                 }
                                 Text(label, maxLines = 1, overflow = TextOverflow.Ellipsis, fontWeight = FontWeight.SemiBold)
                             }
@@ -423,16 +512,47 @@ fun MangaDetailsScreen(
                             }
                         }
 
-                        val cleanDescription = remember(state.manga.description) {
-                            formatMangaDescription(state.manga.description)
+                        val parsedDescription = remember(state.manga.description) {
+                            parseSynopsisAndTrackers(state.manga.description)
                         }
-                        if (cleanDescription.isNotBlank()) {
+                        if (parsedDescription.synopsis.isNotBlank()) {
                             Text(
-                                text = cleanDescription,
+                                text = parsedDescription.synopsis,
                                 fontSize = 12.sp,
                                 color = theme.TextMuted,
                                 lineHeight = 18.sp,
                             )
+                        }
+                        if (parsedDescription.trackers.isNotEmpty()) {
+                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Text(
+                                    text = "Trackers",
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = theme.TextMuted,
+                                )
+                                FlowRow(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    parsedDescription.trackers.forEach { trackerName ->
+                                        Surface(
+                                            shape = RoundedCornerShape(6.dp),
+                                            color = MaterialTheme.colorScheme.secondary.copy(alpha = 0.12f),
+                                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.secondary.copy(alpha = 0.28f)),
+                                        ) {
+                                            Text(
+                                                text = trackerName,
+                                                fontSize = 10.sp,
+                                                color = MaterialTheme.colorScheme.secondary,
+                                                fontWeight = FontWeight.Medium,
+                                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                                            )
+                                        }
+                                    }
+                                }
+                            }
                         }
                     }
 
@@ -472,23 +592,78 @@ fun MangaDetailsScreen(
                                 fontWeight = FontWeight.Bold,
                             )
 
+                            if (readCount > 0) {
+                                Surface(
+                                    shape = RoundedCornerShape(8.dp),
+                                    color = theme.SurfaceElevated.copy(alpha = 0.72f),
+                                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.24f)),
+                                ) {
+                                    Text(
+                                        text = "$readCount read",
+                                        fontSize = 11.sp,
+                                        color = theme.TextMuted,
+                                        fontWeight = FontWeight.Medium,
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                                    )
+                                }
+                            }
+
+                            if (downloadedCount > 0 || state.isOfflineFallback) {
+                                Surface(
+                                    shape = RoundedCornerShape(8.dp),
+                                    color = Color(0xFF10B981).copy(alpha = 0.14f),
+                                    border = BorderStroke(1.dp, Color(0xFF10B981).copy(alpha = 0.35f)),
+                                ) {
+                                    Text(
+                                        text = if (state.isOfflineFallback) "Offline Mode • $downloadedCount ch" else "$downloadedCount offline",
+                                        fontSize = 11.sp,
+                                        color = Color(0xFF10B981),
+                                        fontWeight = FontWeight.SemiBold,
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                                    )
+                                }
+                            }
+
                             val lastReadIndex = remember(filteredChapters, state.readingProgress) {
                                 val targetUrl = state.readingProgress?.chapterUrl ?: return@remember -1
                                 filteredChapters.indexOfFirst { it.url == targetUrl }
                             }
                             if (lastReadIndex >= 0) {
-                                DesktopTextButton(
-                                    onClick = {
-                                        coroutineScope.launch {
-                                            when (state.chapterViewMode) {
-                                                MangaChapterViewMode.LIST -> chapterListState.animateScrollToItem(lastReadIndex)
-                                                MangaChapterViewMode.CARDS, MangaChapterViewMode.COMPACT ->
-                                                    chapterGridState.animateScrollToItem(lastReadIndex)
+                                Surface(
+                                    shape = RoundedCornerShape(8.dp),
+                                    color = MaterialTheme.colorScheme.primary.copy(alpha = 0.14f),
+                                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)),
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .pointerHoverIcon(PointerIcon.Hand)
+                                        .clickable {
+                                            coroutineScope.launch {
+                                                when (state.chapterViewMode) {
+                                                    MangaChapterViewMode.LIST -> chapterListState.animateScrollToItem(lastReadIndex)
+                                                    MangaChapterViewMode.CARDS, MangaChapterViewMode.COMPACT ->
+                                                        chapterGridState.animateScrollToItem(lastReadIndex)
+                                                }
                                             }
-                                        }
-                                    },
+                                        },
                                 ) {
-                                    Text("Jump to Current", fontSize = 11.sp, color = MaterialTheme.colorScheme.primary)
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
+                                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        Icon(
+                                            Icons.Default.MyLocation,
+                                            contentDescription = null,
+                                            tint = MaterialTheme.colorScheme.primary,
+                                            modifier = Modifier.size(13.dp),
+                                        )
+                                        Text(
+                                            "Jump to Current",
+                                            fontSize = 11.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = MaterialTheme.colorScheme.primary,
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -502,6 +677,98 @@ fun MangaDetailsScreen(
                                 onSelectMode = { viewModel.onEvent(MangaDetailsUiEvent.OnSetChapterViewMode(it)) },
                             )
 
+                            Box {
+                                DesktopOutlinedButton(
+                                    onClick = { showBulkDownloadMenu = true },
+                                    enabled = state.chapters.isNotEmpty(),
+                                    modifier = Modifier.height(36.dp),
+                                    contentPadding = PaddingValues(horizontal = 12.dp),
+                                ) {
+                                    Icon(Icons.Default.Download, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.width(6.dp))
+                                    Text(
+                                        text = if (activeDownloadCount > 0) "Downloading ($activeDownloadCount)" else "Download",
+                                        fontSize = 12.sp,
+                                    )
+                                }
+                                AppDropdownMenu(
+                                    expanded = showBulkDownloadMenu,
+                                    onDismissRequest = { showBulkDownloadMenu = false },
+                                ) {
+                                    val ascChapters = MangaDetailsViewModel.orderChaptersForDisplay(state.chapters, descending = false)
+                                    val unreadAsc = ascChapters.filter { it.url !in readChapterUrls }
+                                    DropdownMenuItem(
+                                        text = { Text("Next Unread Chapter", fontSize = 12.sp) },
+                                        leadingIcon = { Icon(Icons.Default.Download, contentDescription = null, modifier = Modifier.size(15.dp)) },
+                                        enabled = unreadAsc.isNotEmpty(),
+                                        onClick = {
+                                            showBulkDownloadMenu = false
+                                            viewModel.onEvent(MangaDetailsUiEvent.OnDownloadChapters(unreadAsc.take(1)))
+                                        },
+                                    )
+                                    DropdownMenuItem(
+                                        text = { Text("Next 5 Unread Chapters", fontSize = 12.sp) },
+                                        leadingIcon = { Icon(Icons.Default.Download, contentDescription = null, modifier = Modifier.size(15.dp)) },
+                                        enabled = unreadAsc.isNotEmpty(),
+                                        onClick = {
+                                            showBulkDownloadMenu = false
+                                            viewModel.onEvent(MangaDetailsUiEvent.OnDownloadChapters(unreadAsc.take(5)))
+                                        },
+                                    )
+                                    DropdownMenuItem(
+                                        text = { Text("Next 10 Unread Chapters", fontSize = 12.sp) },
+                                        leadingIcon = { Icon(Icons.Default.Download, contentDescription = null, modifier = Modifier.size(15.dp)) },
+                                        enabled = unreadAsc.isNotEmpty(),
+                                        onClick = {
+                                            showBulkDownloadMenu = false
+                                            viewModel.onEvent(MangaDetailsUiEvent.OnDownloadChapters(unreadAsc.take(10)))
+                                        },
+                                    )
+                                    DropdownMenuItem(
+                                        text = { Text("All Unread (${unreadAsc.size})", fontSize = 12.sp) },
+                                        leadingIcon = { Icon(Icons.Default.Download, contentDescription = null, modifier = Modifier.size(15.dp)) },
+                                        enabled = unreadAsc.isNotEmpty(),
+                                        onClick = {
+                                            showBulkDownloadMenu = false
+                                            viewModel.onEvent(MangaDetailsUiEvent.OnDownloadChapters(unreadAsc))
+                                        },
+                                    )
+                                    DropdownMenuItem(
+                                        text = { Text("All Chapters (${ascChapters.size})", fontSize = 12.sp) },
+                                        leadingIcon = { Icon(Icons.Default.DownloadDone, contentDescription = null, modifier = Modifier.size(15.dp)) },
+                                        enabled = ascChapters.isNotEmpty(),
+                                        onClick = {
+                                            showBulkDownloadMenu = false
+                                            viewModel.onEvent(MangaDetailsUiEvent.OnDownloadChapters(ascChapters))
+                                        },
+                                    )
+                                    if (activeDownloadCount > 0) {
+                                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f))
+                                        DropdownMenuItem(
+                                            text = { Text("Pause Series Queue", fontSize = 12.sp) },
+                                            leadingIcon = { Icon(Icons.Default.Pause, contentDescription = null, modifier = Modifier.size(15.dp)) },
+                                            onClick = {
+                                                showBulkDownloadMenu = false
+                                                state.chapterDownloads.values.filter { it.isActiveOrQueued }.forEach {
+                                                    viewModel.onEvent(MangaDetailsUiEvent.OnPauseChapterDownload(it.chapter.url))
+                                                }
+                                            },
+                                        )
+                                    }
+                                    if (downloadedCount > 0) {
+                                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f))
+                                        DropdownMenuItem(
+                                            text = { Text("Delete Downloaded ($downloadedCount)", fontSize = 12.sp, color = MaterialTheme.colorScheme.error) },
+                                            leadingIcon = { Icon(Icons.Default.DeleteOutline, contentDescription = null, tint = MaterialTheme.colorScheme.error, modifier = Modifier.size(15.dp)) },
+                                            onClick = {
+                                                showBulkDownloadMenu = false
+                                                showDeleteAllDownloadedConfirm = true
+                                            },
+                                        )
+                                    }
+                                }
+                            }
+
                             DesktopOutlinedButton(
                                 onClick = { viewModel.onEvent(MangaDetailsUiEvent.OnToggleSortOrder) },
                                 modifier = Modifier.height(36.dp),
@@ -509,32 +776,79 @@ fun MangaDetailsScreen(
                             ) {
                                 Icon(Icons.Default.SwapVert, contentDescription = null, modifier = Modifier.size(16.dp))
                                 Spacer(Modifier.width(6.dp))
-                                Text(if (state.sortDescending) "Newest First" else "Oldest First", fontSize = 12.sp)
+                                Text(if (state.sortDescending) "Newest ↓" else "Oldest ↑", fontSize = 12.sp)
                             }
                         }
                     }
 
-                    // Filter Box (only shown when chapters are loaded)
-                    if (state.chapters.size > 6) {
-                        OutlinedTextField(
-                            value = state.chapterFilterQuery,
-                            onValueChange = { viewModel.onEvent(MangaDetailsUiEvent.OnChapterFilterChanged(it)) },
-                            placeholder = { Text("Filter chapters by title or number...", fontSize = 12.sp) },
-                            leadingIcon = { Icon(Icons.Default.Search, contentDescription = null, modifier = Modifier.size(17.dp)) },
-                            trailingIcon = {
-                                if (state.chapterFilterQuery.isNotEmpty()) {
-                                    IconButton(
-                                        onClick = { viewModel.onEvent(MangaDetailsUiEvent.OnChapterFilterChanged("")) },
-                                        modifier = Modifier.size(28.dp),
-                                    ) {
-                                        Icon(Icons.Default.Clear, contentDescription = "Clear filter", modifier = Modifier.size(15.dp))
-                                    }
-                                }
-                            },
-                            singleLine = true,
-                            shape = RoundedCornerShape(12.dp),
+                    // Filter Box + Unread Toggle
+                    if (state.chapters.size > 6 || state.unreadOnly) {
+                        Row(
                             modifier = Modifier.fillMaxWidth().padding(bottom = 12.dp),
-                        )
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            OutlinedTextField(
+                                value = state.chapterFilterQuery,
+                                onValueChange = { viewModel.onEvent(MangaDetailsUiEvent.OnChapterFilterChanged(it)) },
+                                placeholder = { Text("Filter chapters by title or number...", fontSize = 12.sp) },
+                                leadingIcon = { Icon(Icons.Default.Search, contentDescription = null, modifier = Modifier.size(17.dp)) },
+                                trailingIcon = {
+                                    if (state.chapterFilterQuery.isNotEmpty()) {
+                                        IconButton(
+                                            onClick = { viewModel.onEvent(MangaDetailsUiEvent.OnChapterFilterChanged("")) },
+                                            modifier = Modifier.size(28.dp),
+                                        ) {
+                                            Icon(Icons.Default.Clear, contentDescription = "Clear filter", modifier = Modifier.size(15.dp))
+                                        }
+                                    }
+                                },
+                                singleLine = true,
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier.weight(1f),
+                            )
+
+                            Surface(
+                                shape = RoundedCornerShape(12.dp),
+                                color = if (state.unreadOnly) {
+                                    MaterialTheme.colorScheme.primary.copy(alpha = 0.18f)
+                                } else {
+                                    theme.SurfaceElevated.copy(alpha = 0.72f)
+                                },
+                                border = BorderStroke(
+                                    1.dp,
+                                    if (state.unreadOnly) {
+                                        MaterialTheme.colorScheme.primary.copy(alpha = 0.55f)
+                                    } else {
+                                        MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.28f)
+                                    },
+                                ),
+                                modifier = Modifier
+                                    .height(50.dp)
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .pointerHoverIcon(PointerIcon.Hand)
+                                    .clickable { viewModel.onEvent(MangaDetailsUiEvent.OnToggleUnreadOnly) },
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 12.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.VisibilityOff,
+                                        contentDescription = null,
+                                        tint = if (state.unreadOnly) MaterialTheme.colorScheme.primary else theme.TextMuted,
+                                        modifier = Modifier.size(15.dp),
+                                    )
+                                    Text(
+                                        text = "Unread",
+                                        fontSize = 12.sp,
+                                        fontWeight = if (state.unreadOnly) FontWeight.SemiBold else FontWeight.Medium,
+                                        color = if (state.unreadOnly) MaterialTheme.colorScheme.primary else theme.TextPrimary,
+                                    )
+                                }
+                            }
+                        }
                     }
 
                     Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
@@ -568,9 +882,26 @@ fun MangaDetailsScreen(
                             filteredChapters.isEmpty() -> {
                                 Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                                     Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                        Text("No chapters match \"${state.chapterFilterQuery}\"", color = theme.TextMuted, fontSize = 13.sp)
-                                        DesktopOutlinedButton(onClick = { viewModel.onEvent(MangaDetailsUiEvent.OnChapterFilterChanged("")) }) {
-                                            Text("Clear Filter", fontSize = 12.sp)
+                                        Text(
+                                            text = if (state.unreadOnly && state.chapterFilterQuery.isBlank()) {
+                                                "All chapters marked as read."
+                                            } else {
+                                                "No chapters match \"${state.chapterFilterQuery}\""
+                                            },
+                                            color = theme.TextMuted,
+                                            fontSize = 13.sp,
+                                        )
+                                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                            if (state.chapterFilterQuery.isNotBlank()) {
+                                                DesktopOutlinedButton(onClick = { viewModel.onEvent(MangaDetailsUiEvent.OnChapterFilterChanged("")) }) {
+                                                    Text("Clear Filter", fontSize = 12.sp)
+                                                }
+                                            }
+                                            if (state.unreadOnly) {
+                                                DesktopOutlinedButton(onClick = { viewModel.onEvent(MangaDetailsUiEvent.OnToggleUnreadOnly) }) {
+                                                    Text("Show All Chapters", fontSize = 12.sp)
+                                                }
+                                            }
                                         }
                                     }
                                 }
@@ -584,9 +915,19 @@ fun MangaDetailsScreen(
                                 ) {
                                     listItemsIndexed(filteredChapters, key = { idx, ch -> "${ch.url}_$idx" }) { _, chapter ->
                                         val isCurrent = state.readingProgress?.chapterUrl == chapter.url
+                                        val isRead = chapter.url in readChapterUrls
+                                        val downloadTask = state.chapterDownloads[chapter.url]
                                         MangaChapterListRow(
                                             chapter = chapter,
                                             readingProgress = if (isCurrent) state.readingProgress else null,
+                                            isRead = isRead,
+                                            downloadTask = downloadTask,
+                                            onMarkRead = { read -> viewModel.onEvent(MangaDetailsUiEvent.OnMarkChapterRead(chapter, read)) },
+                                            onMarkPreviousRead = { viewModel.onEvent(MangaDetailsUiEvent.OnMarkPreviousChaptersRead(chapter)) },
+                                            onDownload = { viewModel.onEvent(MangaDetailsUiEvent.OnDownloadChapters(listOf(chapter))) },
+                                            onPauseDownload = { viewModel.onEvent(MangaDetailsUiEvent.OnPauseChapterDownload(chapter.url)) },
+                                            onResumeDownload = { viewModel.onEvent(MangaDetailsUiEvent.OnResumeChapterDownload(chapter.url)) },
+                                            onDeleteDownload = { viewModel.onEvent(MangaDetailsUiEvent.OnDeleteDownloadedChapters(listOf(chapter))) },
                                             onClick = { openReader(chapter) },
                                         )
                                     }
@@ -598,7 +939,7 @@ fun MangaDetailsScreen(
                             }
                             state.chapterViewMode == MangaChapterViewMode.CARDS -> {
                                 LazyVerticalGrid(
-                                    columns = GridCells.Adaptive(minSize = 240.dp),
+                                    columns = GridCells.Adaptive(minSize = 216.dp),
                                     state = chapterGridState,
                                     contentPadding = PaddingValues(end = 14.dp, bottom = 12.dp),
                                     horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -607,9 +948,19 @@ fun MangaDetailsScreen(
                                 ) {
                                     gridItemsIndexed(filteredChapters, key = { idx, ch -> "${ch.url}_$idx" }) { _, chapter ->
                                         val isCurrent = state.readingProgress?.chapterUrl == chapter.url
+                                        val isRead = chapter.url in readChapterUrls
+                                        val downloadTask = state.chapterDownloads[chapter.url]
                                         MangaChapterGridCard(
                                             chapter = chapter,
                                             readingProgress = if (isCurrent) state.readingProgress else null,
+                                            isRead = isRead,
+                                            downloadTask = downloadTask,
+                                            onMarkRead = { read -> viewModel.onEvent(MangaDetailsUiEvent.OnMarkChapterRead(chapter, read)) },
+                                            onMarkPreviousRead = { viewModel.onEvent(MangaDetailsUiEvent.OnMarkPreviousChaptersRead(chapter)) },
+                                            onDownload = { viewModel.onEvent(MangaDetailsUiEvent.OnDownloadChapters(listOf(chapter))) },
+                                            onPauseDownload = { viewModel.onEvent(MangaDetailsUiEvent.OnPauseChapterDownload(chapter.url)) },
+                                            onResumeDownload = { viewModel.onEvent(MangaDetailsUiEvent.OnResumeChapterDownload(chapter.url)) },
+                                            onDeleteDownload = { viewModel.onEvent(MangaDetailsUiEvent.OnDeleteDownloadedChapters(listOf(chapter))) },
                                             onClick = { openReader(chapter) },
                                         )
                                     }
@@ -630,9 +981,13 @@ fun MangaDetailsScreen(
                                 ) {
                                     gridItemsIndexed(filteredChapters, key = { idx, ch -> "${ch.url}_$idx" }) { _, chapter ->
                                         val isCurrent = state.readingProgress?.chapterUrl == chapter.url
+                                        val isRead = chapter.url in readChapterUrls
+                                        val downloadTask = state.chapterDownloads[chapter.url]
                                         MangaChapterCompactTile(
                                             chapter = chapter,
                                             isHighlighted = isCurrent,
+                                            isRead = isRead,
+                                            downloadTask = downloadTask,
                                             onClick = { openReader(chapter) },
                                         )
                                     }
@@ -766,9 +1121,212 @@ private fun ViewModeChip(
 }
 
 @Composable
+private fun ChapterActionMenuButton(
+    isRead: Boolean,
+    downloadTask: MangaChapterDownloadTask?,
+    visible: Boolean,
+    onMarkRead: (Boolean) -> Unit,
+    onMarkPreviousRead: () -> Unit,
+    onDownload: () -> Unit,
+    onPauseDownload: () -> Unit,
+    onResumeDownload: () -> Unit,
+    onDeleteDownload: () -> Unit,
+) {
+    var expanded by remember { mutableStateOf(false) }
+    val theme = LocalDesktopTheme.current
+    Box {
+        IconButton(
+            onClick = { expanded = true },
+            modifier = Modifier
+                .size(22.dp)
+                .alpha(if (visible || expanded) 1f else 0f),
+        ) {
+            Icon(
+                imageVector = Icons.Default.MoreVert,
+                contentDescription = "Chapter options",
+                tint = theme.TextMuted,
+                modifier = Modifier.size(14.dp),
+            )
+        }
+        AppDropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
+            DropdownMenuItem(
+                text = { Text(if (isRead) "Mark as Unread" else "Mark as Read", fontSize = 12.sp) },
+                leadingIcon = { Icon(Icons.Default.CheckCircle, contentDescription = null, modifier = Modifier.size(15.dp)) },
+                onClick = {
+                    expanded = false
+                    onMarkRead(!isRead)
+                },
+            )
+            DropdownMenuItem(
+                text = { Text("Mark Previous as Read", fontSize = 12.sp) },
+                leadingIcon = { Icon(Icons.Default.DoneAll, contentDescription = null, modifier = Modifier.size(15.dp)) },
+                onClick = {
+                    expanded = false
+                    onMarkPreviousRead()
+                },
+            )
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.3f))
+            when (downloadTask?.status) {
+                MangaChapterDownloadStatus.DOWNLOADING,
+                MangaChapterDownloadStatus.QUEUED,
+                -> {
+                    DropdownMenuItem(
+                        text = { Text("Pause Download", fontSize = 12.sp) },
+                        leadingIcon = { Icon(Icons.Default.Pause, contentDescription = null, modifier = Modifier.size(15.dp)) },
+                        onClick = {
+                            expanded = false
+                            onPauseDownload()
+                        },
+                    )
+                }
+                MangaChapterDownloadStatus.PAUSED,
+                MangaChapterDownloadStatus.FAILED,
+                -> {
+                    DropdownMenuItem(
+                        text = { Text("Resume Download", fontSize = 12.sp) },
+                        leadingIcon = { Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(15.dp)) },
+                        onClick = {
+                            expanded = false
+                            onResumeDownload()
+                        },
+                    )
+                    DropdownMenuItem(
+                        text = { Text("Remove Partial Download", fontSize = 12.sp, color = MaterialTheme.colorScheme.error) },
+                        leadingIcon = { Icon(Icons.Default.DeleteOutline, contentDescription = null, tint = MaterialTheme.colorScheme.error, modifier = Modifier.size(15.dp)) },
+                        onClick = {
+                            expanded = false
+                            onDeleteDownload()
+                        },
+                    )
+                }
+                MangaChapterDownloadStatus.COMPLETED -> {
+                    DropdownMenuItem(
+                        text = { Text("Delete Offline Chapter", fontSize = 12.sp, color = MaterialTheme.colorScheme.error) },
+                        leadingIcon = { Icon(Icons.Default.DeleteOutline, contentDescription = null, tint = MaterialTheme.colorScheme.error, modifier = Modifier.size(15.dp)) },
+                        onClick = {
+                            expanded = false
+                            onDeleteDownload()
+                        },
+                    )
+                }
+                null -> {
+                    DropdownMenuItem(
+                        text = { Text("Download Offline", fontSize = 12.sp) },
+                        leadingIcon = { Icon(Icons.Default.Download, contentDescription = null, modifier = Modifier.size(15.dp)) },
+                        onClick = {
+                            expanded = false
+                            onDownload()
+                        },
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ChapterDownloadStatusControl(
+    downloadTask: MangaChapterDownloadTask?,
+    alwaysShowDownloadIcon: Boolean,
+    onDownload: () -> Unit,
+    onPause: () -> Unit,
+    onResume: () -> Unit,
+    onDelete: () -> Unit,
+) {
+    val theme = LocalDesktopTheme.current
+    when (downloadTask?.status) {
+        MangaChapterDownloadStatus.COMPLETED -> {
+            IconButton(
+                onClick = onDelete,
+                modifier = Modifier.size(22.dp),
+            ) {
+                Icon(
+                    imageVector = Icons.Default.DownloadDone,
+                    contentDescription = "Downloaded offline",
+                    tint = Color(0xFF10B981),
+                    modifier = Modifier.size(15.dp),
+                )
+            }
+        }
+        MangaChapterDownloadStatus.DOWNLOADING -> {
+            IconButton(
+                onClick = onPause,
+                modifier = Modifier.size(22.dp),
+            ) {
+                if (downloadTask.totalPages > 0) {
+                    CircularProgressIndicator(
+                        progress = { downloadTask.progressFraction },
+                        strokeWidth = 2.dp,
+                        modifier = Modifier.size(15.dp),
+                        color = MaterialTheme.colorScheme.primary,
+                    )
+                } else {
+                    CircularProgressIndicator(
+                        strokeWidth = 2.dp,
+                        modifier = Modifier.size(15.dp),
+                        color = MaterialTheme.colorScheme.primary,
+                    )
+                }
+            }
+        }
+        MangaChapterDownloadStatus.QUEUED -> {
+            IconButton(
+                onClick = onPause,
+                modifier = Modifier.size(22.dp),
+            ) {
+                Icon(
+                    imageVector = Icons.Default.HourglassTop,
+                    contentDescription = "Queued for download",
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(14.dp),
+                )
+            }
+        }
+        MangaChapterDownloadStatus.PAUSED,
+        MangaChapterDownloadStatus.FAILED,
+        -> {
+            IconButton(
+                onClick = onResume,
+                modifier = Modifier.size(22.dp),
+            ) {
+                Icon(
+                    imageVector = Icons.Default.Refresh,
+                    contentDescription = "Retry or resume download",
+                    tint = if (downloadTask.status == MangaChapterDownloadStatus.FAILED) MaterialTheme.colorScheme.error else theme.TextMuted,
+                    modifier = Modifier.size(15.dp),
+                )
+            }
+        }
+        null -> {
+            IconButton(
+                onClick = onDownload,
+                modifier = Modifier
+                    .size(22.dp)
+                    .alpha(if (alwaysShowDownloadIcon) 1f else 0f),
+            ) {
+                Icon(
+                    imageVector = Icons.Default.Download,
+                    contentDescription = "Download chapter",
+                    tint = theme.TextMuted,
+                    modifier = Modifier.size(15.dp),
+                )
+            }
+        }
+    }
+}
+
+@Composable
 private fun MangaChapterGridCard(
     chapter: MihonChapterDto,
     readingProgress: MangaReadingProgress?,
+    isRead: Boolean,
+    downloadTask: MangaChapterDownloadTask?,
+    onMarkRead: (Boolean) -> Unit,
+    onMarkPreviousRead: () -> Unit,
+    onDownload: () -> Unit,
+    onPauseDownload: () -> Unit,
+    onResumeDownload: () -> Unit,
+    onDeleteDownload: () -> Unit,
     onClick: () -> Unit,
 ) {
     val theme = LocalDesktopTheme.current
@@ -782,15 +1340,17 @@ private fun MangaChapterGridCard(
         shape = shape,
         color = when {
             isHighlighted -> MaterialTheme.colorScheme.primary.copy(alpha = 0.16f)
-            isHovered -> theme.SurfaceElevated.copy(alpha = 0.88f)
-            else -> theme.SurfaceElevated.copy(alpha = 0.56f)
+            isHovered -> theme.SurfaceElevated.copy(alpha = 0.90f)
+            isRead -> theme.SurfaceElevated.copy(alpha = 0.34f)
+            else -> theme.SurfaceElevated.copy(alpha = 0.60f)
         },
         border = BorderStroke(
-            1.dp,
-            when {
-                isHighlighted -> MaterialTheme.colorScheme.primary.copy(alpha = 0.55f)
-                isHovered -> MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.42f)
-                else -> MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.16f)
+            width = if (isHighlighted) 1.3.dp else 1.dp,
+            color = when {
+                isHighlighted -> MaterialTheme.colorScheme.primary.copy(alpha = 0.65f)
+                isHovered -> MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)
+                isRead -> MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.10f)
+                else -> MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.18f)
             },
         ),
         modifier = Modifier
@@ -802,45 +1362,100 @@ private fun MangaChapterGridCard(
             .clickable(interactionSource = interactionSource, indication = null, onClick = onClick),
     ) {
         Column(
-            modifier = Modifier.padding(horizontal = 13.dp, vertical = 11.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp),
+            modifier = Modifier.padding(horizontal = 13.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(5.dp),
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Text(
-                    text = chapter.name,
-                    fontSize = 13.sp,
-                    fontWeight = if (isHighlighted) FontWeight.Bold else FontWeight.SemiBold,
-                    color = if (isHighlighted) MaterialTheme.colorScheme.primary else theme.TextPrimary,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f).padding(end = 6.dp),
-                )
-                Icon(
-                    imageVector = Icons.Default.PlayArrow,
-                    contentDescription = "Read chapter",
-                    tint = if (isHighlighted || isHovered) MaterialTheme.colorScheme.primary else theme.TextMuted,
-                    modifier = Modifier.size(16.dp),
-                )
+                Row(
+                    modifier = Modifier.weight(1f).padding(end = 4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    if (isRead) {
+                        Icon(
+                            imageVector = Icons.Default.CheckCircle,
+                            contentDescription = "Read",
+                            tint = MaterialTheme.colorScheme.primary.copy(alpha = 0.72f),
+                            modifier = Modifier.size(14.dp),
+                        )
+                    }
+                    Text(
+                        text = chapter.name,
+                        fontSize = 13.sp,
+                        fontWeight = if (isHighlighted) FontWeight.Bold else FontWeight.SemiBold,
+                        color = when {
+                            isHighlighted -> MaterialTheme.colorScheme.primary
+                            isRead -> theme.TextMuted
+                            else -> theme.TextPrimary
+                        },
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(2.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    ChapterDownloadStatusControl(
+                        downloadTask = downloadTask,
+                        alwaysShowDownloadIcon = isHovered,
+                        onDownload = onDownload,
+                        onPause = onPauseDownload,
+                        onResume = onResumeDownload,
+                        onDelete = onDeleteDownload,
+                    )
+                    ChapterActionMenuButton(
+                        isRead = isRead,
+                        downloadTask = downloadTask,
+                        visible = isHovered,
+                        onMarkRead = onMarkRead,
+                        onMarkPreviousRead = onMarkPreviousRead,
+                        onDownload = onDownload,
+                        onPauseDownload = onPauseDownload,
+                        onResumeDownload = onResumeDownload,
+                        onDeleteDownload = onDeleteDownload,
+                    )
+                    Icon(
+                        imageVector = Icons.Default.PlayArrow,
+                        contentDescription = "Read chapter",
+                        tint = if (isHighlighted || isHovered) MaterialTheme.colorScheme.primary else theme.TextMuted.copy(alpha = 0.75f),
+                        modifier = Modifier.size(16.dp),
+                    )
+                }
             }
 
-            if (metaLine.isNotBlank()) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                val dlSub = when (downloadTask?.status) {
+                    MangaChapterDownloadStatus.DOWNLOADING ->
+                        if (downloadTask.totalPages > 0) "Downloading ${downloadTask.downloadedPages}/${downloadTask.totalPages}" else "Downloading..."
+                    MangaChapterDownloadStatus.QUEUED -> "Queued"
+                    MangaChapterDownloadStatus.COMPLETED -> "Offline"
+                    else -> null
+                }
+                val secondaryText = when {
+                    dlSub != null && downloadTask?.status == MangaChapterDownloadStatus.DOWNLOADING -> dlSub
+                    readingProgress != null && readingProgress.totalPages > 0 ->
+                        "Page ${readingProgress.pageIndex + 1}/${readingProgress.totalPages}" + (if (dlSub != null) " • $dlSub" else "")
+                    metaLine.isNotBlank() -> metaLine + (if (dlSub != null) " • $dlSub" else "")
+                    isRead -> "Completed" + (if (dlSub != null) " • $dlSub" else "")
+                    else -> dlSub ?: "Unread"
+                }
                 Text(
-                    text = metaLine,
+                    text = secondaryText,
                     fontSize = 11.sp,
-                    color = theme.TextMuted,
+                    color = if (isHighlighted) MaterialTheme.colorScheme.primary else theme.TextMuted.copy(alpha = if (isRead) 0.65f else 0.85f),
+                    fontWeight = if (isHighlighted) FontWeight.Medium else FontWeight.Normal,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
-                )
-            } else {
-                Text(
-                    text = if (isHighlighted) "Resume reading" else "Ready to read",
-                    fontSize = 11.sp,
-                    color = theme.TextMuted.copy(alpha = 0.72f),
-                    maxLines = 1,
+                    modifier = Modifier.weight(1f),
                 )
             }
 
@@ -859,6 +1474,8 @@ private fun MangaChapterGridCard(
 private fun MangaChapterCompactTile(
     chapter: MihonChapterDto,
     isHighlighted: Boolean,
+    isRead: Boolean,
+    downloadTask: MangaChapterDownloadTask?,
     onClick: () -> Unit,
 ) {
     val theme = LocalDesktopTheme.current
@@ -872,13 +1489,14 @@ private fun MangaChapterCompactTile(
         color = when {
             isHighlighted -> MaterialTheme.colorScheme.primary.copy(alpha = 0.20f)
             isHovered -> theme.SurfaceElevated.copy(alpha = 0.90f)
+            isRead -> theme.SurfaceElevated.copy(alpha = 0.34f)
             else -> theme.SurfaceElevated.copy(alpha = 0.56f)
         },
         border = BorderStroke(
             1.dp,
             when {
                 isHighlighted -> MaterialTheme.colorScheme.primary.copy(alpha = 0.60f)
-                isHovered -> MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.42f)
+                isHovered -> MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)
                 else -> MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.16f)
             },
         ),
@@ -894,19 +1512,52 @@ private fun MangaChapterCompactTile(
             modifier = Modifier.padding(horizontal = 10.dp, vertical = 9.dp),
             verticalArrangement = Arrangement.spacedBy(3.dp),
         ) {
-            Text(
-                text = chapter.name,
-                fontSize = 12.sp,
-                fontWeight = if (isHighlighted) FontWeight.Bold else FontWeight.SemiBold,
-                color = if (isHighlighted) MaterialTheme.colorScheme.primary else theme.TextPrimary,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                if (isRead) {
+                    Icon(
+                        imageVector = Icons.Default.CheckCircle,
+                        contentDescription = "Read",
+                        tint = MaterialTheme.colorScheme.primary.copy(alpha = 0.72f),
+                        modifier = Modifier.size(12.dp),
+                    )
+                }
+                Text(
+                    text = chapter.name,
+                    fontSize = 12.sp,
+                    fontWeight = if (isHighlighted) FontWeight.Bold else FontWeight.SemiBold,
+                    color = when {
+                        isHighlighted -> MaterialTheme.colorScheme.primary
+                        isRead -> theme.TextMuted
+                        else -> theme.TextPrimary
+                    },
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+                if (downloadTask?.status == MangaChapterDownloadStatus.COMPLETED) {
+                    Icon(
+                        imageVector = Icons.Default.DownloadDone,
+                        contentDescription = "Offline",
+                        tint = Color(0xFF10B981),
+                        modifier = Modifier.size(12.dp),
+                    )
+                } else if (downloadTask?.status == MangaChapterDownloadStatus.DOWNLOADING) {
+                    CircularProgressIndicator(
+                        strokeWidth = 1.6.dp,
+                        modifier = Modifier.size(11.dp),
+                        color = MaterialTheme.colorScheme.primary,
+                    )
+                }
+            }
             if (dateLabel.isNotBlank()) {
                 Text(
                     text = dateLabel,
                     fontSize = 10.sp,
-                    color = theme.TextMuted,
+                    color = theme.TextMuted.copy(alpha = if (isRead) 0.65f else 0.85f),
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
@@ -919,6 +1570,14 @@ private fun MangaChapterCompactTile(
 private fun MangaChapterListRow(
     chapter: MihonChapterDto,
     readingProgress: MangaReadingProgress?,
+    isRead: Boolean,
+    downloadTask: MangaChapterDownloadTask?,
+    onMarkRead: (Boolean) -> Unit,
+    onMarkPreviousRead: () -> Unit,
+    onDownload: () -> Unit,
+    onPauseDownload: () -> Unit,
+    onResumeDownload: () -> Unit,
+    onDeleteDownload: () -> Unit,
     onClick: () -> Unit,
 ) {
     val theme = LocalDesktopTheme.current
@@ -933,13 +1592,14 @@ private fun MangaChapterListRow(
         color = when {
             isHighlighted -> MaterialTheme.colorScheme.primary.copy(alpha = 0.15f)
             isHovered -> theme.SurfaceElevated.copy(alpha = 0.84f)
-            else -> theme.SurfaceElevated.copy(alpha = 0.52f)
+            isRead -> theme.SurfaceElevated.copy(alpha = 0.34f)
+            else -> theme.SurfaceElevated.copy(alpha = 0.56f)
         },
         border = BorderStroke(
             1.dp,
             when {
                 isHighlighted -> MaterialTheme.colorScheme.primary.copy(alpha = 0.48f)
-                isHovered -> MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.36f)
+                isHovered -> MaterialTheme.colorScheme.primary.copy(alpha = 0.34f)
                 else -> Color.Transparent
             },
         ),
@@ -956,30 +1616,63 @@ private fun MangaChapterListRow(
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
-                Text(
-                    text = chapter.name,
-                    fontSize = 13.sp,
-                    fontWeight = if (isHighlighted) FontWeight.Bold else FontWeight.Medium,
-                    color = if (isHighlighted) MaterialTheme.colorScheme.primary else theme.TextPrimary,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                if (metaLine.isNotBlank()) {
+            Row(
+                modifier = Modifier.weight(1f).padding(end = 12.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                if (isRead) {
+                    Icon(
+                        imageVector = Icons.Default.CheckCircle,
+                        contentDescription = "Read",
+                        tint = MaterialTheme.colorScheme.primary.copy(alpha = 0.72f),
+                        modifier = Modifier.size(15.dp),
+                    )
+                }
+                Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = metaLine,
-                        fontSize = 11.sp,
-                        color = theme.TextMuted,
+                        text = chapter.name,
+                        fontSize = 13.sp,
+                        fontWeight = if (isHighlighted) FontWeight.Bold else FontWeight.Medium,
+                        color = when {
+                            isHighlighted -> MaterialTheme.colorScheme.primary
+                            isRead -> theme.TextMuted
+                            else -> theme.TextPrimary
+                        },
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
+                    if (metaLine.isNotBlank()) {
+                        Text(
+                            text = metaLine,
+                            fontSize = 11.sp,
+                            color = theme.TextMuted.copy(alpha = if (isRead) 0.65f else 0.85f),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
                 }
             }
 
-            Row(
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                Row(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
+                if (downloadTask?.status == MangaChapterDownloadStatus.DOWNLOADING) {
+                    Text(
+                        text = if (downloadTask.totalPages > 0) "${downloadTask.downloadedPages}/${downloadTask.totalPages}" else "Downloading...",
+                        fontSize = 11.sp,
+                        color = MaterialTheme.colorScheme.primary,
+                        fontWeight = FontWeight.Medium,
+                    )
+                } else if (downloadTask?.status == MangaChapterDownloadStatus.COMPLETED) {
+                    Text(
+                        text = "Offline",
+                        fontSize = 11.sp,
+                        color = Color(0xFF10B981),
+                        fontWeight = FontWeight.Medium,
+                    )
+                }
                 if (readingProgress != null && readingProgress.totalPages > 0) {
                     Text(
                         text = "Page ${readingProgress.pageIndex + 1}/${readingProgress.totalPages}",
@@ -988,6 +1681,25 @@ private fun MangaChapterListRow(
                         fontWeight = FontWeight.Medium,
                     )
                 }
+                ChapterDownloadStatusControl(
+                    downloadTask = downloadTask,
+                    alwaysShowDownloadIcon = isHovered,
+                    onDownload = onDownload,
+                    onPause = onPauseDownload,
+                    onResume = onResumeDownload,
+                    onDelete = onDeleteDownload,
+                )
+                ChapterActionMenuButton(
+                    isRead = isRead,
+                    downloadTask = downloadTask,
+                    visible = isHovered,
+                    onMarkRead = onMarkRead,
+                    onMarkPreviousRead = onMarkPreviousRead,
+                    onDownload = onDownload,
+                    onPauseDownload = onPauseDownload,
+                    onResumeDownload = onResumeDownload,
+                    onDeleteDownload = onDeleteDownload,
+                )
                 Icon(
                     imageVector = Icons.Default.PlayArrow,
                     contentDescription = "Read chapter",
@@ -1018,10 +1730,26 @@ private fun buildChapterMetaLine(chapter: MihonChapterDto): String {
     return parts.joinToString(" • ")
 }
 
-private fun formatMangaDescription(raw: String?): String {
-    if (raw.isNullOrBlank()) return ""
-    return markdownLinkRegex.replace(raw.trim()) { match -> match.groupValues[1] }
+private data class ParsedMangaDescription(
+    val synopsis: String,
+    val trackers: List<String>,
+)
+
+private val trackerBlockRegex = Regex("(?is)\\bTrackers?\\s*\\(?s?\\)?\\s*:\\s*(.+)$")
+
+private fun parseSynopsisAndTrackers(raw: String?): ParsedMangaDescription {
+    if (raw.isNullOrBlank()) return ParsedMangaDescription("", emptyList())
+    val cleaned = markdownLinkRegex.replace(raw.trim()) { match -> match.groupValues[1] }
         .replace(Regex("\\n{3,}"), "\n\n")
+    val match = trackerBlockRegex.find(cleaned) ?: return ParsedMangaDescription(cleaned, emptyList())
+    val synopsis = cleaned.substring(0, match.range.first).trim()
+    val trackers = match.groupValues[1]
+        .lineSequence()
+        .map { it.trim().removePrefix("-").removePrefix("•").trim() }
+        .filter { it.isNotBlank() }
+        .distinct()
+        .toList()
+    return ParsedMangaDescription(synopsis, trackers)
 }
 
 private fun formatUploadDate(epochMs: Long): String = runCatching {

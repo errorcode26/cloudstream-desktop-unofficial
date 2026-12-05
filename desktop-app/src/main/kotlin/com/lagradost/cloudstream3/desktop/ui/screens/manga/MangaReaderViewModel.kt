@@ -2,6 +2,8 @@ package com.lagradost.cloudstream3.desktop.ui.screens.manga
 
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.toComposeImageBitmap
+import com.lagradost.cloudstream3.desktop.downloader.MangaDownloadManager
+import com.lagradost.cloudstream3.desktop.sandbox.mihon.MihonResponseCache
 import com.lagradost.cloudstream3.desktop.sandbox.mihon.MihonSandboxedHost
 import com.lagradost.cloudstream3.desktop.ui.base.BaseMviViewModel
 import com.lagradost.mihon.ipc.MihonChapterDto
@@ -16,6 +18,7 @@ import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import org.jetbrains.skia.Image
+import java.io.File
 import java.util.Base64
 
 class MangaReaderViewModel(
@@ -46,6 +49,9 @@ class MangaReaderViewModel(
     initialSettings: MangaReaderSettings = MangaLibraryStore.currentReaderSettings(),
     private val saveSettingsAction: suspend (MangaReaderSettings) -> Unit = { settings ->
         MangaLibraryStore.saveReaderSettings(settings)
+    },
+    private val findOfflineChapterPagesAction: (Long, String) -> List<File>? = { sid, chUrl ->
+        MangaDownloadManager.getOfflineChapterPages(sid, chUrl)
     },
 ) : BaseMviViewModel<MangaReaderUiState, MangaReaderUiEvent, MangaReaderUiEffect>(
     initialState = MangaReaderUiState(
@@ -217,6 +223,13 @@ class MangaReaderViewModel(
         val state = uiState.value
         val nextIndex = state.currentChapterPos + delta
         if (nextIndex in state.chaptersAscending.indices) {
+            if (delta > 0) {
+                // Advancing forward marks the finished chapter as read cleanly
+                persistProgress(
+                    pageIndex = (state.pages.lastIndex).coerceAtLeast(0),
+                    extraReadUrls = setOf(state.currentChapter.url),
+                )
+            }
             val targetPage = if (startAtEnd) Int.MAX_VALUE else 0
             loadChapter(state.chaptersAscending[nextIndex], initialPage = targetPage)
         }
@@ -250,6 +263,8 @@ class MangaReaderViewModel(
         activePageJobs.clear()
 
         chapterJob = viewModelScope.launch {
+            MihonResponseCache.invalidateManga(sourceId, manga.url)
+            MihonResponseCache.invalidateChapter(sourceId, targetChapter.url)
             updateState {
                 copy(
                     isRefreshingChapters = true,
@@ -321,18 +336,33 @@ class MangaReaderViewModel(
                 pages = emptyList(),
                 currentPageIndex = initialPage.coerceAtLeast(0),
                 isLoadingPages = true,
+                isOfflineChapter = false,
                 errorMessage = null,
             )
         }
         try {
-            val rawPages = withContext(Dispatchers.IO) {
-                fetchPageListAction(sourceId, chapter)
+            val offlineFiles = withContext(Dispatchers.IO) {
+                findOfflineChapterPagesAction(sourceId, chapter.url)
             }
-            val pageStates = rawPages.mapIndexed { idx, dto ->
-                MangaReaderPageState(
-                    index = idx,
-                    page = dto,
-                )
+            val isOffline = !offlineFiles.isNullOrEmpty()
+            val pageStates = if (!offlineFiles.isNullOrEmpty()) {
+                offlineFiles.mapIndexed { idx, file ->
+                    MangaReaderPageState(
+                        index = idx,
+                        page = MihonPageDto(index = idx, url = file.absolutePath, imageUrl = file.toURI().toString()),
+                        offlineFilePath = file.absolutePath,
+                    )
+                }
+            } else {
+                val rawPages = withContext(Dispatchers.IO) {
+                    fetchPageListAction(sourceId, chapter)
+                }
+                rawPages.mapIndexed { idx, dto ->
+                    MangaReaderPageState(
+                        index = idx,
+                        page = dto,
+                    )
+                }
             }
             val clampedInitial = if (pageStates.isEmpty()) 0 else initialPage.coerceIn(0, pageStates.lastIndex)
             val safeInitial = normalizeTargetForMode(clampedInitial, pageStates, uiState.value.readingMode)
@@ -341,6 +371,7 @@ class MangaReaderViewModel(
                     pages = pageStates,
                     currentPageIndex = safeInitial,
                     isLoadingPages = false,
+                    isOfflineChapter = isOffline,
                     errorMessage = if (pageStates.isEmpty()) "Chapter returned 0 pages." else null,
                 )
             }
@@ -435,12 +466,20 @@ class MangaReaderViewModel(
             try {
                 val bitmap = imageLoadSemaphore.withPermit {
                     withContext(Dispatchers.IO) {
-                        val imageUrl = target.page.imageUrl?.takeIf { it.isNotBlank() }
-                            ?: resolveImageUrlAction(sourceId, target.page)
-                        require(imageUrl.isNotBlank()) { "Page ${pageIndex + 1} did not resolve an image URL" }
-                        val payload = fetchImageAction(sourceId, imageUrl, target.page.headers)
-                        val bytes = Base64.getDecoder().decode(payload.base64Data)
-                        decodeBitmap(bytes)
+                        val offlineFile = target.offlineFilePath?.let { File(it) }?.takeIf { it.exists() && it.length() > 0L }
+                        if (!forceReload && offlineFile != null) {
+                            decodeBitmap(offlineFile.readBytes())
+                        } else {
+                            val imageUrl = target.page.imageUrl?.takeIf { it.isNotBlank() }
+                                ?: resolveImageUrlAction(sourceId, target.page)
+                            require(imageUrl.isNotBlank()) { "Page ${pageIndex + 1} did not resolve an image URL" }
+                            if (forceReload) {
+                                MihonResponseCache.invalidateImage(sourceId, imageUrl, target.page.headers)
+                            }
+                            val payload = fetchImageAction(sourceId, imageUrl, target.page.headers)
+                            val bytes = Base64.getDecoder().decode(payload.base64Data)
+                            decodeBitmap(bytes)
+                        }
                     }
                 }
                 updatePageState(expectedChapterUrl, pageIndex) {
@@ -470,8 +509,15 @@ class MangaReaderViewModel(
         }
     }
 
-    private fun persistProgress(pageIndex: Int) {
+    private fun persistProgress(
+        pageIndex: Int,
+        extraReadUrls: Set<String> = emptySet(),
+    ) {
         val state = uiState.value
+        val completedUrls = extraReadUrls.toMutableSet()
+        if (state.pages.isNotEmpty() && pageIndex >= state.pages.lastIndex) {
+            completedUrls.add(state.currentChapter.url)
+        }
         val progress = MangaReadingProgress(
             sourceId = sourceId,
             mangaUrl = manga.url,
@@ -482,6 +528,7 @@ class MangaReaderViewModel(
             sourceName = sourceName,
             mangaTitle = manga.title,
             thumbnailUrl = manga.thumbnailUrl,
+            readChapterUrls = completedUrls,
         )
         viewModelScope.launch {
             runCatching {

@@ -38,6 +38,7 @@ import com.lagradost.cloudstream3.desktop.ui.components.DesktopTextButton
 import com.lagradost.cloudstream3.desktop.ui.components.LocalDesktopTheme
 import com.lagradost.cloudstream3.desktop.ui.navigation.Config
 import com.lagradost.cloudstream3.desktop.ui.screens.settings.SettingsGroupCard
+import com.lagradost.cloudstream3.desktop.ui.screens.settings.SettingsScrollablePage
 import java.util.Locale
 
 @Composable
@@ -77,8 +78,6 @@ fun SettingsExploreCatalogsScreen(onNavigate: (Config) -> Unit = {}) {
             }
         }
     }
-
-    val scrollState = rememberScrollState()
 
     // Drag-and-drop state
     var draggingKey by remember { mutableStateOf<String?>(null) }
@@ -167,13 +166,7 @@ fun SettingsExploreCatalogsScreen(onNavigate: (Config) -> Unit = {}) {
         )
     }
 
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .verticalScroll(scrollState)
-            .padding(top = 8.dp, bottom = 40.dp),
-        verticalArrangement = Arrangement.spacedBy(20.dp),
-    ) {
+    SettingsScrollablePage {
         SettingsGroupCard(title = "Explore Landing Page Shelves") {
             // Header Controls & Explanation
             Row(

@@ -338,6 +338,7 @@
     let _probingLivePhase = 'discovering';
     let _probingTotalLinks = 0;
     let _probingFailedCount = 0;
+    let _probingBufferedSec = 0;
     let probingDetailsExpanded = false;
     let appLoadingDetail = '';
     const probingSummary = {
@@ -367,7 +368,11 @@
 
     function computeProbingProgressPct(phase) {
         if (phase === 'exhausted') return 100;
-        if (phase === 'buffering') return 94;
+        if (phase === 'buffering') {
+            const targetSec = window.isLiveStream ? 3.0 : 5.0;
+            const frac = Math.min(1, Math.max(0, _probingBufferedSec / targetSec));
+            return Math.round(78 + frac * 20);
+        }
         if (phase === 'failover') {
             if (_probingTotalLinks <= 0 || _probingFailedCount <= 0) return 64;
             const windowSize = Math.max(1, Math.min(_probingTotalLinks, 8));
@@ -404,7 +409,12 @@
 
     function renderProbingStatus() {
         const phase = _probingPacerCurrentPhase || 'discovering';
-        const summary = probingSummary[phase] || probingSummary.discovering;
+        const targetSec = window.isLiveStream ? 3.0 : 5.0;
+        let summary = probingSummary[phase] || probingSummary.discovering;
+        if (phase === 'buffering' && _probingBufferedSec > 0.05) {
+            const bufferedClamped = Math.min(_probingBufferedSec, targetSec);
+            summary = `Buffering playback… (${bufferedClamped.toFixed(1)}s / ${targetSec.toFixed(0)}s)`;
+        }
         const text = probingDetailsExpanded && _probingPacerCurrentText
             ? probingDetailText(_probingPacerCurrentText) : summary;
         const status = document.getElementById('linkProbingStatus');
@@ -543,7 +553,9 @@
             } else {
                 image.alt = title;
             }
-            const canFade = id === 'linkProbingBackdrop' && typeof image.animate === 'function' &&
+            const canFade = id === 'linkProbingBackdrop' &&
+                !document.body.classList.contains('player-presentation-pending') &&
+                typeof image.animate === 'function' &&
                 !window.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches;
             if (canFade && current.classList.contains('loaded')) {
                 document.querySelector('.probing-backdrop-fading')?.remove();
@@ -610,6 +622,7 @@
         _probingPacerNextChangeTime = 0;
         _probingTotalLinks = 0;
         _probingFailedCount = 0;
+        _probingBufferedSec = 0;
         appLoadingDetail = '';
         renderProbingStatus();
         _probingHasDiscoveredSources = hasIncomingLinks;
@@ -1596,6 +1609,18 @@
         }
         if (typeof s.bufferMs === 'number') {
             window._latestStateBufferMs = s.bufferMs;
+            const bufAheadSec = Math.max(0, (s.bufferMs - incomingPos) / 1000);
+            if (!window.hasDismissedInitialProbing && bufAheadSec > 0.05) {
+                _probingBufferedSec = Math.max(_probingBufferedSec, bufAheadSec);
+                const pOverlay = document.getElementById('linkProbingOverlay');
+                if (pOverlay && pOverlay.classList.contains('active') && !pOverlay.classList.contains('dismissing')) {
+                    if (_probingLivePhase !== 'exhausted') {
+                        _probingLivePhase = 'buffering';
+                        _probingPacerCurrentPhase = 'buffering';
+                        renderProbingStatus();
+                    }
+                }
+            }
         }
         if (window.isLiveStream) {
             const liveFormatted = currentPosMs > 0 ? `${fmt(currentPosMs)}` : 'LIVE';
@@ -5283,6 +5308,9 @@
             else if (p.type === 'nerd_stats_update') handleNerdStatsUpdate(p);
             else if (p.type === 'p2p_stats_update') handleP2pStatsUpdate(p);
             else if (p.type === 'metadata_update') handleMetadataUpdate(p.value);
+            else if (p.type === 'presentation_sync') {
+                requestAnimationFrame(() => requestAnimationFrame(() => send('presentation_painted')));
+            }
             else if (p.type === 'presentation_visible') revealProbingControls();
             else if (p.type === 'playback_ready') dismissProbingOverlay();
             else if (p.type === 'subtitle_search_results') handleSubtitleSearchResults(p);
@@ -8908,7 +8936,7 @@
         const artwork = window.initialProbingArtwork;
         const hasLocalCandidate = urls => urls?.some(url => url.startsWith('file:'));
         const expectBackdrop = hasLocalCandidate(artwork?.backdropCandidates);
-        const deadline = performance.now() + 100;
+        const deadline = performance.now() + 450;
         function afterLayout() {
             // Each candidate already has a decode timeout. Resolve the logo or its text fallback
             // before revealing the native window, including when the first candidate is remote.

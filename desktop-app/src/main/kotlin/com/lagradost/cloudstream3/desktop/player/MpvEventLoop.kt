@@ -50,6 +50,47 @@ internal class MpvEventLoop(
             hasStartedCurrentFile: Boolean,
         ): Boolean = waitingForReset && !hasStartedCurrentFile
 
+        internal const val INITIAL_BUFFER_TARGET_SEC = 5.0
+        internal const val LIVE_BUFFER_TARGET_SEC = 3.0
+        private val CACHE_EOF_REGEX = Regex(""""eof"\s*:\s*true""")
+
+        internal fun isDemuxerCacheEof(cacheStateJson: String?): Boolean =
+            !cacheStateJson.isNullOrBlank() && CACHE_EOF_REGEX.containsMatchIn(cacheStateJson)
+
+        internal fun resolveInitialBufferTargetSec(
+            durSec: Double,
+            posSec: Double,
+            isLive: Boolean,
+        ): Double {
+            val baseTarget = if (isLive) LIVE_BUFFER_TARGET_SEC else INITIAL_BUFFER_TARGET_SEC
+            if (durSec <= 0.0) return baseTarget
+            val remaining = (durSec - posSec.coerceAtLeast(0.0) - 0.25).coerceAtLeast(0.2)
+            return minOf(baseTarget, remaining)
+        }
+
+        internal fun isInitialBufferReady(
+            hasStartedFile: Boolean,
+            waitingForReset: Boolean,
+            pausedForCache: Boolean,
+            demuxerCacheSec: Double,
+            posSec: Double,
+            durSec: Double,
+            cacheEof: Boolean,
+            voConfigured: Boolean,
+            isAudioOnly: Boolean,
+            isPausedByUser: Boolean,
+            isLive: Boolean,
+        ): Boolean {
+            if (!hasStartedFile || waitingForReset) return false
+            if (pausedForCache) return false
+            if (!isAudioOnly && !voConfigured) return false
+            val targetSec = resolveInitialBufferTargetSec(durSec, posSec, isLive)
+            if (demuxerCacheSec >= targetSec || cacheEof) {
+                return true
+            }
+            return isPausedByUser && cacheEof
+        }
+
         internal fun resolveRuntimeLiveState(
             currentLive: Boolean,
             hasStartedFile: Boolean,
@@ -80,6 +121,12 @@ internal class MpvEventLoop(
     var lastDur = 0.0
 
     @Volatile
+    var lastDemuxerCacheSec = 0.0
+
+    @Volatile
+    private var peakInitialCacheSec = 0.0
+
+    @Volatile
     var hasEverPlayed = false
 
     @Volatile
@@ -100,6 +147,8 @@ internal class MpvEventLoop(
         hasEverPlayed = false
         lastPos = 0.0
         lastDur = 0.0
+        lastDemuxerCacheSec = 0.0
+        peakInitialCacheSec = 0.0
     }
 
     fun stop() {
@@ -122,6 +171,7 @@ internal class MpvEventLoop(
             lib.mpv_observe_property(handle, 8L, "paused-for-cache", 3) // Flag
             lib.mpv_observe_property(handle, 9L, "mute", 3) // Flag
             lib.mpv_observe_property(handle, 10L, "seekable", 3) // Flag
+            lib.mpv_observe_property(handle, 11L, "demuxer-cache-duration", 5) // Double
 
             var lastPositionPollMs = 0L
             var lastTrackPollMs = 0L
@@ -163,6 +213,59 @@ internal class MpvEventLoop(
                 return true
             }
 
+            fun isEffectiveLiveState(): Boolean =
+                isLiveProvider() || (playerState?._isLiveStream?.value == true)
+
+            fun evaluateInitialPlaybackReady() {
+                if (hasEverPlayed || !hasStartedCurrentFile || waitingForTimePosReset) return
+                val polledCache = MpvLibrary.getPropertyDouble(handle, "demuxer-cache-duration", -1.0)
+                if (polledCache >= 0.0) {
+                    lastDemuxerCacheSec = polledCache
+                    if (polledCache > peakInitialCacheSec) {
+                        peakInitialCacheSec = polledCache
+                    }
+                }
+                playerState?._bufferMs?.value = ((lastPos + lastDemuxerCacheSec) * 1000.0).toLong()
+
+                val isPausedForCache = MpvLibrary.getPropertyString(handle, "paused-for-cache") == "yes"
+                val isPausedByUser = MpvLibrary.getPropertyString(handle, "pause") == "yes"
+                val isAudioOnly = (playerState?._isAudioOnlyStream?.value == true) ||
+                    (playerState?._isAudioMode?.value == true)
+                val voConfigured = isAudioOnly || MpvLibrary.getPropertyString(handle, "vo-configured") == "yes"
+                val cacheEof = isDemuxerCacheEof(MpvLibrary.getPropertyString(handle, "demuxer-cache-state"))
+                val effectiveLive = isEffectiveLiveState()
+                val effectiveCacheSec = maxOf(lastDemuxerCacheSec, peakInitialCacheSec)
+
+                if (
+                    isInitialBufferReady(
+                        hasStartedFile = hasStartedCurrentFile,
+                        waitingForReset = waitingForTimePosReset,
+                        pausedForCache = isPausedForCache,
+                        demuxerCacheSec = effectiveCacheSec,
+                        posSec = lastPos,
+                        durSec = lastDur,
+                        cacheEof = cacheEof,
+                        voConfigured = voConfigured,
+                        isAudioOnly = isAudioOnly,
+                        isPausedByUser = isPausedByUser,
+                        isLive = effectiveLive,
+                    )
+                ) {
+                    hasEverPlayed = true
+                    playbackStartedAt = System.currentTimeMillis()
+                    playerState?._isBuffering?.value = false
+                    playerState?._isProbing?.value = false
+                    // Restore fast mid-stream rebuffer resume wait now that the initial 5s buffer succeeded.
+                    val resumeWait = if (effectiveLive) "0.5" else "1.0"
+                    lib.mpv_set_property_string(handle, "cache-pause-wait", resumeWait)
+                    AppLogger.i(
+                        "DesktopMpvEngine",
+                        "Initial buffer gate cleared: cache=${"%.2f".format(lastDemuxerCacheSec)}s, peak=${"%.2f".format(peakInitialCacheSec)}s, eof=$cacheEof, vo=$voConfigured, pos=${"%.2f".format(lastPos)}s",
+                    )
+                    onPlaybackReady()
+                }
+            }
+
             fun evaluateRuntimeLive() {
                 val state = playerState ?: return
                 val manifestLive = com.lagradost.player.impl.proxy.LocalStreamProxyState.isManifestLive.value
@@ -202,6 +305,8 @@ internal class MpvEventLoop(
                                 hasEverPlayed = false
                                 lastPos = 0.0
                                 lastDur = 0.0
+                                lastDemuxerCacheSec = 0.0
+                                peakInitialCacheSec = 0.0
                                 bufferingSince = 0L
                                 playbackStartedAt = 0L
                                 diagnosticLogged = false
@@ -210,6 +315,7 @@ internal class MpvEventLoop(
                                 trackManager.reset()
                                 playerState?._positionMs?.value = 0L
                                 playerState?._durationMs?.value = 0L
+                                playerState?._bufferMs?.value = 0L
                                 playerState?._isAudioOnlyStream?.value = false
                                 playerState?._fileSize?.value = 0L
                                 playerState?._isLiveStream?.value = false
@@ -314,16 +420,7 @@ internal class MpvEventLoop(
                                 waitingForTimePosReset = false
                                 lastTrackPollMs = System.currentTimeMillis()
                                 trackManager.pollTracksAndChapters(handle)
-
-                                val isPausedForCache = MpvLibrary.getPropertyString(handle, "paused-for-cache") == "yes"
-                                val isPausedByUser = MpvLibrary.getPropertyString(handle, "pause") == "yes"
-                                if (!hasEverPlayed && !isPausedForCache && (lastPos > 0.1 || isPausedByUser)) {
-                                    hasEverPlayed = true
-                                    playbackStartedAt = System.currentTimeMillis()
-                                    playerState?._isBuffering?.value = false
-                                    playerState?._isProbing?.value = false
-                                    onPlaybackReady()
-                                }
+                                evaluateInitialPlaybackReady()
                             }
                             22 -> { // MPV_EVENT_PROPERTY_CHANGE
                                 val propPtr = event.data
@@ -339,14 +436,7 @@ internal class MpvEventLoop(
                                                     val newPos = propData.getDouble(0)
                                                     if (newPos >= 0.0) lastPos = newPos
                                                     if (hasStartedCurrentFile && lastPos > 0.1) waitingForTimePosReset = false
-                                                    val isPausedForCache = MpvLibrary.getPropertyString(handle, "paused-for-cache") == "yes"
-                                                    if (!hasEverPlayed && hasStartedCurrentFile && lastPos > 0.1 && !isPausedForCache) {
-                                                        hasEverPlayed = true
-                                                        playbackStartedAt = System.currentTimeMillis()
-                                                        playerState?._isBuffering?.value = false
-                                                        playerState?._isProbing?.value = false
-                                                        onPlaybackReady()
-                                                    }
+                                                    evaluateInitialPlaybackReady()
 
                                                     if (!diagnosticLogged && playbackStartedAt > 0 &&
                                                         System.currentTimeMillis() - playbackStartedAt > 30_000
@@ -394,12 +484,19 @@ internal class MpvEventLoop(
                                                     } else {
                                                         bufferingSince = 0L
                                                     }
-                                                    if (!isBuffering && !hasEverPlayed && lastPos > 0.05) {
-                                                        hasEverPlayed = true
-                                                        playbackStartedAt = System.currentTimeMillis()
-                                                        playerState?._isBuffering?.value = false
-                                                        playerState?._isProbing?.value = false
-                                                        onPlaybackReady()
+                                                    evaluateInitialPlaybackReady()
+                                                }
+                                            }
+                                            "demuxer-cache-duration" -> {
+                                                if (prop.format == 5) {
+                                                    val cacheSec = propData.getDouble(0)
+                                                    if (cacheSec >= 0.0 && !shouldIgnoreSampleDuringTransition(waitingForTimePosReset, hasStartedCurrentFile)) {
+                                                        lastDemuxerCacheSec = cacheSec
+                                                        if (!hasEverPlayed && cacheSec > peakInitialCacheSec) {
+                                                            peakInitialCacheSec = cacheSec
+                                                        }
+                                                        playerState?._bufferMs?.value = ((lastPos + cacheSec) * 1000.0).toLong()
+                                                        evaluateInitialPlaybackReady()
                                                     }
                                                 }
                                             }
@@ -463,14 +560,9 @@ internal class MpvEventLoop(
                         if (pollPos >= 0.0 && !shouldIgnoreSampleDuringTransition(waitingForTimePosReset, hasStartedCurrentFile)) {
                             lastPos = pollPos
                             if (hasStartedCurrentFile && lastPos > 0.1) waitingForTimePosReset = false
-                            val isPausedForCache = MpvLibrary.getPropertyString(handle, "paused-for-cache") == "yes"
-                            if (!hasEverPlayed && hasStartedCurrentFile && lastPos > 0.1 && !isPausedForCache) {
-                                hasEverPlayed = true
-                                playbackStartedAt = System.currentTimeMillis()
-                                playerState?._isBuffering?.value = false
-                                playerState?._isProbing?.value = false
-                                onPlaybackReady()
-                            }
+                        }
+                        if (!hasEverPlayed && !shouldIgnoreSampleDuringTransition(waitingForTimePosReset, hasStartedCurrentFile)) {
+                            evaluateInitialPlaybackReady()
                         }
 
                         if (now - lastUiPositionEmit >= 100) {

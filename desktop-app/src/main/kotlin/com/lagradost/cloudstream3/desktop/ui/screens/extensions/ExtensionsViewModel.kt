@@ -180,6 +180,7 @@ class ExtensionsViewModel(
         syncJob?.cancel()
         syncJob = viewModelScope.launch(Dispatchers.IO) {
             updateState { copy(isSyncing = true, isFetching = true, statusText = "Refreshing repositories...") }
+            com.lagradost.cloudstream3.desktop.ui.components.AppToastManager.showInfo("Checking extension repositories for updates...")
             try {
                 syncPluginRepositories.await { done, total ->
                     val currentPlugins = getAvailablePlugins.get()
@@ -192,8 +193,13 @@ class ExtensionsViewModel(
                 }
                 val allPlugins = getAvailablePlugins.get()
                 updateState { copy(plugins = allPlugins, statusText = "Refresh completed successfully.") }
+                com.lagradost.cloudstream3.desktop.ui.components.AppToastManager.showSuccess("Extension repositories synced.")
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Throwable) {
-                updateState { copy(statusText = "Error refreshing: ${e.message}") }
+                val reason = com.lagradost.cloudstream3.desktop.repo.ExtensionRetryUtils.formatFailureReason(e)
+                updateState { copy(statusText = "Error refreshing: $reason") }
+                com.lagradost.cloudstream3.desktop.ui.components.AppToastManager.showError("Repository update check failed: $reason")
             } finally {
                 updateState { copy(isSyncing = false, isFetching = false) }
             }
@@ -323,6 +329,7 @@ class ExtensionsViewModel(
 
                 val casResult = DesktopRepositoryManager.downloadOrReusePlugin(repoName, plugin)
                 if (casResult != null) {
+                    com.lagradost.cloudstream3.desktop.repo.ProfileExtensionStore.clearQuarantineForProfile(casResult.jarFile)
                     ExtensionLoader.clearFailedMarker(casResult.jarFile)
                     ExtensionLoader.setActiveProfileJars(com.lagradost.cloudstream3.desktop.repo.ProfileExtensionStore.getActiveExtensionFiles())
                     if (!ExtensionLoader.isPluginLoaded(casResult.jarFile.absolutePath)) {
@@ -380,6 +387,7 @@ class ExtensionsViewModel(
 
                 val casResult = DesktopRepositoryManager.downloadOrReusePlugin(repoName, plugin)
                 if (casResult != null) {
+                    com.lagradost.cloudstream3.desktop.repo.ProfileExtensionStore.clearQuarantineForProfile(casResult.jarFile)
                     ExtensionLoader.addTrusted(casResult.jarFile, plugin.internalName, manifestName = plugin.name)
                     ExtensionLoader.clearFailedMarker(casResult.jarFile)
                     ExtensionLoader.setActiveProfileJars(com.lagradost.cloudstream3.desktop.repo.ProfileExtensionStore.getActiveExtensionFiles())
@@ -450,6 +458,14 @@ class ExtensionsViewModel(
                     internalNames = plugins.map { it.internalName },
                     files = plugins.map { it.file },
                 )
+                for (plugin in plugins) {
+                    com.lagradost.cloudstream3.desktop.repo.ProfileExtensionStore.clearQuarantineForProfile(plugin.file)
+                    if (SandboxedPluginManager.isEnabled()) {
+                        runCatching { SandboxedPluginManager.unloadPlugin(plugin.file) }
+                    } else {
+                        runCatching { ExtensionLoader.unloadPlugin(plugin.file.absolutePath) }
+                    }
+                }
 
                 val remainingActiveFiles = com.lagradost.cloudstream3.desktop.repo.ProfileExtensionStore.getActiveExtensionFiles()
                 ExtensionLoader.setActiveProfileJars(remainingActiveFiles)
@@ -492,6 +508,7 @@ class ExtensionsViewModel(
         viewModelScope.launch(Dispatchers.IO) {
             try {
                 val casResult = DesktopRepositoryManager.importLocalArchiveForActiveProfile(file)
+                com.lagradost.cloudstream3.desktop.repo.ProfileExtensionStore.clearQuarantineForProfile(casResult.jarFile)
                 ExtensionLoader.clearFailedMarker(casResult.jarFile)
                 ExtensionLoader.setActiveProfileJars(com.lagradost.cloudstream3.desktop.repo.ProfileExtensionStore.getActiveExtensionFiles())
                 loadInstalledPlugin(casResult.jarFile, bypassSecurity = false)
@@ -517,6 +534,7 @@ class ExtensionsViewModel(
         if (!file.exists()) return
         viewModelScope.launch(Dispatchers.IO) {
             try {
+                com.lagradost.cloudstream3.desktop.repo.ProfileExtensionStore.clearQuarantineForProfile(file)
                 ExtensionLoader.clearFailedMarker(file)
                 ExtensionLoader.unloadPlugin(file.absolutePath)
                 loadInstalledPlugin(file, bypassSecurity = true)

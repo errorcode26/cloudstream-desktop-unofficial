@@ -152,22 +152,7 @@ fun SettingsSubtitleEditorScreen(viewModel: SettingsViewModel) {
             }
         }
 
-        val scrollState = rememberScrollState()
-        var containerCoordinates by remember { mutableStateOf<androidx.compose.ui.layout.LayoutCoordinates?>(null) }
-
-        CompositionLocalProvider(
-            LocalSettingsScrollState provides scrollState,
-            LocalScrollContainerCoordinates provides containerCoordinates,
-        ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .weight(1f)
-                    .onGloballyPositioned { containerCoordinates = it }
-                    .verticalScroll(scrollState)
-                    .padding(top = 16.dp),
-                verticalArrangement = Arrangement.spacedBy(20.dp),
-            ) {
+    SettingsScrollablePage(modifier = Modifier.weight(1f).fillMaxWidth()) {
                 SettingsGroupCard(title = "Subtitle Playback & Filtering") {
                     MviSettingsToggle(
                         key = PlayerConfig.PREF_SUB_ENABLED,
@@ -438,7 +423,6 @@ fun SettingsSubtitleEditorScreen(viewModel: SettingsViewModel) {
                 }
 
                 Spacer(modifier = Modifier.height(16.dp))
-            }
         }
     }
 }
