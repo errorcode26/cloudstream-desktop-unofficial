@@ -65,8 +65,9 @@ import java.awt.Toolkit
  * Single unified entry point for CloudStream Desktop Client.
  */
 fun main(args: Array<String> = emptyArray()) {
-    initCrashHandler()
+    // Archive previous session logs BEFORE Logback initializes and opens app.log for the new run.
     com.lagradost.cloudstream3.desktop.init.CrashRecoveryManager.checkPreviousSession()
+    initCrashHandler()
     initWindowsEnvironment()
 
     // Disable Java's global URLConnection jar caching to prevent permanent file locks on Windows
@@ -128,6 +129,9 @@ fun main(args: Array<String> = emptyArray()) {
     AppLogger.i("Launching CloudStream Desktop Client...")
     AppLogger.i("Platform: ${PlatformPaths.currentOS}")
     AppLogger.i("App data directory: ${PlatformPaths.appDataDir.absolutePath}")
+    if (com.lagradost.cloudstream3.desktop.init.CrashRecoveryManager.hasCrashDetected) {
+        com.lagradost.cloudstream3.desktop.init.CrashRecoveryManager.seedPreviousCrashIntoLogBuffer()
+    }
 
     if (isDevMode) {
         AppLogger.i("Dev Mode enabled via startup arguments.")
@@ -170,6 +174,20 @@ fun main(args: Array<String> = emptyArray()) {
 
     try {
         application {
+            val unifiedWindowExceptionHandler = remember {
+                androidx.compose.ui.window.WindowExceptionHandlerFactory { window ->
+                    androidx.compose.ui.window.WindowExceptionHandler { throwable ->
+                        runCatching {
+                            window.isVisible = false
+                            window.dispose()
+                        }
+                        showFatalCrashDialog(Thread.currentThread(), throwable)
+                    }
+                }
+            }
+            CompositionLocalProvider(
+                androidx.compose.ui.window.LocalWindowExceptionHandlerFactory provides unifiedWindowExceptionHandler,
+            ) {
         initCoil()
         if (!com.lagradost.cloudstream3.desktop.init.SafeModeState.isSafeMode.value) {
             launchPeriodicPluginUpdater()
@@ -431,8 +449,9 @@ fun main(args: Array<String> = emptyArray()) {
                 }
             }
         }
-    }
-} catch (t: Throwable) {
+            }
+        }
+    } catch (t: Throwable) {
     AppLogger.e("Fatal unhandled exception in Compose application", t)
     showFatalCrashDialog(Thread.currentThread(), t)
 }

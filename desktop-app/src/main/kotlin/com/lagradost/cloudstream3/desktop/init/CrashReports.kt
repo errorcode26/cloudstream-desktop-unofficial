@@ -10,15 +10,44 @@ import java.time.Instant
 
 internal object CrashReports {
     private const val MAX_SECTION_CHARS = 24 * 1024
+    private const val MAX_ARCHIVED_CRASH_REPORTS = 20
+    private val ARCHIVE_TS_FORMAT = java.time.format.DateTimeFormatter.ofPattern("yyyyMMdd-HHmmss-SSS")
+        .withZone(java.time.ZoneOffset.UTC)
 
     fun latestFile(appDataDir: File): File = File(appDataDir, "logs/last-crash.txt")
 
+    fun previousSessionFile(appDataDir: File): File = File(appDataDir, "logs/previous-session.log")
+
+    fun archiveDir(appDataDir: File): File = File(appDataDir, "logs/crash-reports")
+
+    fun archivePreviousAppLogIfPresent(appDataDir: File) {
+        val currentAppLog = File(appDataDir, "logs/app.log")
+        if (!currentAppLog.isFile || currentAppLog.length() <= 0L) return
+        val tail = currentAppLog.readDiagnosticTail()
+        if (tail.isBlank()) return
+        writeAtomic(previousSessionFile(appDataDir), tail)
+    }
+
     fun writeLatest(appDataDir: File, report: String): File {
         val target = latestFile(appDataDir)
+        writeAtomic(target, report)
+        runCatching {
+            val archiveFolder = archiveDir(appDataDir)
+            val stamp = ARCHIVE_TS_FORMAT.format(Instant.now())
+            writeAtomic(File(archiveFolder, "crash-$stamp.txt"), report)
+            val existing = archiveFolder.listFiles { f -> f.isFile && f.name.startsWith("crash-") && f.name.endsWith(".txt") }
+                ?.sortedByDescending { it.lastModified() }
+                .orEmpty()
+            existing.drop(MAX_ARCHIVED_CRASH_REPORTS).forEach { it.delete() }
+        }
+        return target
+    }
+
+    private fun writeAtomic(target: File, content: String) {
         Files.createDirectories(target.parentFile.toPath())
         val temp = Files.createTempFile(target.parentFile.toPath(), "crash-report-", ".tmp")
         try {
-            Files.writeString(temp, report)
+            Files.writeString(temp, content)
             try {
                 Files.move(temp, target.toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
             } catch (_: AtomicMoveNotSupportedException) {
@@ -27,7 +56,6 @@ internal object CrashReports {
         } finally {
             Files.deleteIfExists(temp)
         }
-        return target
     }
 
     fun fatal(appDataDir: File, thread: Thread, throwable: Throwable, rootCause: Throwable, location: String): String =
@@ -61,7 +89,7 @@ internal object CrashReports {
             else -> appendLine("The process exited without recording an exception. The available application log follows.")
         }
         appendLine()
-        appendRecentLogs(appDataDir)
+        appendPreviousSessionLogs(appDataDir)
     }
 
     fun nativeExcerpt(file: File): String {
@@ -86,6 +114,13 @@ internal object CrashReports {
         appendLine("Recent application logs")
         val recent = readApplicationLog(File(appDataDir, "logs")).joinToString("\n")
         appendLine(redact(recent).takeLast(MAX_SECTION_CHARS).ifBlank { "(No application logs available)" })
+    }
+
+    private fun StringBuilder.appendPreviousSessionLogs(appDataDir: File) {
+        appendLine("Previous session logs")
+        val logsDir = File(appDataDir, "logs")
+        val prev = readPreviousSessionLog(logsDir).ifEmpty { readApplicationLog(logsDir) }.joinToString("\n")
+        appendLine(redact(prev).takeLast(MAX_SECTION_CHARS).ifBlank { "(No previous session logs available)" })
     }
 
     private fun findNativeCrash(appDataDir: File, pid: Long, sessionStartedAt: Long): File? {

@@ -26,8 +26,6 @@ import com.lagradost.cloudstream3.desktop.ui.components.DesktopIconButton
 import com.lagradost.cloudstream3.desktop.ui.components.DesktopOutlinedButton
 import com.lagradost.runtime.executor.PluginHealthStatus
 import kotlinx.coroutines.flow.collectLatest
-import java.awt.Toolkit
-import java.awt.datatransfer.StringSelection
 
 @Composable
 fun DevStudioView(
@@ -49,11 +47,9 @@ fun DevStudioView(
         viewModel.effectFlow.collectLatest { effect ->
             when (effect) {
                 is DevStudioUiEffect.CopyToClipboard -> {
-                    try {
-                        val selection = StringSelection(effect.text)
-                        Toolkit.getDefaultToolkit().systemClipboard.setContents(selection, selection)
-                    } catch (e: Throwable) {
-                        // ignore clipboard errors
+                    val copied = com.lagradost.cloudstream3.desktop.utils.ExternalLinkHandler.copyToClipboard(effect.text)
+                    if (!copied) {
+                        snackbarMessage = "Failed copying ${effect.label} to clipboard"
                     }
                 }
                 is DevStudioUiEffect.ShowToast -> {
@@ -449,6 +445,21 @@ private fun DevStudioSimpleTopBar(
                     modifier = Modifier.height(30.dp),
                 ) {
                     Text("Copy Bug Report", fontSize = 11.sp, color = DevAccentCyan, fontWeight = FontWeight.SemiBold)
+                }
+
+                // Logs Folder
+                DesktopOutlinedButton(
+                    onClick = {
+                        if (!com.lagradost.cloudstream3.desktop.ui.components.openLogsFolder()) {
+                            onEvent(DevStudioUiEvent.ShowHudToast("Could not open logs folder"))
+                        }
+                    },
+                    border = androidx.compose.foundation.BorderStroke(1.dp, DevBorderDark),
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                    shape = compactShape,
+                    modifier = Modifier.height(30.dp),
+                ) {
+                    Text("Logs Folder", fontSize = 11.sp, color = Color.LightGray, fontWeight = FontWeight.Medium)
                 }
 
                 // Discord Community

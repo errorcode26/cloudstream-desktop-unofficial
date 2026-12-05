@@ -49,14 +49,50 @@ object ExternalLinkHandler {
     }
 
     fun copyToClipboard(text: String): Boolean {
-        return try {
-            val selection = StringSelection(text)
-            Toolkit.getDefaultToolkit().systemClipboard.setContents(selection, selection)
-            true
-        } catch (e: Exception) {
-            AppLogger.e("ExternalLinkHandler", "Failed to copy to clipboard: ${e.message}")
+        val writeAwt: () -> Boolean = {
+            var copied = false
+            for (attempt in 0 until 3) {
+                try {
+                    val selection = StringSelection(text)
+                    Toolkit.getDefaultToolkit().systemClipboard.setContents(selection, selection)
+                    copied = true
+                    break
+                } catch (_: IllegalStateException) {
+                    // Windows clipboard can be briefly locked by another window or modal popup.
+                    if (attempt < 2) Thread.sleep(35L)
+                }
+            }
+            copied
+        }
+
+        val awtOk = try {
+            if (javax.swing.SwingUtilities.isEventDispatchThread() || java.awt.GraphicsEnvironment.isHeadless()) {
+                writeAwt()
+            } else {
+                var result = false
+                javax.swing.SwingUtilities.invokeAndWait { result = writeAwt() }
+                result
+            }
+        } catch (e: Throwable) {
+            AppLogger.w("ExternalLinkHandler", "AWT clipboard write fallback: ${e.message}")
             false
         }
+        if (awtOk) return true
+
+        if (System.getProperty("os.name").lowercase().contains("win")) {
+            val clipOk = try {
+                val proc = ProcessBuilder("clip.exe").start()
+                proc.outputStream.use { out ->
+                    out.write(text.toByteArray(java.nio.charset.StandardCharsets.UTF_16LE))
+                }
+                proc.waitFor() == 0
+            } catch (e: Throwable) {
+                AppLogger.e("ExternalLinkHandler", "Failed to copy to clipboard via clip.exe: ${e.message}")
+                false
+            }
+            if (clipOk) return true
+        }
+        return false
     }
 
     fun launchSystemBrowser(url: String): Boolean {

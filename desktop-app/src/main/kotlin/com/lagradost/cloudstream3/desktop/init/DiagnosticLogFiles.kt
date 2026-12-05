@@ -8,6 +8,14 @@ private const val MAX_EXCERPT_BYTES = 256 * 1024
 internal const val APPLICATION_LOG_LINES = 250
 private const val LOG_ARCHIVES = 3
 
+internal fun readPreviousSessionLog(directory: File): List<String> {
+    val previousFile = File(directory, "previous-session.log")
+    if (!previousFile.isFile) return emptyList()
+    val excerpt = previousFile.readDiagnosticTail()
+    if (excerpt.isEmpty()) return emptyList()
+    return excerpt.lineSequence().toList().takeLast(APPLICATION_LOG_LINES)
+}
+
 internal fun readApplicationLog(directory: File): List<String> {
     val filenames = listOf("app.log") + (1..LOG_ARCHIVES).map { "app.$it.log" }
     val lines = ArrayList<String>(APPLICATION_LOG_LINES)

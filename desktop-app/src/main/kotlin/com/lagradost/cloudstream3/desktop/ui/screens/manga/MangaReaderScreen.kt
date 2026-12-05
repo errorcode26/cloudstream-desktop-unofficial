@@ -111,6 +111,7 @@ import com.lagradost.cloudstream3.desktop.ui.theme.AppearanceConfig
 import dev.chrisbanes.haze.HazeState
 import dev.chrisbanes.haze.hazeSource
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.launch
 import kotlin.math.abs
 import kotlin.math.roundToInt
@@ -215,15 +216,22 @@ fun MangaReaderScreen(
     LaunchedEffect(webtoonListState, state.currentChapter.url, state.readingMode, state.pages.size) {
         if (state.readingMode == MangaReadingMode.VERTICAL_WEBTOON && state.pages.isNotEmpty()) {
             snapshotFlow {
-                val layoutInfo = webtoonListState.layoutInfo
-                val lastVisiblePage = layoutInfo.visibleItemsInfo
-                    .lastOrNull { it.index < state.pages.size }
-                if (!webtoonListState.canScrollForward && lastVisiblePage != null && lastVisiblePage.index >= state.pages.lastIndex) {
-                    state.pages.lastIndex
+                val pages = state.pages
+                if (pages.isEmpty()) {
+                    null
                 } else {
-                    webtoonListState.firstVisibleItemIndex.coerceIn(0, state.pages.lastIndex)
+                    val lastIdx = pages.lastIndex
+                    val layoutInfo = webtoonListState.layoutInfo
+                    val lastVisiblePage = layoutInfo.visibleItemsInfo
+                        .lastOrNull { it.index < pages.size }
+                    if (!webtoonListState.canScrollForward && lastVisiblePage != null && lastVisiblePage.index >= lastIdx) {
+                        lastIdx
+                    } else {
+                        webtoonListState.firstVisibleItemIndex.coerceIn(0, lastIdx)
+                    }
                 }
             }
+                .filterNotNull()
                 .distinctUntilChanged()
                 .collect { visibleIdx ->
                     viewModel.onEvent(MangaReaderUiEvent.OnPageChanged(visibleIdx))

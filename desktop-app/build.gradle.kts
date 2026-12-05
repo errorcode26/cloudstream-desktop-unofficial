@@ -541,18 +541,24 @@ val verifyCiWorktreeParity by tasks.registering {
         }
         worktreeDir.parentFile.mkdirs()
 
-        fun runOrFail(dir: File, command: List<String>, inheritOutput: Boolean = false) {
-            val pb = ProcessBuilder(command).directory(dir)
-            if (inheritOutput) {
-                pb.inheritIO()
-            } else {
-                pb.redirectErrorStream(true)
-            }
+        fun runOrFail(dir: File, command: List<String>, streamOutput: Boolean = false) {
+            val pb = ProcessBuilder(command)
+                .directory(dir)
+                .redirectErrorStream(true)
             val proc = pb.start()
-            val out = if (inheritOutput) "" else proc.inputStream.bufferedReader().readText()
+            val captured = StringBuilder()
+            proc.inputStream.bufferedReader().useLines { lines ->
+                lines.forEach { line ->
+                    if (streamOutput) {
+                        logger.lifecycle("[worktree-ci] $line")
+                    } else {
+                        captured.appendLine(line)
+                    }
+                }
+            }
             val code = proc.waitFor()
             if (code != 0) {
-                throw GradleException("Command failed ($code): ${command.joinToString(" ")}\n$out")
+                throw GradleException("Command failed ($code): ${command.joinToString(" ")}\n$captured")
             }
         }
 
@@ -573,40 +579,34 @@ val verifyCiWorktreeParity by tasks.registering {
             runOrFail(repoRoot, listOf("git", "worktree", "add", "--detach", worktreeDir.absolutePath, "HEAD"))
             val wtSubmoduleLib = File(worktreeDir, "android-reference/library")
             if (!wtSubmoduleLib.exists()) {
-                runOrFail(worktreeDir, listOf("git", "submodule", "update", "--init", "--recursive"), inheritOutput = true)
+                val localSubmoduleCache = File(repoRoot, ".git/modules/android-reference")
+                val submoduleCmd = if (localSubmoduleCache.exists()) {
+                    listOf("git", "submodule", "update", "--init", "--recursive", "--reference", localSubmoduleCache.absolutePath)
+                } else {
+                    listOf("git", "submodule", "update", "--init", "--recursive")
+                }
+                runOrFail(worktreeDir, submoduleCmd, streamOutput = true)
             }
 
             val isWin = System.getProperty("os.name").lowercase().contains("win")
+            val ciArgs = listOf(
+                ":common:test",
+                ":plugin-runtime:test",
+                ":player-abstraction:test",
+                ":desktop-app:test",
+                ":desktop-app:assemble",
+                ":desktop-app:verifyTrackedAssetsAndPrivacy",
+                "jacocoTestReport",
+                "--no-daemon",
+                "--no-build-cache",
+                "--console=plain",
+            )
             val ciCmd = if (isWin) {
-                listOf(
-                    "cmd",
-                    "/c",
-                    File(worktreeDir, "gradlew.bat").absolutePath,
-                    ":common:test",
-                    ":plugin-runtime:test",
-                    ":player-abstraction:test",
-                    ":desktop-app:test",
-                    ":desktop-app:assemble",
-                    ":desktop-app:verifyTrackedAssetsAndPrivacy",
-                    "jacocoTestReport",
-                    "--no-daemon",
-                    "--no-build-cache",
-                )
+                listOf("cmd", "/c", File(worktreeDir, "gradlew.bat").absolutePath) + ciArgs
             } else {
-                listOf(
-                    File(worktreeDir, "gradlew").absolutePath,
-                    ":common:test",
-                    ":plugin-runtime:test",
-                    ":player-abstraction:test",
-                    ":desktop-app:test",
-                    ":desktop-app:assemble",
-                    ":desktop-app:verifyTrackedAssetsAndPrivacy",
-                    "jacocoTestReport",
-                    "--no-daemon",
-                    "--no-build-cache",
-                )
+                listOf(File(worktreeDir, "gradlew").absolutePath) + ciArgs
             }
-            runOrFail(worktreeDir, ciCmd, inheritOutput = true)
+            runOrFail(worktreeDir, ciCmd, streamOutput = true)
         } finally {
             ProcessBuilder("git", "-C", repoRoot.absolutePath, "worktree", "remove", "--force", worktreeDir.absolutePath)
                 .redirectErrorStream(true)

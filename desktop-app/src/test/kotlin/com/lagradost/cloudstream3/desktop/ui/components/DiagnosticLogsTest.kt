@@ -92,4 +92,33 @@ class DiagnosticLogsTest {
             context.stop()
         }
     }
+
+    @Test
+    fun `previous session logs and crash archives survive restart without startup log pollution`() {
+        val logsDir = File(dataDir, "logs").apply { mkdirs() }
+        val appLog = File(logsDir, "app.log")
+        appLog.writeText("crashed-session-line-1\ncrashed-session-fatal-marker\n")
+
+        com.lagradost.cloudstream3.desktop.init.CrashReports.archivePreviousAppLogIfPresent(dataDir)
+        // Simulate new startup overwriting/appending app.log
+        appLog.writeText("new-session-startup-line\n")
+
+        val unexpectedReport = com.lagradost.cloudstream3.desktop.init.CrashReports.unexpectedExit(
+            dataDir,
+            previousPid = 999999L,
+            sessionStartedAt = System.currentTimeMillis() - 10_000L,
+        )
+        assertTrue(unexpectedReport.contains("crashed-session-fatal-marker"))
+        assertFalse(unexpectedReport.contains("new-session-startup-line"))
+
+        val savedCrash = com.lagradost.cloudstream3.desktop.init.CrashReports.writeLatest(dataDir, unexpectedReport)
+        assertTrue(savedCrash.isFile)
+        val archivedFiles = com.lagradost.cloudstream3.desktop.init.CrashReports.archiveDir(dataDir).listFiles().orEmpty()
+        assertTrue(archivedFiles.isNotEmpty())
+
+        val bundle = buildDiagnosticReport(dataDir, dataDir)
+        assertTrue(bundle.contains("SECTION 2: PREVIOUS SESSION LOGS (logs/previous-session.log)"))
+        assertTrue(bundle.contains("crashed-session-fatal-marker"))
+        assertTrue(bundle.contains("new-session-startup-line"))
+    }
 }

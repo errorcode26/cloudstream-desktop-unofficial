@@ -37,6 +37,8 @@ import com.fasterxml.jackson.module.kotlin.jacksonObjectMapper
 import com.lagradost.cloudstream3.desktop.ui.components.DesktopButton
 import com.lagradost.cloudstream3.desktop.ui.components.DesktopIconButton
 import com.lagradost.cloudstream3.desktop.ui.components.DesktopOutlinedButton
+import com.lagradost.cloudstream3.desktop.ui.components.copyLastCrashReportToClipboard
+import com.lagradost.cloudstream3.desktop.ui.components.openLogsFolder
 import com.lagradost.common.logging.LogEntry
 import com.lagradost.common.logging.LogLevel
 import com.lagradost.common.logging.LogSubsystem
@@ -98,6 +100,7 @@ private fun DevStudioLogToolbar(
     state: DevStudioUiState,
     onEvent: (DevStudioUiEvent) -> Unit,
 ) {
+    val scope = rememberCoroutineScope()
     Surface(
         color = Color(0xFF13151F),
         modifier = Modifier.fillMaxWidth().wrapContentHeight(),
@@ -232,6 +235,39 @@ private fun DevStudioLogToolbar(
                     modifier = Modifier.height(36.dp),
                 ) {
                     Text("Export", fontSize = 11.sp, color = Color.LightGray)
+                }
+
+                // Copy Last Crash
+                DesktopOutlinedButton(
+                    onClick = {
+                        scope.launch {
+                            val copied = copyLastCrashReportToClipboard()
+                            onEvent(
+                                DevStudioUiEvent.ShowHudToast(
+                                    if (copied) "Previous crash report & logs copied!" else "No saved crash report found",
+                                ),
+                            )
+                        }
+                    },
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                    shape = com.lagradost.cloudstream3.desktop.ui.theme.LocalDesktopButtonShapes.current.compact,
+                    modifier = Modifier.height(36.dp),
+                ) {
+                    Text("Last Crash", fontSize = 11.sp, color = Color.LightGray)
+                }
+
+                // Open Logs Folder
+                DesktopOutlinedButton(
+                    onClick = {
+                        if (!openLogsFolder()) {
+                            onEvent(DevStudioUiEvent.ShowHudToast("Could not open logs folder"))
+                        }
+                    },
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                    shape = com.lagradost.cloudstream3.desktop.ui.theme.LocalDesktopButtonShapes.current.compact,
+                    modifier = Modifier.height(36.dp),
+                ) {
+                    Text("Logs Folder", fontSize = 11.sp, color = Color.LightGray)
                 }
 
                 // Clear

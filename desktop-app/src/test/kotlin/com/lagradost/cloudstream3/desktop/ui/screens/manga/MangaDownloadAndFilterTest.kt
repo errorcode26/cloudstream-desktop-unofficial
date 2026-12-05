@@ -1,6 +1,8 @@
 package com.lagradost.cloudstream3.desktop.ui.screens.manga
 
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.test.ExperimentalTestApi
+import androidx.compose.ui.test.runComposeUiTest
 import com.lagradost.cloudstream3.desktop.downloader.MangaChapterDownloadStatus
 import com.lagradost.cloudstream3.desktop.downloader.MangaChapterDownloadTask
 import com.lagradost.cloudstream3.desktop.downloader.MangaDownloadEngine
@@ -339,5 +341,70 @@ class MangaDownloadAndFilterTest {
             summary,
         )
         assertFalse(summary.isEmpty())
+    }
+
+    @OptIn(ExperimentalTestApi::class)
+    @Test
+    fun `MangaReaderScreen webtoon next chapter transition never crashes when pages clear`() = runComposeUiTest {
+        val manga = MihonMangaDto(url = "/manga/webtoon-next", title = "Next Chapter Regression", sourceId = 77L)
+        val ch1 = MihonChapterDto(url = "/ch/1", name = "Chapter 1", chapterNumber = 1f)
+        val ch2 = MihonChapterDto(url = "/ch/2", name = "Chapter 2", chapterNumber = 2f)
+        val releaseCh2 = CompletableDeferred<Unit>()
+        val pngBytes = byteArrayOf(0x89.toByte(), 0x50, 0x4E, 0x47, 1, 2, 3, 4)
+
+        val vm = MangaReaderViewModel(
+            sourceId = 77L,
+            sourceName = "Test Webtoon Source",
+            manga = manga,
+            chapters = listOf(ch2, ch1),
+            initialChapter = ch1,
+            fetchPageListAction = { _, chapter ->
+                if (chapter.url == ch2.url) {
+                    releaseCh2.await()
+                }
+                listOf(MihonPageDto(index = 0, url = "/p0", imageUrl = "https://example.invalid/p0.png"))
+            },
+            fetchImageAction = { _, _, _ ->
+                MihonImageBytesDto(Base64.getEncoder().encodeToString(pngBytes), "image/png")
+            },
+            findOfflineChapterPagesAction = { _, _ -> null },
+            decodeBitmap = { ImageBitmap(width = 120, height = 200) },
+            saveProgressAction = {},
+            initialSettings = MangaReaderSettings(readingMode = MangaReadingMode.VERTICAL_WEBTOON),
+            saveSettingsAction = {},
+        )
+
+        try {
+            runBlocking {
+                awaitUntil { !vm.uiState.value.isLoadingPages && vm.uiState.value.pages.size == 1 }
+            }
+
+            setContent {
+                MangaReaderScreen(viewModel = vm, onBack = {})
+            }
+            waitForIdle()
+
+            // Trigger Next Chapter while ch2 fetch suspends so state.pages is empty across recompositions
+            vm.onEvent(MangaReaderUiEvent.OnNextChapter)
+            runBlocking {
+                awaitUntil { vm.uiState.value.pages.isEmpty() }
+            }
+            waitForIdle()
+            assertTrue(vm.uiState.value.pages.isEmpty())
+
+            releaseCh2.complete(Unit)
+            runBlocking {
+                awaitUntil {
+                    vm.uiState.value.currentChapter.url == ch2.url &&
+                        !vm.uiState.value.isLoadingPages &&
+                        vm.uiState.value.pages.size == 1
+                }
+            }
+            waitForIdle()
+            assertEquals(ch2.url, vm.uiState.value.currentChapter.url)
+        } finally {
+            releaseCh2.complete(Unit)
+            vm.dispose()
+        }
     }
 }

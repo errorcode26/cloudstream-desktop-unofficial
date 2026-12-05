@@ -7,6 +7,8 @@ import com.lagradost.cloudstream3.desktop.init.CrashReports
 import com.lagradost.cloudstream3.desktop.init.readApplicationLog
 import com.lagradost.cloudstream3.desktop.init.readDiagnosticHead
 import com.lagradost.cloudstream3.desktop.init.readDiagnosticTail
+import com.lagradost.cloudstream3.desktop.init.readPreviousSessionLog
+import com.lagradost.cloudstream3.desktop.utils.ExternalLinkHandler
 import com.lagradost.common.logging.LogBuffer
 import com.lagradost.common.platform.PlatformPaths
 import kotlinx.coroutines.CancellationException
@@ -14,8 +16,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import java.awt.Desktop
-import java.awt.Toolkit
-import java.awt.datatransfer.StringSelection
 import java.io.File
 import java.time.LocalDateTime
 
@@ -44,17 +44,29 @@ suspend fun copyDiagnosticLogsToClipboard(): Boolean = copyReportToClipboard {
 }
 
 suspend fun copyLastCrashReportToClipboard(): Boolean = copyReportToClipboard {
-    CrashReports.latestFile(PlatformPaths.appDataDir).readDiagnosticHead()
-        .takeIf { it.isNotBlank() }?.let(CrashReports::redact)
+    val appDataDir = PlatformPaths.appDataDir
+    val crashText = CrashReports.latestFile(appDataDir).readDiagnosticHead()
+        .takeIf { it.isNotBlank() }
+        ?.let(CrashReports::redact)
+        ?: return@copyReportToClipboard null
+    val prevLines = readPreviousSessionLog(File(appDataDir, "logs"))
+    if (prevLines.isNotEmpty() && !crashText.contains("Previous session logs")) {
+        buildString {
+            appendLine(crashText.trimEnd())
+            appendLine()
+            appendLine("=== PREVIOUS SESSION LOGS (before restart) ===")
+            prevLines.forEach { appendLine(CrashReports.redact(it)) }
+        }
+    } else {
+        crashText
+    }
 }
 
 private suspend fun copyReportToClipboard(buildReport: () -> String?): Boolean = withContext(Dispatchers.IO) {
     try {
         val diagnosticInfo = buildReport() ?: return@withContext false
         ensureActive()
-        val clipboard = Toolkit.getDefaultToolkit().systemClipboard
-        clipboard.setContents(StringSelection(diagnosticInfo), null)
-        true
+        ExternalLinkHandler.copyToClipboard(diagnosticInfo)
     } catch (e: CancellationException) {
         throw e
     } catch (_: Exception) {
@@ -112,7 +124,18 @@ internal fun buildDiagnosticReport(appDataDir: File, sandboxDir: File): String =
 
             appendLine()
             appendLine("============================================================")
-            appendLine("SECTION 2: STREAMING & APPLICATION LOGS (logs/app.log)")
+            appendLine("SECTION 2: PREVIOUS SESSION LOGS (logs/previous-session.log)")
+            appendLine("============================================================")
+            val previousLines = readPreviousSessionLog(File(appDataDir, "logs"))
+            if (previousLines.isNotEmpty()) {
+                previousLines.forEach { appendLine(it) }
+            } else {
+                appendLine("(No previous session log archived)")
+            }
+
+            appendLine()
+            appendLine("============================================================")
+            appendLine("SECTION 3: CURRENT SESSION LOGS (logs/app.log)")
             appendLine("============================================================")
             val diskLines = readApplicationLog(File(appDataDir, "logs"))
 
@@ -129,7 +152,7 @@ internal fun buildDiagnosticReport(appDataDir: File, sandboxDir: File): String =
 
             appendLine()
             appendLine("============================================================")
-            appendLine("SECTION 3: RUNTIME ERROR REGISTRY (DesktopErrorReporter)")
+            appendLine("SECTION 4: RUNTIME ERROR REGISTRY (DesktopErrorReporter)")
             appendLine("============================================================")
             appendLine(DesktopErrorReporter.getSnapshot())
             appendLine("============================================================")

@@ -1,23 +1,28 @@
 package com.lagradost.cloudstream3.desktop.init
 
+import com.lagradost.cloudstream3.desktop.ui.components.openLogsFolder
+import com.lagradost.cloudstream3.desktop.utils.ExternalLinkHandler
 import com.lagradost.common.platform.PlatformPaths
+import java.awt.BorderLayout
 import java.awt.Color
 import java.awt.Desktop
+import java.awt.Dialog
 import java.awt.Dimension
+import java.awt.FlowLayout
 import java.awt.Font
-import java.awt.Toolkit
-import java.awt.datatransfer.StringSelection
 import java.io.File
 import java.util.concurrent.atomic.AtomicBoolean
 import javax.swing.BorderFactory
 import javax.swing.Box
 import javax.swing.BoxLayout
+import javax.swing.JButton
+import javax.swing.JDialog
 import javax.swing.JLabel
-import javax.swing.JOptionPane
 import javax.swing.JPanel
 import javax.swing.JScrollPane
 import javax.swing.JTextArea
 import javax.swing.SwingUtilities
+import javax.swing.WindowConstants
 
 fun initCrashHandler() {
     Thread.setDefaultUncaughtExceptionHandler { thread, throwable ->
@@ -47,11 +52,24 @@ fun classifySubsystem(t: Throwable): String {
 
 private val isCrashDialogShowing = AtomicBoolean(false)
 
+private fun flushApplicationLogsBeforeCrash(throwable: Throwable) {
+    runCatching {
+        val slf4jLogger = org.slf4j.LoggerFactory.getLogger("CrashHandler")
+        slf4jLogger.error("Fatal unhandled exception: ${throwable.javaClass.name}: ${throwable.message}", throwable)
+        val factory = org.slf4j.LoggerFactory.getILoggerFactory()
+        if (factory is ch.qos.logback.classic.LoggerContext) {
+            factory.stop()
+        }
+    }
+}
+
 fun showFatalCrashDialog(thread: Thread, throwable: Throwable) {
     if (!isCrashDialogShowing.compareAndSet(false, true)) {
         System.err.println("Secondary fatal error: ${throwable.javaClass.name}")
         return
     }
+
+    flushApplicationLogsBeforeCrash(throwable)
 
     val rootCause = generateSequence(throwable) { it.cause }.take(32).last()
     val failingElement = throwable.stackTrace.firstOrNull { it.className.startsWith("com.lagradost") }
@@ -97,7 +115,7 @@ private fun renderAndShowCrashDialog(
 
         val panel = JPanel().apply {
             layout = BoxLayout(this, BoxLayout.Y_AXIS)
-            border = BorderFactory.createEmptyBorder(10, 10, 10, 10)
+            border = BorderFactory.createEmptyBorder(14, 16, 12, 16)
         }
 
         val headerLabel = JLabel("<html><b><font size='5' color='#D32F2F'>Fatal Crash Detected</font></b></html>")
@@ -122,108 +140,105 @@ private fun renderAndShowCrashDialog(
 
         val textArea = JTextArea(crashReport).apply {
             isEditable = false
-            font = Font("Consolas", Font.PLAIN, 11)
+            font = Font("Consolas", Font.PLAIN, 12)
             background = Color(24, 24, 24)
             foreground = Color(220, 220, 220)
             caretPosition = 0
-            border = BorderFactory.createEmptyBorder(6, 6, 6, 6)
+            border = BorderFactory.createEmptyBorder(8, 8, 8, 8)
         }
         val scrollPane = JScrollPane(textArea).apply {
-            preferredSize = Dimension(720, 260)
+            preferredSize = Dimension(780, 320)
         }
         panel.add(scrollPane)
-        panel.add(Box.createVerticalStrut(6))
+        panel.add(Box.createVerticalStrut(8))
 
-        val footerLabel = JLabel(savedReport?.let { "Report saved to: ${it.absolutePath}" } ?: "Could not save report. You can copy it below.")
+        val footerLabel = JLabel(savedReport?.let { "Report saved to: ${it.absolutePath}" } ?: "Could not save report. Use Copy Crash Report below.")
         panel.add(footerLabel)
 
-        val isDbCrash = subsystem == "Database & KeyValue Storage Engine" || rootCause is java.sql.SQLException
-        val options = if (isDbCrash) {
-            arrayOf("Repair Database", "Open Crash Report", "Copy Crash Report", "Restart in Safe Mode", "Close & Exit")
-        } else {
-            arrayOf("Open Crash Report", "Copy Crash Report", "Restart in Safe Mode", "Close & Exit")
+        val dialog = JDialog(null as java.awt.Window?, "CloudStream Crash Reporter & Diagnostics", Dialog.ModalityType.APPLICATION_MODAL)
+        dialog.defaultCloseOperation = WindowConstants.DISPOSE_ON_CLOSE
+
+        val buttonBar = JPanel(FlowLayout(FlowLayout.RIGHT, 8, 8)).apply {
+            border = BorderFactory.createEmptyBorder(0, 12, 8, 12)
         }
-        var shouldExit = false
-        while (!shouldExit) {
-            val choice = JOptionPane.showOptionDialog(
-                null,
-                panel,
-                "CloudStream Crash Reporter & Diagnostics",
-                JOptionPane.DEFAULT_OPTION,
-                JOptionPane.ERROR_MESSAGE,
-                null,
-                options,
-                options[0],
-            )
 
-            val action = if (isDbCrash) {
-                when (choice) {
-                    0 -> "repair"
-                    1 -> "notepad"
-                    2 -> "copy"
-                    3 -> "safe_mode"
-                    else -> "exit"
-                }
-            } else {
-                when (choice) {
-                    0 -> "notepad"
-                    1 -> "copy"
-                    2 -> "safe_mode"
-                    else -> "exit"
-                }
-            }
-
-            when (action) {
-                "repair" -> {
+        val isDbCrash = subsystem == "Database & KeyValue Storage Engine" || rootCause is java.sql.SQLException
+        if (isDbCrash) {
+            val repairBtn = JButton("Repair Database").apply {
+                addActionListener {
                     val ok = try {
                         com.lagradost.common.db.DatabaseFactory.repairDatabase()
                     } catch (e: Throwable) {
                         System.err.println("Database repair failure in crash handler: ${e.message}")
                         false
                     }
-                    if (ok) {
-                        footerLabel.text = "<html><font size='2' color='#388E3C'><b>✓ Corrupted database quarantined to .bak and rebuilt. Relaunch the app.</b></font></html>"
+                    footerLabel.text = if (ok) {
+                        "<html><font size='2' color='#388E3C'><b>Corrupted database quarantined to .bak and rebuilt. Relaunch the app.</b></font></html>"
                     } else {
-                        footerLabel.text = "<html><font size='2' color='#D32F2F'><b>Repair failed. Check logs for details.</b></font></html>"
-                    }
-                    panel.revalidate()
-                    panel.repaint()
-                }
-                "notepad" -> {
-                    if (savedReport == null) {
-                        footerLabel.text = "No report file was saved. Copy the report to keep it."
-                    } else {
-                        try {
-                            Desktop.getDesktop().open(savedReport)
-                        } catch (_: Exception) {
-                            footerLabel.text = "Could not open the saved crash report."
-                        }
+                        "<html><font size='2' color='#D32F2F'><b>Repair failed. Check logs for details.</b></font></html>"
                     }
                 }
-                "copy" -> {
-                    footerLabel.text = try {
-                        Toolkit.getDefaultToolkit().systemClipboard.setContents(StringSelection(crashReport), null)
-                        "Crash report copied to clipboard."
-                    } catch (_: Exception) {
-                        "Could not copy the crash report."
-                    }
-                    panel.revalidate()
-                    panel.repaint()
-                }
-                "safe_mode" -> {
-                    // Restart in Safe Mode
-                    try {
-                        File(PlatformPaths.appDataDir, ".safe_mode").createNewFile()
-                        footerLabel.text = "<html><font size='2' color='#E65100'><b>Safe Mode armed (.safe_mode created). Relaunch app to enter Safe Mode.</b></font></html>"
-                        panel.revalidate()
-                        panel.repaint()
-                    } catch (e: Throwable) { System.err.println("CrashHandler internal note: ${e.message}") }
-                }
-                else -> {
-                    shouldExit = true
+            }
+            buttonBar.add(repairBtn)
+        }
+
+        val copyBtn = JButton("Copy Crash Report").apply {
+            addActionListener {
+                val ok = ExternalLinkHandler.copyToClipboard(crashReport)
+                footerLabel.text = if (ok) {
+                    "<html><font size='2' color='#388E3C'><b>Copied full crash report (${crashReport.length} chars) to clipboard.</b></font></html>"
+                } else {
+                    "<html><font size='2' color='#D32F2F'><b>Clipboard unavailable. Click Open Crash Report or Open Logs Folder instead.</b></font></html>"
                 }
             }
         }
+        val openReportBtn = JButton("Open Crash Report").apply {
+            addActionListener {
+                if (savedReport == null || !savedReport.exists()) {
+                    footerLabel.text = "No report file was saved. Use Copy Crash Report to keep it."
+                } else {
+                    try {
+                        Desktop.getDesktop().open(savedReport)
+                    } catch (_: Exception) {
+                        runCatching { ProcessBuilder("notepad.exe", savedReport.absolutePath).start() }
+                            .onFailure { footerLabel.text = "Could not open ${savedReport.absolutePath}" }
+                    }
+                }
+            }
+        }
+        val openLogsBtn = JButton("Open Logs Folder").apply {
+            addActionListener {
+                if (!openLogsFolder()) {
+                    footerLabel.text = "Logs folder: ${PlatformPaths.logsDir.absolutePath}"
+                }
+            }
+        }
+        val safeModeBtn = JButton("Restart in Safe Mode").apply {
+            addActionListener {
+                try {
+                    File(PlatformPaths.appDataDir, ".safe_mode").createNewFile()
+                    footerLabel.text = "<html><font size='2' color='#E65100'><b>Safe Mode armed (.safe_mode created). Relaunch app to enter Safe Mode.</b></font></html>"
+                } catch (e: Throwable) {
+                    footerLabel.text = "Failed arming Safe Mode: ${e.message}"
+                }
+            }
+        }
+        val exitBtn = JButton("Close & Exit").apply {
+            addActionListener { dialog.dispose() }
+        }
+
+        buttonBar.add(copyBtn)
+        buttonBar.add(openReportBtn)
+        buttonBar.add(openLogsBtn)
+        buttonBar.add(safeModeBtn)
+        buttonBar.add(exitBtn)
+
+        dialog.contentPane.layout = BorderLayout()
+        dialog.contentPane.add(panel, BorderLayout.CENTER)
+        dialog.contentPane.add(buttonBar, BorderLayout.SOUTH)
+        dialog.pack()
+        dialog.setLocationRelativeTo(null)
+        dialog.isVisible = true
     } catch (t: Throwable) {
         t.printStackTrace()
     }

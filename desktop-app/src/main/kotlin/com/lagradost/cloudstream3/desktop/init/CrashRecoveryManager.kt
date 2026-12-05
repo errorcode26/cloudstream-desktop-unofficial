@@ -20,17 +20,23 @@ object CrashRecoveryManager {
     var hasCrashDetected by mutableStateOf(false)
         private set
 
+    var lastCrashReportExcerpt: String? = null
+        private set
+
     internal fun resetForTesting() {
         hasCrashDetected = false
+        lastCrashReportExcerpt = null
     }
 
     /**
-     * Inspects previous session health during pre-UI startup.
-     * Evaluates dirty exits and new fatal crash artifacts without false-positive durations.
+     * Inspects previous session health during pre-UI startup before Logback opens app.log.
+     * Snapshots previous session logs cleanly before new startup entries are appended.
      */
     fun checkPreviousSession() {
         try {
             val appDataDir = PlatformPaths.appDataDir
+            CrashReports.archivePreviousAppLogIfPresent(appDataDir)
+
             val marker = sessionLockFile
             val previousStartedAt = marker.lastModified()
             val previousPid = marker.readDiagnosticHead().trim().toLongOrNull()
@@ -44,14 +50,28 @@ object CrashRecoveryManager {
                 try {
                     CrashReports.writeLatest(appDataDir, CrashReports.unexpectedExit(appDataDir, previousPid, previousStartedAt))
                 } catch (e: Exception) {
-                    AppLogger.w("CrashRecoveryManager: Could not save the previous session report: ${e.javaClass.simpleName}")
+                    System.err.println("CrashRecoveryManager: Could not save the previous session report: ${e.javaClass.simpleName}")
                 }
             }
             hasCrashDetected = unexpectedExit || report.lastModified() > lastAcknowledged
+            if (hasCrashDetected && report.isFile) {
+                lastCrashReportExcerpt = report.readDiagnosticHead()
+                    .takeIf { it.isNotBlank() }
+                    ?.let(CrashReports::redact)
+            }
             marker.writeText(ProcessHandle.current().pid().toString())
         } catch (t: Throwable) {
-            AppLogger.d("CrashRecoveryManager: Session check warning: ${t.message}")
+            System.err.println("CrashRecoveryManager: Session check warning: ${t.message}")
         }
+    }
+
+    fun seedPreviousCrashIntoLogBuffer() {
+        val reportText = lastCrashReportExcerpt ?: return
+        com.lagradost.common.logging.LogBuffer.record(
+            level = com.lagradost.common.logging.LogLevel.ERROR,
+            tag = "PreviousCrash",
+            message = "Previous session crashed. Full report & stack trace:\n${reportText.take(6000)}",
+        )
     }
 
     /**
