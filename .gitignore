@@ -90,6 +90,7 @@ desktop-app/plugins/
 # Bundle the built-in badges and logos. Optional styles stay local.
 desktop-app/src/main/resources/badges/*
 !desktop-app/src/main/resources/badges/rating_*.png
+!desktop-app/src/main/resources/badges/rating_*.svg
 !desktop-app/src/main/resources/badges/tracker_anilist.svg
 !desktop-app/src/main/resources/badges/tracker_simkl.svg
 !desktop-app/src/main/resources/badges/LICENSE-FR-BADGES.txt

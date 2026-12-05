@@ -34,7 +34,7 @@ jobs:
         MAL_KEY: ${{ secrets.MAL_KEY }}
         MAL_SECRET: ${{ secrets.MAL_SECRET }}
         SIMKL_KEY: ${{ secrets.SIMKL_KEY }}
-      run: ./gradlew :common:test :plugin-runtime:test :player-abstraction:test :desktop-app:test :desktop-app:assemble jacocoTestReport --no-daemon --no-build-cache
+      run: ./gradlew :common:test :plugin-runtime:test :player-abstraction:test :desktop-app:test :desktop-app:assemble :desktop-app:verifyTrackedAssetsAndPrivacy jacocoTestReport --no-daemon --no-build-cache
 
     - name: Verify Baked Tracker Config Injection (Masked)
       if: github.event_name == 'push'

@@ -400,3 +400,225 @@ val packagePortableZip by tasks.registering(Zip::class) {
         into("CloudStream-Portable")
     }
 }
+
+val verifyTrackedAssetsAndPrivacy by tasks.registering {
+    group = "verification"
+    description = "Verifies tracked runtime assets, secret exclusion, and absence of gitignored required files."
+
+    doLast {
+        val repoRoot = rootProject.projectDir
+        if (!File(repoRoot, ".git").exists()) {
+            logger.lifecycle("Skipping verifyTrackedAssetsAndPrivacy: .git directory not present.")
+            return@doLast
+        }
+
+        fun runGit(vararg args: String): String {
+            val proc = ProcessBuilder(listOf("git", "-C", repoRoot.absolutePath) + args.toList())
+                .redirectErrorStream(true)
+                .start()
+            val out = proc.inputStream.bufferedReader().readText()
+            val code = proc.waitFor()
+            if (code != 0) {
+                throw GradleException("git ${args.joinToString(" ")} failed ($code):\n$out")
+            }
+            return out
+        }
+
+        val trackedFiles = runGit("ls-files", "-z")
+            .split('\u0000')
+            .filter { it.isNotBlank() }
+            .toSet()
+
+        val forbiddenTracked = trackedFiles.filter { path ->
+            val norm = path.replace('\\', '/')
+            val base = norm.substringAfterLast('/')
+            base == "local.properties" ||
+                base == ".env" ||
+                base == "secrets.properties" ||
+                norm.startsWith(".agents/") ||
+                norm.startsWith(".gemini/") ||
+                norm.startsWith("manifests/") ||
+                norm.startsWith("plugins/") ||
+                norm.startsWith("desktop-app/plugins/") ||
+                base == "libmpv-2.dll" ||
+                norm.endsWith(".db") ||
+                norm.endsWith(".db-shm") ||
+                norm.endsWith(".db-wal") ||
+                norm.endsWith(".sqlite") ||
+                norm.endsWith(".sqlite3") ||
+                norm.endsWith(".cs3")
+        }
+        if (forbiddenTracked.isNotEmpty()) {
+            throw GradleException("Forbidden local/secret/runtime files are tracked by Git:\n${forbiddenTracked.joinToString("\n")}")
+        }
+
+        val secretPattern = Regex("""(?:AIza[0-9A-Za-z\-_]{35}|ghp_[0-9A-Za-z]{36}|glpat-[0-9A-Za-z\-_]{20}|xoxb-[0-9A-Za-z\-]{10,})""")
+        val scannableExt = setOf("kt", "kts", "properties", "json", "yml", "yaml", "js", "html", "md")
+        val secretHits = mutableListOf<String>()
+        for (rel in trackedFiles) {
+            val ext = rel.substringAfterLast('.', "").lowercase()
+            if (ext !in scannableExt) continue
+            val f = File(repoRoot, rel)
+            if (!f.isFile || f.length() > 1_000_000L) continue
+            val content = f.readText()
+            if (secretPattern.containsMatchIn(content)) {
+                secretHits += rel
+            }
+        }
+        if (secretHits.isNotEmpty()) {
+            throw GradleException("Potential hardcoded secret tokens detected in tracked files:\n${secretHits.joinToString("\n")}")
+        }
+
+        val requiredResourcePrefixes = listOf(
+            "desktop-app/src/main/resources/badges/rating_",
+            "desktop-app/src/main/resources/badges/tracker_",
+            "desktop-app/src/main/resources/badges/Badges-Black-White/",
+            "desktop-app/src/main/resources/badges/LICENSE-",
+            "desktop-app/src/main/resources/player-ui/",
+            "desktop-app/src/main/resources/shaders/",
+            "desktop-app/src/main/resources/fonts/",
+            "desktop-app/appResources/windows/jni/",
+        )
+        val ignoredOutput = runGit("status", "--ignored", "-s", "desktop-app/src/main/resources", "desktop-app/appResources")
+        val ignoredRequired = ignoredOutput.lines()
+            .map { it.trimEnd() }
+            .filter { it.startsWith("!! ") }
+            .map { it.removePrefix("!! ").trim().trim('"').replace('\\', '/') }
+            .filter { ignoredPath -> requiredResourcePrefixes.any { prefix -> ignoredPath.startsWith(prefix) } }
+
+        if (ignoredRequired.isNotEmpty()) {
+            throw GradleException(
+                "Required runtime assets are gitignored and would be missing on remote CI:\n" +
+                    ignoredRequired.joinToString("\n"),
+            )
+        }
+
+        val badgeAssetRegex = Regex(""""((?:badges/)?(?:rating_|tracker_)[^"\r\n]+\.(?:png|svg))"""")
+        val missingReferenced = mutableListOf<String>()
+        for (rel in trackedFiles) {
+            if (!rel.startsWith("desktop-app/src/main/kotlin/") || !rel.endsWith(".kt")) continue
+            val f = File(repoRoot, rel)
+            if (!f.isFile) continue
+            val text = f.readText()
+            badgeAssetRegex.findAll(text).forEach { match ->
+                val raw = match.groupValues[1].removePrefix("badges/")
+                val expectedTracked = "desktop-app/src/main/resources/badges/$raw"
+                if (expectedTracked !in trackedFiles) {
+                    missingReferenced += expectedTracked
+                }
+            }
+        }
+        if (missingReferenced.isNotEmpty()) {
+            throw GradleException(
+                "Code references badge assets that are not tracked in Git:\n" +
+                    missingReferenced.distinct().joinToString("\n"),
+            )
+        }
+
+        logger.lifecycle("verifyTrackedAssetsAndPrivacy passed (${trackedFiles.size} tracked files verified).")
+    }
+}
+
+val verifyCiWorktreeParity by tasks.registering {
+    group = "verification"
+    description = "Runs the exact remote CI suite inside a clean detached git worktree matching actions/checkout."
+
+    doLast {
+        val repoRoot = rootProject.projectDir
+        if (!File(repoRoot, ".git").exists()) {
+            throw GradleException("verifyCiWorktreeParity requires a Git repository.")
+        }
+
+        val worktreeDir = rootProject.layout.buildDirectory.dir("tmp/ci-parity-worktree").get().asFile
+        if (worktreeDir.exists()) {
+            ProcessBuilder("git", "-C", repoRoot.absolutePath, "worktree", "remove", "--force", worktreeDir.absolutePath)
+                .redirectErrorStream(true)
+                .start()
+                .waitFor()
+            if (worktreeDir.exists()) {
+                worktreeDir.deleteRecursively()
+            }
+        }
+        worktreeDir.parentFile.mkdirs()
+
+        fun runOrFail(dir: File, command: List<String>, inheritOutput: Boolean = false) {
+            val pb = ProcessBuilder(command).directory(dir)
+            if (inheritOutput) {
+                pb.inheritIO()
+            } else {
+                pb.redirectErrorStream(true)
+            }
+            val proc = pb.start()
+            val out = if (inheritOutput) "" else proc.inputStream.bufferedReader().readText()
+            val code = proc.waitFor()
+            if (code != 0) {
+                throw GradleException("Command failed ($code): ${command.joinToString(" ")}\n$out")
+            }
+        }
+
+        val uncommitted = ProcessBuilder("git", "-C", repoRoot.absolutePath, "status", "--porcelain")
+            .redirectErrorStream(true)
+            .start()
+            .let { p -> p.inputStream.bufferedReader().readText().also { p.waitFor() } }
+            .lines()
+            .filter { it.isNotBlank() && !it.trim().endsWith("android-reference") }
+        if (uncommitted.isNotEmpty()) {
+            throw GradleException(
+                "Refusing clean-worktree CI check while tracked files are uncommitted (commit or stage first so HEAD matches push):\n" +
+                    uncommitted.joinToString("\n"),
+            )
+        }
+
+        try {
+            runOrFail(repoRoot, listOf("git", "worktree", "add", "--detach", worktreeDir.absolutePath, "HEAD"))
+            val wtSubmoduleLib = File(worktreeDir, "android-reference/library")
+            if (!wtSubmoduleLib.exists()) {
+                runOrFail(worktreeDir, listOf("git", "submodule", "update", "--init", "--recursive"), inheritOutput = true)
+            }
+
+            val isWin = System.getProperty("os.name").lowercase().contains("win")
+            val ciCmd = if (isWin) {
+                listOf(
+                    "cmd",
+                    "/c",
+                    File(worktreeDir, "gradlew.bat").absolutePath,
+                    ":common:test",
+                    ":plugin-runtime:test",
+                    ":player-abstraction:test",
+                    ":desktop-app:test",
+                    ":desktop-app:assemble",
+                    ":desktop-app:verifyTrackedAssetsAndPrivacy",
+                    "jacocoTestReport",
+                    "--no-daemon",
+                    "--no-build-cache",
+                )
+            } else {
+                listOf(
+                    File(worktreeDir, "gradlew").absolutePath,
+                    ":common:test",
+                    ":plugin-runtime:test",
+                    ":player-abstraction:test",
+                    ":desktop-app:test",
+                    ":desktop-app:assemble",
+                    ":desktop-app:verifyTrackedAssetsAndPrivacy",
+                    "jacocoTestReport",
+                    "--no-daemon",
+                    "--no-build-cache",
+                )
+            }
+            runOrFail(worktreeDir, ciCmd, inheritOutput = true)
+        } finally {
+            ProcessBuilder("git", "-C", repoRoot.absolutePath, "worktree", "remove", "--force", worktreeDir.absolutePath)
+                .redirectErrorStream(true)
+                .start()
+                .waitFor()
+            if (worktreeDir.exists()) {
+                worktreeDir.deleteRecursively()
+            }
+            ProcessBuilder("git", "-C", repoRoot.absolutePath, "worktree", "prune")
+                .redirectErrorStream(true)
+                .start()
+                .waitFor()
+        }
+    }
+}
