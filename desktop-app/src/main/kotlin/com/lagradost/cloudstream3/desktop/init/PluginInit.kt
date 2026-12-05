@@ -104,6 +104,11 @@ suspend fun initPlugins() {
             AppLogger.e("Failed during loadClonedSites()", t)
         }
         try {
+            com.lagradost.cloudstream3.desktop.repo.mihon.MihonRepositoryManager.initialize()
+        } catch (t: Throwable) {
+            AppLogger.w("Failed initializing Mihon extensions: ${t.message}")
+        }
+        try {
             com.lagradost.cloudstream3.desktop.repo.ActiveProviderRepository.reloadForActiveProfile()
             AppLogger.i("ActiveProviderRepository refreshed after plugin initialization.")
         } catch (e: Throwable) {
@@ -198,6 +203,11 @@ suspend fun reloadPluginsForActiveProfile() = withContext(Dispatchers.IO) {
         loadClonedSites()
         DesktopRepositoryManager.refreshForActiveProfile()
         com.lagradost.cloudstream3.desktop.repo.ActiveProviderRepository.reloadForActiveProfile()
+        if (!SafeModeState.isSafeMode.value) {
+            runCatching {
+                com.lagradost.cloudstream3.desktop.repo.mihon.MihonRepositoryManager.reloadForActiveProfile()
+            }.onFailure { AppLogger.w("Profile switch Mihon reload failed: ${it.message}") }
+        }
 
         if (!SafeModeState.isSafeMode.value && !lowMemoryExtensionsEnabled()) {
             warmupRemainingPluginsProgressively()

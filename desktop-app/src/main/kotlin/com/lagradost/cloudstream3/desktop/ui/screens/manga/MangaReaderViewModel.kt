@@ -1,0 +1,575 @@
+package com.lagradost.cloudstream3.desktop.ui.screens.manga
+
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.toComposeImageBitmap
+import com.lagradost.cloudstream3.desktop.sandbox.mihon.MihonSandboxedHost
+import com.lagradost.cloudstream3.desktop.ui.base.BaseMviViewModel
+import com.lagradost.mihon.ipc.MihonChapterDto
+import com.lagradost.mihon.ipc.MihonImageBytesDto
+import com.lagradost.mihon.ipc.MihonMangaDto
+import com.lagradost.mihon.ipc.MihonPageDto
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
+import kotlinx.coroutines.withContext
+import org.jetbrains.skia.Image
+import java.util.Base64
+
+class MangaReaderViewModel(
+    val sourceId: Long,
+    val sourceName: String,
+    val manga: MihonMangaDto,
+    chapters: List<MihonChapterDto>,
+    initialChapter: MihonChapterDto,
+    private val initialPageIndex: Int = 0,
+    private val fetchPageListAction: suspend (Long, MihonChapterDto) -> List<MihonPageDto> = { sid, ch ->
+        MihonSandboxedHost.instance.getPageList(sid, ch)
+    },
+    private val resolveImageUrlAction: suspend (Long, MihonPageDto) -> String = { sid, page ->
+        MihonSandboxedHost.instance.resolveImageUrl(sid, page)
+    },
+    private val fetchImageAction: suspend (Long, String, Map<String, String>) -> MihonImageBytesDto = { sid, url, headers ->
+        MihonSandboxedHost.instance.fetchImage(sid, url, headers)
+    },
+    private val fetchChaptersAction: suspend (Long, MihonMangaDto) -> List<MihonChapterDto> = { sid, m ->
+        MihonSandboxedHost.instance.getChapterList(sid, m)
+    },
+    private val decodeBitmap: (ByteArray) -> ImageBitmap = { bytes ->
+        Image.makeFromEncoded(bytes).toComposeImageBitmap()
+    },
+    private val saveProgressAction: suspend (MangaReadingProgress) -> Unit = { progress ->
+        MangaLibraryStore.saveProgress(progress)
+    },
+    initialSettings: MangaReaderSettings = MangaLibraryStore.currentReaderSettings(),
+    private val saveSettingsAction: suspend (MangaReaderSettings) -> Unit = { settings ->
+        MangaLibraryStore.saveReaderSettings(settings)
+    },
+) : BaseMviViewModel<MangaReaderUiState, MangaReaderUiEvent, MangaReaderUiEffect>(
+    initialState = MangaReaderUiState(
+        sourceId = sourceId,
+        sourceName = sourceName,
+        manga = manga,
+        chaptersAscending = normalizeAscending(chapters, initialChapter),
+        currentChapter = initialChapter,
+        currentPageIndex = initialPageIndex.coerceAtLeast(0),
+        readingMode = initialSettings.readingMode,
+        fitMode = initialSettings.fitMode,
+        zoomScale = initialSettings.zoomScale.coerceIn(0.5f, 2.2f),
+        webtoonGapDp = initialSettings.webtoonGapDp.coerceIn(0, 24),
+        backdrop = initialSettings.backdrop,
+        showCornerIndicator = initialSettings.showCornerIndicator,
+    ),
+) {
+    private val imageLoadSemaphore = Semaphore(3)
+    private var chapterJob: Job? = null
+    private var hydrateChaptersJob: Job? = null
+    private val activePageJobs = mutableMapOf<Int, Job>()
+
+    init {
+        loadChapter(initialChapter, initialPageIndex)
+        if (chapters.size <= 1) {
+            hydrateChaptersQuietly()
+        }
+    }
+
+    override fun handleEvent(event: MangaReaderUiEvent) {
+        when (event) {
+            is MangaReaderUiEvent.OnOpenChapter -> {
+                updateState { copy(showChapterDrawer = false) }
+                loadChapter(event.chapter, event.initialPageIndex)
+            }
+            MangaReaderUiEvent.OnPreviousChapter -> openAdjacentChapter(delta = -1, startAtEnd = false)
+            MangaReaderUiEvent.OnNextChapter -> openAdjacentChapter(delta = +1, startAtEnd = false)
+            is MangaReaderUiEvent.OnPageChanged -> onPageFocused(event.pageIndex)
+            is MangaReaderUiEvent.OnJumpToPage -> {
+                val pages = uiState.value.pages
+                if (pages.isNotEmpty()) {
+                    val target = normalizeTargetForMode(
+                        rawIndex = event.pageIndex.coerceIn(0, pages.lastIndex),
+                        pages = pages,
+                        mode = uiState.value.readingMode,
+                    )
+                    onPageFocused(target)
+                    sendEffect(MangaReaderUiEffect.ScrollToPage(target))
+                }
+            }
+            MangaReaderUiEvent.OnNextPage -> stepPageForward()
+            MangaReaderUiEvent.OnPreviousPage -> stepPageBackward()
+            is MangaReaderUiEvent.OnSetReadingMode -> {
+                val targetPage = normalizeTargetForMode(
+                    rawIndex = uiState.value.currentPageIndex,
+                    pages = uiState.value.pages,
+                    mode = event.mode,
+                )
+                updateState { copy(readingMode = event.mode, currentPageIndex = targetPage) }
+                persistReaderSettings()
+                prefetchWindowAround(targetPage)
+                sendEffect(MangaReaderUiEffect.ScrollToPage(targetPage))
+            }
+            is MangaReaderUiEvent.OnSetFitMode -> {
+                updateState { copy(fitMode = event.fitMode, zoomScale = 1.0f) }
+                persistReaderSettings()
+            }
+            is MangaReaderUiEvent.OnSetZoomScale -> {
+                updateState { copy(zoomScale = event.scale.coerceIn(0.5f, 2.2f)) }
+                persistReaderSettings()
+            }
+            MangaReaderUiEvent.OnResetZoom -> {
+                updateState { copy(zoomScale = 1.0f) }
+                persistReaderSettings()
+            }
+            is MangaReaderUiEvent.OnSetWebtoonGap -> {
+                updateState { copy(webtoonGapDp = event.gapDp.coerceIn(0, 24)) }
+                persistReaderSettings()
+            }
+            is MangaReaderUiEvent.OnSetBackdrop -> {
+                updateState { copy(backdrop = event.backdrop) }
+                persistReaderSettings()
+            }
+            MangaReaderUiEvent.OnToggleCornerIndicator -> {
+                updateState { copy(showCornerIndicator = !showCornerIndicator) }
+                persistReaderSettings()
+            }
+            MangaReaderUiEvent.OnToggleOverlayControls -> {
+                updateState { copy(showOverlayControls = !showOverlayControls) }
+            }
+            is MangaReaderUiEvent.OnSetChapterDrawerOpen -> {
+                updateState {
+                    copy(
+                        showChapterDrawer = event.open,
+                        showShortcutsSheet = if (event.open) false else showShortcutsSheet,
+                    )
+                }
+            }
+            is MangaReaderUiEvent.OnSetShortcutsSheetOpen -> {
+                updateState {
+                    copy(
+                        showShortcutsSheet = event.open,
+                        showChapterDrawer = if (event.open) false else showChapterDrawer,
+                    )
+                }
+            }
+            is MangaReaderUiEvent.OnRetryPage -> {
+                ensurePageLoaded(event.pageIndex, forceReload = true)
+            }
+            MangaReaderUiEvent.OnReloadChapter -> {
+                loadChapter(uiState.value.currentChapter, uiState.value.currentPageIndex)
+            }
+            MangaReaderUiEvent.OnRefreshChaptersAndReload -> {
+                refreshChaptersAndLoad(uiState.value.currentChapter, uiState.value.currentPageIndex)
+            }
+        }
+    }
+
+    private fun stepPageForward() {
+        val state = uiState.value
+        val pages = state.pages
+        if (pages.isEmpty()) {
+            if (state.hasNextChapter) openAdjacentChapter(+1, startAtEnd = false)
+            return
+        }
+        val nextIndex = if (state.readingMode.isDoublePage) {
+            val spreads = buildSpreadRanges(pages)
+            val spreadPos = spreads.indexOfFirst { state.currentPageIndex in it }
+            if (spreadPos in 0 until spreads.lastIndex) spreads[spreadPos + 1].first else null
+        } else {
+            val next = state.currentPageIndex + 1
+            if (next <= pages.lastIndex) next else null
+        }
+        if (nextIndex != null) {
+            onPageFocused(nextIndex)
+            sendEffect(MangaReaderUiEffect.ScrollToPage(nextIndex))
+        } else if (state.hasNextChapter) {
+            openAdjacentChapter(delta = +1, startAtEnd = false)
+        }
+    }
+
+    private fun stepPageBackward() {
+        val state = uiState.value
+        val pages = state.pages
+        if (pages.isEmpty()) {
+            if (state.hasPreviousChapter) openAdjacentChapter(-1, startAtEnd = true)
+            return
+        }
+        val prevIndex = if (state.readingMode.isDoublePage) {
+            val spreads = buildSpreadRanges(pages)
+            val spreadPos = spreads.indexOfFirst { state.currentPageIndex in it }
+            if (spreadPos > 0) spreads[spreadPos - 1].first else null
+        } else {
+            val prev = state.currentPageIndex - 1
+            if (prev >= 0) prev else null
+        }
+        if (prevIndex != null) {
+            onPageFocused(prevIndex)
+            sendEffect(MangaReaderUiEffect.ScrollToPage(prevIndex))
+        } else if (state.hasPreviousChapter) {
+            openAdjacentChapter(delta = -1, startAtEnd = true)
+        }
+    }
+
+    private fun openAdjacentChapter(
+        delta: Int,
+        startAtEnd: Boolean,
+    ) {
+        val state = uiState.value
+        val nextIndex = state.currentChapterPos + delta
+        if (nextIndex in state.chaptersAscending.indices) {
+            val targetPage = if (startAtEnd) Int.MAX_VALUE else 0
+            loadChapter(state.chaptersAscending[nextIndex], initialPage = targetPage)
+        }
+    }
+
+    private fun hydrateChaptersQuietly() {
+        hydrateChaptersJob?.cancel()
+        hydrateChaptersJob = viewModelScope.launch {
+            runCatching {
+                val raw = withContext(Dispatchers.IO) { fetchChaptersAction(sourceId, manga) }
+                if (raw.isNotEmpty()) {
+                    val asc = normalizeAscending(raw, uiState.value.currentChapter)
+                    val matched = matchChapter(asc, uiState.value.currentChapter) ?: uiState.value.currentChapter
+                    updateState {
+                        copy(
+                            chaptersAscending = asc,
+                            currentChapter = matched,
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    private fun refreshChaptersAndLoad(
+        targetChapter: MihonChapterDto,
+        initialPage: Int,
+    ) {
+        chapterJob?.cancel()
+        activePageJobs.values.forEach { it.cancel() }
+        activePageJobs.clear()
+
+        chapterJob = viewModelScope.launch {
+            updateState {
+                copy(
+                    isRefreshingChapters = true,
+                    isLoadingPages = true,
+                    errorMessage = null,
+                )
+            }
+            try {
+                val rawChapters = withContext(Dispatchers.IO) {
+                    fetchChaptersAction(sourceId, manga)
+                }
+                val ascending = if (rawChapters.isNotEmpty()) {
+                    normalizeAscending(rawChapters, targetChapter)
+                } else {
+                    uiState.value.chaptersAscending
+                }
+                val resolvedChapter = matchChapter(ascending, targetChapter) ?: targetChapter
+                updateState {
+                    copy(
+                        chaptersAscending = ascending,
+                        currentChapter = resolvedChapter,
+                        isRefreshingChapters = false,
+                    )
+                }
+                loadChapterInternal(
+                    chapter = resolvedChapter,
+                    initialPage = initialPage,
+                    allowAutoChapterRefresh = false,
+                )
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                updateState {
+                    copy(
+                        isRefreshingChapters = false,
+                        isLoadingPages = false,
+                        errorMessage = e.message ?: "Failed refreshing chapter list",
+                    )
+                }
+            }
+        }
+    }
+
+    private fun loadChapter(
+        chapter: MihonChapterDto,
+        initialPage: Int,
+    ) {
+        chapterJob?.cancel()
+        activePageJobs.values.forEach { it.cancel() }
+        activePageJobs.clear()
+
+        chapterJob = viewModelScope.launch {
+            loadChapterInternal(
+                chapter = chapter,
+                initialPage = initialPage,
+                allowAutoChapterRefresh = true,
+            )
+        }
+    }
+
+    private suspend fun loadChapterInternal(
+        chapter: MihonChapterDto,
+        initialPage: Int,
+        allowAutoChapterRefresh: Boolean,
+    ) {
+        updateState {
+            copy(
+                currentChapter = chapter,
+                pages = emptyList(),
+                currentPageIndex = initialPage.coerceAtLeast(0),
+                isLoadingPages = true,
+                errorMessage = null,
+            )
+        }
+        try {
+            val rawPages = withContext(Dispatchers.IO) {
+                fetchPageListAction(sourceId, chapter)
+            }
+            val pageStates = rawPages.mapIndexed { idx, dto ->
+                MangaReaderPageState(
+                    index = idx,
+                    page = dto,
+                )
+            }
+            val clampedInitial = if (pageStates.isEmpty()) 0 else initialPage.coerceIn(0, pageStates.lastIndex)
+            val safeInitial = normalizeTargetForMode(clampedInitial, pageStates, uiState.value.readingMode)
+            updateState {
+                copy(
+                    pages = pageStates,
+                    currentPageIndex = safeInitial,
+                    isLoadingPages = false,
+                    errorMessage = if (pageStates.isEmpty()) "Chapter returned 0 pages." else null,
+                )
+            }
+            if (pageStates.isNotEmpty()) {
+                persistProgress(safeInitial)
+                sendEffect(MangaReaderUiEffect.ScrollToPage(safeInitial))
+                prefetchWindowAround(safeInitial)
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            val msg = e.message.orEmpty()
+            val needsChapterRefresh = allowAutoChapterRefresh &&
+                (msg.contains("refresh", ignoreCase = true) || msg.contains("chapter list", ignoreCase = true))
+            if (needsChapterRefresh) {
+                runCatching {
+                    val freshRaw = withContext(Dispatchers.IO) { fetchChaptersAction(sourceId, manga) }
+                    if (freshRaw.isNotEmpty()) {
+                        val freshAsc = normalizeAscending(freshRaw, chapter)
+                        val rematched = matchChapter(freshAsc, chapter)
+                        if (rematched != null) {
+                            updateState { copy(chaptersAscending = freshAsc, currentChapter = rematched) }
+                            loadChapterInternal(
+                                chapter = rematched,
+                                initialPage = initialPage,
+                                allowAutoChapterRefresh = false,
+                            )
+                            return
+                        }
+                    }
+                }
+            }
+            updateState {
+                copy(
+                    isLoadingPages = false,
+                    errorMessage = msg.ifBlank { "Failed loading chapter pages" },
+                )
+            }
+        }
+    }
+
+    private fun onPageFocused(pageIndex: Int) {
+        val state = uiState.value
+        if (state.pages.isEmpty()) return
+        val clamped = pageIndex.coerceIn(0, state.pages.lastIndex)
+        if (clamped != state.currentPageIndex) {
+            updateState { copy(currentPageIndex = clamped) }
+            persistProgress(clamped)
+        }
+        prefetchWindowAround(clamped)
+    }
+
+    private fun prefetchWindowAround(centerIndex: Int) {
+        val pages = uiState.value.pages
+        if (pages.isEmpty()) return
+        val start = (centerIndex - 2).coerceAtLeast(0)
+        val end = (centerIndex + 4).coerceAtMost(pages.lastIndex)
+        for (idx in start..end) {
+            ensurePageLoaded(idx, forceReload = false)
+        }
+        if (pages.size > 36) {
+            updateState {
+                copy(
+                    pages = this.pages.map { item ->
+                        if (kotlin.math.abs(item.index - centerIndex) > 16 && item.bitmap != null) {
+                            item.copy(bitmap = null)
+                        } else {
+                            item
+                        }
+                    },
+                )
+            }
+        }
+    }
+
+    fun ensurePageLoaded(
+        pageIndex: Int,
+        forceReload: Boolean = false,
+    ) {
+        val currentPages = uiState.value.pages
+        val target = currentPages.getOrNull(pageIndex) ?: return
+        if (!forceReload && (target.bitmap != null || target.isLoading)) return
+        if (activePageJobs[pageIndex]?.isActive == true && !forceReload) return
+
+        activePageJobs[pageIndex]?.cancel()
+        val expectedChapterUrl = uiState.value.currentChapter.url
+
+        activePageJobs[pageIndex] = viewModelScope.launch {
+            updatePageState(expectedChapterUrl, pageIndex) {
+                copy(isLoading = true, errorMessage = null)
+            }
+            try {
+                val bitmap = imageLoadSemaphore.withPermit {
+                    withContext(Dispatchers.IO) {
+                        val imageUrl = target.page.imageUrl?.takeIf { it.isNotBlank() }
+                            ?: resolveImageUrlAction(sourceId, target.page)
+                        require(imageUrl.isNotBlank()) { "Page ${pageIndex + 1} did not resolve an image URL" }
+                        val payload = fetchImageAction(sourceId, imageUrl, target.page.headers)
+                        val bytes = Base64.getDecoder().decode(payload.base64Data)
+                        decodeBitmap(bytes)
+                    }
+                }
+                updatePageState(expectedChapterUrl, pageIndex) {
+                    copy(bitmap = bitmap, isLoading = false, errorMessage = null)
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                updatePageState(expectedChapterUrl, pageIndex) {
+                    copy(isLoading = false, errorMessage = e.message ?: "Image load failed")
+                }
+            }
+        }
+    }
+
+    private fun updatePageState(
+        expectedChapterUrl: String,
+        pageIndex: Int,
+        transform: MangaReaderPageState.() -> MangaReaderPageState,
+    ) {
+        updateState {
+            if (currentChapter.url != expectedChapterUrl) return@updateState this
+            val list = pages.toMutableList()
+            if (pageIndex !in list.indices) return@updateState this
+            list[pageIndex] = list[pageIndex].transform()
+            copy(pages = list)
+        }
+    }
+
+    private fun persistProgress(pageIndex: Int) {
+        val state = uiState.value
+        val progress = MangaReadingProgress(
+            sourceId = sourceId,
+            mangaUrl = manga.url,
+            chapterUrl = state.currentChapter.url,
+            chapterName = state.currentChapter.name,
+            pageIndex = pageIndex,
+            totalPages = state.pages.size,
+            sourceName = sourceName,
+            mangaTitle = manga.title,
+            thumbnailUrl = manga.thumbnailUrl,
+        )
+        viewModelScope.launch {
+            runCatching {
+                withContext(Dispatchers.IO) { saveProgressAction(progress) }
+            }
+        }
+    }
+
+    private fun persistReaderSettings() {
+        val state = uiState.value
+        val snapshot = MangaReaderSettings(
+            readingMode = state.readingMode,
+            fitMode = state.fitMode,
+            zoomScale = state.zoomScale,
+            webtoonGapDp = state.webtoonGapDp,
+            backdrop = state.backdrop,
+            showCornerIndicator = state.showCornerIndicator,
+        )
+        viewModelScope.launch {
+            runCatching {
+                withContext(Dispatchers.IO) { saveSettingsAction(snapshot) }
+            }
+        }
+    }
+
+    override fun dispose() {
+        chapterJob?.cancel()
+        hydrateChaptersJob?.cancel()
+        activePageJobs.values.forEach { it.cancel() }
+        activePageJobs.clear()
+        super.dispose()
+    }
+
+    companion object {
+        internal fun normalizeAscending(
+            chapters: List<MihonChapterDto>,
+            fallbackChapter: MihonChapterDto,
+        ): List<MihonChapterDto> {
+            val base = chapters.ifEmpty { listOf(fallbackChapter) }
+            return MangaDetailsViewModel.orderChaptersForDisplay(base, descending = false)
+        }
+
+        internal fun buildSpreadRanges(pages: List<MangaReaderPageState>): List<IntRange> {
+            if (pages.isEmpty()) return emptyList()
+            val spreads = mutableListOf<IntRange>()
+            var idx = 0
+            while (idx < pages.size) {
+                val first = pages[idx]
+                if (first.isWideSpread || idx + 1 >= pages.size) {
+                    spreads.add(idx..idx)
+                    idx += 1
+                } else {
+                    val second = pages[idx + 1]
+                    if (second.isWideSpread) {
+                        spreads.add(idx..idx)
+                        idx += 1
+                    } else {
+                        spreads.add(idx..(idx + 1))
+                        idx += 2
+                    }
+                }
+            }
+            return spreads
+        }
+
+        internal fun normalizeTargetForMode(
+            rawIndex: Int,
+            pages: List<MangaReaderPageState>,
+            mode: MangaReadingMode,
+        ): Int {
+            if (pages.isEmpty()) return 0
+            val clamped = rawIndex.coerceIn(0, pages.lastIndex)
+            if (!mode.isDoublePage) return clamped
+            val spreads = buildSpreadRanges(pages)
+            return spreads.firstOrNull { clamped in it }?.first ?: clamped
+        }
+
+        internal fun matchChapter(
+            chapters: List<MihonChapterDto>,
+            target: MihonChapterDto,
+        ): MihonChapterDto? {
+            return chapters.firstOrNull { it.url == target.url }
+                ?: chapters.firstOrNull {
+                    target.chapterNumber >= 0f &&
+                        it.chapterNumber >= 0f &&
+                        it.chapterNumber == target.chapterNumber
+                }
+                ?: chapters.firstOrNull { it.name.equals(target.name, ignoreCase = true) }
+        }
+    }
+}

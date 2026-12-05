@@ -43,6 +43,7 @@ dependencies {
     implementation(project(":android-stubs"))
 
     implementation(project(":plugin-runtime"))
+    implementation(project(":mihon-ipc"))
     implementation(project(":player-abstraction"))
     implementation(project(":common"))
 
@@ -193,7 +194,10 @@ compose.desktop {
     }
 }
 
+val mihonWorkerLibsDir = project(":mihon-worker").layout.buildDirectory.dir("mihon-worker-libs")
+
 tasks.matching { it.name == "run" }.configureEach {
+    dependsOn(":mihon-worker:syncWorkerLibs")
     val runTask = this as JavaExec
     runTask.jvmArgs(
         "-Xms64m",
@@ -203,6 +207,7 @@ tasks.matching { it.name == "run" }.configureEach {
         "-XX:CICompilerCount=2",
         "-Djna.library.path=${project.file("appResources/windows/mpv").absolutePath};${project.file("appResources/windows/jni").absolutePath}",
         "-Djava.library.path=${project.file("appResources/windows/jni").absolutePath}",
+        "-Dmihon.worker.libs.dir=${mihonWorkerLibsDir.get().asFile.absolutePath}",
         "-Dcloudstream.version=$resolvedAppVersion",
     )
 }
@@ -315,14 +320,26 @@ tasks.matching { it.name.contains("RuntimeImage", ignoreCase = true) }.configure
     }
 }
 
+fun syncPackagedMihonWorkerLibs(appResourcesDir: File) {
+    val srcDir = mihonWorkerLibsDir.get().asFile
+    if (!srcDir.exists()) return
+    val targetDir = File(appResourcesDir, "mihon-worker-libs")
+    if (!targetDir.exists()) targetDir.mkdirs()
+    srcDir.copyRecursively(targetDir, overwrite = true)
+}
+
 tasks.matching { it.name == "createDistributable" }.configureEach {
+    dependsOn(":mihon-worker:syncWorkerLibs")
     doLast {
         val runtimeBin = project.file("build/compose/binaries/main/app/CloudStream-Desktop/runtime/bin")
         injectWorkerExecutables(runtimeBin)
+        val appResourcesDir = project.file("build/compose/binaries/main/app/CloudStream-Desktop/app/resources")
+        syncPackagedMihonWorkerLibs(appResourcesDir)
     }
 }
 
 tasks.matching { it.name.startsWith("package") && !it.name.contains("Portable") }.configureEach {
+    dependsOn(":mihon-worker:syncWorkerLibs")
     doFirst {
         val composeDir = project.file("build/compose")
         if (composeDir.exists()) {
@@ -331,11 +348,18 @@ tasks.matching { it.name.startsWith("package") && !it.name.contains("Portable") 
                 .forEach { binDir ->
                     injectWorkerExecutables(binDir)
                 }
+            composeDir.walkTopDown()
+                .filter { it.isDirectory && it.name == "resources" && File(it.parentFile, "CloudStream-Desktop.cfg").exists() }
+                .forEach { resDir ->
+                    syncPackagedMihonWorkerLibs(resDir)
+                }
         }
     }
 }
 
 tasks.withType<Test> {
+    dependsOn(":mihon-worker:syncWorkerLibs")
+    systemProperty("mihon.worker.libs.dir", mihonWorkerLibsDir.get().asFile.absolutePath)
     useJUnitPlatform {
         // Exclude integration tests that require native binaries (e.g. libmpv-2.dll)
         // Run them manually with: ./gradlew :desktop-app:test -Dtags=native

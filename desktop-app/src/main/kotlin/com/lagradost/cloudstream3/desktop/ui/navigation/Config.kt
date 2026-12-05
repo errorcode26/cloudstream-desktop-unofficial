@@ -67,4 +67,18 @@ sealed class Config {
         val profileId: Int? = null,
         val switchOnCreate: Boolean = false,
     ) : Config()
+    data object MangaHome : Config()
+    data class MangaDetails(
+        val sourceId: Long,
+        val sourceName: String,
+        val manga: com.lagradost.mihon.ipc.MihonMangaDto,
+    ) : Config()
+    data class MangaReader(
+        val sourceId: Long,
+        val sourceName: String,
+        val manga: com.lagradost.mihon.ipc.MihonMangaDto,
+        val chapter: com.lagradost.mihon.ipc.MihonChapterDto,
+        val chapters: List<com.lagradost.mihon.ipc.MihonChapterDto>,
+        val initialPageIndex: Int = 0,
+    ) : Config()
 }

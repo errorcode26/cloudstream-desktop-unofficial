@@ -41,6 +41,9 @@ fun ExtensionCard(
     showSettings: Boolean = false,
     onSettingsClick: () -> Unit = {},
     modifier: Modifier = Modifier,
+    versionText: String? = null,
+    hasUpdate: Boolean = false,
+    onUpdateClick: (() -> Unit)? = null,
 ) {
     var showConfirmDialog by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(false) }
 
@@ -144,7 +147,7 @@ fun ExtensionCard(
                             ""
                         }
                         Text(
-                            text = "v$version" + if (sizeStr.isNotEmpty()) " • $sizeStr" else "",
+                            text = "v${versionText?.takeIf { it.isNotBlank() } ?: version}" + if (sizeStr.isNotEmpty()) " • $sizeStr" else "",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.primary,
                             fontWeight = FontWeight.Medium,
@@ -229,16 +232,29 @@ fun ExtensionCard(
                     if (!tvTypes.isNullOrEmpty()) {
                         tvTypes.take(3).forEach { type ->
                             val isTorrent = type.contains("Torrent", ignoreCase = true)
+                            val isAdult = type.equals("18+", ignoreCase = true) || type.equals("NSFW", ignoreCase = true)
                             Surface(
                                 shape = RoundedCornerShape(6.dp),
-                                color = if (isTorrent) Color(0xFFF59E0B).copy(alpha = 0.18f) else MaterialTheme.colorScheme.surface.copy(alpha = 0.8f),
-                                border = if (isTorrent) androidx.compose.foundation.BorderStroke(1.dp, Color(0xFFF59E0B).copy(alpha = 0.4f)) else null,
+                                color = when {
+                                    isTorrent -> Color(0xFFF59E0B).copy(alpha = 0.18f)
+                                    isAdult -> MaterialTheme.colorScheme.error.copy(alpha = 0.16f)
+                                    else -> MaterialTheme.colorScheme.surface.copy(alpha = 0.8f)
+                                },
+                                border = when {
+                                    isTorrent -> androidx.compose.foundation.BorderStroke(1.dp, Color(0xFFF59E0B).copy(alpha = 0.4f))
+                                    isAdult -> androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.4f))
+                                    else -> null
+                                },
                             ) {
                                 Text(
                                     text = if (isTorrent) "⚡ $type" else type,
                                     style = MaterialTheme.typography.labelSmall,
-                                    color = if (isTorrent) Color(0xFFF59E0B) else MaterialTheme.colorScheme.onSurfaceVariant,
-                                    fontWeight = if (isTorrent) FontWeight.SemiBold else FontWeight.Normal,
+                                    color = when {
+                                        isTorrent -> Color(0xFFF59E0B)
+                                        isAdult -> MaterialTheme.colorScheme.error
+                                        else -> MaterialTheme.colorScheme.onSurfaceVariant
+                                    },
+                                    fontWeight = if (isTorrent || isAdult) FontWeight.SemiBold else FontWeight.Normal,
                                     modifier = Modifier.padding(horizontal = 6.dp, vertical = 3.dp),
                                     maxLines = 1,
                                     overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
@@ -251,46 +267,65 @@ fun ExtensionCard(
                 Spacer(modifier = Modifier.width(8.dp))
 
                 // Actions
-                if (onUninstallClick != null && isInstalled) {
-                    DesktopOutlinedButton(
-                        onClick = { showConfirmDialog = true },
-                        modifier = Modifier.height(32.dp),
-                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
-                        colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error),
-                        border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.6f)),
-                        shape = com.lagradost.cloudstream3.desktop.ui.theme.LocalDesktopButtonShapes.current.compact,
-                    ) {
-                        Text("Uninstall", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
-                    }
-                } else if (isInstalled || installStatus == "Installed") {
-                    Surface(
-                        shape = RoundedCornerShape(8.dp),
-                        color = androidx.compose.ui.graphics.Color(0xFF1B4D2E).copy(alpha = 0.6f),
-                    ) {
-                        Text(
-                            text = "Installed ✓",
-                            color = androidx.compose.ui.graphics.Color(0xFF81C784),
-                            style = MaterialTheme.typography.labelMedium,
-                            fontWeight = FontWeight.Bold,
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                        )
-                    }
+                if (isInstalling) {
+                    CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp)
                 } else {
-                    DesktopFilledTonalButton(
-                        onClick = onInstallClick,
-                        enabled = !isInstalling,
-                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 0.dp),
-                        modifier = Modifier.height(32.dp),
-                        shape = com.lagradost.cloudstream3.desktop.ui.theme.LocalDesktopButtonShapes.current.compact,
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        if (isInstalling) {
-                            CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp)
+                        if (hasUpdate && onUpdateClick != null) {
+                            DesktopFilledTonalButton(
+                                onClick = onUpdateClick,
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
+                                modifier = Modifier.height(32.dp),
+                                shape = com.lagradost.cloudstream3.desktop.ui.theme.LocalDesktopButtonShapes.current.compact,
+                            ) {
+                                Text(
+                                    "↑ Update",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.Bold,
+                                )
+                            }
+                        }
+                        if (onUninstallClick != null && isInstalled) {
+                            DesktopOutlinedButton(
+                                onClick = { showConfirmDialog = true },
+                                modifier = Modifier.height(32.dp),
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
+                                colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error),
+                                border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.6f)),
+                                shape = com.lagradost.cloudstream3.desktop.ui.theme.LocalDesktopButtonShapes.current.compact,
+                            ) {
+                                Text("Uninstall", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
+                            }
+                        } else if (isInstalled || installStatus == "Installed") {
+                            Surface(
+                                shape = RoundedCornerShape(8.dp),
+                                color = androidx.compose.ui.graphics.Color(0xFF1B4D2E).copy(alpha = 0.6f),
+                            ) {
+                                Text(
+                                    text = "Installed ✓",
+                                    color = androidx.compose.ui.graphics.Color(0xFF81C784),
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.Bold,
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                )
+                            }
                         } else {
-                            Text(
-                                "+ Install",
-                                style = MaterialTheme.typography.labelMedium,
-                                fontWeight = FontWeight.Bold,
-                            )
+                            DesktopFilledTonalButton(
+                                onClick = onInstallClick,
+                                enabled = !isInstalling,
+                                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 0.dp),
+                                modifier = Modifier.height(32.dp),
+                                shape = com.lagradost.cloudstream3.desktop.ui.theme.LocalDesktopButtonShapes.current.compact,
+                            ) {
+                                Text(
+                                    "+ Install",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.Bold,
+                                )
+                            }
                         }
                     }
                 }

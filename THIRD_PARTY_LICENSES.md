@@ -1,13 +1,18 @@
 # Third-Party Licenses & Attributions
 
-CloudStream Desktop is distributed under the [GNU General Public License v3.0](LICENSE) (see [NOTICE](NOTICE) for project copyright and upstream notices). It incorporates or interfaces with the open-source projects, runtimes, and Creative Commons assets below.
+CloudStream Desktop is distributed under the [GNU General Public License v3.0](LICENSE) (see [NOTICE](NOTICE) for project copyright and upstream notices, and [ATTRIBUTIONS.md](ATTRIBUTIONS.md) for upstream project/UI design acknowledgments). It incorporates or interfaces with the open-source projects, runtimes, shaders, and Creative Commons assets below.
 
 ---
 
-## Upstream Project & Open Specifications
+## Upstream Projects, Engine Specs & Compatibility Layers
 
 - **[CloudStream-3](https://github.com/Lagradost/CloudStream-3)** & **[`recloudstream/cloudstream`](https://github.com/recloudstream/cloudstream)** (tracked in `android-reference/`): Original Android project and core `:library` interfaces (`MainAPI`, extractors, metaproviders) — **GNU GPL v3.0**.
-- **[Stremio Addon SDK Specification](https://github.com/Stremio/stremio-addon-sdk)**: Open HTTP/JSON protocol specification used as the basis for native addon client compatibility.
+- **[Mihon](https://github.com/mihonapp/mihon)**, **[Tachiyomi](https://github.com/tachiyomiorg/tachiyomi)** & **[TachiyomiSY](https://github.com/jobobby04/TachiyomiSY)**: Extension source/network interfaces (`eu.kanade.tachiyomi.*`), DoH preset definitions (`DohProviders.kt`), path sanitization (`SafePath.kt`), and RxJava coroutine bridge (`RxCoroutineBridge.kt`) — **MPL-2.0 / Apache-2.0**.
+- **[Suwayomi-Server (`Tachidesk`) & AndroidCompat](https://github.com/Suwayomi/Suwayomi-Server)**: Desktop `android-jar` stub dependency, `xyz.nulldev.androidcompat` shims (originally by Andy Bao / `nulldev`), and `suwayomi.tachidesk` bytecode/HTTP utilities (`:mihon-compat`, `:mihon-runtime`) — **Apache-2.0 / MPL-2.0**.
+- **[Stremio Addon SDK Specification](https://github.com/Stremio/stremio-addon-sdk)**: Open HTTP/JSON protocol specification used as the basis for native addon client compatibility — **MIT / Open Spec**.
+- **[Nuvio (`NuvioMedia`)](https://github.com/NuvioMedia)**: UI/UX layout concepts and media browsing design inspiration — **GNU GPL v3.0**.
+- **[Android Open Source Project (AOSP) / AndroidX](https://android.googlesource.com/)**: Adapted compatibility classes in `:mihon-compat` & `:android-stubs` (`Uri`, `MimeUtils`, `JSONTokener`, `Base64`, `LruCache`, `androidx.preference.*`, `SupportSQLite*`, XML serializers, and `SqliteWrapper` with `Esmertec AG`) — **Apache-2.0**.
+- **Square Duktape API & `tachiyomi-extensions` Stub**: `com.squareup.duktape.*` interfaces (`Copyright (C) 2015 Square, Inc.`) and stub bridge in `:mihon-compat` — **Apache-2.0**.
 
 ---
 
@@ -23,23 +28,42 @@ License details follow each component's upstream repository or Maven artifact PO
 | **[Haze](https://github.com/chrisbanes/haze)** (`dev.chrisbanes.haze`) | Real-time backdrop frosted glass / blur effects | Apache-2.0 |
 | **[Decompose](https://github.com/arkivanov/Decompose)** | Lifecycle-aware screen navigation & state components | Apache-2.0 |
 | **[Coil 3](https://github.com/coil-kt/coil)** (`coil-compose`, `coil-network-okhttp`, `coil-svg`) | Asynchronous image & SVG loading | Apache-2.0 |
-| **[Dex2jar](https://github.com/pxb1988/dex2jar)** (`de.femtopedia.dex2jar:dex-tools`) | Dalvik bytecode translation to JVM bytecode | Apache-2.0 |
+| **[Anime4K](https://github.com/bloc97/Anime4K)** (`Copyright (c) 2019-2021 bloc97`) | Bundled v4.0 GLSL restoration & upscaling shaders (`desktop-app/src/main/resources/shaders/`) | MIT |
+| **[Dex2jar](https://github.com/pxb1988/dex2jar)** / **[`femtopedia/dex2jar`](https://github.com/ThexXTURBOXx/dex2jar)** (`de.femtopedia.dex2jar`) | Dalvik bytecode translation to JVM bytecode | Apache-2.0 |
 | **[NewPipeExtractor](https://github.com/TeamNewPipe/NewPipeExtractor)** | Upstream media extractor utilities (via `:library` & `:desktop-app`) | GPL-3.0 |
-| **[Mozilla Rhino](https://github.com/mozilla/rhino)** | Embedded JavaScript evaluation runtime | MPL-2.0 |
+| **[Mozilla Rhino](https://github.com/mozilla/rhino)** & **[GraalVM Polyglot JS](https://github.com/oracle/graaljs)** | Embedded JavaScript evaluation runtimes (`:plugin-runtime`, `:mihon-compat`) | MPL-2.0 / UPL-1.0 |
+| **[Koin](https://insert-koin.io/)** (`koin-core`) & **[`injekt-koin`](https://github.com/null2264/injekt-koin)** | Dependency injection compatibility for extensions (`:mihon-runtime`, `:mihon-compat`) | Apache-2.0 |
 | **[NiceHttp](https://github.com/Blatzar/NiceHttp)** | Kotlin HTTP wrapper used by upstream contracts | MIT |
-| **[OkHttp](https://square.github.io/okhttp/)** (`okhttp`, `okhttp-dnsoverhttps`, `mockwebserver`) | HTTP/2 client, DoH resolver, and HTTP test server | Apache-2.0 |
+| **[OkHttp](https://square.github.io/okhttp/)** (`okhttp`, `okhttp-dnsoverhttps`, `okhttp-brotli`, `okhttp-zstd`, `mockwebserver`) | HTTP/2 client, DoH resolver, compression codecs, and HTTP test server | Apache-2.0 |
+| **[Okio](https://square.github.io/okio/)** & **[`kotlin-coroutines-okhttp`](https://github.com/gildor/kotlin-coroutines-okhttp)** | Buffered I/O primitives and OkHttp async coroutine helpers | Apache-2.0 |
+| **[RxJava](https://github.com/ReactiveX/RxJava)** (`1.x`) | Reactive extensions compatibility for Mihon extensions (`:mihon-compat`, `:mihon-runtime`) | Apache-2.0 |
+| **[Jsoup](https://jsoup.org/)** | HTML parsing and DOM extraction (`:library`, `:mihon-runtime`, `:mihon-compat`) | MIT |
+| **[Ksoup](https://github.com/fleeksoft/ksoup)** | Multiplatform HTML parser used in `:library` | Apache-2.0 |
+| **[cryptography-kotlin](https://github.com/whyoleg/cryptography-kotlin)** | Multiplatform cryptographic primitives used in `:library` | Apache-2.0 |
 | **[Ktor](https://ktor.io/)** (`ktor-server-core`, `ktor-server-netty`) | Embedded local stream/subtitle proxy server | Apache-2.0 |
 | **[SQLDelight](https://github.com/cashapp/sqldelight)** (`sqlite-driver`, `coroutines-extensions`) | Type-safe SQLite database and schema generation | Apache-2.0 |
 | **[JNA](https://github.com/java-native-access/jna)** (`jna`, `jna-platform`) | Native interop for `libmpv` and Win32 APIs | Apache-2.0 / LGPL-2.1+ |
-| **[ObjectWeb ASM](https://asm.ow2.io/)** (`asm`, `asm-tree`, `asm-commons`) | Bytecode scanning & verification | BSD-3-Clause |
+| **[ObjectWeb ASM](https://asm.ow2.io/)** (`asm`, `asm-tree`, `asm-commons`) | Bytecode scanning, remapping & verification | BSD-3-Clause |
 | **[Bouncy Castle](https://www.bouncycastle.org/)** (`bcprov-jdk18on`) | JVM cryptographic provider support | MIT (Bouncy Castle License) |
 | **[Conscrypt](https://github.com/google/conscrypt)** (`conscrypt-openjdk-uber`) | TLS / JSSE security provider | Apache-2.0 |
-| **[apk-parser](https://github.com/hsiafan/apk-parser)** (`net.dongliu:apk-parser`) | Android XML / manifest inspection for plugin discovery | BSD-2-Clause |
-| **[Jackson](https://github.com/FasterXML/jackson)** & **[Gson](https://github.com/google/gson)** | JSON serialization & plugin compatibility | Apache-2.0 |
+| **[apk-parser](https://github.com/hsiafan/apk-parser)** (`net.dongliu:apk-parser`), **[Aliucord/axml](https://github.com/Aliucord/axml)** & **Android `apksig`** | Android XML, manifest & APK inspection for plugin discovery | BSD-2-Clause / Apache-2.0 |
+| **[TwelveMonkeys ImageIO](https://github.com/haraldk/TwelveMonkeys)** & **[`webp-imageio`](https://github.com/usefulness/webp-imageio)** | Extended JPEG / WebP image codec support (`:mihon-compat`) | BSD-3-Clause / Apache-2.0 |
+| **[Jackson](https://github.com/FasterXML/jackson)**, **[Gson](https://github.com/google/gson)**, **[xmlutil](https://github.com/pdvrieze/xmlutil)** & **[XmlPull](http://www.xmlpull.org/)** | JSON & XML serialization/parsing for host and extensions | Apache-2.0 / Public Domain |
+| **[multiplatform-settings](https://github.com/russhwolf/multiplatform-settings)** & **[cache4k](https://github.com/ReactiveCircus/cache4k)** | Key-value preference shims & in-memory caching (`:mihon-compat`, `:mihon-runtime`) | Apache-2.0 / MIT |
+| **[ICU4J](https://icu.unicode.org/)** & **[java-nat-sort](https://github.com/gpanther/java-nat-sort)** | Unicode formatting/localization and natural sorting (`:mihon-compat`, `:mihon-runtime`) | Unicode License / Public Domain |
 | **[org.json](https://github.com/stleary/JSON-java)** | JSON compatibility for plugins (`JSONObject` / `JSONArray`) | Public Domain / JSON License |
-| **[Clikt](https://github.com/ajalt/clikt)** | Sandbox CLI harness parsing (`plugin-sandbox`) | Apache-2.0 |
-| **[SLF4J](https://www.slf4j.org/)** & **[Logback](https://logback.qos.ch/)** | Runtime logging facade & appenders | MIT / EPL-1.0 / LGPL-2.1 |
-| **[Microsoft Edge WebView2](https://developer.microsoft.com/en-us/microsoft-edge/webview2/)** | Embedded transparent browser overlay for player UI & verification | Microsoft Edge WebView2 SDK / Runtime Terms |
+| **[Clikt](https://github.com/ajalt/clikt)** | CLI argument parsing | Apache-2.0 |
+| **[yt-dlp](https://github.com/yt-dlp/yt-dlp)** & **[TorrServer](https://github.com/YouROK/TorrServer)** | Optional user-managed companion binaries for stream resolution / P2P playback | Unlicense / GPL-3.0 |
+| **[SLF4J](https://www.slf4j.org/)**, **[kotlin-logging](https://github.com/oshai/kotlin-logging)** & **[Logback](https://logback.qos.ch/)** | Runtime logging facades & appenders | MIT / Apache-2.0 / EPL-1.0 / LGPL-2.1 |
+| **[Microsoft Edge WebView2](https://developer.microsoft.com/en-us/microsoft-edge/webview2/) & ANTLR** | Embedded transparent browser overlay (`desktop-app/src/main/cpp/webview2/`) | Microsoft Edge WebView2 SDK Terms / BSD-3-Clause (`ANTLR` notice) |
+
+---
+
+## Bundled Fonts & Badge Artwork
+
+- **Metadata / Rating Badge Pack (`desktop-app/src/main/resources/badges/LICENSE-FR-BADGES.txt`)**: **MIT License** (`Copyright (c) 2026 farizmohd70`)
+- **DM Sans, Inter, Manrope, Nunito, Outfit, Plus Jakarta Sans & Poppins** (`desktop-app/src/main/resources/fonts/`): **SIL Open Font License 1.1**
+- **Roboto** (`desktop-app/src/main/resources/fonts/`): **Apache-2.0**
 
 ---
 

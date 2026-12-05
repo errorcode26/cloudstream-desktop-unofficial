@@ -453,6 +453,9 @@ fun CloudstreamApp(rootComponent: RootComponent) {
                                     is RootComponent.Child.FullCast -> "${activeInstance.component.config.mediaTitle} - Cast & Crew"
                                     is RootComponent.Child.Links -> activeInstance.component.config.loadResponse?.name?.let { "Sources: $it" } ?: "Sources"
                                     is RootComponent.Child.ProfileEdit -> if (activeInstance.component.config.profileId == null) "Create Profile" else "Edit Profile"
+                                    is RootComponent.Child.MangaHome -> "Manga"
+                                    is RootComponent.Child.MangaDetails -> activeInstance.component.config.manga.title
+                                    is RootComponent.Child.MangaReader -> "${activeInstance.component.config.manga.title} - ${activeInstance.component.config.chapter.name}"
                                 }
                             }
 
@@ -474,6 +477,15 @@ fun CloudstreamApp(rootComponent: RootComponent) {
                                         }
                                         is RootComponent.Child.Links -> {
                                             com.lagradost.cloudstream3.desktop.discord.DiscordRpcManager.updateBrowsing("Sources", activeInstance.component.config.loadResponse?.name)
+                                        }
+                                        is RootComponent.Child.MangaDetails -> {
+                                            com.lagradost.cloudstream3.desktop.discord.DiscordRpcManager.updateBrowsing("Manga", activeInstance.component.config.manga.title)
+                                        }
+                                        is RootComponent.Child.MangaReader -> {
+                                            com.lagradost.cloudstream3.desktop.discord.DiscordRpcManager.updateBrowsing(
+                                                "Reading ${activeInstance.component.config.manga.title}",
+                                                activeInstance.component.config.chapter.name,
+                                            )
                                         }
                                         else -> {
                                             com.lagradost.cloudstream3.desktop.discord.DiscordRpcManager.updateBrowsing(title)
@@ -501,10 +513,13 @@ fun CloudstreamApp(rootComponent: RootComponent) {
                                     is RootComponent.Child.FullCast -> false // FullCast manually pads itself
                                     is RootComponent.Child.Links -> false // Links is full-bleed
                                     is RootComponent.Child.ProfileEdit -> false // ProfileEdit is full-bleed
+                                    is RootComponent.Child.MangaDetails -> false // MangaDetails uses DesktopDrilldownScaffold
+                                    is RootComponent.Child.MangaReader -> false // MangaReader uses DesktopDrilldownScaffold
                                     is RootComponent.Child.Home -> false // Home needs full-bleed for Hero
                                     is RootComponent.Child.Explore -> false // Explore needs full-bleed for Hero
                                     is RootComponent.Child.Search -> false // Search manages full-width centering & dock clearance
                                     is RootComponent.Child.CategoryGrid -> false // CategoryGrid manages its own dock clearance
+                                    is RootComponent.Child.MangaHome -> false // MangaHome manages its own floating header & dock clearance
                                     else -> true
                                 }
                             }
@@ -515,6 +530,8 @@ fun CloudstreamApp(rootComponent: RootComponent) {
                                 is RootComponent.Child.FullCast -> false
                                 is RootComponent.Child.Links -> false
                                 is RootComponent.Child.ProfileEdit -> false
+                                is RootComponent.Child.MangaDetails -> false
+                                is RootComponent.Child.MangaReader -> false
                                 else -> true
                             }
                             val showTopBar = !isShowingProfileSelector && when (activeInstance) {
@@ -524,6 +541,8 @@ fun CloudstreamApp(rootComponent: RootComponent) {
                                 is RootComponent.Child.FullCast -> false
                                 is RootComponent.Child.Links -> false
                                 is RootComponent.Child.ProfileEdit -> false
+                                is RootComponent.Child.MangaDetails -> false
+                                is RootComponent.Child.MangaReader -> false
                                 else -> true
                             }
 
@@ -722,6 +741,7 @@ fun CloudstreamApp(rootComponent: RootComponent) {
                                                             onNavigate = { config -> rootComponent.bringToFront(config) },
                                                             initialTab = child.component.initialTab,
                                                             viewModel = child.component.viewModel,
+                                                            mihonViewModel = child.component.mihonViewModel,
                                                         )
                                                     }
                                                     is RootComponent.Child.Library -> {
@@ -891,6 +911,25 @@ fun CloudstreamApp(rootComponent: RootComponent) {
                                                     }
                                                     is RootComponent.Child.ProfileEdit -> {
                                                         com.lagradost.cloudstream3.desktop.ui.screens.profile.ProfileEditScreen(
+                                                            viewModel = child.component.viewModel,
+                                                            onBack = { rootComponent.pop() },
+                                                        )
+                                                    }
+                                                    is RootComponent.Child.MangaHome -> {
+                                                        com.lagradost.cloudstream3.desktop.ui.screens.manga.MangaHomeScreen(
+                                                            viewModel = child.component.viewModel,
+                                                            onNavigate = { config -> rootComponent.bringToFront(config) },
+                                                        )
+                                                    }
+                                                    is RootComponent.Child.MangaDetails -> {
+                                                        com.lagradost.cloudstream3.desktop.ui.screens.manga.MangaDetailsScreen(
+                                                            viewModel = child.component.viewModel,
+                                                            onBack = { rootComponent.pop() },
+                                                            onNavigate = { config -> rootComponent.bringToFront(config) },
+                                                        )
+                                                    }
+                                                    is RootComponent.Child.MangaReader -> {
+                                                        com.lagradost.cloudstream3.desktop.ui.screens.manga.MangaReaderScreen(
                                                             viewModel = child.component.viewModel,
                                                             onBack = { rootComponent.pop() },
                                                         )

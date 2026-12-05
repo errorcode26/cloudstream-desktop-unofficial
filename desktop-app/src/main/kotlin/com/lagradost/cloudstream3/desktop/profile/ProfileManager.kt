@@ -238,6 +238,7 @@ object ProfileManager {
             DesktopDataStore.clearAllEpisodeRatings(profileId = id)
             com.lagradost.cloudstream3.syncproviders.AccountManager.clearTrackerAccountsForProfile(id)
             com.lagradost.cloudstream3.desktop.repo.ProfileExtensionStore.removeProfileDataAndSweep(id)
+            com.lagradost.cloudstream3.desktop.repo.mihon.MihonRepositoryManager.removeProfileDataAndSweep(id)
             if (wasActive) {
                 com.lagradost.cloudstream3.desktop.init.reloadPluginsForActiveProfile()
             }

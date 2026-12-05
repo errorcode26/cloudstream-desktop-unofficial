@@ -218,16 +218,17 @@ class StreamFilterAndTagsTest {
 
     @Test
     fun testStreamFilterHelper_AddonStreamsPartitionCorrectly() {
+        val installedAddons = listOf("Addon Alpha", "Addon Beta")
         val addonCases = listOf(
-            createLink(name = "⚡ [TB ⚡] WEB-DL 4K", source = "Duck Streams (AIOStreams)"),
-            createLink(name = "[RD ⚡] 1080p BluRay", source = "Torrentio"),
-            createLink(name = "Movie", source = "MediaFusion"),
-            createLink(name = "Movie", source = "Comet"),
+            createLink(name = "⚡ [TB ⚡] WEB-DL 4K", source = "Cloud Streams"),
+            createLink(name = "[RD ⚡] 1080p BluRay", source = "Resolver"),
+            createLink(name = "Movie", source = "Addon Alpha"),
+            createLink(name = "Movie", source = "Addon Beta"),
         )
 
         addonCases.forEach { link ->
             assertTrue(
-                StreamFilterHelper.isAddonStream(link),
+                StreamFilterHelper.isAddonStream(link, installedAddons),
                 "Stream '${link.name}' from '${link.source}' must be recognized as Addon",
             )
         }

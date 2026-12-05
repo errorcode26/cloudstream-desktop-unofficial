@@ -12,6 +12,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Explore
 import androidx.compose.material.icons.filled.Folder
+import androidx.compose.material.icons.automirrored.filled.MenuBook
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.Public
@@ -37,6 +38,8 @@ import com.lagradost.cloudstream3.desktop.ui.components.desktopInteractiveFocus
 import com.lagradost.cloudstream3.desktop.ui.navigation.Config
 import com.lagradost.cloudstream3.desktop.ui.screens.extensions.contract.ExtensionsUiEffect
 import com.lagradost.cloudstream3.desktop.ui.screens.extensions.contract.ExtensionsUiEvent
+import com.lagradost.cloudstream3.desktop.ui.screens.extensions.mihon.MihonExtensionsUiEvent
+import com.lagradost.cloudstream3.desktop.ui.screens.extensions.mihon.MihonExtensionsViewModel
 import com.lagradost.cloudstream3.desktop.ui.screens.settings.SettingsAddons
 import com.lagradost.common.storage.DesktopDataStore
 import kotlinx.coroutines.Dispatchers
@@ -47,6 +50,7 @@ fun ComposeExtensionScreen(
     initialTab: Int = 0,
     viewModel: ExtensionsViewModel,
     isInsideSettings: Boolean = false,
+    mihonViewModel: MihonExtensionsViewModel? = null,
 ) {
     data class ExtensionTabItem(
         val title: String,
@@ -54,17 +58,26 @@ fun ComposeExtensionScreen(
         val isExternal: Boolean = false,
     )
 
-    var selectedTab by remember(initialTab) { mutableStateOf(initialTab.coerceIn(0, 4)) }
+    var selectedTab by remember(initialTab) { mutableStateOf(initialTab.coerceIn(0, 5)) }
+    val ownedMihonViewModel = remember(mihonViewModel) {
+        if (mihonViewModel == null) MihonExtensionsViewModel() else null
+    }
+    DisposableEffect(ownedMihonViewModel) {
+        onDispose { ownedMihonViewModel?.dispose() }
+    }
+    val activeMihonViewModel = mihonViewModel ?: ownedMihonViewModel!!
     val tabs = remember {
         listOf(
             ExtensionTabItem("Browse Plugins", Icons.Default.Explore),
             ExtensionTabItem("Installed", PremiumIcons.Extensions),
             ExtensionTabItem("Repositories", Icons.Default.Folder),
             ExtensionTabItem("Stremio Addons", Icons.Default.Public, isExternal = true),
+            ExtensionTabItem("Manga (Mihon)", Icons.AutoMirrored.Filled.MenuBook),
             ExtensionTabItem("Update History", Icons.Default.Update),
         )
     }
     val uiState by viewModel.uiState.collectAsState()
+    val mihonUiState by activeMihonViewModel.uiState.collectAsState()
     val syncGen = uiState.syncGeneration
     val inspectedRepoName = uiState.inspectedRepoName
 
@@ -184,8 +197,9 @@ fun ComposeExtensionScreen(
                     }
                 }
 
-                // Active profile pill + Sync All Action Button (Visible on CS3 tabs)
+                // Active profile pill + Sync All Action Button (Visible on CS3 and Mihon tabs)
                 if (selectedTab != 3) {
+                    val isSyncingActiveTab = if (selectedTab == 4) mihonUiState.isSyncingRepos else uiState.isSyncing
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -219,8 +233,12 @@ fun ComposeExtensionScreen(
 
                         DesktopFilledTonalButton(
                             onClick = {
-                                if (!uiState.isSyncing) {
-                                    viewModel.onEvent(ExtensionsUiEvent.OnSyncAllRepos)
+                                if (!isSyncingActiveTab) {
+                                    if (selectedTab == 4) {
+                                        activeMihonViewModel.onEvent(MihonExtensionsUiEvent.OnSyncAllRepositories)
+                                    } else {
+                                        viewModel.onEvent(ExtensionsUiEvent.OnSyncAllRepos)
+                                    }
                                 }
                             },
                             contentPadding = if (isCompactHeight) PaddingValues(horizontal = 10.dp, vertical = 6.dp) else ButtonDefaults.ContentPadding,
@@ -229,7 +247,7 @@ fun ComposeExtensionScreen(
                                 contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
                             ),
                         ) {
-                            if (uiState.isSyncing) {
+                            if (isSyncingActiveTab) {
                                 CircularProgressIndicator(
                                     modifier = Modifier.size(16.dp),
                                     strokeWidth = 2.dp,
@@ -321,7 +339,11 @@ fun ComposeExtensionScreen(
                                 onNavigate = onNavigate,
                                 isInsideSettings = isInsideSettings,
                             )
-                            4 -> UpdateHistoryTab(viewModel = viewModel)
+                            4 -> MihonExtensionsTab(
+                                viewModel = activeMihonViewModel,
+                                onNavigate = onNavigate,
+                            )
+                            5 -> UpdateHistoryTab(viewModel = viewModel)
                         }
                     }
                 }

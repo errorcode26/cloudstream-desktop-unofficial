@@ -54,6 +54,9 @@ class ExtensionsComponent(
     rootInstanceKeeper: InstanceKeeper = componentContext.instanceKeeper,
 ) : ComponentContext by componentContext {
     val viewModel = rootInstanceKeeper.getOrCreate(key = "ExtensionsViewModel") { ExtensionsViewModel() }
+    val mihonViewModel = rootInstanceKeeper.getOrCreate(key = "MihonExtensionsViewModel") {
+        com.lagradost.cloudstream3.desktop.ui.screens.extensions.mihon.MihonExtensionsViewModel()
+    }
 }
 
 class LibraryComponent(
@@ -223,6 +226,46 @@ class ProfileEditComponent(
         com.lagradost.cloudstream3.desktop.ui.screens.profile.ProfileEditViewModel(
             profileId = config.profileId,
             switchOnSaveWhenCreated = config.switchOnCreate,
+        )
+    }
+}
+
+class MangaHomeComponent(
+    componentContext: ComponentContext,
+    rootInstanceKeeper: InstanceKeeper = componentContext.instanceKeeper,
+) : ComponentContext by componentContext {
+    val viewModel = rootInstanceKeeper.getOrCreate(key = "MangaHomeViewModel") {
+        com.lagradost.cloudstream3.desktop.ui.screens.manga.MangaHomeViewModel()
+    }
+}
+
+class MangaDetailsComponent(
+    componentContext: ComponentContext,
+    val config: Config.MangaDetails,
+) : ComponentContext by componentContext {
+    val viewModel = instanceKeeper.getOrCreate(key = "MangaDetails_${config.sourceId}_${config.manga.url}") {
+        com.lagradost.cloudstream3.desktop.ui.screens.manga.MangaDetailsViewModel(
+            sourceId = config.sourceId,
+            sourceName = config.sourceName,
+            initialManga = config.manga,
+        )
+    }
+}
+
+class MangaReaderComponent(
+    componentContext: ComponentContext,
+    val config: Config.MangaReader,
+) : ComponentContext by componentContext {
+    val viewModel = instanceKeeper.getOrCreate(
+        key = "MangaReader_${config.sourceId}_${config.manga.url}_${config.chapter.url}",
+    ) {
+        com.lagradost.cloudstream3.desktop.ui.screens.manga.MangaReaderViewModel(
+            sourceId = config.sourceId,
+            sourceName = config.sourceName,
+            manga = config.manga,
+            chapters = config.chapters,
+            initialChapter = config.chapter,
+            initialPageIndex = config.initialPageIndex,
         )
     }
 }

@@ -12,7 +12,7 @@ The authors, maintainers, and contributors do not host, store, index, cache, scr
 
 ## 2. Sole User Responsibility & Third-Party Extensions
 
-All extensions (`.cs3` / `.jar`), addon manifests, and repository URLs are installed, configured, and executed solely at the initiative and discretion of the end user. The project maintainers claim no affiliation with, ownership of, or control over any third-party extensions, external repositories, addon servers, or remote web endpoints.
+All extensions (`.cs3` / `.jar` / `.apk`), addon manifests, and repository URLs are installed, configured, and executed solely at the initiative and discretion of the end user. The project maintainers claim no affiliation with, ownership of, or control over any third-party extensions, external repositories, addon servers, or remote web endpoints.
 
 End users are solely and independently responsible for ensuring that their use of this software and any third-party extensions or addons complies with all applicable local, national, and international laws, copyright rules, and terms of service.
 

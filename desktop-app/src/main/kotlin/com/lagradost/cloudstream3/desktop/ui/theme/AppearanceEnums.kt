@@ -78,6 +78,7 @@ enum class DockItemKey(
 ) {
     HOME("home", "Home", "Main landing page with hero banner & catalogs", isRequired = true),
     EXPLORE("explore", "Explore", "Browse movies, series & anime catalogs by genre and year"),
+    MANGA("manga", "Manga", "Browse and read manga via Mihon extensions"),
     SEARCH("search", "Search", "Global search & provider explorer"),
     LIBRARY("library", "Library", "Bookmarked shows, movies, and custom lists"),
     DOWNLOADS("downloads", "Downloads", "Multi-threaded offline downloads & active queue"),
@@ -87,7 +88,7 @@ enum class DockItemKey(
     ;
 
     companion object {
-        val DEFAULT_ORDER = listOf(HOME, EXPLORE, SEARCH, LIBRARY, DOWNLOADS, SETTINGS, HISTORY, EXTENSIONS)
+        val DEFAULT_ORDER = listOf(HOME, EXPLORE, MANGA, SEARCH, LIBRARY, DOWNLOADS, SETTINGS, HISTORY, EXTENSIONS)
         val DEFAULT_DISABLED = setOf(HISTORY, EXTENSIONS)
 
         fun parseOrder(raw: String?): List<DockItemKey> {

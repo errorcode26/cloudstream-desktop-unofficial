@@ -90,11 +90,13 @@ object DiagnosticsRunner {
         }
     }
 
-    /** Test 4: TMDB API over HTTP/1.1 (our workaround protocol) */
+    /** Test 4: TMDB API over HTTP/1.1 (fallback protocol) */
     suspend fun testTmdbHttp11(): DiagnosticResult = runTest("TMDB API (HTTP/1.1)") {
+        val apiKey = com.lagradost.cloudstream3.desktop.ui.screens.details.TmdbEnrichmentService.TMDB_API_KEY
+        if (apiKey.isBlank()) return@runTest "Skipped (no TMDB API key configured)"
         val client = buildClient(protocols = listOf(Protocol.HTTP_1_1))
         val request = Request.Builder()
-            .url("https://api.tmdb.org/3/configuration?api_key=d56e51fb77b081a9cb5192571b7c679d")
+            .url("https://api.tmdb.org/3/configuration?api_key=$apiKey")
             .get()
             .build()
         val response = client.newCall(request).execute()
@@ -103,11 +105,13 @@ object DiagnosticsRunner {
         "HTTP ${response.code} — ${body.take(60)}..."
     }
 
-    /** Test 5: TMDB API over HTTP/2 (detects ISP blocking) */
+    /** Test 5: TMDB API over HTTP/2 */
     suspend fun testTmdbHttp2(): DiagnosticResult = runTest("TMDB API (HTTP/2)") {
+        val apiKey = com.lagradost.cloudstream3.desktop.ui.screens.details.TmdbEnrichmentService.TMDB_API_KEY
+        if (apiKey.isBlank()) return@runTest "Skipped (no TMDB API key configured)"
         val client = buildClient(protocols = listOf(Protocol.HTTP_2, Protocol.HTTP_1_1))
         val request = Request.Builder()
-            .url("https://api.tmdb.org/3/configuration?api_key=d56e51fb77b081a9cb5192571b7c679d")
+            .url("https://api.tmdb.org/3/configuration?api_key=$apiKey")
             .get()
             .build()
         val response = client.newCall(request).execute()

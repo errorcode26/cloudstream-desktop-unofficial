@@ -67,8 +67,6 @@ object DesktopTorrentEngine {
         if (provider == null) return false
         return provider.supportedTypes.any { it.name.contains("Torrent", ignoreCase = true) } ||
             provider.name.contains("torrent", ignoreCase = true) ||
-            provider.name.equals("yts", ignoreCase = true) ||
-            provider.mainUrl.contains("yts", ignoreCase = true) ||
             provider.mainUrl.contains("torrent", ignoreCase = true)
     }
 

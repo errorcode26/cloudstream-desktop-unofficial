@@ -51,6 +51,9 @@ class DefaultRootComponent(
                 is Config.ProfileEdit -> com.lagradost.cloudstream3.desktop.discord.DiscordRpcManager.updateBrowsing(
                     if (config.profileId == null) "Create Profile" else "Edit Profile",
                 )
+                is Config.MangaHome -> com.lagradost.cloudstream3.desktop.discord.DiscordRpcManager.updateBrowsing("Manga")
+                is Config.MangaDetails -> com.lagradost.cloudstream3.desktop.discord.DiscordRpcManager.updateBrowsing("Manga", config.manga.title)
+                is Config.MangaReader -> com.lagradost.cloudstream3.desktop.discord.DiscordRpcManager.updateBrowsing("Reading ${config.manga.title}", config.chapter.name)
             }
         }
     }
@@ -121,6 +124,24 @@ class DefaultRootComponent(
                     config = config,
                 ),
             )
+            is Config.MangaHome -> RootComponent.Child.MangaHome(
+                com.lagradost.cloudstream3.desktop.ui.navigation.components.MangaHomeComponent(
+                    componentContext = componentContext,
+                    rootInstanceKeeper = this.instanceKeeper,
+                ),
+            )
+            is Config.MangaDetails -> RootComponent.Child.MangaDetails(
+                com.lagradost.cloudstream3.desktop.ui.navigation.components.MangaDetailsComponent(
+                    componentContext = componentContext,
+                    config = config,
+                ),
+            )
+            is Config.MangaReader -> RootComponent.Child.MangaReader(
+                com.lagradost.cloudstream3.desktop.ui.navigation.components.MangaReaderComponent(
+                    componentContext = componentContext,
+                    config = config,
+                ),
+            )
         }
 
     override fun push(config: Config) {
@@ -145,6 +166,7 @@ class DefaultRootComponent(
                 navigation.replaceAll(Config.Home)
             }
             is Config.Explore,
+            is Config.MangaHome,
             is Config.Search,
             is Config.Library,
             is Config.Downloads,

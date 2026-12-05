@@ -113,12 +113,20 @@ class ActiveProviderRepositoryImpl(
     override val currentSelectedProvider: StateFlow<MainAPI?> = _currentSelectedProvider.asStateFlow()
 
     private val inFlightLoads = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+    private val stateLock = Any()
+    private val hasExplicitKeysUpdate = java.util.concurrent.atomic.AtomicBoolean(false)
 
     init {
-        // Initial load from storage
+        // Initial load from storage (aborts without overwriting if an explicit selection already ran)
         scope.launch(Dispatchers.IO) {
-            loadProfileKeysIntoState()
-            refreshProviders()
+            if (!hasExplicitKeysUpdate.get()) {
+                synchronized(stateLock) {
+                    if (!hasExplicitKeysUpdate.get()) {
+                        loadProfileKeysIntoStateLocked()
+                    }
+                }
+                refreshProviders()
+            }
         }
 
         // Re-sync whenever repositories/plugins change
@@ -129,7 +137,7 @@ class ActiveProviderRepositoryImpl(
         }
     }
 
-    private fun loadProfileKeysIntoState() {
+    private fun loadProfileKeysIntoStateLocked() {
         val savedKeys = DesktopDataStore.getProfileKey<List<String>>(PreferenceKeys.PREF_ACTIVE_PROVIDERS)
             ?: DesktopDataStore.getKey<List<String>>(PreferenceKeys.PREF_ACTIVE_PROVIDERS)
         val fallbackKey = DesktopDataStore.getProfileKey<String>(PreferenceKeys.PREF_SELECTED_PROVIDER)
@@ -138,8 +146,11 @@ class ActiveProviderRepositoryImpl(
     }
 
     override fun reloadForActiveProfile() {
-        loadProfileKeysIntoState()
-        _currentSelectedProvider.value = null
+        hasExplicitKeysUpdate.set(true)
+        synchronized(stateLock) {
+            loadProfileKeysIntoStateLocked()
+            _currentSelectedProvider.value = null
+        }
         refreshProviders()
     }
 
@@ -293,7 +304,10 @@ class ActiveProviderRepositoryImpl(
     }
 
     override fun setActiveProviders(keys: List<String>) {
-        _activeProviderKeys.value = keys
+        hasExplicitKeysUpdate.set(true)
+        synchronized(stateLock) {
+            _activeProviderKeys.value = keys
+        }
         refreshProviders()
 
         scope.launch(Dispatchers.IO) {

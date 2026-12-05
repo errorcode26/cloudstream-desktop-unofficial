@@ -115,7 +115,7 @@ object SettingsSearchIndex {
         SettingsSearchEntry("Japanese Voice Cast & Photos", LeafTab.INTEGRATIONS, listOf("voice", "cast", "seiyuu", "characters", "portraits", "photos", "anime"), subScreen = SettingsSubScreen.INTEGRATIONS_ANIME, uiLabel = "Japanese Voice Cast & Character Photos"),
         SettingsSearchEntry("Simulcast Schedules & Countdowns", LeafTab.INTEGRATIONS, listOf("simulcast", "air date", "countdown", "schedule", "locked", "episodes", "anime"), subScreen = SettingsSubScreen.INTEGRATIONS_ANIME, uiLabel = "Simulcast Schedules & Airing Countdowns"),
         SettingsSearchEntry("Anime Animation Studios", LeafTab.INTEGRATIONS, listOf("studio", "mappa", "ufotable", "madhouse", "bones", "badges", "anime"), subScreen = SettingsSubScreen.INTEGRATIONS_ANIME, uiLabel = "Animation Studio Badges"),
-        SettingsSearchEntry("Stremio Metadata & Catalogs", LeafTab.INTEGRATIONS, listOf("stremio", "addon", "manifest", "cinemeta", "cyberflix", "metadata", "catalogs"), uiLabel = "Stremio Community Addons"),
+        SettingsSearchEntry("Stremio Metadata & Catalogs", LeafTab.INTEGRATIONS, listOf("stremio", "addon", "manifest", "cinemeta", "metadata", "catalogs"), uiLabel = "Stremio Community Addons"),
         SettingsSearchEntry("Explore & Catalog Shelves", LeafTab.INTEGRATIONS, listOf("explore", "catalog", "shelves", "categories", "reorder", "hide category", "shelf titles"), subScreen = SettingsSubScreen.EXPLORE_CATALOGS, uiLabel = "Explore & Catalog Shelves"),
 
         // Network tab

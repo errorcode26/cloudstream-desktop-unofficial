@@ -28,5 +28,8 @@ interface RootComponent {
         class FullCast(val component: com.lagradost.cloudstream3.desktop.ui.navigation.components.FullCastComponent) : Child()
         class Links(val component: com.lagradost.cloudstream3.desktop.ui.navigation.components.LinksComponent) : Child()
         class ProfileEdit(val component: com.lagradost.cloudstream3.desktop.ui.navigation.components.ProfileEditComponent) : Child()
+        class MangaHome(val component: com.lagradost.cloudstream3.desktop.ui.navigation.components.MangaHomeComponent) : Child()
+        class MangaDetails(val component: com.lagradost.cloudstream3.desktop.ui.navigation.components.MangaDetailsComponent) : Child()
+        class MangaReader(val component: com.lagradost.cloudstream3.desktop.ui.navigation.components.MangaReaderComponent) : Child()
     }
 }

@@ -37,11 +37,15 @@ class DesktopRepositoryManagerRollbackTest {
         originalReposText = reposFile.takeIf { it.exists() }?.readText()
         originalRepoCacheText = repoCacheFile.takeIf { it.exists() }?.readText()
         originalPluginsCacheText = pluginsCacheFile.takeIf { it.exists() }?.readText()
+        com.lagradost.common.storage.DesktopDataStore.removeProfileKey(ProfileExtensionStore.PROFILE_REPOS_KEY, 0)
+        com.lagradost.common.storage.DesktopDataStore.removeKey(ProfileExtensionStore.MIGRATION_DONE_KEY)
         DesktopRepositoryManager.clearCaches()
     }
 
     @AfterEach
     fun tearDown() {
+        com.lagradost.common.storage.DesktopDataStore.removeProfileKey(ProfileExtensionStore.PROFILE_REPOS_KEY, 0)
+        com.lagradost.common.storage.DesktopDataStore.removeKey(ProfileExtensionStore.MIGRATION_DONE_KEY)
         try {
             server?.stop(0)
         } catch (_: Throwable) {}

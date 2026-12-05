@@ -67,7 +67,8 @@ class ProfileExtensionsCasTest {
         DesktopDataStore.activeProfileProvider = originalActiveProfileProvider
     }
 
-    private fun clearStoreKeys() {
+    private fun clearStoreKeys() = runBlocking {
+        DesktopDataStore.awaitPendingIoForTesting()
         DesktopDataStore.removeKey(ProfileExtensionStore.CAS_INDEX_KEY)
         DesktopDataStore.removeKey(ProfileExtensionStore.MIGRATION_DONE_KEY)
         DesktopDataStore.removeKey(DesktopDataStore.TRUSTED_PLUGINS_KEY)
@@ -79,6 +80,7 @@ class ProfileExtensionsCasTest {
             DesktopDataStore.removeProfileKey(ProfileExtensionStore.PREF_SELECTED_PROVIDER_LEGACY, id)
             DesktopDataStore.removeProfileKey(ProfileExtensionStore.PREF_LAST_ACTIVE_PLUGIN_JAR_LEGACY, id)
         }
+        DesktopDataStore.awaitPendingIoForTesting()
     }
 
     private fun createDummyJar(name: String, internalName: String, version: Int): File {

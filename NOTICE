@@ -28,6 +28,7 @@ Based on CloudStream-3 core contracts and upstream interfaces:
 This repository is an independent, unaffiliated desktop fork and is not
 endorsed by or maintained by the upstream CloudStream project.
 
+For upstream project and UI design acknowledgments, see ATTRIBUTIONS.md.
 For third-party library licenses and artwork attributions (including DiceBear
 avatar styles), see THIRD_PARTY_LICENSES.md.
 For disclaimers, legal notices, and trademark information, see LEGAL.md.

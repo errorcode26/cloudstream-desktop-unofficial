@@ -11,10 +11,6 @@ internal object StreamFilterHelper {
                 name.contains("[TB ⚡]") ||
                 name.contains("[RD ⚡]") ||
                 name.contains("[AD ⚡]") ||
-                src.contains("AIOStreams", ignoreCase = true) ||
-                src.contains("Torrentio", ignoreCase = true) ||
-                src.contains("Comet", ignoreCase = true) ||
-                src.contains("MediaFusion", ignoreCase = true) ||
                 addonNames.any { addonName ->
                     addonName.isNotBlank() && (
                         src.equals(addonName, ignoreCase = true) ||
@@ -39,7 +35,6 @@ internal object StreamFilterHelper {
             }
             when {
                 matchingAddon != null -> matchingAddon
-                src.contains("AIOStreams", ignoreCase = true) -> "Duck Streams (AIOStreams)"
                 src.isNotBlank() && !src.equals(providerName, ignoreCase = true) -> src
                 else -> "Addons"
             }

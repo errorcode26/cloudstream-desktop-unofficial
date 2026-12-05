@@ -123,13 +123,13 @@ class LibraryViewModelTest {
 
     @Test
     fun testSeparation_LocalBookmarksAndTrackersStayStrictlySeparateWithVerifiedLinks() {
-        val linkedBm = bookmark("bm_1", "Frieren", apiName = "HiAnime", watchType = DesktopWatchType.PLANTOWATCH.id)
-        val localOnly = bookmark("bm_2", "Breaking Bad", apiName = "FlixProvider", watchType = DesktopWatchType.WATCHING.id)
-        val unlinkedSameTitleBm = bookmark("bm_3", "Solo Leveling", apiName = "HiAnime", watchType = DesktopWatchType.WATCHING.id)
+        val linkedBm = bookmark("bm_1", "Sample Anime Title", apiName = "SampleAnimeProvider", watchType = DesktopWatchType.PLANTOWATCH.id)
+        val localOnly = bookmark("bm_2", "Sample Series Title", apiName = "SampleLiveProvider", watchType = DesktopWatchType.WATCHING.id)
+        val unlinkedSameTitleBm = bookmark("bm_3", "Another Anime Title", apiName = "SampleAnimeProvider", watchType = DesktopWatchType.WATCHING.id)
 
-        val linkedAl = trackerEntry(TrackerIds.ANILIST, "154587", "Frieren", UnifiedWatchStatus.WATCHING, progress = 5, score100 = 90)
-        val remoteSolo = trackerEntry(TrackerIds.ANILIST, "151807", "Solo Leveling", UnifiedWatchStatus.WATCHING, progress = 8)
-        val malEntry = trackerEntry(TrackerIds.MAL, "52991", "Sousou no Frieren", UnifiedWatchStatus.WATCHING, progress = 6)
+        val linkedAl = trackerEntry(TrackerIds.ANILIST, "154587", "Sample Anime Title", UnifiedWatchStatus.WATCHING, progress = 5, score100 = 90)
+        val remoteSolo = trackerEntry(TrackerIds.ANILIST, "151807", "Another Anime Title", UnifiedWatchStatus.WATCHING, progress = 8)
+        val malEntry = trackerEntry(TrackerIds.MAL, "52991", "Sample Anime Alt Title", UnifiedWatchStatus.WATCHING, progress = 6)
 
         val baseState = LibraryUiState(
             bookmarks = listOf(linkedBm, localOnly, unlinkedSameTitleBm),
@@ -201,7 +201,7 @@ class LibraryViewModelTest {
 
     @Test
     fun testServerPaginationMetadataProvidesAccurateTabCountsAndHasMoreState() {
-        val pageOneItem = trackerEntry(TrackerIds.MAL, "52991", "Frieren", UnifiedWatchStatus.WATCHING)
+        val pageOneItem = trackerEntry(TrackerIds.MAL, "52991", "Sample Anime Title", UnifiedWatchStatus.WATCHING)
         val state = LibraryUiState(
             connectedTrackers = listOf(malDescriptor),
             selectedSection = LibrarySection.Tracker(TrackerIds.MAL),

@@ -17,6 +17,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.automirrored.filled.MenuBook
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.FilledTonalButton
@@ -88,6 +89,20 @@ fun DockItemsList(
                         } else {
                             onNavigate(com.lagradost.cloudstream3.desktop.ui.navigation.Config.Explore)
                         }
+                    },
+                )
+            }
+            com.lagradost.cloudstream3.desktop.ui.theme.DockItemKey.MANGA -> {
+                DockItem(
+                    icon = Icons.AutoMirrored.Filled.MenuBook,
+                    label = "Manga",
+                    selected = currentTitle == "Manga",
+                    isHorizontal = isHorizontal,
+                    indicatorAtTop = indicatorAtTop,
+                    isRight = isRight,
+                    isExpanded = isExpanded,
+                    onClick = {
+                        onNavigate(com.lagradost.cloudstream3.desktop.ui.navigation.Config.MangaHome)
                     },
                 )
             }
