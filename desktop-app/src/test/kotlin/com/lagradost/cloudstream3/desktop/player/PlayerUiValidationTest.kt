@@ -1,9 +1,11 @@
 package com.lagradost.cloudstream3.desktop.player
 
+import org.junit.jupiter.api.Assumptions
 import org.junit.jupiter.api.Test
 import java.io.File
 import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
+import kotlin.test.fail
 
 /**
  * Validates the player-ui web resources (HTML, CSS, JavaScript) at build time.
@@ -46,6 +48,16 @@ class PlayerUiValidationTest {
         assertTrue(html.contains("id=\"linkProbingOverlay\""), "player.html must declare #linkProbingOverlay")
         assertTrue(html.contains("id=\"linkProbingContent\""), "player.html must declare #linkProbingContent")
         assertTrue(html.contains("id=\"linkProbingList\""), "player.html must declare #linkProbingList")
+        assertTrue(html.contains("id=\"nextEpPreviewPlaceholder\""), "player.html must declare #nextEpPreviewPlaceholder")
+        assertTrue(html.contains("id=\"videoEndedThumbPlaceholder\""), "player.html must declare #videoEndedThumbPlaceholder")
+        kotlin.test.assertFalse(
+            html.contains("id=\"nextEpPreviewThumb\" class=\"next-ep-preview-thumb\" src=\"\""),
+            "nextEpPreviewThumb must not ship with empty src=\"\" causing broken image icons",
+        )
+        kotlin.test.assertFalse(
+            html.contains("id=\"videoEndedThumb\" class=\"video-ended-thumb\" src=\"\""),
+            "videoEndedThumb must not ship with empty src=\"\" causing broken image icons",
+        )
     }
 
     @Test
@@ -53,6 +65,49 @@ class PlayerUiValidationTest {
         val css = loadResource("player.css")
         assertTrue(css.isNotBlank(), "player.css must not be empty")
         assertTrue(css.contains("#linkProbingOverlay"), "player.css must style #linkProbingOverlay")
+        assertTrue(!css.contains("text-shadow"), "player.css must not contain any text-shadow declarations")
+
+        fun ruleBlock(selectorPrefix: String): String {
+            val match = Regex("""(?m)^[ \t]*${Regex.escape(selectorPrefix)}""").find(css)
+            assertNotNull(match, "player.css missing selector block: $selectorPrefix")
+            val braceOpen = css.indexOf('{', match.range.first)
+            val braceClose = css.indexOf('}', braceOpen + 1)
+            assertTrue(braceOpen >= 0 && braceClose > braceOpen, "Unclosed rule block for $selectorPrefix")
+            return css.substring(braceOpen + 1, braceClose)
+        }
+
+        val subtitleBlock = ruleBlock("#linkProbingSubtitle {")
+        assertTrue(subtitleBlock.contains("text-wrap: balance;"), "#linkProbingSubtitle must balance wrapped titles")
+        assertTrue(!subtitleBlock.contains("backdrop-filter"), "#linkProbingSubtitle must not use backdrop-filter")
+        assertTrue(!subtitleBlock.contains("box-shadow"), "#linkProbingSubtitle must not use box-shadow")
+        assertTrue(css.contains("#linkProbingSubtitle .probing-ep-code"), "player.css must style .probing-ep-code prefix")
+
+        val probingBtnBase = ruleBlock(".probing-btn,")
+        assertTrue(
+            probingBtnBase.contains("min(var(--cs-btn-radius-medium, 10px), 10px)"),
+            "Probing buttons must use compact 10px-capped radius",
+        )
+        listOf(
+            ".probing-btn.play,",
+            ".probing-btn.close,",
+            ".ctrl-capsule-btn {",
+            ".episodes-center-btn {",
+            ".back-btn svg {",
+            ".icon-btn svg {",
+            ".pip-icon-btn svg {",
+            ".pip-ctrl-btn svg {",
+            ".audio-tab-btn.active {",
+            ".audio-play-pause-btn {",
+            ".skip-pill-btn {",
+            """body[data-player-theme="horizon_cinema"] #playPauseBtn svg {""",
+            """body[data-player-theme="horizon_cinema"] #skipForwardBtn svg {""",
+        ).forEach { selector ->
+            val block = ruleBlock(selector)
+            assertTrue(!block.contains("backdrop-filter"), "$selector must not use backdrop-filter")
+            assertTrue(!block.contains("drop-shadow"), "$selector must not use drop-shadow")
+            val nonNoneShadow = Regex("""box-shadow\s*:(?!\s*none\b)""").containsMatchIn(block)
+            assertTrue(!nonNoneShadow, "$selector must not declare a non-none box-shadow")
+        }
     }
 
     @Test
@@ -74,9 +129,43 @@ class PlayerUiValidationTest {
         assertTrue(js.contains("window.__handleBadgeImgError"), "player.js must export __handleBadgeImgError")
         assertTrue(js.contains("window.renderTechTagsHtml"), "player.js must export renderTechTagsHtml")
         assertTrue(html.contains("id=\"pauseInfoBrandRatings\""), "player.html must declare #pauseInfoBrandRatings")
+        assertTrue(html.contains("id=\"chaptersBtn\""), "player.html must declare #chaptersBtn")
+        assertTrue(html.contains("id=\"subsBackBtn\""), "player.html must declare #subsBackBtn")
+        assertTrue(html.contains("id=\"settingsBackBtn\""), "player.html must declare #settingsBackBtn")
         kotlin.test.assertFalse(
             js.contains("holdSpeedMapping[parseInt("),
             "player.js must not index holdSpeedMapping with slider float value",
+        )
+        val css = loadResource("player.css")
+        assertTrue(
+            !css.contains("body.keyboard-seeking .seek-tooltip {\n            opacity: 1") &&
+                !css.contains("body.keyboard-seeking .seek-tooltip {\r\n            opacity: 1"),
+            "player.css must not force .seek-tooltip visible alongside #seekingTimeBadge during keyboard seek",
+        )
+        assertTrue(
+            html.contains("probing-wave-layer-a") &&
+                html.contains("probing-wave-layer-b") &&
+                html.contains("probing-wave-fill-inner"),
+            "player.html must isolate silk wave SVGs into composited layer wrappers",
+        )
+        assertTrue(
+            css.contains("contain: strict;") &&
+                !css.contains(".is-discovering .probing-silk-") &&
+                !css.contains(".is-buffering .probing-silk-"),
+            "player.css must keep silk wave durations constant across probing phases to avoid phase jumps",
+        )
+        assertTrue(
+            css.contains("body.keyboard-seeking.hidden-controls #bottomBar") &&
+                css.contains(".next-ep-thumb-placeholder"),
+            "player.css must elevate the hidden-controls keyboard-seek bar and style episode thumb placeholders",
+        )
+        assertTrue(
+            js.contains("function applyEpisodeThumbWithFallback("),
+            "player.js must centralize episode thumbnail error fallback handling",
+        )
+        assertTrue(
+            js.contains("function syncProbingEpisodeSubtitle("),
+            "player.js must centralize probing episode subtitle formatting",
         )
     }
 
@@ -87,52 +176,56 @@ class PlayerUiValidationTest {
         assertTrue(errors.isEmpty(), "player.js bracket balance errors:\n" + errors.joinToString("\n"))
     }
 
-    @Test
-    fun testPlayerJsNodeSyntaxCheckIfAvailable() {
+    private fun checkNodeAvailableOrFail(): Boolean {
         val nodeAvailable = runCatching {
             val process = ProcessBuilder("node", "-v").start()
             process.waitFor() == 0
         }.getOrDefault(false)
-
-        if (nodeAvailable) {
-            val candidateFiles = listOf(
-                File("desktop-app/src/main/resources/player-ui/player.js"),
-                File("src/main/resources/player-ui/player.js"),
-                File("../desktop-app/src/main/resources/player-ui/player.js"),
-            )
-            val file = candidateFiles.firstOrNull { it.exists() }
-            assertNotNull(file, "player.js not found for node check")
-            val pb = ProcessBuilder("node", "--check", file.absolutePath)
-            pb.redirectErrorStream(true)
-            val proc = pb.start()
-            val output = proc.inputStream.bufferedReader().readText()
-            val exitCode = proc.waitFor()
-            kotlin.test.assertEquals(0, exitCode, "node --check player.js failed:\n$output")
+        val requireNode = System.getenv("CI")?.equals("true", ignoreCase = true) == true ||
+            System.getProperty("cloudstream.requireNode")?.equals("true", ignoreCase = true) == true
+        if (!nodeAvailable) {
+            if (requireNode) {
+                fail("Node.js must be installed and available on PATH when CI=true or -Dcloudstream.requireNode=true")
+            }
+            Assumptions.assumeTrue(false, "Node.js not installed locally; pass -Dcloudstream.requireNode=true to require")
         }
+        return true
+    }
+
+    @Test
+    fun testPlayerJsNodeSyntaxCheckIfAvailable() {
+        checkNodeAvailableOrFail()
+        val candidateFiles = listOf(
+            File("desktop-app/src/main/resources/player-ui/player.js"),
+            File("src/main/resources/player-ui/player.js"),
+            File("../desktop-app/src/main/resources/player-ui/player.js"),
+        )
+        val file = candidateFiles.firstOrNull { it.exists() }
+        assertNotNull(file, "player.js not found for node check")
+        val pb = ProcessBuilder("node", "--check", file.absolutePath)
+        pb.redirectErrorStream(true)
+        val proc = pb.start()
+        val output = proc.inputStream.bufferedReader().readText()
+        val exitCode = proc.waitFor()
+        kotlin.test.assertEquals(0, exitCode, "node --check player.js failed:\n$output")
     }
 
     @Test
     fun testPlayerJsRuntimeV8ExecutionIfAvailable() {
-        val nodeAvailable = runCatching {
-            val process = ProcessBuilder("node", "-v").start()
-            process.waitFor() == 0
-        }.getOrDefault(false)
-
-        if (nodeAvailable) {
-            val candidateFiles = listOf(
-                File("desktop-app/src/test/resources/player-test/run_player_dom_test.js"),
-                File("src/test/resources/player-test/run_player_dom_test.js"),
-                File("../desktop-app/src/test/resources/player-test/run_player_dom_test.js"),
-            )
-            val scriptFile = candidateFiles.firstOrNull { it.exists() }
-            assertNotNull(scriptFile, "run_player_dom_test.js runner script not found")
-            val pb = ProcessBuilder("node", scriptFile.absolutePath)
-            pb.redirectErrorStream(true)
-            val proc = pb.start()
-            val output = proc.inputStream.bufferedReader().readText()
-            val exitCode = proc.waitFor()
-            kotlin.test.assertEquals(0, exitCode, "player.js V8 execution test failed:\n$output")
-        }
+        checkNodeAvailableOrFail()
+        val candidateFiles = listOf(
+            File("desktop-app/src/test/resources/player-test/run_player_dom_test.js"),
+            File("src/test/resources/player-test/run_player_dom_test.js"),
+            File("../desktop-app/src/test/resources/player-test/run_player_dom_test.js"),
+        )
+        val scriptFile = candidateFiles.firstOrNull { it.exists() }
+        assertNotNull(scriptFile, "run_player_dom_test.js runner script not found")
+        val pb = ProcessBuilder("node", scriptFile.absolutePath)
+        pb.redirectErrorStream(true)
+        val proc = pb.start()
+        val output = proc.inputStream.bufferedReader().readText()
+        val exitCode = proc.waitFor()
+        kotlin.test.assertEquals(0, exitCode, "player.js V8 execution test failed:\n$output")
     }
 
     private data class Bracket(val char: Char, val line: Int, val col: Int)

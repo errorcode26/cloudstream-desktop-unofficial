@@ -1,8 +1,13 @@
 package com.lagradost.cloudstream3.desktop.sandbox.cache
 
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withTimeoutOrNull
+import java.lang.management.ManagementFactory
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.TimeUnit
 
 internal enum class MemoryPressure {
     NORMAL,
@@ -35,12 +40,81 @@ internal data class WorkingSetMemoryUsage(
     }
 }
 
+internal data class IdleEvictionPolicy(
+    val nonPrimaryIdleTtlNs: Long,
+    val primaryTrimIdleTtlNs: Long,
+    val primaryDrainAllIdleTtlNs: Long,
+    val maxHotPrimariesWhenIdle: Int = 1,
+)
+
+internal data class IdleSweepResult<K>(
+    val evictedKeys: List<K>,
+    val pressure: MemoryPressure,
+    val maxRatio: Double,
+    val remainingResident: Int,
+)
+
 /**
- * Coordinates a fixed-capacity working set of mounted extensions with active-request pinning,
- * primary-extension immunity ordering, and JVM heap/metaspace pressure eviction.
- *
- * All in-flight callers acquire a pin lease before execution so resident extensions are never
- * unloaded mid-request, and only pinned/primary entries survive crash recovery replay.
+ * Derives desktop baseline working-set limits and idle eviction TTLs from host RAM and user mode.
+ */
+internal object DesktopExtensionMemoryBudget {
+    private const val GIB = 1024L * 1024L * 1024L
+
+    val BALANCED_IDLE_POLICY = IdleEvictionPolicy(
+        nonPrimaryIdleTtlNs = TimeUnit.MINUTES.toNanos(5),
+        primaryTrimIdleTtlNs = TimeUnit.MINUTES.toNanos(10),
+        primaryDrainAllIdleTtlNs = TimeUnit.MINUTES.toNanos(20),
+        maxHotPrimariesWhenIdle = 1,
+    )
+
+    val AGGRESSIVE_IDLE_POLICY = IdleEvictionPolicy(
+        nonPrimaryIdleTtlNs = TimeUnit.MINUTES.toNanos(2),
+        primaryTrimIdleTtlNs = TimeUnit.MINUTES.toNanos(5),
+        primaryDrainAllIdleTtlNs = TimeUnit.MINUTES.toNanos(10),
+        maxHotPrimariesWhenIdle = 1,
+    )
+
+    fun totalSystemRamBytes(): Long {
+        val osBean = runCatching { ManagementFactory.getOperatingSystemMXBean() }.getOrNull()
+        val sunRam = runCatching {
+            (osBean as? com.sun.management.OperatingSystemMXBean)?.totalMemorySize
+        }.getOrNull()
+        if (sunRam != null && sunRam > 0L) return sunRam
+        return (Runtime.getRuntime().maxMemory().coerceAtLeast(512L * 1024L * 1024L)) * 4L
+    }
+
+    fun baseMaxResident(
+        isMihon: Boolean,
+        aggressive: Boolean,
+        totalRamBytes: Long = totalSystemRamBytes(),
+    ): Int {
+        val ramGiB = (totalRamBytes / GIB).coerceAtLeast(2L)
+        return if (isMihon) {
+            if (aggressive) {
+                2
+            } else when {
+                ramGiB <= 8L -> 3
+                ramGiB <= 16L -> 4
+                else -> 6
+            }
+        } else {
+            if (aggressive) {
+                if (ramGiB <= 4L) 2 else 3
+            } else when {
+                ramGiB <= 8L -> 4
+                ramGiB <= 16L -> 7
+                else -> 9
+            }
+        }
+    }
+
+    fun idlePolicy(aggressive: Boolean): IdleEvictionPolicy =
+        if (aggressive) AGGRESSIVE_IDLE_POLICY else BALANCED_IDLE_POLICY
+}
+
+/**
+ * Coordinates an adaptive working set of mounted extensions with active-request pinning,
+ * live worker heap/metaspace capacity calibration, idle TTL eviction, and exclusive drain barriers.
  */
 internal class BoundedExtensionWorkingSet<K : Any>(
     private val maxResidentProvider: () -> Int,
@@ -48,6 +122,8 @@ internal class BoundedExtensionWorkingSet<K : Any>(
     private val criticalMemoryRatio: Double = 0.85,
     private val softTargetFraction: Double = 0.60,
     private val nanoTimeProvider: () -> Long = System::nanoTime,
+    private val elevatedMemoryRatio: Double = 0.55,
+    private val idlePolicyProvider: () -> IdleEvictionPolicy = { DesktopExtensionMemoryBudget.BALANCED_IDLE_POLICY },
 ) {
     private data class ResidentEntry(
         var lastAccessNanos: Long,
@@ -55,12 +131,106 @@ internal class BoundedExtensionWorkingSet<K : Any>(
         var isPrimary: Boolean = false,
     )
 
+    private class LockEntry(
+        val mutex: Mutex = Mutex(),
+        var refs: Int = 0,
+    )
+
     private val stateLock = Any()
     private val entries = LinkedHashMap<K, ResidentEntry>()
     private val primaryKeys = LinkedHashSet<K>()
-    private val keyLocks = ConcurrentHashMap<K, Mutex>()
+    private val pendingMountKeys = LinkedHashSet<K>()
+    private val drainingKeys = LinkedHashSet<K>()
+    private val drainWaiters = HashMap<K, MutableList<CompletableDeferred<Unit>>>()
+
+    private val lockPoolGuard = Any()
+    private val keyLocks = HashMap<K, LockEntry>()
+
+    private var baselineNonHeapBytes: Long = 0L
+
+    private suspend inline fun <T> withKeyLock(key: K, block: () -> T): T {
+        val entry = synchronized(lockPoolGuard) {
+            keyLocks.getOrPut(key) { LockEntry() }.also { it.refs++ }
+        }
+        try {
+            return entry.mutex.withLock { block() }
+        } finally {
+            synchronized(lockPoolGuard) {
+                entry.refs--
+                if (entry.refs <= 0) {
+                    keyLocks.remove(key, entry)
+                }
+            }
+        }
+    }
+
+    private suspend inline fun tryWithKeyLock(key: K, block: () -> Unit): Boolean {
+        val entry = synchronized(lockPoolGuard) {
+            keyLocks.getOrPut(key) { LockEntry() }.also { it.refs++ }
+        }
+        var acquired = false
+        try {
+            acquired = entry.mutex.tryLock()
+            if (!acquired) return false
+            try {
+                block()
+            } finally {
+                entry.mutex.unlock()
+            }
+            return true
+        } finally {
+            synchronized(lockPoolGuard) {
+                entry.refs--
+                if (entry.refs <= 0) {
+                    keyLocks.remove(key, entry)
+                }
+            }
+        }
+    }
 
     fun maxResidentCapacity(): Int = maxResidentProvider().coerceAtLeast(1)
+
+    internal fun estimateDynamicCapacity(
+        usage: WorkingSetMemoryUsage?,
+        baseMax: Int = maxResidentCapacity(),
+    ): Int {
+        if (usage == null) return baseMax
+        val capFromMeta = synchronized(stateLock) {
+            updateBaselineLocked(usage)
+            val count = entries.size
+            if (count >= 2 && usage.nonHeapMaxBytes > 0L && usage.nonHeapUsedBytes > baselineNonHeapBytes) {
+                val perExtBytes = ((usage.nonHeapUsedBytes - baselineNonHeapBytes) / count)
+                    .coerceAtLeast(8L * 1024L * 1024L)
+                val softCeiling = ((usage.nonHeapMaxBytes * softMemoryRatio).toLong() - baselineNonHeapBytes)
+                    .coerceAtLeast(perExtBytes)
+                (softCeiling / perExtBytes).toInt().coerceAtLeast(1)
+            } else {
+                baseMax
+            }
+        }
+        val boundedBase = minOf(baseMax, capFromMeta).coerceAtLeast(1)
+        val ratio = usage.maxRatio()
+        return when {
+            ratio >= criticalMemoryRatio -> 0
+            ratio >= softMemoryRatio -> minOf(boundedBase, maxOf(1, (boundedBase * softTargetFraction).toInt()))
+            ratio >= elevatedMemoryRatio -> minOf(boundedBase, maxOf(2, (boundedBase * 2) / 3))
+            else -> boundedBase
+        }
+    }
+
+    private fun updateBaselineLocked(usage: WorkingSetMemoryUsage) {
+        if (usage.nonHeapUsedBytes <= 0L) return
+        if (entries.isEmpty()) {
+            baselineNonHeapBytes = usage.nonHeapUsedBytes
+        } else if (baselineNonHeapBytes == 0L || usage.nonHeapUsedBytes < baselineNonHeapBytes) {
+            baselineNonHeapBytes = usage.nonHeapUsedBytes
+        }
+    }
+
+    private fun signalDrainWaitersLocked(key: K) {
+        val waiters = drainWaiters.remove(key) ?: return
+        waiters.forEach { it.complete(Unit) }
+    }
 
     fun setPrimaryKeys(keys: Collection<K>) {
         synchronized(stateLock) {
@@ -98,12 +268,18 @@ internal class BoundedExtensionWorkingSet<K : Any>(
     fun markUnloaded(key: K) {
         synchronized(stateLock) {
             entries.remove(key)
+            pendingMountKeys.remove(key)
+            signalDrainWaitersLocked(key)
         }
     }
 
     fun clear() {
         synchronized(stateLock) {
             entries.clear()
+            pendingMountKeys.clear()
+            baselineNonHeapBytes = 0L
+            drainWaiters.values.flatten().forEach { it.complete(Unit) }
+            drainWaiters.clear()
         }
     }
 
@@ -119,6 +295,8 @@ internal class BoundedExtensionWorkingSet<K : Any>(
     fun residentSize(): Int = synchronized(stateLock) { entries.size }
 
     fun snapshotResidentKeys(): Set<K> = synchronized(stateLock) { entries.keys.toSet() }
+
+    fun totalPins(): Int = synchronized(stateLock) { entries.values.sumOf { it.pinCount } }
 
     fun pinCountOf(key: K): Int = synchronized(stateLock) { entries[key]?.pinCount ?: 0 }
 
@@ -197,20 +375,121 @@ internal class BoundedExtensionWorkingSet<K : Any>(
 
         val evicted = mutableListOf<K>()
         for (victim in victims) {
-            val shouldEvict = synchronized(stateLock) {
-                val entry = entries[victim]
-                entry != null && entry.pinCount == 0 && victim != excluding
-            }
-            if (!shouldEvict) continue
-            try {
-                onEvict(victim)
-                markUnloaded(victim)
-                evicted.add(victim)
-            } catch (_: Throwable) {
-                // Leave state coherent on failed unload so subsequent eviction passes can retry.
+            tryWithKeyLock(victim) {
+                val shouldEvict = synchronized(stateLock) {
+                    val entry = entries[victim]
+                    entry != null && entry.pinCount == 0 && victim != excluding && victim !in pendingMountKeys
+                }
+                if (!shouldEvict) return@tryWithKeyLock
+                try {
+                    onEvict(victim)
+                    markUnloaded(victim)
+                    evicted.add(victim)
+                } catch (c: CancellationException) {
+                    throw c
+                } catch (_: Throwable) {
+                    // Leave state coherent on failed unload so subsequent eviction passes can retry.
+                }
             }
         }
         return evicted
+    }
+
+    /**
+     * Reclaims extensions whose idle duration exceeds policy TTLs or whose worker memory footprint
+     * now warrants a tighter working set, without ever interrupting pinned or primary-hot entries.
+     */
+    suspend fun evictIdleEntries(
+        nowNanos: Long = nanoTimeProvider(),
+        onEvict: suspend (K) -> Unit,
+        queryMemory: (suspend () -> WorkingSetMemoryUsage?)? = null,
+    ): IdleSweepResult<K> {
+        val usage = if (residentSize() > 0 && queryMemory != null) {
+            runCatching { queryMemory() }.getOrNull()
+        } else {
+            null
+        }
+        val ratio = usage?.maxRatio() ?: 0.0
+        val policy = idlePolicyProvider()
+        val underElevated = ratio >= elevatedMemoryRatio
+        val nonPrimaryTtl = if (underElevated) (policy.nonPrimaryIdleTtlNs / 2L).coerceAtLeast(TimeUnit.MINUTES.toNanos(1)) else policy.nonPrimaryIdleTtlNs
+        val primaryTrimTtl = if (underElevated) (policy.primaryTrimIdleTtlNs / 2L).coerceAtLeast(TimeUnit.MINUTES.toNanos(2)) else policy.primaryTrimIdleTtlNs
+        val drainAllTtl = if (underElevated) (policy.primaryDrainAllIdleTtlNs / 2L).coerceAtLeast(TimeUnit.MINUTES.toNanos(4)) else policy.primaryDrainAllIdleTtlNs
+
+        val idleVictims = synchronized(stateLock) {
+            val allUnpinned = entries.entries.filter { it.value.pinCount == 0 && it.key !in pendingMountKeys }
+            val result = mutableListOf<K>()
+
+            // 1. All unpinned non-primary extensions past idle TTL
+            allUnpinned
+                .asSequence()
+                .filter { (key, entry) -> !entry.isPrimary && key !in primaryKeys }
+                .filter { (_, entry) -> (nowNanos - entry.lastAccessNanos) >= nonPrimaryTtl }
+                .sortedBy { it.value.lastAccessNanos }
+                .forEach { result.add(it.key) }
+
+            // 2. Idle primary extensions: drain down to 1 hot primary after trim TTL,
+            //    or drain completely to 0 after full app inactivity threshold.
+            val primaryEntries = allUnpinned
+                .asSequence()
+                .filter { (key, entry) -> entry.isPrimary || key in primaryKeys }
+                .sortedByDescending { it.value.lastAccessNanos }
+                .toList()
+
+            val anyPinned = entries.values.any { it.pinCount > 0 }
+            val newestPrimaryAccess = primaryEntries.firstOrNull()?.value?.lastAccessNanos
+            val drainAllPrimaries = !anyPinned && newestPrimaryAccess != null &&
+                (nowNanos - newestPrimaryAccess) >= drainAllTtl
+
+            if (drainAllPrimaries) {
+                primaryEntries.asReversed().forEach { result.add(it.key) }
+            } else {
+                primaryEntries
+                    .drop(policy.maxHotPrimariesWhenIdle.coerceAtLeast(0))
+                    .asReversed()
+                    .filter { (_, entry) -> (nowNanos - entry.lastAccessNanos) >= primaryTrimTtl }
+                    .forEach { result.add(it.key) }
+            }
+            result.distinct()
+        }
+
+        val evicted = mutableListOf<K>()
+        for (victim in idleVictims) {
+            tryWithKeyLock(victim) {
+                val stillIdle = synchronized(stateLock) {
+                    val entry = entries[victim]
+                    entry != null && entry.pinCount == 0 && victim !in pendingMountKeys
+                }
+                if (!stillIdle) return@tryWithKeyLock
+                try {
+                    onEvict(victim)
+                    markUnloaded(victim)
+                    evicted.add(victim)
+                } catch (c: CancellationException) {
+                    throw c
+                } catch (_: Throwable) {
+                }
+            }
+        }
+
+        val dynamicCap = estimateDynamicCapacity(usage)
+        val pressure = usage?.pressureLevel(softMemoryRatio, criticalMemoryRatio) ?: MemoryPressure.NORMAL
+        if (residentSize() > dynamicCap || pressure == MemoryPressure.CRITICAL) {
+            evicted.addAll(
+                trimToBudget(
+                    pressure = if (dynamicCap == 0) MemoryPressure.CRITICAL else MemoryPressure.NORMAL,
+                    targetCount = dynamicCap,
+                    onEvict = onEvict,
+                ),
+            )
+        }
+
+        return IdleSweepResult(
+            evictedKeys = evicted,
+            pressure = pressure,
+            maxRatio = ratio,
+            remainingResident = residentSize(),
+        )
     }
 
     private suspend fun prepareSlot(
@@ -219,21 +498,31 @@ internal class BoundedExtensionWorkingSet<K : Any>(
         onEvict: suspend (K) -> Unit,
         queryMemory: (suspend () -> WorkingSetMemoryUsage?)?,
     ) {
-        val maxCap = maxResidentCapacity()
-        val pressure = if (queryMemory != null && residentSize() >= 2) {
-            runCatching { queryMemory()?.pressureLevel(softMemoryRatio, criticalMemoryRatio) }
-                .getOrNull() ?: MemoryPressure.NORMAL
+        val usage = if (queryMemory != null && residentSize() >= 1) {
+            runCatching { queryMemory() }.getOrNull()
         } else {
-            MemoryPressure.NORMAL
+            null
         }
-        val targetBeforeMount = (maxCap - 1).coerceAtLeast(0)
-        trimToBudget(
-            excluding = key,
-            pressure = pressure,
-            targetCount = targetBeforeMount,
-            onEvict = onEvict,
-        )
-        ensureMounted(key)
+        val dynamicCap = estimateDynamicCapacity(usage)
+        val pressure = usage?.pressureLevel(softMemoryRatio, criticalMemoryRatio) ?: MemoryPressure.NORMAL
+        val pendingOthers = synchronized(stateLock) {
+            pendingMountKeys.add(key)
+            pendingMountKeys.count { it != key && it !in entries }
+        }
+        try {
+            val targetBeforeMount = (dynamicCap - 1 - pendingOthers).coerceAtLeast(0)
+            trimToBudget(
+                excluding = key,
+                pressure = pressure,
+                targetCount = targetBeforeMount,
+                onEvict = onEvict,
+            )
+            ensureMounted(key)
+        } finally {
+            synchronized(stateLock) {
+                pendingMountKeys.remove(key)
+            }
+        }
     }
 
     suspend fun mountIfNeeded(
@@ -243,15 +532,21 @@ internal class BoundedExtensionWorkingSet<K : Any>(
         onEvict: suspend (K) -> Unit,
         queryMemory: (suspend () -> WorkingSetMemoryUsage?)? = null,
     ) {
-        if (!forceReload && isResident(key)) {
-            markResident(key)
-            return
+        if (!forceReload) {
+            val touched = synchronized(stateLock) {
+                if (key in entries && key !in drainingKeys) {
+                    entries[key]?.lastAccessNanos = nanoTimeProvider()
+                    true
+                } else {
+                    false
+                }
+            }
+            if (touched) return
         }
-        val lock = keyLocks.computeIfAbsent(key) { Mutex() }
-        lock.withLock {
+        withKeyLock(key) {
             if (!forceReload && isResident(key)) {
                 markResident(key)
-                return@withLock
+                return@withKeyLock
             }
             prepareSlot(key, ensureMounted, onEvict, queryMemory)
             markResident(key)
@@ -267,7 +562,7 @@ internal class BoundedExtensionWorkingSet<K : Any>(
     ): T {
         val acquiredFast = synchronized(stateLock) {
             val entry = entries[key]
-            if (entry != null) {
+            if (entry != null && key !in drainingKeys) {
                 entry.pinCount++
                 entry.lastAccessNanos = nanoTimeProvider()
                 true
@@ -277,8 +572,7 @@ internal class BoundedExtensionWorkingSet<K : Any>(
         }
 
         if (!acquiredFast) {
-            val lock = keyLocks.computeIfAbsent(key) { Mutex() }
-            lock.withLock {
+            withKeyLock(key) {
                 val acquiredUnderLock = synchronized(stateLock) {
                     val entry = entries[key]
                     if (entry != null) {
@@ -316,6 +610,46 @@ internal class BoundedExtensionWorkingSet<K : Any>(
         }
     }
 
+    /**
+     * Blocks new leases for [key], waits up to [drainTimeoutMs] for active request pins on [key]
+     * to drain to zero, and runs [block] exclusively (for hot-swaps or explicit unloads).
+     */
+    suspend fun <T> withExclusiveDrain(
+        key: K,
+        drainTimeoutMs: Long = 4_000L,
+        block: suspend () -> T,
+    ): T = withKeyLock(key) {
+        synchronized(stateLock) {
+            drainingKeys.add(key)
+        }
+        try {
+            val deadlineNs = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(drainTimeoutMs.coerceAtLeast(0L))
+            while (true) {
+                val waiter = synchronized(stateLock) {
+                    val entry = entries[key]
+                    if (entry == null || entry.pinCount <= 0) {
+                        null
+                    } else {
+                        CompletableDeferred<Unit>().also { d ->
+                            drainWaiters.getOrPut(key) { mutableListOf() }.add(d)
+                        }
+                    }
+                } ?: break
+
+                val remainingMs = TimeUnit.NANOSECONDS.toMillis((deadlineNs - System.nanoTime()).coerceAtLeast(0L))
+                if (remainingMs <= 0L) break
+                val drained = withTimeoutOrNull(remainingMs) { waiter.await() }
+                if (drained == null) break
+            }
+            block()
+        } finally {
+            synchronized(stateLock) {
+                drainingKeys.remove(key)
+                signalDrainWaitersLocked(key)
+            }
+        }
+    }
+
     private fun releaseLease(key: K) {
         val now = nanoTimeProvider()
         synchronized(stateLock) {
@@ -324,6 +658,9 @@ internal class BoundedExtensionWorkingSet<K : Any>(
                 entry.pinCount--
             }
             entry.lastAccessNanos = now
+            if (entry.pinCount == 0) {
+                signalDrainWaitersLocked(key)
+            }
         }
     }
 }

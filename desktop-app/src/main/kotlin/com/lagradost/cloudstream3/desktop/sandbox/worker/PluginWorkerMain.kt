@@ -45,8 +45,29 @@ object PluginWorkerMain {
 
     private val logger = LoggerFactory.getLogger(PluginWorkerMain::class.java)
     private val inFlightRequests = java.util.concurrent.atomic.AtomicInteger(0)
+    private val gcDirty = java.util.concurrent.atomic.AtomicBoolean(false)
     private var postScrapeGcJob: kotlinx.coroutines.Job? = null
     private val gcMutex = Mutex()
+    private val postActionScope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.IO + kotlinx.coroutines.SupervisorJob())
+
+    private fun scheduleDebouncedGc(scope: kotlinx.coroutines.CoroutineScope, delayMs: Long = 2_500L) {
+        if (!gcDirty.get()) return
+        scope.launch {
+            gcMutex.withLock {
+                postScrapeGcJob?.cancel()
+                postScrapeGcJob = scope.launch {
+                    kotlinx.coroutines.delay(delayMs)
+                    if (inFlightRequests.get() == 0 && gcDirty.compareAndSet(true, false)) {
+                        try {
+                            System.gc()
+                        } catch (e: Throwable) {
+                            logger.debug("Post-scrape GC note: ${e.message}")
+                        }
+                    }
+                }
+            }
+        }
+    }
 
     @JvmStatic
     fun main(args: Array<String>) {
@@ -92,16 +113,7 @@ object PluginWorkerMain {
         val scope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.IO + kotlinx.coroutines.SupervisorJob())
         WorkerHostBridge.rpcWriter = writer
 
-        // Periodic background memory trimmer: runs every 60 seconds to release unreferenced
-        // plugin extraction, decompressed bytecode, and parsing buffers back to the Windows OS.
-        scope.launch {
-            while (isActive) {
-                kotlinx.coroutines.delay(60_000L)
-                try {
-                    System.gc()
-                } catch (e: Throwable) { logger.debug("Worker cleanup note: ${e.message}") }
-            }
-        }
+        // Memory trimmers only trigger asynchronously via scheduleDebouncedGc when unloads or scrapes dirty the heap.
 
         com.lagradost.common.storage.DesktopDataStore.onPersistKeyOverride = { key, json ->
             WorkerHostBridge.saveSetting(key, json)
@@ -198,20 +210,16 @@ object PluginWorkerMain {
 
                         sendResponse(writer, resp)
                     } finally {
-                        if (inFlightRequests.decrementAndGet() == 0) {
-                            scope.launch {
-                                gcMutex.withLock {
-                                    postScrapeGcJob?.cancel()
-                                    postScrapeGcJob = scope.launch {
-                                        kotlinx.coroutines.delay(3_000L)
-                                        if (inFlightRequests.get() == 0) {
-                                            try {
-                                                System.gc()
-                                            } catch (e: Throwable) { logger.debug("Post-scrape GC note: ${e.message}") }
-                                        }
-                                    }
-                                }
-                            }
+                        when (req.action) {
+                            WorkerRequest.ACTION_UNLOAD_PLUGIN,
+                            WorkerRequest.ACTION_LOAD_PLUGIN,
+                            WorkerRequest.ACTION_SEARCH,
+                            WorkerRequest.ACTION_LOAD,
+                            WorkerRequest.ACTION_MAIN_PAGE,
+                            WorkerRequest.ACTION_LOAD_LINKS -> gcDirty.set(true)
+                        }
+                        if (inFlightRequests.decrementAndGet() == 0 && gcDirty.get()) {
+                            scheduleDebouncedGc(scope)
                         }
                     }
                 }
@@ -431,9 +439,9 @@ object PluginWorkerMain {
                         ExtensionLoader.unloadPlugin(canonical)
                     }
                 } catch (e: Throwable) { logger.debug("Worker cleanup note: ${e.message}") }
-                @Suppress("ExplicitGarbageCollectionCall")
-                System.gc()
-                logger.info("Sandboxed worker unloaded plugin $path")
+                gcDirty.set(true)
+                scheduleDebouncedGc(postActionScope, delayMs = 1_500L)
+                logger.info("Sandboxed worker unloaded plugin $path (async GC scheduled)")
                 WorkerResponse(id = req.id, success = true)
             }
 

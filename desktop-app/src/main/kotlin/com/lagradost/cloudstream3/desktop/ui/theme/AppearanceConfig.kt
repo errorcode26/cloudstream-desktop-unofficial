@@ -72,6 +72,8 @@ object AppearanceConfig {
     private const val PREF_LOCK_UNRELEASED_EPISODES = "pref_lock_unreleased_episodes"
     private const val PREF_DETAILS_SECTION_ORDER = "pref_details_section_order"
     private const val PREF_DETAILS_DISABLED_SECTIONS = "pref_details_disabled_sections"
+    private const val PREF_DEFAULT_LANDING_SCREEN = "pref_default_landing_screen"
+    private const val PREF_TOPBAR_SHOW_DISCORD = "pref_topbar_show_discord"
 
     val dockItemOrder: StateFlow<List<DockItemKey>> get() = DockLayoutEngine.dockItemOrder
     val dockDisabledItems: StateFlow<Set<DockItemKey>> get() = DockLayoutEngine.dockDisabledItems
@@ -227,6 +229,14 @@ object AppearanceConfig {
 
     private val _heroEnabled = MutableStateFlow(DesktopDataStore.getKey<Boolean>(PREF_HERO_ENABLED) ?: true)
     val heroEnabled: StateFlow<Boolean> = _heroEnabled.asStateFlow()
+
+    private val _topBarShowDiscord = MutableStateFlow(DesktopDataStore.getKey<Boolean>(PREF_TOPBAR_SHOW_DISCORD) ?: true)
+    val topBarShowDiscord: StateFlow<Boolean> = _topBarShowDiscord.asStateFlow()
+
+    private val _defaultLandingScreen = MutableStateFlow(
+        DefaultLandingScreen.fromString(DesktopDataStore.getKey<String>(PREF_DEFAULT_LANDING_SCREEN)),
+    )
+    val defaultLandingScreen: StateFlow<DefaultLandingScreen> = _defaultLandingScreen.asStateFlow()
 
     private val _showPosterRating = MutableStateFlow(DesktopDataStore.getKey<Boolean>(PREF_SHOW_POSTER_RATING) ?: true)
     val showPosterRating: StateFlow<Boolean> = _showPosterRating.asStateFlow()
@@ -705,6 +715,11 @@ object AppearanceConfig {
         persist(PREF_LOCK_UNRELEASED_EPISODES, enabled)
     }
 
+    fun setDefaultLandingScreen(screen: DefaultLandingScreen) {
+        _defaultLandingScreen.value = screen
+        persist(PREF_DEFAULT_LANDING_SCREEN, screen.name)
+    }
+
     fun setBackgroundImagePath(path: String) = WallpaperConfig.setBackgroundImagePath(path)
     fun setBackgroundImageBlur(blur: Float) = WallpaperConfig.setBackgroundImageBlur(blur)
     fun setBackgroundImageBrightness(brightness: Float) = WallpaperConfig.setBackgroundImageBrightness(brightness)
@@ -794,6 +809,11 @@ object AppearanceConfig {
     fun setTopBarShowProfileName(enabled: Boolean) = DockLayoutEngine.setTopBarShowProfileName(enabled)
     fun setShowContinueWatching(enabled: Boolean) = DockLayoutEngine.setShowContinueWatching(enabled)
 
+    fun setTopBarShowDiscord(enabled: Boolean) {
+        _topBarShowDiscord.value = enabled
+        persist(PREF_TOPBAR_SHOW_DISCORD, enabled)
+    }
+
     fun reloadFromDataStore() {
         DockLayoutEngine.reloadFromDataStore()
         WallpaperConfig.reloadFromDataStore()
@@ -839,6 +859,8 @@ object AppearanceConfig {
         _appThemeBackground.value = DesktopDataStore.getKey<String>(PREF_APP_THEME_BACKGROUND) ?: "Navy"
         _customAppThemeBackground.value = DesktopDataStore.getKey<String>(PREF_CUSTOM_APP_THEME_BACKGROUND) ?: "#0C0C16"
         _heroEnabled.value = DesktopDataStore.getKey<Boolean>(PREF_HERO_ENABLED) ?: true
+        _topBarShowDiscord.value = DesktopDataStore.getKey<Boolean>(PREF_TOPBAR_SHOW_DISCORD) ?: true
+        _defaultLandingScreen.value = DefaultLandingScreen.fromString(DesktopDataStore.getKey<String>(PREF_DEFAULT_LANDING_SCREEN))
         _showPosterRating.value = DesktopDataStore.getKey<Boolean>(PREF_SHOW_POSTER_RATING) ?: true
         _showPosterQuality.value = DesktopDataStore.getKey<Boolean>(PREF_SHOW_POSTER_QUALITY) ?: true
         _showPosterLanguage.value = DesktopDataStore.getKey<Boolean>(PREF_SHOW_POSTER_LANGUAGE) ?: true

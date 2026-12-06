@@ -1,0 +1,8 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Discord Community Support
+    url: https://discord.gg/cgy9GZcdAH
+    about: Ask questions, troubleshoot issues, or get quick community help on Discord.
+  - name: Upstream Android App (recloudstream/cloudstream)
+    url: https://github.com/recloudstream/cloudstream/issues
+    about: Official Android app repository — open Android-only issues there, not here.

@@ -26,7 +26,13 @@ jobs:
     - name: Setup Gradle
       uses: gradle/actions/setup-gradle@v3
 
-    - name: Run Tests, Build, and Coverage
+    - name: Download libmpv-2.dll for native verification
+      shell: pwsh
+      env:
+        GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      run: pwsh -File ".github/scripts/fetch-libmpv.ps1"
+
+    - name: Run Tests, Native Smoke, Build, and Coverage
       env:
         ANILIST_KEY: ${{ secrets.ANILIST_KEY }}
         ANILIST_SECRET: ${{ secrets.ANILIST_SECRET }}
@@ -34,7 +40,7 @@ jobs:
         MAL_KEY: ${{ secrets.MAL_KEY }}
         MAL_SECRET: ${{ secrets.MAL_SECRET }}
         SIMKL_KEY: ${{ secrets.SIMKL_KEY }}
-      run: ./gradlew :common:test :plugin-runtime:test :player-abstraction:test :desktop-app:test :desktop-app:assemble :desktop-app:verifyTrackedAssetsAndPrivacy jacocoTestReport --no-daemon --no-build-cache
+      run: ./gradlew :common:test :plugin-runtime:test :player-abstraction:test :mihon-ipc:test :mihon-compat:test :mihon-runtime:test :mihon-worker:test :desktop-app:test :desktop-app:nativeTest -PrequireMpv=true -PrequireNode=true :desktop-app:assemble :desktop-app:verifyTrackedAssetsAndPrivacy jacocoTestReport --no-daemon --no-build-cache
 
     - name: Verify Baked Tracker Config Injection (Masked)
       if: github.event_name == 'push'

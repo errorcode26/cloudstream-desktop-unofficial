@@ -127,16 +127,22 @@
             <div class="link-probing-status-header">
                 <div id="probingWaveBar" class="probing-wave-bar" role="progressbar" aria-label="Loading playback sources" aria-valuemin="0" aria-valuemax="100" aria-valuenow="18">
                     <div class="probing-wave-base" aria-hidden="true">
-                        <svg class="probing-wave-svg" width="540" height="28" viewBox="0 0 540 28" fill="none">
-                            <path class="probing-silk-a base" d="M 0 21 C 8.2 21 14.3 7 22.5 7 C 30.7 7 36.8 21 45 21 C 53.2 21 59.3 7 67.5 7 C 75.7 7 81.8 21 90 21 C 98.2 21 104.3 7 112.5 7 C 120.7 7 126.8 21 135 21 C 143.2 21 149.3 7 157.5 7 C 165.7 7 171.8 21 180 21 C 188.2 21 194.3 7 202.5 7 C 210.7 7 216.8 21 225 21 C 233.2 21 239.3 7 247.5 7 C 255.7 7 261.8 21 270 21 C 278.2 21 284.3 7 292.5 7 C 300.7 7 306.8 21 315 21 C 323.2 21 329.3 7 337.5 7 C 345.7 7 351.8 21 360 21 C 368.2 21 374.3 7 382.5 7 C 390.7 7 396.8 21 405 21 C 413.2 21 419.3 7 427.5 7 C 435.7 7 441.8 21 450 21 C 458.2 21 464.3 7 472.5 7 C 480.7 7 486.8 21 495 21 C 503.2 21 509.3 7 517.5 7 C 525.7 7 531.8 21 540 21"></path>
-                            <path class="probing-silk-b base" d="M 0 19 C 10.9 19 19.1 9 30 9 C 40.9 9 49.1 19 60 19 C 70.9 19 79.1 9 90 9 C 100.9 9 109.1 19 120 19 C 130.9 19 139.1 9 150 9 C 160.9 9 169.1 19 180 19 C 190.9 19 199.1 9 210 9 C 220.9 9 229.1 19 240 19 C 250.9 19 259.1 9 270 9 C 280.9 9 289.1 19 300 19 C 310.9 19 319.1 9 330 9 C 340.9 9 349.1 19 360 19 C 370.9 19 379.1 9 390 9 C 400.9 9 409.1 19 420 19 C 430.9 19 439.1 9 450 9 C 460.9 9 469.1 19 480 19 C 490.9 19 499.1 9 510 9 C 520.9 9 529.1 19 540 19"></path>
+                        <svg class="probing-wave-svg probing-wave-layer-a" width="540" height="28" viewBox="0 0 540 28" fill="none">
+                            <path class="probing-silk-path-a base" d="M 0 21 C 8.2 21 14.3 7 22.5 7 C 30.7 7 36.8 21 45 21 C 53.2 21 59.3 7 67.5 7 C 75.7 7 81.8 21 90 21 C 98.2 21 104.3 7 112.5 7 C 120.7 7 126.8 21 135 21 C 143.2 21 149.3 7 157.5 7 C 165.7 7 171.8 21 180 21 C 188.2 21 194.3 7 202.5 7 C 210.7 7 216.8 21 225 21 C 233.2 21 239.3 7 247.5 7 C 255.7 7 261.8 21 270 21 C 278.2 21 284.3 7 292.5 7 C 300.7 7 306.8 21 315 21 C 323.2 21 329.3 7 337.5 7 C 345.7 7 351.8 21 360 21 C 368.2 21 374.3 7 382.5 7 C 390.7 7 396.8 21 405 21 C 413.2 21 419.3 7 427.5 7 C 435.7 7 441.8 21 450 21 C 458.2 21 464.3 7 472.5 7 C 480.7 7 486.8 21 495 21 C 503.2 21 509.3 7 517.5 7 C 525.7 7 531.8 21 540 21"></path>
+                        </svg>
+                        <svg class="probing-wave-svg probing-wave-layer-b" width="540" height="28" viewBox="0 0 540 28" fill="none">
+                            <path class="probing-silk-path-b base" d="M 0 19 C 10.9 19 19.1 9 30 9 C 40.9 9 49.1 19 60 19 C 70.9 19 79.1 9 90 9 C 100.9 9 109.1 19 120 19 C 130.9 19 139.1 9 150 9 C 160.9 9 169.1 19 180 19 C 190.9 19 199.1 9 210 9 C 220.9 9 229.1 19 240 19 C 250.9 19 259.1 9 270 9 C 280.9 9 289.1 19 300 19 C 310.9 19 319.1 9 330 9 C 340.9 9 349.1 19 360 19 C 370.9 19 379.1 9 390 9 C 400.9 9 409.1 19 420 19 C 430.9 19 439.1 9 450 9 C 460.9 9 469.1 19 480 19 C 490.9 19 499.1 9 510 9 C 520.9 9 529.1 19 540 19"></path>
                         </svg>
                     </div>
                     <div id="probingWaveFill" class="probing-wave-fill">
-                        <svg class="probing-wave-svg" width="540" height="28" viewBox="0 0 540 28" fill="none" aria-hidden="true">
-                            <path class="probing-silk-a active" d="M 0 21 C 8.2 21 14.3 7 22.5 7 C 30.7 7 36.8 21 45 21 C 53.2 21 59.3 7 67.5 7 C 75.7 7 81.8 21 90 21 C 98.2 21 104.3 7 112.5 7 C 120.7 7 126.8 21 135 21 C 143.2 21 149.3 7 157.5 7 C 165.7 7 171.8 21 180 21 C 188.2 21 194.3 7 202.5 7 C 210.7 7 216.8 21 225 21 C 233.2 21 239.3 7 247.5 7 C 255.7 7 261.8 21 270 21 C 278.2 21 284.3 7 292.5 7 C 300.7 7 306.8 21 315 21 C 323.2 21 329.3 7 337.5 7 C 345.7 7 351.8 21 360 21 C 368.2 21 374.3 7 382.5 7 C 390.7 7 396.8 21 405 21 C 413.2 21 419.3 7 427.5 7 C 435.7 7 441.8 21 450 21 C 458.2 21 464.3 7 472.5 7 C 480.7 7 486.8 21 495 21 C 503.2 21 509.3 7 517.5 7 C 525.7 7 531.8 21 540 21"></path>
-                            <path class="probing-silk-b active" d="M 0 19 C 10.9 19 19.1 9 30 9 C 40.9 9 49.1 19 60 19 C 70.9 19 79.1 9 90 9 C 100.9 9 109.1 19 120 19 C 130.9 19 139.1 9 150 9 C 160.9 9 169.1 19 180 19 C 190.9 19 199.1 9 210 9 C 220.9 9 229.1 19 240 19 C 250.9 19 259.1 9 270 9 C 280.9 9 289.1 19 300 19 C 310.9 19 319.1 9 330 9 C 340.9 9 349.1 19 360 19 C 370.9 19 379.1 9 390 9 C 400.9 9 409.1 19 420 19 C 430.9 19 439.1 9 450 9 C 460.9 9 469.1 19 480 19 C 490.9 19 499.1 9 510 9 C 520.9 9 529.1 19 540 19"></path>
-                        </svg>
+                        <div class="probing-wave-fill-inner" aria-hidden="true">
+                            <svg class="probing-wave-svg probing-wave-layer-a" width="540" height="28" viewBox="0 0 540 28" fill="none">
+                                <path class="probing-silk-path-a active" d="M 0 21 C 8.2 21 14.3 7 22.5 7 C 30.7 7 36.8 21 45 21 C 53.2 21 59.3 7 67.5 7 C 75.7 7 81.8 21 90 21 C 98.2 21 104.3 7 112.5 7 C 120.7 7 126.8 21 135 21 C 143.2 21 149.3 7 157.5 7 C 165.7 7 171.8 21 180 21 C 188.2 21 194.3 7 202.5 7 C 210.7 7 216.8 21 225 21 C 233.2 21 239.3 7 247.5 7 C 255.7 7 261.8 21 270 21 C 278.2 21 284.3 7 292.5 7 C 300.7 7 306.8 21 315 21 C 323.2 21 329.3 7 337.5 7 C 345.7 7 351.8 21 360 21 C 368.2 21 374.3 7 382.5 7 C 390.7 7 396.8 21 405 21 C 413.2 21 419.3 7 427.5 7 C 435.7 7 441.8 21 450 21 C 458.2 21 464.3 7 472.5 7 C 480.7 7 486.8 21 495 21 C 503.2 21 509.3 7 517.5 7 C 525.7 7 531.8 21 540 21"></path>
+                            </svg>
+                            <svg class="probing-wave-svg probing-wave-layer-b" width="540" height="28" viewBox="0 0 540 28" fill="none">
+                                <path class="probing-silk-path-b active" d="M 0 19 C 10.9 19 19.1 9 30 9 C 40.9 9 49.1 19 60 19 C 70.9 19 79.1 9 90 9 C 100.9 9 109.1 19 120 19 C 130.9 19 139.1 9 150 9 C 160.9 9 169.1 19 180 19 C 190.9 19 199.1 9 210 9 C 220.9 9 229.1 19 240 19 C 250.9 19 259.1 9 270 9 C 280.9 9 289.1 19 300 19 C 310.9 19 319.1 9 330 9 C 340.9 9 349.1 19 360 19 C 370.9 19 379.1 9 390 9 C 400.9 9 409.1 19 420 19 C 430.9 19 439.1 9 450 9 C 460.9 9 469.1 19 480 19 C 490.9 19 499.1 9 510 9 C 520.9 9 529.1 19 540 19"></path>
+                            </svg>
+                        </div>
                     </div>
                 </div>
                 <div class="probing-status-summary">
@@ -216,7 +222,10 @@
         <button id="btnDismissEnded" class="video-ended-dismiss-btn" title="Cancel autoplay (Stay on credits)">✕</button>
 
         <div class="video-ended-thumb-wrap">
-            <img id="videoEndedThumb" class="video-ended-thumb" src="" alt="">
+            <div id="videoEndedThumbPlaceholder" class="next-ep-thumb-placeholder" aria-hidden="true">
+                <svg viewBox="0 0 24 24" width="26" height="26" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="2.5" y="4.5" width="19" height="15" rx="2.5"/><path d="M2.5 9h19M7 4.5v4.5M12 4.5v4.5M17 4.5v4.5"/></svg>
+            </div>
+            <img id="videoEndedThumb" class="video-ended-thumb" alt="" style="display: none;">
             <div class="video-ended-play-icon">
                 <svg viewBox="0 0 24 24" width="13" height="13" fill="currentColor"><path d="M8 5v14l11-7z"/></svg>
             </div>
@@ -314,16 +323,14 @@
 
 <!-- ── Chapters Panel ─────────────────────────────────────────────────── -->
 <div id="chaptersPanel" class="panel">
-    <div class="panel-header" style="flex-direction: column; align-items: stretch; gap: 10px;">
-        <div style="display: flex; align-items: center; justify-content: space-between; width: 100%;">
-            <div>
-                <h2>Chapters</h2>
-                <div class="sub" id="chaptersSubtitle">Select a chapter</div>
-            </div>
-            <button class="close-btn" id="closeChaptersBtn">✕</button>
+    <div class="cs-modal-header">
+        <div class="cs-modal-title-group" style="flex-direction: column; align-items: flex-start; gap: 2px;">
+            <span class="cs-modal-title">Chapters</span>
+            <span class="cs-modal-sub" id="chaptersSubtitle">Select a chapter</span>
         </div>
+        <button class="close-btn" id="closeChaptersBtn" title="Close (Esc)">✕</button>
     </div>
-    <div class="panel-body" id="chaptersList"></div>
+    <div class="panel-body chapters-panel-body" id="chaptersList"></div>
 </div>
 
 <!-- ── Shared Desktop Modal Backdrop ──────────────────────────────────── -->
@@ -468,7 +475,7 @@
                 <!-- Custom Glassmorphic Language Selector -->
                 <div class="custom-lang-select-container" id="customLangSelectWrap">
                     <button type="button" class="custom-lang-trigger" id="customLangTrigger" onclick="toggleCustomLangDropdown(event)">
-                        <span class="custom-lang-globe">🌐</span>
+                        <svg class="custom-lang-globe" width="14" height="14" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M11.99 2C6.47 2 2 6.48 2 12s4.47 10 9.99 10C17.52 22 22 17.52 22 12S17.52 2 11.99 2zm6.93 6h-2.95a15.65 15.65 0 0 0-1.38-3.56A8.03 8.03 0 0 1 18.92 8zM12 4.04c.83 1.2 1.48 2.53 1.91 3.96h-3.82c.43-1.43 1.08-2.76 1.91-3.96zM4.26 14C4.1 13.36 4 12.69 4 12s.1-1.36.26-2h3.38c-.08.66-.14 1.32-.14 2s.06 1.34.14 2H4.26zm.82 2h2.95c.32 1.25.78 2.45 1.38 3.56A7.987 7.987 0 0 1 5.08 16zm2.95-8H5.08a7.987 7.987 0 0 1 4.33-3.56C8.81 5.55 8.35 6.75 8.03 8zM12 19.96c-.83-1.2-1.48-2.53-1.91-3.96h3.82c-.43 1.43-1.08 2.76-1.91 3.96zM14.34 14H9.66c-.09-.66-.16-1.32-.16-2s.07-1.35.16-2h4.68c.09.65.16 1.32.16 2s-.07 1.34-.16 2zm.25 5.56c.6-1.11 1.06-2.31 1.38-3.56h2.95a8.03 8.03 0 0 1-4.33 3.56zM16.36 14c.08-.66.14-1.32.14-2s-.06-1.34-.14-2h3.38c.16.64.26 1.31.26 2s-.1 1.36-.26 2h-3.38z"/></svg>
                         <span id="selectedLangLabel">English</span>
                         <svg class="custom-lang-chevron" width="14" height="14" viewBox="0 0 24 24" fill="currentColor"><path d="M16.59 8.59L12 13.17 7.41 8.59 6 10l6 6 6-6z"/></svg>
                     </button>
@@ -516,24 +523,29 @@
 
 <!-- ── Unified Subtitles Panel ────────────────────────────────── -->
 <div id="subsPanel" class="panel">
-    <div class="panel-header" style="flex-direction: column; align-items: stretch; gap: 10px;">
-        <div style="display: flex; align-items: center; justify-content: space-between; width: 100%;">
-            <h2>Subtitles</h2>
-            <button class="close-btn" id="closeSubsBtn">✕</button>
+    <div class="panel-header subs-panel-header">
+        <div class="subs-header-top-row">
+            <div class="subs-header-title-wrap">
+                <button class="cs-modal-back-btn" id="subsBackBtn" title="Back to Audio &amp; Subtitles" style="display: none;">
+                    <svg viewBox="0 0 24 24" width="15" height="15" fill="currentColor"><path d="M20 11H7.83l5.59-5.59L12 4l-8 8 8 8 1.41-1.41L7.83 13H20v-2z"/></svg>
+                </button>
+                <h2>Subtitles</h2>
+            </div>
+            <button class="close-btn" id="closeSubsBtn" title="Close (Esc)">✕</button>
         </div>
         <div class="settings-tab-header">
             <button class="settings-tab-btn active" data-tab-target="sub-style">Style</button>
             <button class="settings-tab-btn" data-tab-target="sub-sync">Timing</button>
         </div>
     </div>
-    <div class="panel-body" style="padding: 12px 16px;">
+    <div class="panel-body subs-panel-body">
         <!-- Tab 1: Subtitle Style -->
         <div class="settings-tab-content active" id="sub-style">
             <!-- Live Preview Card -->
-            <div class="settings-card" style="padding: 0; overflow: hidden; position: relative; height: 110px; display: flex; align-items: flex-end; justify-content: center; background: radial-gradient(circle at 50% 30%, #1a1a24, #0b0b10); border: 1px solid rgba(255,255,255,0.08); margin-bottom: 12px;">
-                <div style="position: absolute; top: 8px; left: 12px; font-size: 10px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.5px; color: rgba(255,255,255,0.4); pointer-events: none;">Live Preview</div>
-                <div id="subLivePreviewWrapper" style="margin-bottom: 12px; padding: 4px 10px; border-radius: 4px; transition: background 0.15s ease; max-width: 90%; text-align: center;">
-                    <span id="subLivePreviewText" style="display: inline-block; transition: all 0.15s ease; line-height: 1.2;">The quick brown fox jumps over the lazy dog</span>
+            <div class="settings-card sub-preview-card">
+                <div class="sub-preview-tag">Live Preview</div>
+                <div id="subLivePreviewWrapper" class="sub-live-preview-wrapper">
+                    <span id="subLivePreviewText" class="sub-live-preview-text">The quick brown fox jumps over the lazy dog</span>
                 </div>
             </div>
 
@@ -549,7 +561,7 @@
                         <div class="desktop-switch-thumb"></div>
                     </button>
                 </div>
-                <div class="settings-row" style="margin-top: 10px;">
+                <div class="settings-row">
                     <div>
                         <div class="settings-label-text">Remove Closed Captions (CC / SDH)</div>
                         <div class="settings-sublabel">Filters out sound effects [MUSIC] and speaker tags</div>
@@ -558,7 +570,7 @@
                         <div class="desktop-switch-thumb"></div>
                     </button>
                 </div>
-                <div class="settings-row" style="margin-top: 10px;">
+                <div class="settings-row">
                     <div>
                         <div class="settings-label-text">Remove Promotional Bloat</div>
                         <div class="settings-sublabel">Strips website ads, encoder watermarks, and credits</div>
@@ -567,7 +579,7 @@
                         <div class="desktop-switch-thumb"></div>
                     </button>
                 </div>
-                <div class="settings-row" style="margin-top: 10px;">
+                <div class="settings-row">
                     <div>
                         <div class="settings-label-text">Uppercase All Subtitles</div>
                         <div class="settings-sublabel">Converts dialogue into all-caps for maximum visibility</div>
@@ -690,13 +702,21 @@
         <!-- Tab 2: Subtitle Timing -->
         <div class="settings-tab-content" id="sub-sync">
             <div class="settings-card">
-                <div class="settings-card-title">Subtitle Timing</div>
+                <div class="settings-card-title">
+                    <span>Subtitle Timing</span>
+                    <button id="btnSubDelayReset" class="sub-delay-reset-btn" title="Reset delay to 0ms">Reset</button>
+                </div>
                 <div class="settings-row">
-                    <span class="settings-label-text">Subtitle Delay</span>
+                    <div>
+                        <span class="settings-label-text">Subtitle Delay</span>
+                        <div class="settings-sublabel">Hotkeys: <kbd class="sync-kbd">Z</kbd> / <kbd class="sync-kbd">X</kbd> (±100ms)</div>
+                    </div>
                     <div class="sync-ctrl">
-                        <button class="sync-btn" id="btnSubDelayDec">−</button>
+                        <button class="sync-btn" id="btnSubDelayCoarseDec" title="Subtract 500ms">−.5s</button>
+                        <button class="sync-btn" id="btnSubDelayDec" title="Subtract 100ms">−</button>
                         <span class="settings-val-badge" id="valSubDelay">0ms</span>
-                        <button class="sync-btn" id="btnSubDelayInc">+</button>
+                        <button class="sync-btn" id="btnSubDelayInc" title="Add 100ms">+</button>
+                        <button class="sync-btn" id="btnSubDelayCoarseInc" title="Add 500ms">+.5s</button>
                     </div>
                 </div>
             </div>
@@ -708,9 +728,14 @@
 <div id="settingsPanel" class="panel settings-modal">
     <div class="panel-header settings-modal-header">
         <div class="settings-modal-title-row">
-            <div>
-                <h2>Playback Settings</h2>
-                <div class="settings-modal-subtitle">Configure video rendering, audio processing, and player behavior</div>
+            <div class="subs-header-title-wrap">
+                <button class="cs-modal-back-btn" id="settingsBackBtn" title="Back to Audio &amp; Subtitles" style="display: none;">
+                    <svg viewBox="0 0 24 24" width="15" height="15" fill="currentColor"><path d="M20 11H7.83l5.59-5.59L12 4l-8 8 8 8 1.41-1.41L7.83 13H20v-2z"/></svg>
+                </button>
+                <div>
+                    <h2>Playback Settings</h2>
+                    <div class="settings-modal-subtitle">Configure video rendering, audio processing, and player behavior</div>
+                </div>
             </div>
             <button class="close-btn" id="closeSettingsBtn" title="Close Settings (Esc)">✕</button>
         </div>
@@ -1182,9 +1207,9 @@
 
 
     <!-- Top Bar Area -->
-    <div class="top-scrim-bar" style="display: flex; justify-content: space-between; align-items: flex-start; width: 100%; pointer-events: none; z-index: var(--z-player-controls);">
+    <div class="top-scrim-bar">
         
-        <div class="top-bar" style="pointer-events: auto;">
+        <div class="top-bar">
             <button class="back-btn" id="backBtn">
                 <svg viewBox="0 0 24 24" fill="currentColor"><path d="M20 11H7.83l5.59-5.59L12 4l-8 8 8 8 1.41-1.41L7.83 13H20v-2z"/></svg>
             </button>
@@ -1197,7 +1222,7 @@
             </div>
         </div>
 
-        <div style="position: absolute; left: 50%; transform: translateX(-50%); margin-top: 10px; pointer-events: none; z-index: var(--z-player-controls);">
+        <div class="top-bar-center-slot">
             <div id="endTimeContainer" class="top-bar-center time-badge-pill" style="display: none;">
                 <div id="clockSegment" class="time-segment" style="display: none;">
                     <svg viewBox="0 0 24 24" width="14" height="14" fill="currentColor"><path d="M11.99 2C6.47 2 2 6.48 2 12s4.47 10 9.99 10C17.52 22 22 17.52 22 12S17.52 2 11.99 2zM12 20c-4.42 0-8-3.58-8-8s3.58-8 8-8 8 3.58 8 8-3.58 8-8 8zm.5-13H11v6l5.25 3.15.75-1.23-4.5-2.67z"/></svg>
@@ -1212,7 +1237,7 @@
             </div>
         </div>
 
-        <div class="top-bar-right" style="pointer-events: auto; display: inline-flex; align-items: center; gap: 8px; margin-right: 24px; margin-top: 14px; z-index: var(--z-player-controls);">
+        <div class="top-bar-right">
             <div id="p2pHudPill" class="p2p-hud-pill" style="display: none;">
                 <span class="p2p-hud-dot"></span>
                 <span class="p2p-hud-label">P2P</span>
@@ -1252,7 +1277,10 @@
                     <!-- Floating Next Episode Hover Preview Card -->
                     <div id="nextEpPreviewCard" class="next-ep-preview-card">
                         <div class="next-ep-preview-thumb-wrap">
-                            <img id="nextEpPreviewThumb" class="next-ep-preview-thumb" src="" alt="">
+                            <div id="nextEpPreviewPlaceholder" class="next-ep-thumb-placeholder" aria-hidden="true">
+                                <svg viewBox="0 0 24 24" width="26" height="26" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="2.5" y="4.5" width="19" height="15" rx="2.5"/><path d="M2.5 9h19M7 4.5v4.5M12 4.5v4.5M17 4.5v4.5"/></svg>
+                            </div>
+                            <img id="nextEpPreviewThumb" class="next-ep-preview-thumb" alt="" style="display: none;">
                             <div class="next-ep-preview-play-icon">
                                 <svg viewBox="0 0 24 24" width="12" height="12" fill="currentColor"><path d="M8 5v14l11-7z"/></svg>
                             </div>
@@ -1365,6 +1393,11 @@
                 </button>
                 <div id="episodesUtilityDivider" class="ctrl-divider"></div>
                 <div id="bottomUtilityGroup" class="ctrl-pill-group">
+                    <button id="chaptersBtn" class="icon-btn hidden" title="Chapters (PageUp / PageDown)">
+                        <svg viewBox="0 0 24 24" fill="currentColor">
+                            <path d="M4 6H2v14c0 1.1.9 2 2 2h14v-2H4V6zm16-4H8c-1.1 0-2 .9-2 2v12c0 1.1.9 2 2 2h12c1.1 0 2-.9 2-2V4c0-1.1-.9-2-2-2zm-1 9H9V9h10v2zm-4 4H9v-2h6v2zm4-8H9V5h10v2z"/>
+                        </svg>
+                    </button>
                     <button id="pipBtn" class="icon-btn" title="Picture-in-Picture (Hotkey: P)">
                         <svg viewBox="0 0 24 24" fill="currentColor">
                             <path d="M19 11h-8v6h8v-6zm4 8V4.98C23 3.88 22.1 3 21 3H3c-1.1 0-2 .88-2 1.98V19c0 1.1.9 2 2 2h18c1.1 0 2-.9 2-2zm-2 .02H3V4.97h18v14.05z"/>
@@ -1607,7 +1640,7 @@
             <svg viewBox="0 0 24 24" fill="currentColor"><path d="M12 3v9.28a4.39 4.39 0 0 0-1.5-.28 4.5 4.5 0 1 0 4.5 4.5V6h4V3h-7z"/></svg>
             <span>Audio</span>
         </div>
-        <span class="ctx-chevron">›</span>
+        <span class="ctx-chevron"><svg viewBox="0 0 24 24" fill="currentColor"><path d="M8.59 16.59L13.17 12 8.59 7.41 10 6l6 6-6 6-1.41-1.41z"/></svg></span>
         <div class="ctx-submenu" id="ctxSubmenuAudio"></div>
     </div>
 
@@ -1616,7 +1649,7 @@
             <svg viewBox="0 0 24 24" fill="currentColor"><path d="M20 4H4c-1.1 0-2 .9-2 2v12c0 1.1.9 2 2 2h16c1.1 0 2-.9 2-2V6c0-1.1-.9-2-2-2zm0 14H4V6h16v12zM6 10h2v2H6zm0 4h8v2H6zm10 0h2v2h-2zm-6-4h8v2h-8z"/></svg>
             <span>Subtitles</span>
         </div>
-        <span class="ctx-chevron">›</span>
+        <span class="ctx-chevron"><svg viewBox="0 0 24 24" fill="currentColor"><path d="M8.59 16.59L13.17 12 8.59 7.41 10 6l6 6-6 6-1.41-1.41z"/></svg></span>
         <div class="ctx-submenu" id="ctxSubmenuSubs"></div>
     </div>
 
@@ -1625,7 +1658,7 @@
             <svg viewBox="0 0 24 24" fill="currentColor"><path d="M21 3H3c-1.1 0-2 .9-2 2v14c0 1.1.9 2 2 2h18c1.1 0 2-.9 2-2V5c0-1.1-.9-2-2-2zm0 16H3V5h18v14zm-10-7h1.5v1.5H11V15H9.5v-1.5H8V12h1.5v-1.5H11V12zm4.5 3h1.5v-4.5H15v1.5h-1.5V15zm0-3h1.5v-1.5H15V12z"/></svg>
             <span>Video & Quality</span>
         </div>
-        <span class="ctx-chevron">›</span>
+        <span class="ctx-chevron"><svg viewBox="0 0 24 24" fill="currentColor"><path d="M8.59 16.59L13.17 12 8.59 7.41 10 6l6 6-6 6-1.41-1.41z"/></svg></span>
         <div class="ctx-submenu" id="ctxSubmenuQuality"></div>
     </div>
 
@@ -1634,7 +1667,7 @@
             <svg viewBox="0 0 24 24" fill="currentColor"><path d="M19 3H5c-1.1 0-2 .9-2 2v14c0 1.1.9 2 2 2h14c1.1 0 2-.9 2-2V5c0-1.1-.9-2-2-2zm-5 14H7v-2h7v2zm3-4H7v-2h10v2zm0-4H7V7h10v2z"/></svg>
             <span>Chapters</span>
         </div>
-        <span class="ctx-chevron">›</span>
+        <span class="ctx-chevron"><svg viewBox="0 0 24 24" fill="currentColor"><path d="M8.59 16.59L13.17 12 8.59 7.41 10 6l6 6-6 6-1.41-1.41z"/></svg></span>
         <div class="ctx-submenu" id="ctxSubmenuChapters"></div>
     </div>
 
@@ -1646,7 +1679,7 @@
             <svg viewBox="0 0 24 24" fill="currentColor"><path d="M20.38 8.57l-1.23 1.85a8 8 0 0 1-.22 7.58H5.07A8 8 0 0 1 15.58 6.85l1.85-1.23A10 10 0 0 0 3.35 19a2 2 0 0 0 1.72 1h13.85a2 2 0 0 0 1.74-1 10 10 0 0 0-.27-10.43zM10.59 15.41a2 2 0 0 0 2.83 0l5.66-8.49-8.49 5.66a2 2 0 0 0 0 2.83z"/></svg>
             <span>Playback Speed</span>
         </div>
-        <span class="ctx-chevron">›</span>
+        <span class="ctx-chevron"><svg viewBox="0 0 24 24" fill="currentColor"><path d="M8.59 16.59L13.17 12 8.59 7.41 10 6l6 6-6 6-1.41-1.41z"/></svg></span>
         <div class="ctx-submenu" id="ctxSubmenuSpeed"></div>
     </div>
 
@@ -1671,12 +1704,12 @@
             <svg viewBox="0 0 24 24" fill="currentColor"><path d="M12 3c-4.97 0-9 4.03-9 9 0 2.12.74 4.07 1.97 5.61L4.35 19.4c-.39.39-.39 1.02 0 1.41.39.39 1.02.39 1.41 0l1.9-1.9C9.22 19.64 10.57 20 12 20c4.97 0 9-4.03 9-9s-4.03-9-9-9zm0 15c-3.31 0-6-2.69-6-6s2.69-6 6-6 6 2.69 6 6-2.69 6-6 6z"/></svg>
             <span>Player Theme</span>
         </div>
-        <span class="ctx-chevron">›</span>
+        <span class="ctx-chevron"><svg viewBox="0 0 24 24" fill="currentColor"><path d="M8.59 16.59L13.17 12 8.59 7.41 10 6l6 6-6 6-1.41-1.41z"/></svg></span>
         <div class="ctx-submenu" id="ctxSubmenuTheme">
             <div class="ctx-sub-header">Select Layout</div>
-            <div class="ctx-sub-item selected" data-theme-val="modern_default" onclick="selectPlayerTheme('modern_default')">
+            <div class="ctx-sub-item active" data-theme-val="modern_default" onclick="selectPlayerTheme('modern_default')">
                 <span>Modern Baseline</span>
-                <span class="ctx-sub-check">✓</span>
+                <span class="ctx-sub-check"><svg viewBox="0 0 24 24" fill="currentColor"><path d="M9 16.2L4.8 12l-1.4 1.4L9 19 21 7l-1.4-1.4L9 16.2z"/></svg></span>
             </div>
             <div class="ctx-sub-item" data-theme-val="horizon_cinema" onclick="selectPlayerTheme('horizon_cinema')">
                 <span>Horizon Cinema</span>
@@ -1691,7 +1724,7 @@
             <svg viewBox="0 0 24 24" fill="currentColor"><path d="M22.7 19l-9.1-9.1c.9-2.3.4-5-1.5-6.9-2-2-5-2.4-7.4-1.3L9 6 6 9 1.6 4.7C.4 7.1.9 10.1 2.9 12.1c1.9 1.9 4.6 2.4 6.9 1.5l9.1 9.1c.4.4 1 .4 1.4 0l2.3-2.3c.5-.4.5-1.1.1-1.4z"/></svg>
             <span>More Tools</span>
         </div>
-        <span class="ctx-chevron">›</span>
+        <span class="ctx-chevron"><svg viewBox="0 0 24 24" fill="currentColor"><path d="M8.59 16.59L13.17 12 8.59 7.41 10 6l6 6-6 6-1.41-1.41z"/></svg></span>
         <div class="ctx-submenu" id="ctxSubmenuTools">
             <div class="ctx-sub-header">Tools & Capture</div>
             <div class="ctx-sub-item" onclick="takeScreenshotFromContext()">

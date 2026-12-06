@@ -18,12 +18,19 @@ class EpisodeSectionStateTest {
         override var mainUrl = "https://example.com"
     }
 
-    private fun makeEpisode(season: Int?, episode: Int?, data: String = "data_$season-$episode"): Episode {
+    private fun makeEpisode(
+        season: Int?,
+        episode: Int?,
+        data: String = "data_$season-$episode",
+        name: String? = "Ep $episode",
+        description: String? = null,
+    ): Episode {
         return with(dummyApi) {
             newEpisode(data) {
-                this.name = "Ep $episode"
+                this.name = name
                 this.season = season
                 this.episode = episode
+                this.description = description
             }
         }
     }
@@ -170,5 +177,52 @@ class EpisodeSectionStateTest {
             episodeDescription = null,
         )
         assertEquals(1, EpisodeSectionState.calculateTargetEpisodeIndex(episodes, completedHist))
+    }
+
+    @Test
+    fun testFilterEpisodesByQuery() {
+        val episodes = listOf(
+            makeEpisode(2, 1, data = "ep_1", name = "Risky Business", description = "Opening harbor mission"),
+            makeEpisode(2, 2, data = "ep_2", name = "Fallen", description = "Midnight pursuit across the bridge"),
+            makeEpisode(2, 10, data = "ep_10", name = "Finale", description = "Final showdown"),
+        )
+
+        // Title match
+        val byName = EpisodeSectionState.filterEpisodesByQuery(episodes, "fallen", isAntiSpoiler = true)
+        assertEquals(listOf(2), byName.map { it.episode })
+
+        // Number shorthands: "2", "e2", "ep 02"
+        assertEquals(listOf(2), EpisodeSectionState.filterEpisodesByQuery(episodes, "2", isAntiSpoiler = true).map { it.episode })
+        assertEquals(listOf(2), EpisodeSectionState.filterEpisodesByQuery(episodes, "e2", isAntiSpoiler = true).map { it.episode })
+        assertEquals(listOf(2), EpisodeSectionState.filterEpisodesByQuery(episodes, "ep 02", isAntiSpoiler = true).map { it.episode })
+        assertEquals(listOf(1, 10), EpisodeSectionState.filterEpisodesByQuery(episodes, "1", isAntiSpoiler = true).map { it.episode })
+
+        // Anti-spoiler prevents leaking plot synopsis matches, while disabled allows synopsis search
+        assertTrue(EpisodeSectionState.filterEpisodesByQuery(episodes, "bridge", isAntiSpoiler = true).isEmpty())
+        assertEquals(listOf(2), EpisodeSectionState.filterEpisodesByQuery(episodes, "bridge", isAntiSpoiler = false).map { it.episode })
+    }
+
+    @Test
+    fun testResolveSeasonWatchBadgeText() {
+        assertEquals(
+            "Mark Watched (6/10)",
+            resolveSeasonWatchBadgeText(isSeasonWatched = false, releasedCount = 6, totalCount = 10, isCompact = false),
+        )
+        assertEquals(
+            "Mark Watched (6/10)",
+            resolveSeasonWatchBadgeText(isSeasonWatched = false, releasedCount = 6, totalCount = 10, isCompact = true),
+        )
+        assertEquals(
+            "Mark Season Watched",
+            resolveSeasonWatchBadgeText(isSeasonWatched = false, releasedCount = 10, totalCount = 10, isCompact = false),
+        )
+        assertEquals(
+            "✓ Season Watched",
+            resolveSeasonWatchBadgeText(isSeasonWatched = true, releasedCount = 6, totalCount = 10, isCompact = false),
+        )
+        assertEquals(
+            "✓ Watched",
+            resolveSeasonWatchBadgeText(isSeasonWatched = true, releasedCount = 6, totalCount = 10, isCompact = true),
+        )
     }
 }

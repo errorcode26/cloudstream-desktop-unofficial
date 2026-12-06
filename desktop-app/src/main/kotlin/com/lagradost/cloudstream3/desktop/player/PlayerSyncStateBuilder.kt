@@ -118,6 +118,22 @@ object PlayerSyncStateBuilder {
             )
         }
 
+        val addonsSnapshot = com.lagradost.cloudstream3.desktop.stremio.StremioAddonManager.addons.value
+        val providerFallbackLogo = providerName?.let { com.lagradost.cloudstream3.desktop.repo.DesktopRepositoryManager.getPluginIcon(it) }
+        val streamLogoBySource = HashMap<String, String?>()
+        val diskUriCache = HashMap<String, String?>()
+        val techTagsCache = HashMap<String, List<TechTagPayload>>()
+        val badgeUriCache = HashMap<String, String?>()
+
+        fun resolveCachedUri(url: String?, isBackdrop: Boolean = false): String? {
+            if (url.isNullOrBlank()) return null
+            val cacheKey = if (isBackdrop) "b:$url" else url
+            if (diskUriCache.containsKey(cacheKey)) return diskUriCache[cacheKey]
+            val resolved = com.lagradost.cloudstream3.desktop.utils.ImageUtils.getCachedDiskFileUri(url, isBackdrop = isBackdrop) ?: url
+            diskUriCache[cacheKey] = resolved
+            return resolved
+        }
+
         val availableShaders = ShaderManager.getAvailableShaders()
         val availableFonts = com.lagradost.cloudstream3.desktop.ui.theme.CustomFontManager.getAvailableFonts()
         val activeSubtitleFont = com.lagradost.common.storage.DesktopDataStore.getKey<String>(PlayerConfig.PREF_SUB_FONT)?.takeIf { it.isNotBlank() } ?: "Inter"
@@ -170,22 +186,28 @@ object PlayerSyncStateBuilder {
                 val hostSource = if (l.source.isNotBlank() && l.source != l.name) l.source else com.lagradost.cloudstream3.desktop.ui.screens.links.extractCleanServer(l.name, "")
                 val targetName = addonSource ?: hostSource.takeIf { it.isNotBlank() } ?: providerName
                 val resolvedLogo = if (!targetName.isNullOrBlank()) {
-                    com.lagradost.cloudstream3.desktop.repo.DesktopRepositoryManager.getPluginIcon(targetName)
-                        ?: com.lagradost.cloudstream3.desktop.stremio.StremioAddonManager.addons.value.firstOrNull {
-                            it.name.equals(targetName, ignoreCase = true) ||
-                                targetName.contains(it.name, ignoreCase = true) ||
-                                it.name.contains(targetName, ignoreCase = true)
-                        }?.logoUrl
-                        ?: providerName?.let { com.lagradost.cloudstream3.desktop.repo.DesktopRepositoryManager.getPluginIcon(it) }
+                    streamLogoBySource.getOrPut(targetName) {
+                        com.lagradost.cloudstream3.desktop.repo.DesktopRepositoryManager.getPluginIcon(targetName)
+                            ?: addonsSnapshot.firstOrNull {
+                                it.name.equals(targetName, ignoreCase = true) ||
+                                    targetName.contains(it.name, ignoreCase = true) ||
+                                    it.name.contains(targetName, ignoreCase = true)
+                            }?.logoUrl
+                            ?: providerFallbackLogo
+                    }
                 } else null
-                val safeStreamLogo = resolvedLogo?.let { com.lagradost.cloudstream3.desktop.utils.ImageUtils.getCachedDiskFileUri(it) ?: it }
-                val resolvedTechTags = StreamTechTagExtractor.extract(l.name).map { tag ->
-                    TechTagPayload(
-                        text = tag.text,
-                        type = tag.type.name.lowercase(Locale.ROOT),
-                        badgeFile = tag.badgeFile,
-                        badgeUrl = tag.badgeFile?.let { fileName -> BadgeManager.getBadgeUri(fileName) },
-                    )
+                val safeStreamLogo = resolveCachedUri(resolvedLogo)
+                val resolvedTechTags = techTagsCache.getOrPut(l.name) {
+                    StreamTechTagExtractor.extract(l.name).map { tag ->
+                        TechTagPayload(
+                            text = tag.text,
+                            type = tag.type.name.lowercase(Locale.ROOT),
+                            badgeFile = tag.badgeFile,
+                            badgeUrl = tag.badgeFile?.let { fileName ->
+                                badgeUriCache.getOrPut(fileName) { BadgeManager.getBadgeUri(fileName) }
+                            },
+                        )
+                    }
                 }
 
                 LinkPayload(
@@ -228,7 +250,7 @@ object PlayerSyncStateBuilder {
                     )
 
                 val normalizedPoster = resolvedEpPoster?.let { url -> if (url.startsWith("//")) "https:$url" else url }
-                val safePoster = com.lagradost.cloudstream3.desktop.utils.ImageUtils.getCachedDiskFileUri(normalizedPoster) ?: normalizedPoster
+                val safePoster = resolveCachedUri(normalizedPoster)
 
                 val lockUnreleased = com.lagradost.cloudstream3.desktop.ui.theme.AppearanceConfig.lockUnreleasedEpisodes.value
                 val releaseStatus = com.lagradost.cloudstream3.desktop.ui.screens.details.parseEpisodeReleaseStatus(it, providerName)

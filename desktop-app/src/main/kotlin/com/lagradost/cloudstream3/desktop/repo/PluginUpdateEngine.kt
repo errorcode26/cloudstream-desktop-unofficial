@@ -107,10 +107,16 @@ internal object PluginUpdateEngine {
             if (!force && last > 0L && now - last < AUTO_UPDATE_COOLDOWN) return@withLock CheckResult(0, emptyList())
             lastAutoUpdateTime.set(now)
             _isAutoUpdating.value = true
+            PluginWarmupState.setCheckingUpdates()
+            var warmupTerminalSet = false
             try {
-                var staged = 0
+                var hotSwapped = 0
+                var legacyStaged = 0
+                var lastSuccessName = ""
+                var lastSuccessVersion = 0
+                val profileId = DesktopDataStore.activeProfileId
                 val failures = mutableListOf<PluginUpdateRecord>()
-                val casEntries = ProfileExtensionStore.getProfileExtensions()
+                val casEntries = ProfileExtensionStore.getProfileExtensions(profileId)
                 val casByInternal = casEntries.associateBy { it.internalName.lowercase().trim() }
                 for (saved in RepositoryStorage.getSavedRepositories()) {
                     try {
@@ -123,6 +129,15 @@ internal object PluginUpdateEngine {
                         }.distinctBy { it.internalName }
 
                         for (remote in remotePlugins) {
+                            val fingerprint = ExtensionUpdateCoordinator.buildFingerprint(
+                                version = remote.version,
+                                fileHash = remote.fileHash,
+                                jarHash = remote.jarHash,
+                                sourceUrl = remote.url,
+                                appVersion = AppConfig.APP_VERSION,
+                                transformerVersion = PluginBytecodeTransformer.CACHE_VERSION,
+                            )
+                            val ledgerKey = ExtensionUpdateCoordinator.casLedgerKey(profileId, remote.internalName)
                             val casEntry = casByInternal[remote.internalName.lowercase().trim()]
                             if (casEntry != null) {
                                 val casFile = ProfileExtensionStore.casFileFor(casEntry.sha256)
@@ -133,15 +148,36 @@ internal object PluginUpdateEngine {
                                     val needsRepair = manifest == null || failed ||
                                         !PluginFileUtils.validatePluginArchive(casFile, remote.internalName)
                                     if (remote.version > version || needsRepair) {
+                                        if (ExtensionUpdateCoordinator.shouldSkipAutoUpdate(ledgerKey, fingerprint, force)) {
+                                            continue
+                                        }
+                                        if (force && failed) {
+                                            PluginDexTranspiler.clearFailedMarker(casFile)
+                                        }
                                         try {
-                                            if (stageCasCowUpdate(repo.name, saved.url, casEntry, casFile, remote, force)) {
-                                                staged++
+                                            if (stageCasCowUpdate(
+                                                    repoName = repo.name,
+                                                    repoUrl = saved.url,
+                                                    currentEntry = casEntry,
+                                                    currentCasFile = casFile,
+                                                    remote = remote,
+                                                    force = force,
+                                                    profileId = profileId,
+                                                    needsRepair = needsRepair,
+                                                    ledgerKey = ledgerKey,
+                                                    fingerprint = fingerprint,
+                                                )
+                                            ) {
+                                                hotSwapped++
+                                                lastSuccessName = remote.name
+                                                lastSuccessVersion = remote.version
                                             }
                                         } catch (e: CancellationException) {
                                             throw e
-                                        } catch (e: Exception) {
-                                            AppLogger.w("Could not prepare CAS update for ${remote.internalName}: ${e.message}")
-                                            failures.add(failedUpdate(remote, e))
+                                        } catch (t: Throwable) {
+                                            ExtensionUpdateCoordinator.recordFailure(ledgerKey, fingerprint, t)
+                                            AppLogger.w("Could not prepare CAS update for ${remote.internalName}: ${t.message}")
+                                            failures.add(failedUpdate(remote, t))
                                         }
                                     }
                                     continue
@@ -161,12 +197,16 @@ internal object PluginUpdateEngine {
                                 !PluginFileUtils.validatePluginArchive(installed, remote.internalName)
                             if (remote.version <= version && !needsRepair) continue
                             try {
-                                if (stage(repo.name, installed, remote, force) == PluginUpdateStore.Preparation.STAGED) staged++
+                                if (stage(repo.name, installed, remote, force) == PluginUpdateStore.Preparation.STAGED) {
+                                    legacyStaged++
+                                    lastSuccessName = remote.name
+                                    lastSuccessVersion = remote.version
+                                }
                             } catch (e: CancellationException) {
                                 throw e
-                            } catch (e: Exception) {
-                                AppLogger.w("Could not prepare extension update for ${installed.name}: ${e.message}")
-                                failures.add(failedUpdate(remote, e))
+                            } catch (t: Throwable) {
+                                AppLogger.w("Could not prepare extension update for ${installed.name}: ${t.message}")
+                                failures.add(failedUpdate(remote, t))
                             }
                         }
                     } catch (e: CancellationException) {
@@ -175,20 +215,37 @@ internal object PluginUpdateEngine {
                         AppLogger.w("Could not check extension updates for repository '${saved.name}': ${e.message}")
                     }
                 }
-                if (staged > 0) AppToastManager.showInfo("Extension updates prepared. Restart to apply them.")
+                if (hotSwapped > 0) {
+                    runCatching { ActiveProviderRepository.refreshProviders() }
+                    AppToastManager.showInfo(
+                        if (hotSwapped == 1) "Updated $lastSuccessName to v$lastSuccessVersion." else "Updated $hotSwapped extensions cleanly.",
+                    )
+                }
+                if (legacyStaged > 0) {
+                    AppToastManager.showInfo("Legacy extension updates prepared. Restart to apply them.")
+                }
                 if (failures.isNotEmpty()) {
                     DesktopDataStore.addUpdateHistory(failures)
                     DesktopDataStore.setUnreadUpdates(true)
                     val first = failures.first()
                     val extra = if (failures.size > 1) " (+${failures.size - 1} more)" else ""
+                    PluginWarmupState.setUpdateFailed(first.pluginName)
+                    warmupTerminalSet = true
                     AppToastManager.showError(
                         "Update failed for '${first.pluginName}'$extra: ${ExtensionRetryUtils.formatFailureMessage(first.errorMessage)}",
                     )
-                } else if (force && staged == 0) {
+                } else if (hotSwapped > 0 || legacyStaged > 0) {
+                    val label = if ((hotSwapped + legacyStaged) == 1) lastSuccessName else "${hotSwapped + legacyStaged} extensions"
+                    PluginWarmupState.setUpdateSuccess(label, lastSuccessVersion)
+                    warmupTerminalSet = true
+                } else if (force) {
                     AppToastManager.showInfo("All CloudStream extensions are up to date.")
                 }
-                CheckResult(staged, failures)
+                CheckResult(hotSwapped + legacyStaged, failures)
             } finally {
+                if (!warmupTerminalSet) {
+                    PluginWarmupState.reset()
+                }
                 _isAutoUpdating.value = false
             }
         }
@@ -232,16 +289,48 @@ internal object PluginUpdateEngine {
             } ?: return@withContext false
             if (remote.version <= version) return@withContext false
 
-            PluginWarmupState.setUpdateInstalling(displayName, version, remote.version)
+            val fingerprint = ExtensionUpdateCoordinator.buildFingerprint(
+                version = remote.version,
+                fileHash = remote.fileHash,
+                jarHash = remote.jarHash,
+                sourceUrl = remote.url,
+                appVersion = AppConfig.APP_VERSION,
+                transformerVersion = PluginBytecodeTransformer.CACHE_VERSION,
+            )
+            val ledgerKey = ExtensionUpdateCoordinator.casLedgerKey(profileId, identity)
+            if (ExtensionUpdateCoordinator.shouldSkipAutoUpdate(ledgerKey, fingerprint, force = false)) {
+                return@withContext false
+            }
+
             if (ProfileExtensionStore.extractHashFromCasFile(activeJar) != null && entry != null) {
-                val updated = stageCasCowUpdate(repo.name, repo.url, entry, activeJar, remote, force = false, profileId = profileId)
+                val updated = try {
+                    stageCasCowUpdate(
+                        repoName = repo.name,
+                        repoUrl = repo.url,
+                        currentEntry = entry,
+                        currentCasFile = activeJar,
+                        remote = remote,
+                        force = false,
+                        profileId = profileId,
+                        needsRepair = false,
+                        ledgerKey = ledgerKey,
+                        fingerprint = fingerprint,
+                    )
+                } catch (c: CancellationException) {
+                    throw c
+                } catch (t: Throwable) {
+                    ExtensionUpdateCoordinator.recordFailure(ledgerKey, fingerprint, t)
+                    throw t
+                }
                 if (updated) {
+                    runCatching { ActiveProviderRepository.refreshProviders() }
                     PluginWarmupState.setUpdateSuccess(displayName, remote.version)
                     terminalStateSet = true
                     AppToastManager.showInfo("$displayName updated to v${remote.version}.")
                 }
                 updated
             } else {
+                PluginWarmupState.setUpdateInstalling(displayName, version, remote.version)
                 val staged = stage(repo.name, activeJar, remote, force = false)
                 if (staged == PluginUpdateStore.Preparation.STAGED) {
                     PluginWarmupState.setUpdateSuccess(displayName, remote.version)
@@ -252,11 +341,11 @@ internal object PluginUpdateEngine {
             }
         } catch (e: CancellationException) {
             throw e
-        } catch (e: Exception) {
-            AppLogger.e("Could not prepare active extension update for '$displayName'", e)
+        } catch (t: Throwable) {
+            AppLogger.e("Could not prepare active extension update for '$displayName'", t)
             PluginWarmupState.setUpdateFailed(displayName)
             terminalStateSet = true
-            AppToastManager.showError("Update check failed for '$displayName': ${ExtensionRetryUtils.formatFailureReason(e)}")
+            AppToastManager.showError("Update check failed for '$displayName': ${ExtensionRetryUtils.formatFailureReason(t)}")
             false
         } finally {
             if (!terminalStateSet) {
@@ -303,14 +392,24 @@ internal object PluginUpdateEngine {
         previousJar: File,
         candidateJar: File,
         pluginName: String,
+        newVersion: Int,
+        iconUrl: String? = null,
     ) {
-        val wasPreviouslyLoaded = ExtensionLoader.isPluginLoaded(previousJar.absolutePath)
+        val wasPreviouslyLoaded = if (SandboxedPluginManager.isEnabled()) {
+            SandboxedPluginManager.isPluginLoadedInWorker(previousJar) || ExtensionLoader.isPluginLoaded(previousJar.absolutePath)
+        } else {
+            ExtensionLoader.isPluginLoaded(previousJar.absolutePath)
+        }
         if (wasPreviouslyLoaded) {
             unloadPluginArchive(previousJar)
         }
         try {
             loadPluginArchiveWithRetry(candidateJar)
             ProfileExtensionStore.clearQuarantineForProfile(candidateJar, profileId)
+            DesktopDataStore.addUpdateHistory(
+                listOf(PluginUpdateRecord(pluginName, newVersion, iconUrl, System.currentTimeMillis(), true, null)),
+            )
+            DesktopDataStore.setUnreadUpdates(true)
         } catch (e: CancellationException) {
             throw e
         } catch (loadErr: Throwable) {
@@ -340,60 +439,168 @@ internal object PluginUpdateEngine {
         remote: SitePlugin,
         force: Boolean,
         profileId: Int = DesktopDataStore.activeProfileId,
-    ): Boolean {
-        val reused = ProfileExtensionStore.tryReuseForProfile(
-            profileId = profileId,
-            expectedHash = remote.fileHash,
-            sourceUrl = remote.url,
+        needsRepair: Boolean = false,
+        ledgerKey: String = ExtensionUpdateCoordinator.casLedgerKey(profileId, remote.internalName),
+        fingerprint: String = ExtensionUpdateCoordinator.buildFingerprint(
             version = remote.version,
-            internalName = remote.internalName,
-            name = remote.name,
-            repoName = repoName,
-            repoUrl = repoUrl,
-            tvTypes = remote.tvTypes ?: currentEntry.tvTypes,
-            language = remote.language ?: currentEntry.language,
-            iconUrl = remote.iconUrl ?: currentEntry.iconUrl,
-            description = remote.description ?: currentEntry.description,
-        )
-        if (reused != null && !reused.entry.sha256.equals(currentEntry.sha256, ignoreCase = true)) {
-            swapCasExtensionWithRollback(profileId, currentEntry, currentCasFile, reused.jarFile, remote.name)
-            return true
+            fileHash = remote.fileHash,
+            jarHash = remote.jarHash,
+            sourceUrl = remote.url,
+            appVersion = AppConfig.APP_VERSION,
+            transformerVersion = PluginBytecodeTransformer.CACHE_VERSION,
+        ),
+    ): Boolean {
+        val providerAliases = if (SandboxedPluginManager.isEnabled()) {
+            SandboxedPluginManager.lookupProvidersForJar(currentCasFile)
+                .map(ExtensionUpdateCoordinator::providerLookupKey)
+        } else {
+            emptyList()
         }
-        if (reused != null && !force) return false
-
-        val tmpDir = File(PluginFileUtils.getExtensionsDir(), ".tmp").apply { mkdirs() }
-        val stagedFile = File(tmpDir, "update-${remote.internalName.replace(Regex("[^a-zA-Z0-9._-]"), "_")}-${System.nanoTime()}.jar")
-        try {
-            val downloaded = ExtensionRetryUtils.retryOnTransientError(maxAttempts = 2) {
-                if (stagedFile.exists()) stagedFile.delete()
-                PluginFileUtils.downloadPlugin(repoName, remote, stagedArchive = stagedFile)
-                    ?: throw java.io.IOException("Failed to download update for '${remote.name}'")
+        val aliases = buildList {
+            add(ExtensionUpdateCoordinator.internalLookupKey(remote.internalName))
+            add(ExtensionUpdateCoordinator.jarLookupKey(currentCasFile))
+            addAll(providerAliases)
+        }
+        return ExtensionUpdateCoordinator.runUpdateFlight(
+            primaryKey = ExtensionUpdateCoordinator.internalLookupKey(remote.internalName),
+            aliases = aliases,
+            displayName = remote.name,
+            fromVersion = currentEntry.version,
+            toVersion = remote.version,
+            driveWarmupPill = true,
+        ) {
+            if (force) {
+                AppToastManager.showInfo(
+                    "Extension '${remote.name}' is being updated, please wait...",
+                    durationMs = 4000L,
+                )
             }
-            val candidateVersion = RepositoryStorage.readPluginManifest(downloaded)
-                ?.get("version")?.toString()?.toIntOrNull()
-            require(candidateVersion == remote.version) { "Downloaded version disagrees with the update catalog" }
-            ExtensionLoader.transpileOrVerify(downloaded, verificationIdentity = currentCasFile)
-            val result = ProfileExtensionStore.commitStagedArchiveForProfile(
-                stagedArchive = downloaded,
+            val reused = ProfileExtensionStore.tryReuseForProfile(
                 profileId = profileId,
+                expectedHash = remote.fileHash,
+                sourceUrl = remote.url,
+                version = remote.version,
                 internalName = remote.internalName,
                 name = remote.name,
-                version = remote.version,
                 repoName = repoName,
                 repoUrl = repoUrl,
-                sourceUrl = remote.url,
-                tvTypes = remote.tvTypes ?: emptyList(),
-                language = remote.language,
-                iconUrl = remote.iconUrl,
-                description = remote.description,
-                expectedHash = remote.fileHash,
+                tvTypes = remote.tvTypes ?: currentEntry.tvTypes,
+                language = remote.language ?: currentEntry.language,
+                iconUrl = remote.iconUrl ?: currentEntry.iconUrl,
+                description = remote.description ?: currentEntry.description,
             )
-            if (!result.entry.sha256.equals(currentEntry.sha256, ignoreCase = true)) {
-                swapCasExtensionWithRollback(profileId, currentEntry, currentCasFile, result.jarFile, remote.name)
+            if (reused != null && !reused.entry.sha256.equals(currentEntry.sha256, ignoreCase = true)) {
+                if (!force && ProfileExtensionStore.isQuarantinedForProfile(reused.jarFile, profileId)) {
+                    throw IllegalStateException("Candidate v${remote.version} was previously quarantined in this profile")
+                }
+                swapCasExtensionWithRollback(
+                    profileId = profileId,
+                    previousEntry = currentEntry,
+                    previousJar = currentCasFile,
+                    candidateJar = reused.jarFile,
+                    pluginName = remote.name,
+                    newVersion = remote.version,
+                    iconUrl = remote.iconUrl ?: currentEntry.iconUrl,
+                )
+                ExtensionUpdateCoordinator.clearRejection(ledgerKey)
+                return@runUpdateFlight true
             }
-            return true
-        } finally {
-            if (stagedFile.exists()) stagedFile.delete()
+            if (reused != null && !force && !needsRepair) return@runUpdateFlight false
+
+            val tmpDir = File(PluginFileUtils.getExtensionsDir(), ".tmp").apply { mkdirs() }
+            val stamp = System.nanoTime()
+            val safeName = remote.internalName.replace(Regex("[^a-zA-Z0-9._-]"), "_")
+            val stagedFile = File(tmpDir, "update-$safeName-$stamp.jar")
+            val stagedCacheDir = File(tmpDir, "cache-$safeName-$stamp").apply { mkdirs() }
+            try {
+                val downloaded = ExtensionRetryUtils.retryOnTransientError(maxAttempts = 2) {
+                    if (stagedFile.exists()) stagedFile.delete()
+                    PluginFileUtils.downloadPlugin(repoName, remote, stagedArchive = stagedFile)
+                        ?: throw java.io.IOException("Failed to download update for '${remote.name}'")
+                }
+                val candidateVersion = RepositoryStorage.readPluginManifest(downloaded)
+                    ?.get("version")?.toString()?.toIntOrNull()
+                require(candidateVersion == remote.version) { "Downloaded version disagrees with the update catalog" }
+                val transpiled = ExtensionLoader.transpileOrVerify(
+                    jarFile = downloaded,
+                    cacheDirectory = stagedCacheDir,
+                    verificationIdentity = currentCasFile,
+                )
+                val result = ProfileExtensionStore.commitStagedArchiveForProfile(
+                    stagedArchive = downloaded,
+                    profileId = profileId,
+                    internalName = remote.internalName,
+                    name = remote.name,
+                    version = remote.version,
+                    repoName = repoName,
+                    repoUrl = repoUrl,
+                    sourceUrl = remote.url,
+                    tvTypes = remote.tvTypes ?: emptyList(),
+                    language = remote.language,
+                    iconUrl = remote.iconUrl,
+                    description = remote.description,
+                    expectedHash = remote.fileHash,
+                    deferBlobSweep = true,
+                )
+                mirrorTranspiledCacheToCasStem(downloaded, transpiled.jarToLoad, result.entry.sha256)
+                if (!result.entry.sha256.equals(currentEntry.sha256, ignoreCase = true) || needsRepair) {
+                    swapCasExtensionWithRollback(
+                        profileId = profileId,
+                        previousEntry = currentEntry,
+                        previousJar = currentCasFile,
+                        candidateJar = result.jarFile,
+                        pluginName = remote.name,
+                        newVersion = remote.version,
+                        iconUrl = remote.iconUrl ?: currentEntry.iconUrl,
+                    )
+                }
+                ExtensionUpdateCoordinator.clearRejection(ledgerKey)
+                true
+            } finally {
+                if (stagedFile.exists()) stagedFile.delete()
+                if (stagedCacheDir.exists()) stagedCacheDir.deleteRecursively()
+                val preseededJvm = File(PlatformPaths.pluginCacheDir, "${stagedFile.nameWithoutExtension}-jvm.jar")
+                if (preseededJvm.exists()) preseededJvm.delete()
+            }
+        }
+    }
+
+    private fun mirrorTranspiledCacheToCasStem(downloaded: File, transpiledJar: File, targetSha256: String) {
+        val cacheDir = PlatformPaths.pluginCacheDir.apply { mkdirs() }
+        val suffix = when {
+            transpiledJar.name.endsWith("-secure.jar") -> "-secure.jar"
+            transpiledJar.name.endsWith("-jvm.jar") -> "-jvm.jar"
+            else -> null
+        }
+        val sourceArtifact = when {
+            suffix != null && transpiledJar.isFile && transpiledJar.canonicalFile != downloaded.canonicalFile -> transpiledJar
+            else -> File(cacheDir, "${downloaded.nameWithoutExtension}-jvm.jar").takeIf { it.isFile }
+        } ?: return
+        val destSuffix = suffix ?: "-jvm.jar"
+        val destArtifact = File(cacheDir, "$targetSha256$destSuffix")
+        if (!destArtifact.exists() || sourceArtifact.lastModified() >= destArtifact.lastModified()) {
+            runCatching {
+                val temp = File(cacheDir, ".mirror-$targetSha256-${System.nanoTime()}.tmp")
+                java.nio.file.Files.copy(
+                    sourceArtifact.toPath(),
+                    temp.toPath(),
+                    java.nio.file.StandardCopyOption.REPLACE_EXISTING,
+                )
+                try {
+                    java.nio.file.Files.move(
+                        temp.toPath(),
+                        destArtifact.toPath(),
+                        java.nio.file.StandardCopyOption.ATOMIC_MOVE,
+                        java.nio.file.StandardCopyOption.REPLACE_EXISTING,
+                    )
+                } catch (_: Throwable) {
+                    java.nio.file.Files.move(
+                        temp.toPath(),
+                        destArtifact.toPath(),
+                        java.nio.file.StandardCopyOption.REPLACE_EXISTING,
+                    )
+                }
+            }
         }
     }
 
@@ -414,7 +621,7 @@ internal object PluginUpdateEngine {
         )
     }
 
-    private fun failedUpdate(plugin: SitePlugin, error: Exception) = PluginUpdateRecord(
+    private fun failedUpdate(plugin: SitePlugin, error: Throwable) = PluginUpdateRecord(
         pluginName = plugin.name,
         version = plugin.version,
         iconUrl = plugin.iconUrl,

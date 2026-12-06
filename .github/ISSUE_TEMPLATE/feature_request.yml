@@ -1,0 +1,18 @@
+name: Feature Request
+description: Suggest an idea or improvement for CloudStream Desktop
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: feature
+    attributes:
+      label: Feature or Improvement
+      description: Describe what you would like added or changed in the desktop client.
+    validations:
+      required: true
+  - type: textarea
+    id: details
+    attributes:
+      label: Additional Context (optional)
+      description: Any extra notes, screenshots, or links.
+    validations:
+      required: false

@@ -1,0 +1,31 @@
+name: Bug Report
+description: Report a bug or crash in CloudStream Desktop
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Please only report desktop client bugs here (site or extension-specific issues belong with the extension maintainer).
+  - type: textarea
+    id: system_info
+    attributes:
+      label: Version & System Info
+      description: Paste from Settings -> About -> Diagnostics & Logs -> Copy System Summary, or write your app version and OS.
+      placeholder: e.g. v0.0.0-dev (Alpha), Windows 11 (amd64), Java 21
+    validations:
+      required: false
+  - type: textarea
+    id: description
+    attributes:
+      label: What happened & steps to reproduce
+      description: Briefly describe what went wrong and how to reproduce it.
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs / Screenshots (optional)
+      description: Paste output from Settings -> About -> Copy Full Diagnostic Logs or Copy Last Crash Report (do not include personal API keys or tokens).
+      render: log
+    validations:
+      required: false

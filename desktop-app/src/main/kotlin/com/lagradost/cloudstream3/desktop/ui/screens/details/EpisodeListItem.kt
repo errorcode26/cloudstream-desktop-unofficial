@@ -377,6 +377,61 @@ fun EpisodeListItem(
                     .padding(end = 20.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
+                val epLabel = ep.episode?.let { epNum ->
+                    if (ep.season != null) "S${ep.season} E$epNum" else "Ep $epNum"
+                }
+                if (epLabel != null || runTimeStr != null || formattedDate != null) {
+                    @OptIn(ExperimentalLayoutApi::class)
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                        itemVerticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        if (epLabel != null) {
+                            Surface(
+                                shape = RoundedCornerShape(6.dp),
+                                color = heroColor.copy(alpha = 0.14f),
+                                border = BorderStroke(0.75.dp, heroColor.copy(alpha = 0.35f)),
+                            ) {
+                                Text(
+                                    text = epLabel,
+                                    style = MaterialTheme.typography.labelMedium.copy(fontSize = 12.5.sp, fontWeight = FontWeight.Bold),
+                                    color = heroColor,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
+                                )
+                            }
+                        }
+                        if (runTimeStr != null) {
+                            if (epLabel != null) {
+                                Text(
+                                    text = "•",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = Color.White.copy(alpha = 0.35f),
+                                )
+                            }
+                            Text(
+                                text = runTimeStr,
+                                style = MaterialTheme.typography.bodySmall.copy(fontSize = 13.sp),
+                                color = Color.White.copy(alpha = 0.65f),
+                            )
+                        }
+                        if (formattedDate != null) {
+                            if (epLabel != null || runTimeStr != null) {
+                                Text(
+                                    text = "•",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = Color.White.copy(alpha = 0.35f),
+                                )
+                            }
+                            Text(
+                                text = formattedDate,
+                                style = MaterialTheme.typography.bodySmall.copy(fontSize = 13.sp),
+                                color = if (isEpisodeLocked) Color(0xFFFFB74D) else Color.White.copy(alpha = 0.60f),
+                            )
+                        }
+                    }
+                }
+
                 // Row 1: Title and rating
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -441,36 +496,7 @@ fun EpisodeListItem(
                 }
             }
 
-            // 3. Right-Aligned Metadata
-            Column(
-                horizontalAlignment = Alignment.End,
-                verticalArrangement = Arrangement.spacedBy(6.dp),
-                modifier = Modifier.padding(end = 12.dp),
-            ) {
-                ep.episode?.let { epNum ->
-                    Text(
-                        text = if (ep.season != null) "S${ep.season} E$epNum" else "Ep $epNum",
-                        style = MaterialTheme.typography.bodyMedium.copy(fontSize = 14.sp, fontWeight = FontWeight.Bold),
-                        color = heroColor.copy(alpha = 0.9f),
-                    )
-                }
-                if (runTimeStr != null) {
-                    Text(
-                        text = runTimeStr,
-                        style = MaterialTheme.typography.bodySmall.copy(fontSize = 13.5.sp),
-                        color = Color.White.copy(alpha = 0.60f),
-                    )
-                }
-                if (formattedDate != null) {
-                    Text(
-                        text = formattedDate,
-                        style = MaterialTheme.typography.bodySmall.copy(fontSize = 13.5.sp),
-                        color = if (isEpisodeLocked) Color(0xFFFFB74D) else Color.White.copy(alpha = 0.60f),
-                    )
-                }
-            }
-
-            // 4. Right Status Indicator
+            // 3. Right Status Indicator
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),

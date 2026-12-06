@@ -5,10 +5,12 @@ import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.focusable
+import androidx.compose.foundation.gestures.LocalBringIntoViewSpec
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -53,6 +55,7 @@ import com.lagradost.cloudstream3.desktop.ui.components.LocalDesktopTheme
 import com.lagradost.cloudstream3.desktop.ui.components.WindowControlsPill
 import com.lagradost.cloudstream3.desktop.ui.components.desktopLazyColumnBoundaryScroll
 import com.lagradost.cloudstream3.desktop.ui.components.handleEscapeKey
+import com.lagradost.cloudstream3.desktop.ui.components.rememberDesktopVerticalBringIntoViewSpec
 import com.lagradost.cloudstream3.desktop.ui.navigation.Config
 import com.lagradost.cloudstream3.desktop.ui.screens.details.*
 import com.lagradost.cloudstream3.desktop.ui.screens.details.contract.DetailsUiEffect
@@ -550,6 +553,14 @@ internal fun DetailsContent(
             null
         }
 
+        @OptIn(ExperimentalFoundationApi::class)
+        val verticalBringIntoViewSpec = rememberDesktopVerticalBringIntoViewSpec(
+            topClearance = 64.dp,
+            bottomClearance = 24.dp,
+        )
+
+        @OptIn(ExperimentalFoundationApi::class)
+        CompositionLocalProvider(LocalBringIntoViewSpec provides verticalBringIntoViewSpec) {
         LazyColumn(
             state = scrollState,
             modifier = Modifier
@@ -855,10 +866,14 @@ internal fun DetailsContent(
                 Spacer(modifier = Modifier.height(96.dp))
             }
         }
+        }
 
         DesktopVerticalScrollbar(
             listState = scrollState,
-            modifier = Modifier.align(Alignment.CenterEnd).fillMaxHeight(),
+            modifier = Modifier
+                .align(Alignment.CenterEnd)
+                .fillMaxHeight()
+                .padding(vertical = 6.dp),
         )
         } // end FocusLayerBoundary(mainLayerActive)
 

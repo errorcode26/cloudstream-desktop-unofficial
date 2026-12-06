@@ -241,7 +241,7 @@ class MihonProcessManager(
             "-Djna.tmpdir=\"${workerTmp.absolutePath}\" " +
             "-Djava.util.prefs.PreferencesFactory=com.lagradost.mihon.worker.NoOpPreferencesFactory " +
             "-XX:+DisableAttachMechanism -Djdk.attach.allowAttachSelf=false " +
-            "-XX:TieredStopAtLevel=1 -Xss1m -Xms32m -Xmx768m -XX:MaxMetaspaceSize=320m -XX:ReservedCodeCacheSize=96m -XX:+ExitOnOutOfMemoryError " +
+            "-XX:TieredStopAtLevel=1 -Xss1m -Xms32m -Xmx768m -XX:MaxMetaspaceSize=320m -XX:ReservedCodeCacheSize=96m -XX:MinHeapFreeRatio=10 -XX:MaxHeapFreeRatio=20 -XX:+ExitOnOutOfMemoryError " +
             "-cp \"$classpathArg\" " +
             WORKER_MAIN_CLASS
 
@@ -508,11 +508,14 @@ class MihonProcessManager(
         request: MihonWorkerRequest,
         pending: PendingRequest,
         timeoutMs: Long,
+        recycleOnTimeout: Boolean = true,
     ): MihonWorkerResponse {
         try {
             return withTimeoutOrNull(timeoutMs) { pending.deferred.await() }
                 ?: run {
-                    recycleWorker(expectedGeneration = pending.generation)
+                    if (recycleOnTimeout) {
+                        recycleWorker(expectedGeneration = pending.generation)
+                    }
                     throw IOException("Mihon worker request timed out after ${timeoutMs}ms (action: ${request.action})")
                 }
         } finally {
@@ -528,7 +531,27 @@ class MihonProcessManager(
             ensureStartedLocked()
             registerAndWriteLocked(request)
         }
-        return awaitResponse(request, pending, timeoutMs)
+        return awaitResponse(request, pending, timeoutMs, recycleOnTimeout = true)
+    }
+
+    /**
+     * Sends [request] only when the worker is already alive; never respawns a dead worker
+     * for unloads or memory probes.
+     */
+    suspend fun sendIfAlive(
+        request: MihonWorkerRequest,
+        timeoutMs: Long = 5_000L,
+        recycleOnTimeout: Boolean = false,
+    ): MihonWorkerResponse? {
+        val pending = mutex.withLock {
+            if (!isAlive()) return@withLock null
+            try {
+                registerAndWriteLocked(request)
+            } catch (_: IOException) {
+                null
+            }
+        } ?: return null
+        return awaitResponse(request, pending, timeoutMs, recycleOnTimeout = recycleOnTimeout)
     }
 
     suspend fun sendDirectAwaitLocked(

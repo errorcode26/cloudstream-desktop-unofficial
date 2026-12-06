@@ -105,17 +105,34 @@ fun SettingsUpdates(viewModel: SettingsViewModel) {
                                 color = MaterialTheme.colorScheme.onSurface,
                                 fontWeight = FontWeight.Medium,
                             )
-                            val isDev = AppConfig.APP_VERSION.contains("dev", ignoreCase = true) || AppConfig.APP_VERSION.startsWith("0.0.0")
+                            val channel = remember { AppConfig.releaseChannel() }
+                            val isDev = channel == com.lagradost.cloudstream3.desktop.ReleaseChannel.DEV
+                            val isStable = channel == com.lagradost.cloudstream3.desktop.ReleaseChannel.STABLE
                             Surface(
                                 shape = RoundedCornerShape(6.dp),
-                                color = if (isDev) MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.85f) else MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.85f),
-                                border = BorderStroke(1.dp, if (isDev) MaterialTheme.colorScheme.tertiary.copy(alpha = 0.5f) else MaterialTheme.colorScheme.error.copy(alpha = 0.5f)),
+                                color = when {
+                                    isDev -> MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.85f)
+                                    isStable -> MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.85f)
+                                    else -> MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.85f)
+                                },
+                                border = BorderStroke(
+                                    1.dp,
+                                    when {
+                                        isDev -> MaterialTheme.colorScheme.tertiary.copy(alpha = 0.5f)
+                                        isStable -> MaterialTheme.colorScheme.primary.copy(alpha = 0.5f)
+                                        else -> MaterialTheme.colorScheme.error.copy(alpha = 0.5f)
+                                    },
+                                ),
                             ) {
                                 Text(
-                                    text = if (isDev) "LOCAL DEV BUILD" else "ALPHA TESTERS ONLY",
+                                    text = channel.badgeText,
                                     style = MaterialTheme.typography.labelSmall,
                                     fontWeight = FontWeight.Bold,
-                                    color = if (isDev) MaterialTheme.colorScheme.onTertiaryContainer else MaterialTheme.colorScheme.onErrorContainer,
+                                    color = when {
+                                        isDev -> MaterialTheme.colorScheme.onTertiaryContainer
+                                        isStable -> MaterialTheme.colorScheme.onPrimaryContainer
+                                        else -> MaterialTheme.colorScheme.onErrorContainer
+                                    },
                                     modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
                                 )
                             }

@@ -8,6 +8,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import com.lagradost.cloudstream3.*
+import com.lagradost.cloudstream3.desktop.ui.components.DesktopFilterChip
 import com.lagradost.cloudstream3.desktop.ui.screens.details.contract.DetailsUiState
 import com.lagradost.cloudstream3.desktop.ui.screens.details.dialogs.SeasonSelectionDialog
 import com.lagradost.cloudstream3.desktop.ui.theme.AppearanceConfig
@@ -71,6 +72,8 @@ fun DetailsEpisodeSection(
     var showSeasonModal by remember { mutableStateOf(false) }
 
     var isSortAscending by remember(data.url) { mutableStateOf(true) }
+    var episodeSearchQuery by remember(data.url) { mutableStateOf("") }
+    var isEpisodeSearchExpanded by remember(data.url) { mutableStateOf(false) }
     var selectedEpisodeChunk by remember(data.url) { mutableStateOf(0) }
     val isAntiSpoiler by AppearanceConfig.antiSpoilerEnabled.collectAsState()
     val showTrackerIndicators by AppearanceConfig.showTrackerEpisodeIndicators.collectAsState()
@@ -111,14 +114,29 @@ fun DetailsEpisodeSection(
             val preChunkedEpisodes = remember(rawEpisodes, effectiveSeason, seasons, isSortAscending) {
                 EpisodeSectionState.filterAndSortEpisodes(rawEpisodes, effectiveSeason, seasons, isSortAscending)
             }
+            val searchedEpisodes = remember(preChunkedEpisodes, episodeSearchQuery, isAntiSpoiler) {
+                EpisodeSectionState.filterEpisodesByQuery(
+                    episodes = preChunkedEpisodes,
+                    query = episodeSearchQuery,
+                    isAntiSpoiler = isAntiSpoiler,
+                )
+            }
             val targetEpisodeIndex = remember(preChunkedEpisodes, latestHistory) {
                 EpisodeSectionState.calculateTargetEpisodeIndex(preChunkedEpisodes, latestHistory)
             }
-            val chunks = remember(preChunkedEpisodes) { preChunkedEpisodes.chunked(20) }
+            val chunks = remember(searchedEpisodes) { searchedEpisodes.chunked(20) }
             val currentMode = uiState?.episodeViewMode ?: if (isEpisodesStackedView) 1 else 0
             val safeChunkIndex = if (chunks.isEmpty()) 0 else selectedEpisodeChunk.coerceIn(0, chunks.size - 1)
 
+            LaunchedEffect(episodeSearchQuery) {
+                selectedEpisodeChunk = 0
+                if (searchedEpisodes.isNotEmpty()) {
+                    episodesScrollState.scrollToItem(0)
+                }
+            }
+
             LaunchedEffect(effectiveSeason, selectedDub, isSortAscending, data.url, targetEpisodeIndex, currentMode) {
+                if (episodeSearchQuery.isNotBlank()) return@LaunchedEffect
                 if (currentMode == 0) {
                     if (targetEpisodeIndex >= 0 && preChunkedEpisodes.isNotEmpty()) {
                         episodesScrollState.scrollToItem(targetEpisodeIndex.coerceIn(0, preChunkedEpisodes.size - 1))
@@ -133,7 +151,7 @@ fun DetailsEpisodeSection(
             }
 
             val allFilteredEpisodes = if (currentMode == 0) {
-                preChunkedEpisodes
+                searchedEpisodes
             } else {
                 chunks.getOrNull(safeChunkIndex) ?: emptyList()
             }
@@ -197,6 +215,10 @@ fun DetailsEpisodeSection(
                         showTrackerIndicators = showTrackerIndicators,
                         isSortAscending = isSortAscending,
                         currentMode = currentMode,
+                        searchQuery = episodeSearchQuery,
+                        isSearchExpanded = isEpisodeSearchExpanded,
+                        onSearchQueryChange = { episodeSearchQuery = it },
+                        onSearchExpandedChange = { isEpisodeSearchExpanded = it },
                         onSeasonSelect = updateSeason,
                         onShowSeasonModal = { showSeasonModal = true },
                         onSelectDub = { selectedDub = it },
@@ -214,6 +236,7 @@ fun DetailsEpisodeSection(
                         dubStatuses = dubStatuses,
                         selectedDub = selectedDub,
                         currentSeasonEpisodes = currentSeasonEpisodes,
+                        matchingEpisodesCount = searchedEpisodes.size,
                         releasedEpisodesCount = releasedSeasonEpisodes.size,
                         isSeasonWatched = isSeasonWatched,
                         isAntiSpoiler = isAntiSpoiler,
@@ -221,6 +244,10 @@ fun DetailsEpisodeSection(
                         showTrackerIndicators = showTrackerIndicators,
                         isSortAscending = isSortAscending,
                         currentMode = currentMode,
+                        searchQuery = episodeSearchQuery,
+                        isSearchExpanded = isEpisodeSearchExpanded,
+                        onSearchQueryChange = { episodeSearchQuery = it },
+                        onSearchExpandedChange = { isEpisodeSearchExpanded = it },
                         onSeasonSelect = updateSeason,
                         onShowSeasonModal = { showSeasonModal = true },
                         onSelectDub = { selectedDub = it },
@@ -234,7 +261,29 @@ fun DetailsEpisodeSection(
 
                 if (allFilteredEpisodes.isEmpty()) {
                     Box(modifier = Modifier.fillMaxWidth().height(140.dp), contentAlignment = Alignment.Center) {
-                        Text("No episodes available for this season", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        if (episodeSearchQuery.isNotBlank()) {
+                            Column(
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                Text(
+                                    text = "No episodes match \"${episodeSearchQuery.trim()}\"",
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                                DesktopFilterChip(
+                                    text = "Clear search",
+                                    isSelected = false,
+                                    onClick = {
+                                        episodeSearchQuery = ""
+                                        isEpisodeSearchExpanded = false
+                                    },
+                                    height = 34.dp,
+                                    minWidth = 100.dp,
+                                )
+                            }
+                        } else {
+                            Text("No episodes available for this season", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
                     }
                 } else {
                     Column {

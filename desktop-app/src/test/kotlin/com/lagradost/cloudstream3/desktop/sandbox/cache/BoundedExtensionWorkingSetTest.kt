@@ -1,7 +1,11 @@
 package com.lagradost.cloudstream3.desktop.sandbox.cache
 
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
 import kotlinx.coroutines.runBlocking
 import org.junit.jupiter.api.Test
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicLong
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -144,5 +148,111 @@ class BoundedExtensionWorkingSetTest {
         assertEquals(0, workingSet.pinCountOf("ext-two"))
         assertTrue(workingSet.isResident("ext-two"))
         assertEquals(listOf("active-home"), workingSet.keysToRestoreAfterCrash(maxRestore = 2))
+    }
+
+    @Test
+    fun `idle TTL sweep evicts unused extensions and eventually drains idle primaries to zero`() = runBlocking {
+        val now = AtomicLong(1_000_000L)
+        val policy = IdleEvictionPolicy(
+            nonPrimaryIdleTtlNs = TimeUnit.MINUTES.toNanos(5),
+            primaryTrimIdleTtlNs = TimeUnit.MINUTES.toNanos(10),
+            primaryDrainAllIdleTtlNs = TimeUnit.MINUTES.toNanos(20),
+            maxHotPrimariesWhenIdle = 1,
+        )
+        val workingSet = BoundedExtensionWorkingSet<String>(
+            maxResidentProvider = { 6 },
+            nanoTimeProvider = { now.get() },
+            idlePolicyProvider = { policy },
+        )
+        workingSet.setPrimaryKeys(listOf("prim-1", "prim-2"))
+
+        val evicted = mutableListOf<String>()
+        workingSet.mountIfNeeded("prim-1", ensureMounted = {}, onEvict = { evicted.add(it) })
+        now.addAndGet(TimeUnit.SECONDS.toNanos(10))
+        workingSet.mountIfNeeded("prim-2", ensureMounted = {}, onEvict = { evicted.add(it) })
+        now.addAndGet(TimeUnit.SECONDS.toNanos(10))
+        workingSet.mountIfNeeded("adhoc-1", ensureMounted = {}, onEvict = { evicted.add(it) })
+
+        // At +5m10s: adhoc-1 passed non-primary 5m TTL, while primaries stay warm
+        now.addAndGet(TimeUnit.MINUTES.toNanos(5) + TimeUnit.SECONDS.toNanos(10))
+        val firstSweep = workingSet.evictIdleEntries(nowNanos = now.get(), onEvict = { evicted.add(it) })
+        assertEquals(listOf("adhoc-1"), firstSweep.evictedKeys)
+        assertEquals(setOf("prim-1", "prim-2"), workingSet.snapshotResidentKeys())
+
+        // At +10m relative to prim-1: oldest primary (prim-1) trims down leaving 1 hot primary (prim-2)
+        now.addAndGet(TimeUnit.MINUTES.toNanos(6))
+        val secondSweep = workingSet.evictIdleEntries(nowNanos = now.get(), onEvict = { evicted.add(it) })
+        assertEquals(listOf("prim-1"), secondSweep.evictedKeys)
+        assertEquals(setOf("prim-2"), workingSet.snapshotResidentKeys())
+
+        // At +20m relative to newest access: last primary drains to 0 so worker releases all extension RAM
+        now.addAndGet(TimeUnit.MINUTES.toNanos(20))
+        val thirdSweep = workingSet.evictIdleEntries(nowNanos = now.get(), onEvict = { evicted.add(it) })
+        assertEquals(listOf("prim-2"), thirdSweep.evictedKeys)
+        assertEquals(0, workingSet.residentSize())
+    }
+
+    @Test
+    fun `dynamic capacity estimator tightens limits from worker metaspace footprint and host RAM`() = runBlocking {
+        val workingSet = BoundedExtensionWorkingSet<String>(maxResidentProvider = { 9 })
+        val mib = 1024L * 1024L
+
+        // Sample empty worker baseline (40 MiB metaspace)
+        workingSet.estimateDynamicCapacity(
+            WorkingSetMemoryUsage(heapUsedBytes = 32 * mib, heapMaxBytes = 512 * mib, nonHeapUsedBytes = 40 * mib, nonHeapMaxBytes = 256 * mib),
+        )
+
+        workingSet.mountIfNeeded("ext-1", ensureMounted = {}, onEvict = {})
+        workingSet.mountIfNeeded("ext-2", ensureMounted = {}, onEvict = {})
+
+        // Two heavy extensions consuming +100 MiB over 40 MiB baseline -> ~50 MiB each.
+        // Soft 72% ceiling of 256 MiB (~184 MiB) leaves ~144 MiB headroom => fit drops dynamically to 2!
+        val heavyCap = workingSet.estimateDynamicCapacity(
+            WorkingSetMemoryUsage(heapUsedBytes = 120 * mib, heapMaxBytes = 512 * mib, nonHeapUsedBytes = 140 * mib, nonHeapMaxBytes = 256 * mib),
+        )
+        assertEquals(2, heavyCap)
+
+        // System RAM tiers respect aggressive mode vs adaptive desktop tiers
+        assertEquals(4, DesktopExtensionMemoryBudget.baseMaxResident(isMihon = false, aggressive = false, totalRamBytes = 8L * 1024 * 1024 * 1024))
+        assertEquals(7, DesktopExtensionMemoryBudget.baseMaxResident(isMihon = false, aggressive = false, totalRamBytes = 16L * 1024 * 1024 * 1024))
+        assertEquals(9, DesktopExtensionMemoryBudget.baseMaxResident(isMihon = false, aggressive = false, totalRamBytes = 32L * 1024 * 1024 * 1024))
+        assertEquals(3, DesktopExtensionMemoryBudget.baseMaxResident(isMihon = false, aggressive = true, totalRamBytes = 32L * 1024 * 1024 * 1024))
+    }
+
+    @Test
+    fun `exclusive drain waits for active lease before swap and blocks new leases until done`() = runBlocking {
+        val workingSet = BoundedExtensionWorkingSet<String>(maxResidentProvider = { 4 })
+        workingSet.mountIfNeeded("ext-swap", ensureMounted = {}, onEvict = {})
+
+        val leaseStarted = CompletableDeferred<Unit>()
+        val finishLease = CompletableDeferred<Unit>()
+        val events = java.util.Collections.synchronizedList(mutableListOf<String>())
+
+        val activeJob = async(Dispatchers.Default) {
+            workingSet.withLease("ext-swap", ensureMounted = {}, onEvict = {}) {
+                events.add("lease1-start")
+                leaseStarted.complete(Unit)
+                finishLease.await()
+                events.add("lease1-end")
+            }
+        }
+        leaseStarted.await()
+
+        val drainEntered = CompletableDeferred<Unit>()
+        val drainJob = async(Dispatchers.Default) {
+            workingSet.withExclusiveDrain("ext-swap", drainTimeoutMs = 3_000L) {
+                drainEntered.complete(Unit)
+                events.add("drain-swap")
+            }
+        }
+
+        // Give drainJob scheduler room to acquire the lock and block on active pin release
+        kotlinx.coroutines.delay(50L)
+        assertFalse(drainEntered.isCompleted)
+        finishLease.complete(Unit)
+        activeJob.await()
+        drainJob.await()
+
+        assertEquals(listOf("lease1-start", "lease1-end", "drain-swap"), events)
     }
 }

@@ -5,6 +5,7 @@ import com.lagradost.cloudstream3.desktop.core.preference.PreferenceKeys
 import com.lagradost.cloudstream3.desktop.repo.DesktopRepositoryManager
 import com.lagradost.cloudstream3.desktop.repo.ActiveProviderRepository
 import com.lagradost.cloudstream3.desktop.repo.ExtensionRetryUtils
+import com.lagradost.cloudstream3.desktop.repo.ExtensionUpdateCoordinator
 import com.lagradost.cloudstream3.desktop.repo.PluginUpdateEngine
 import com.lagradost.cloudstream3.desktop.repo.ProfileExtensionStore
 import com.lagradost.cloudstream3.desktop.sandbox.SandboxedPluginManager
@@ -178,16 +179,14 @@ suspend fun reloadPluginsForActiveProfile() = withContext(Dispatchers.IO) {
             }.onFailure { AppLogger.w("Profile switch conflict unload failed for ${conflict.file.name}: ${it.message}") }
         }
 
-        if (lowMemoryExtensionsEnabled()) {
-            for (extra in diff.deactivateExtras) {
-                runCatching {
-                    if (SandboxedPluginManager.isEnabled()) {
-                        SandboxedPluginManager.unloadPlugin(extra.file)
-                    } else {
-                        ExtensionLoader.unloadPlugin(extra.file.absolutePath)
-                    }
-                }.onFailure { AppLogger.w("Profile switch low-memory unload failed for ${extra.file.name}: ${it.message}") }
-            }
+        for (extra in diff.deactivateExtras) {
+            runCatching {
+                if (SandboxedPluginManager.isEnabled()) {
+                    SandboxedPluginManager.unloadPlugin(extra.file)
+                } else {
+                    ExtensionLoader.unloadPlugin(extra.file.absolutePath)
+                }
+            }.onFailure { AppLogger.w("Profile switch unload failed for ${extra.file.name}: ${it.message}") }
         }
 
         ExtensionLoader.setActiveProfileJars(targetFiles.filter { !isQuarantined(it, activeProfileId) })
@@ -420,17 +419,42 @@ private suspend fun loadInstalledPlugins() {
  */
 fun loadPluginForJar(jarFile: File): Boolean = runBlocking { loadPluginForJarOnDemand(jarFile) }
 
-internal suspend fun loadPluginForJarOnDemand(jarFile: File): Boolean = onDemandPluginMutex.withLock {
-    currentCoroutineContext().ensureActive()
-    if (!jarFile.isFile || isQuarantined(jarFile)) return@withLock false
-    if (ExtensionLoader.isPluginLoaded(jarFile.absolutePath)) return@withLock true
-
-    withContext(NonCancellable) {
-        val loaded = mountPluginWithRetryAndDiagnostics(jarFile, timeoutMs = 35_000L)
-        if (loaded) {
-            ActiveProviderRepository.refreshProviders()
+internal suspend fun loadPluginForJarOnDemand(jarFile: File): Boolean {
+    val activeProfileId = DesktopDataStore.activeProfileId
+    val entry = ProfileExtensionStore.getEntryForJar(jarFile, activeProfileId)
+    val waitKeys = buildList {
+        add(ExtensionUpdateCoordinator.jarLookupKey(jarFile))
+        entry?.internalName?.takeIf { it.isNotBlank() }?.let {
+            add(ExtensionUpdateCoordinator.internalLookupKey(it))
         }
-        loaded
+    }
+    ExtensionUpdateCoordinator.awaitIfUpdating(waitKeys) { flight ->
+        AppToastManager.showInfo(
+            "Extension '${flight.displayName}' is being updated, please wait...",
+            durationMs = 4000L,
+        )
+    }
+    val targetJar = if (entry != null) {
+        ProfileExtensionStore.getActiveExtensionFiles(activeProfileId).firstOrNull { candidate ->
+            ProfileExtensionStore.getEntryForJar(candidate, activeProfileId)?.internalName
+                .equals(entry.internalName, ignoreCase = true)
+        } ?: jarFile
+    } else {
+        jarFile
+    }
+
+    return onDemandPluginMutex.withLock {
+        currentCoroutineContext().ensureActive()
+        if (!targetJar.isFile || isQuarantined(targetJar)) return@withLock false
+        if (ExtensionLoader.isPluginLoaded(targetJar.absolutePath)) return@withLock true
+
+        withContext(NonCancellable) {
+            val loaded = mountPluginWithRetryAndDiagnostics(targetJar, timeoutMs = 35_000L)
+            if (loaded) {
+                ActiveProviderRepository.refreshProviders()
+            }
+            loaded
+        }
     }
 }
 

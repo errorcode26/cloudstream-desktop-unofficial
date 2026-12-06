@@ -29,10 +29,12 @@ object ExtensionLoader {
     private val mapper = ObjectMapper().registerModule(kotlinModule())
         .configure(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES, false)
 
+    private class LoadLockEntry(var refs: Int = 0)
+
     // Keep track of loaded plugins by absolute and canonical paths
     val plugins: MutableMap<String, BasePlugin> = ConcurrentHashMap()
     val settingsOnlyPlugins: MutableMap<String, Plugin> = ConcurrentHashMap()
-    private val pluginLoadLocks: ConcurrentHashMap<String, Any> = ConcurrentHashMap()
+    private val pluginLoadLocks = HashMap<String, LoadLockEntry>()
 
     // Map class loader to plugin name
     val classLoaders: MutableMap<ClassLoader, String> = ConcurrentHashMap()
@@ -260,35 +262,46 @@ object ExtensionLoader {
         } else {
             val safeParentLoader = SafePluginClassLoader(this::class.java.classLoader, isPluginTrusted)
             val classLoader = CompatPluginClassLoader(arrayOf(jarToLoad.toURI().toURL()), safeParentLoader)
-            val pluginClass = classLoader.loadClass(pluginClassName)
-
-            val instance = pluginClass.getDeclaredConstructor().newInstance() as BasePlugin
-            classLoaders[classLoader] = finalInternalName
-            classLoaderToJar[classLoader] = jarFile
-
-            val classNames = mutableSetOf<String>()
             try {
-                ZipFile(jarToLoad).use { zip ->
-                    val entries = zip.entries()
-                    while (entries.hasMoreElements()) {
-                        val entry = entries.nextElement()
-                        if (entry.name.endsWith(".class")) {
-                            val cName = entry.name.removeSuffix(".class").replace("/", ".")
-                            classNames.add(cName)
+                val pluginClass = classLoader.loadClass(pluginClassName)
+
+                val instance = pluginClass.getDeclaredConstructor().newInstance() as BasePlugin
+                classLoaders[classLoader] = finalInternalName
+                classLoaderToJar[classLoader] = jarFile
+
+                val classNames = mutableSetOf<String>()
+                try {
+                    ZipFile(jarToLoad).use { zip ->
+                        val entries = zip.entries()
+                        while (entries.hasMoreElements()) {
+                            val entry = entries.nextElement()
+                            if (entry.name.endsWith(".class")) {
+                                val cName = entry.name.removeSuffix(".class").replace("/", ".")
+                                classNames.add(cName)
+                            }
                         }
                     }
+                } catch (t: Throwable) {
+                    AppLogger.w("[PluginLoader] Failed scanning class names from ${jarToLoad.name}: ${t.message}")
                 }
+                classLoaderToClassNames[classLoader] = classNames
+
+                PluginSettingsSchemaRegistry.schemas["${finalInternalName}_"]?.clear()
+
+                PluginXmlPreferenceScanner.scanAllXmlPreferences(jarToLoad, finalInternalName)
+                PluginDiscoveryScanner.autoDiscoverPluginSubProviders(classLoader, classNames, finalInternalName)
+
+                instance
             } catch (t: Throwable) {
-                AppLogger.w("[PluginLoader] Failed scanning class names from ${jarToLoad.name}: ${t.message}")
+                classLoaders.remove(classLoader)
+                classLoaderToJar.remove(classLoader)
+                classLoaderToClassNames.remove(classLoader)
+                try {
+                    classLoader.close()
+                } catch (_: Throwable) {
+                }
+                throw t
             }
-            classLoaderToClassNames[classLoader] = classNames
-
-            PluginSettingsSchemaRegistry.schemas["${finalInternalName}_"]?.clear()
-
-            PluginXmlPreferenceScanner.scanAllXmlPreferences(jarToLoad, finalInternalName)
-            PluginDiscoveryScanner.autoDiscoverPluginSubProviders(classLoader, classNames, finalInternalName)
-
-            instance
         }
 
         pluginInstance.filename = jarFile.absolutePath
@@ -370,7 +383,9 @@ object ExtensionLoader {
         } catch (_: Throwable) {
             jarFile.absolutePath
         }
-        val lock = pluginLoadLocks.computeIfAbsent(canonicalPath) { Any() }
+        val lock = synchronized(pluginLoadLocks) {
+            pluginLoadLocks.getOrPut(canonicalPath) { LoadLockEntry() }.also { it.refs++ }
+        }
 
         synchronized(lock) {
             try {
@@ -380,6 +395,8 @@ object ExtensionLoader {
                         AppLogger.i("[ExtensionLoader] Plugin already loaded: ${jarFile.name}. Reusing active instance.")
                         return existing
                     }
+                } else if (sandboxLoadInterceptor == null && plugins.containsKey(canonicalPath)) {
+                    runCatching { unloadPlugin(canonicalPath) }
                 }
 
                 val interceptor = sandboxLoadInterceptor
@@ -404,10 +421,20 @@ object ExtensionLoader {
                 val pluginInstance = loadJar(jarFile, fallbackPluginClassName, forceBypassSecurity, forceRetry)
                 plugins[canonicalPath] = pluginInstance
                 plugins[jarFile.absolutePath] = pluginInstance
-                initializePlugin(pluginInstance)
+                try {
+                    initializePlugin(pluginInstance)
+                } catch (t: Throwable) {
+                    runCatching { unloadPlugin(canonicalPath) }
+                    throw t
+                }
                 return pluginInstance
             } finally {
-                pluginLoadLocks.remove(canonicalPath)
+                synchronized(pluginLoadLocks) {
+                    lock.refs--
+                    if (lock.refs <= 0) {
+                        pluginLoadLocks.remove(canonicalPath, lock)
+                    }
+                }
             }
         }
     }

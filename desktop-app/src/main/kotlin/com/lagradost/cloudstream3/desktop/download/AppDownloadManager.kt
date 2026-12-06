@@ -84,11 +84,18 @@ object AppDownloadManager {
 
     fun isTaskActive(id: String): Boolean = _tasks.value.any { it.id == id && it.status == TaskStatus.RUNNING }
 
+    data class ResolvedDownload(
+        val url: String,
+        val verifyTempFile: ((File) -> Unit)? = null,
+    )
+
     fun startDownload(
         id: String,
         title: String,
         url: String,
         targetFile: File,
+        verifyTempFile: ((File) -> Unit)? = null,
+        resolveSource: (suspend () -> ResolvedDownload)? = null,
         onComplete: ((File) -> Unit)? = null,
     ): Job {
         // Cancel existing task with the same ID if already running
@@ -119,13 +126,17 @@ object AppDownloadManager {
             var currentSpeed = 0L
 
             try {
-                AppLogger.i("AppDownloadManager: Starting download '$title' from $url")
-                val request = Request.Builder().url(url).build()
+                val resolved = resolveSource?.invoke() ?: ResolvedDownload(url = url, verifyTempFile = verifyTempFile)
+                val downloadUrl = resolved.url
+                val verifier = resolved.verifyTempFile ?: verifyTempFile
+
+                AppLogger.i("AppDownloadManager: Starting download '$title' from $downloadUrl")
+                val request = Request.Builder().url(downloadUrl).build()
                 client.newCall(request).execute().use { response ->
                     if (!response.isSuccessful) {
                         throw IllegalStateException("HTTP ${response.code} ${response.message}")
                     }
-                    val body = response.body ?: throw IllegalStateException("Empty response body")
+                    val body = response.body
                     val contentLength = body.contentLength()
 
                     updateTask(id) { it.copy(totalBytes = contentLength) }
@@ -164,6 +175,9 @@ object AppDownloadManager {
                         throw IllegalStateException("Downloaded file incomplete (${tempFile.length()} / $contentLength bytes)")
                     }
 
+                    // Verify integrity on the temporary file before replacing any existing target binary.
+                    verifier?.invoke(tempFile)
+
                     if (targetFile.exists()) targetFile.delete()
                     if (!tempFile.renameTo(targetFile)) {
                         tempFile.copyTo(targetFile, overwrite = true)
@@ -183,9 +197,11 @@ object AppDownloadManager {
 
                     onComplete?.invoke(targetFile)
 
-                    // Auto-dismiss completed task after 4 seconds
-                    delay(4000L)
-                    dismissTask(id)
+                    // Auto-dismiss completed task asynchronously so join() callers aren't blocked by UI toast linger.
+                    scope.launch {
+                        delay(4000L)
+                        dismissTaskIfStatus(id, TaskStatus.COMPLETED)
+                    }
                 }
             } catch (e: Exception) {
                 if (e is kotlinx.coroutines.CancellationException) {
@@ -194,8 +210,10 @@ object AppDownloadManager {
                         if (tempFile.exists()) tempFile.delete()
                     }
                     updateTask(id) { it.copy(status = TaskStatus.CANCELLED) }
-                    delay(1500L)
-                    dismissTask(id)
+                    scope.launch {
+                        delay(1500L)
+                        dismissTaskIfStatus(id, TaskStatus.CANCELLED)
+                    }
                 } else {
                     AppLogger.e("AppDownloadManager: Download '$title' failed: ${e.message}", e)
                     withContext(Dispatchers.IO) {
@@ -225,12 +243,16 @@ object AppDownloadManager {
         updateTask(id) { it.copy(status = TaskStatus.CANCELLED) }
         scope.launch {
             delay(1000L)
-            dismissTask(id)
+            dismissTaskIfStatus(id, TaskStatus.CANCELLED)
         }
     }
 
     fun dismissTask(id: String) {
         _tasks.update { current -> current.filterNot { it.id == id } }
+    }
+
+    private fun dismissTaskIfStatus(id: String, expectedStatus: TaskStatus) {
+        _tasks.update { current -> current.filterNot { it.id == id && it.status == expectedStatus } }
     }
 
     private fun updateTask(id: String, transform: (DownloadTask) -> DownloadTask) {

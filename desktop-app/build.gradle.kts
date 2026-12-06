@@ -1,4 +1,5 @@
 import java.util.Properties
+import java.util.concurrent.TimeUnit
 
 plugins {
     kotlin("jvm")
@@ -357,13 +358,114 @@ tasks.matching { it.name.startsWith("package") && !it.name.contains("Portable") 
     }
 }
 
-tasks.withType<Test> {
-    dependsOn(":mihon-worker:syncWorkerLibs")
-    systemProperty("mihon.worker.libs.dir", mihonWorkerLibsDir.get().asFile.absolutePath)
+fun configureDesktopTestEnvironment(testTask: Test) {
+    testTask.dependsOn(":mihon-worker:syncWorkerLibs")
+    val jniDir = project.file("appResources/windows/jni").absolutePath
+    val mpvDir = project.file("appResources/windows/mpv").absolutePath
+    val existingJavaLibPath = System.getProperty("java.library.path")?.takeIf { it.isNotBlank() }
+    val combinedJavaLibPath = listOfNotNull(jniDir, existingJavaLibPath).joinToString(File.pathSeparator)
+    testTask.systemProperty("mihon.worker.libs.dir", mihonWorkerLibsDir.get().asFile.absolutePath)
+    testTask.systemProperty("java.library.path", combinedJavaLibPath)
+    testTask.systemProperty("jna.library.path", listOf(mpvDir, jniDir).joinToString(File.pathSeparator))
+    val requireMpvProp = project.findProperty("requireMpv")?.toString()
+        ?: System.getProperty("cloudstream.requireMpv")
+    requireMpvProp?.let { req ->
+        testTask.systemProperty("cloudstream.requireMpv", req)
+    }
+    val requireNodeProp = project.findProperty("requireNode")?.toString()
+        ?: System.getProperty("cloudstream.requireNode")
+    requireNodeProp?.let { req ->
+        testTask.systemProperty("cloudstream.requireNode", req)
+    }
+}
+
+tasks.named<Test>("test") {
+    configureDesktopTestEnvironment(this)
+    val requestedTags = System.getProperty("tags")?.split(",")?.map { it.trim() }?.filter { it.isNotEmpty() }.orEmpty()
     useJUnitPlatform {
-        // Exclude integration tests that require native binaries (e.g. libmpv-2.dll)
-        // Run them manually with: ./gradlew :desktop-app:test -Dtags=native
-        excludeTags("native")
+        if ("native" !in requestedTags) {
+            excludeTags("native")
+        }
+    }
+}
+
+val nativeTest by tasks.registering(Test::class) {
+    group = "verification"
+    description = "Runs @Tag(\"native\") integration smoke tests against libmpv and JNI native bridges."
+    val testSourceSet = sourceSets.named("test").get()
+    testClassesDirs = testSourceSet.output.classesDirs
+    classpath = testSourceSet.runtimeClasspath
+    configureDesktopTestEnvironment(this)
+    useJUnitPlatform {
+        includeTags("native")
+    }
+}
+
+val verifyDistributableSmoke by tasks.registering {
+    group = "verification"
+    description = "Verifies packaged jpackage distributable layout and runs a real CloudStream-Desktop.exe --smoke-test boot."
+    dependsOn("createDistributable")
+
+    doLast {
+        val distRoot = project.file("build/compose/binaries/main/app/CloudStream-Desktop")
+        val exeFile = File(distRoot, "CloudStream-Desktop.exe")
+        if (!exeFile.isFile) {
+            throw GradleException("Packaged launcher missing at ${exeFile.absolutePath}")
+        }
+        val requiredFiles = listOf(
+            "runtime/bin/CloudStream-Worker.exe",
+            "runtime/bin/java.exe",
+            "app/resources/jni/player_bridge.dll",
+            "app/resources/jni/WebView2Loader.dll",
+        )
+        for (rel in requiredFiles) {
+            val f = File(distRoot, rel)
+            if (!f.exists()) {
+                throw GradleException("Missing required packaged runtime file: ${f.absolutePath}")
+            }
+        }
+        val workerLibsDir = File(distRoot, "app/resources/mihon-worker-libs")
+        val workerJars = workerLibsDir.listFiles { f -> f.isFile && f.extension.equals("jar", ignoreCase = true) }
+        if (workerJars == null || workerJars.isEmpty()) {
+            throw GradleException("Missing packaged mihon-worker-libs JARs under ${workerLibsDir.absolutePath}")
+        }
+
+        val mpvDll = File(distRoot, "app/resources/mpv/libmpv-2.dll")
+        val requireMpv = project.findProperty("requireMpv")?.toString()?.equals("true", ignoreCase = true) == true
+        if (requireMpv && !mpvDll.isFile) {
+            throw GradleException("libmpv-2.dll missing from packaged distributable at ${mpvDll.absolutePath}")
+        }
+
+        val smokeDataDir = project.layout.buildDirectory.dir("tmp/distributable-smoke-data").get().asFile
+        smokeDataDir.deleteRecursively()
+        smokeDataDir.mkdirs()
+        try {
+            val cmd = mutableListOf(
+                exeFile.absolutePath,
+                "--smoke-test",
+                "--smoke-data-dir=${smokeDataDir.absolutePath}",
+                "--smoke-timeout-ms=35000",
+            )
+            if (requireMpv) {
+                cmd += "--require-mpv"
+            }
+            val proc = ProcessBuilder(cmd)
+                .directory(distRoot)
+                .redirectErrorStream(true)
+                .start()
+            val output = proc.inputStream.bufferedReader().readText()
+            val exited = proc.waitFor(45, TimeUnit.SECONDS)
+            if (!exited) {
+                proc.destroyForcibly()
+                throw GradleException("Packaged smoke test timed out after 45s.\nOutput:\n$output")
+            }
+            if (proc.exitValue() != 0) {
+                throw GradleException("Packaged smoke test failed with exit code ${proc.exitValue()}.\nOutput:\n$output")
+            }
+            logger.lifecycle("verifyDistributableSmoke passed:\n$output")
+        } finally {
+            smokeDataDir.deleteRecursively()
+        }
     }
 }
 
@@ -593,7 +695,12 @@ val verifyCiWorktreeParity by tasks.registering {
                 ":common:test",
                 ":plugin-runtime:test",
                 ":player-abstraction:test",
+                ":mihon-ipc:test",
+                ":mihon-compat:test",
+                ":mihon-runtime:test",
+                ":mihon-worker:test",
                 ":desktop-app:test",
+                ":desktop-app:nativeTest",
                 ":desktop-app:assemble",
                 ":desktop-app:verifyTrackedAssetsAndPrivacy",
                 "jacocoTestReport",

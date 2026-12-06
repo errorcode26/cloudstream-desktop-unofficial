@@ -187,14 +187,39 @@ class DesktopTorrServerBinary {
 
     fun downloadWithManager(onComplete: ((File) -> Unit)? = null): kotlinx.coroutines.Job {
         val target = getBinaryFile()
-        val downloadUrl = getReleaseDownloadUrl()
+        val assetName = getExpectedAssetName()
+        var resolvedTag: String? = null
         return com.lagradost.cloudstream3.desktop.download.AppDownloadManager.startDownload(
             id = "torrserver",
             title = "TorrServer P2P Engine",
-            url = downloadUrl,
+            url = getReleaseDownloadUrl(),
             targetFile = target,
+            resolveSource = {
+                val source = com.lagradost.cloudstream3.desktop.updates.UnifiedUpdateManager.resolveCompanionBinaryDownload(
+                    repoSlug = "YouROK/TorrServer",
+                    expectedAssetName = assetName,
+                    requireChecksum = false,
+                )
+                resolvedTag = source.tag
+                com.lagradost.cloudstream3.desktop.download.AppDownloadManager.ResolvedDownload(
+                    url = source.downloadUrl,
+                    verifyTempFile = { tempFile ->
+                        val expected = source.expectedSha256
+                        if (!expected.isNullOrBlank()) {
+                            com.lagradost.cloudstream3.desktop.updates.UnifiedUpdateManager.verifyFileSha256OrThrow(
+                                tempFile,
+                                expected,
+                                "TorrServer",
+                            )
+                        } else {
+                            AppLogger.w("TorrServer release ${source.tag} did not provide a SHA-256 digest; skipping hash check")
+                        }
+                    },
+                )
+            },
             onComplete = { file ->
-                val releaseTag = com.lagradost.cloudstream3.desktop.updates.UnifiedUpdateManager.availableUpdates.value.firstOrNull { it.id == "torrserver" }?.newVersion
+                val releaseTag = resolvedTag
+                    ?: com.lagradost.cloudstream3.desktop.updates.UnifiedUpdateManager.availableUpdates.value.firstOrNull { it.id == "torrserver" }?.newVersion
                     ?: com.lagradost.cloudstream3.desktop.updates.UnifiedUpdateManager.DEFAULT_TORRSERVER_VERSION
                 com.lagradost.cloudstream3.desktop.updates.UnifiedUpdateManager.setTorrServerInstalledVersion(releaseTag)
                 onComplete?.invoke(file)
@@ -223,7 +248,7 @@ class DesktopTorrServerBinary {
         targetFile
     }
 
-    private fun getReleaseDownloadUrl(): String {
+    internal fun getExpectedAssetName(): String {
         val os = PlatformPaths.currentOS
         val arch = System.getProperty("os.arch").orEmpty().lowercase(Locale.ROOT)
         val archName = when {
@@ -233,12 +258,15 @@ class DesktopTorrServerBinary {
         }
 
         return when (os) {
-            PlatformPaths.OS.WINDOWS -> "https://github.com/YouROK/TorrServer/releases/latest/download/TorrServer-windows-$archName.exe"
-            PlatformPaths.OS.MACOS -> "https://github.com/YouROK/TorrServer/releases/latest/download/TorrServer-darwin-$archName"
-            PlatformPaths.OS.LINUX -> "https://github.com/YouROK/TorrServer/releases/latest/download/TorrServer-linux-$archName"
-            else -> "https://github.com/YouROK/TorrServer/releases/latest/download/TorrServer-windows-amd64.exe"
+            PlatformPaths.OS.WINDOWS -> "TorrServer-windows-$archName.exe"
+            PlatformPaths.OS.MACOS -> "TorrServer-darwin-$archName"
+            PlatformPaths.OS.LINUX -> "TorrServer-linux-$archName"
+            else -> "TorrServer-windows-amd64.exe"
         }
     }
+
+    private fun getReleaseDownloadUrl(): String =
+        "https://github.com/YouROK/TorrServer/releases/latest/download/${getExpectedAssetName()}"
 
     companion object {
         private const val STARTUP_TIMEOUT_MS = 15_000L

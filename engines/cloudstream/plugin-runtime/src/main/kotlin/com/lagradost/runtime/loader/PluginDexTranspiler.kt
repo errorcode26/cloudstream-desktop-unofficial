@@ -63,9 +63,12 @@ object PluginDexTranspiler {
     fun clearFailedMarker(jarFile: File) {
         try {
             val baseName = jarFile.nameWithoutExtension.substringBefore("-jvm").substringBefore("-secure")
-            File(runtimeCacheDirectory(jarFile), "$baseName.d2j_failed").delete()
+            val cacheFailedMarker = File(runtimeCacheDirectory(jarFile), "$baseName.d2j_failed")
+            cacheFailedMarker.delete()
             val failedMarker = File(jarFile.parentFile, "$baseName.d2j_failed")
             if (failedMarker.exists()) failedMarker.delete()
+            failedDexCache.remove(cacheFailedMarker.absolutePath)
+            failedDexCache.remove(failedMarker.absolutePath)
             failedDexCache.remove(baseName)
         } catch (t: Throwable) {
             AppLogger.d("[PluginLoader] Could not clear failure markers for ${jarFile.name}: ${t.message}")
@@ -194,7 +197,7 @@ object PluginDexTranspiler {
                 }
                 val baseName = jarFile.nameWithoutExtension.substringBefore("-jvm").substringBefore("-secure")
                 val failedMarker = File(cacheDirectory, "$baseName.d2j_failed")
-                val failureKey = if (cacheDirectory == PlatformPaths.pluginCacheDir) baseName else failedMarker.absolutePath
+                val failureKey = failedMarker.absolutePath
                 val legacyFailedMarker = File(jarFile.parentFile, "$baseName.d2j_failed")
                 val isFailedMarkerPresent = failedMarker.exists() || legacyFailedMarker.exists()
 

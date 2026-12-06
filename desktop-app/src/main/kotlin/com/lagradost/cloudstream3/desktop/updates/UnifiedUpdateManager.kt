@@ -26,6 +26,7 @@ import java.awt.Desktop
 import java.io.File
 import java.net.URI
 import java.security.MessageDigest
+import java.util.Locale
 
 enum class UpdateType {
     APP_CLIENT,
@@ -53,6 +54,13 @@ data class GitHubAsset(
     val name: String,
     val browser_download_url: String,
     val size: Long = 0L,
+    val digest: String? = null,
+)
+
+data class CompanionBinarySource(
+    val tag: String,
+    val downloadUrl: String,
+    val expectedSha256: String?,
 )
 
 @JsonIgnoreProperties(ignoreUnknown = true)
@@ -267,7 +275,7 @@ object UnifiedUpdateManager {
                         fetchReleaseChecksum(release, installerAsset.name)
                     } else null
 
-                    val isDevBuild = currentVersion.startsWith("0.0.0") || currentVersion.contains("dev", ignoreCase = true)
+                    val isDevBuild = AppConfig.isDevBuild(currentVersion)
                     if (!isDevBuild && compareSemVer(remoteVersion, currentVersion) > 0) {
                         val update = PendingUpdate(
                             id = "app_client",
@@ -439,25 +447,80 @@ object UnifiedUpdateManager {
         return digest.digest().joinToString("") { "%02x".format(it) }
     }
 
+    internal fun extractSha256FromDigest(digest: String?): String? {
+        val raw = digest?.trim()
+            ?.removePrefix("sha256:")
+            ?.removePrefix("SHA256:")
+            ?.lowercase(Locale.ROOT)
+            ?: return null
+        return raw.takeIf { it.length == 64 && it.all { c -> c in '0'..'9' || c in 'a'..'f' } }
+    }
+
+    fun verifyFileSha256OrThrow(file: File, expectedSha256: String, label: String) {
+        val actual = computeSha256(file)
+        if (!actual.equals(expectedSha256, ignoreCase = true)) {
+            throw SecurityException("$label SHA-256 verification failed for ${file.name}. Expected: $expectedSha256, Actual: $actual")
+        }
+        AppLogger.i("UnifiedUpdateManager: SHA-256 verified for $label (${file.name}): $actual")
+    }
+
+    fun resolveCompanionBinaryDownload(
+        repoSlug: String,
+        expectedAssetName: String,
+        requireChecksum: Boolean,
+    ): CompanionBinarySource {
+        val url = "$githubApiBaseUrl/repos/$repoSlug/releases/latest"
+        val req = Request.Builder()
+            .url(url)
+            .header("Accept", "application/vnd.github.v3+json")
+            .build()
+
+        client.newCall(req).execute().use { response ->
+            if (!response.isSuccessful) {
+                throw IllegalStateException("Release metadata lookup failed for $repoSlug (HTTP ${response.code})")
+            }
+            val release = mapper.readValue<GitHubApiRelease>(response.body.string())
+            val binaryAsset = release.assets.firstOrNull { it.name.equals(expectedAssetName, ignoreCase = true) }
+                ?: release.assets.firstOrNull { it.name.contains(expectedAssetName, ignoreCase = true) }
+                ?: throw IllegalStateException("Release ${release.tag_name} in $repoSlug has no asset '$expectedAssetName'")
+
+            val expectedSha256 = fetchReleaseChecksum(release, binaryAsset.name)
+            if (requireChecksum && expectedSha256.isNullOrBlank()) {
+                throw SecurityException(
+                    "Verification failed: Release ${release.tag_name} in $repoSlug is missing a SHA-256 checksum for ${binaryAsset.name}",
+                )
+            }
+            return CompanionBinarySource(
+                tag = release.tag_name.removePrefix("v"),
+                downloadUrl = binaryAsset.browser_download_url,
+                expectedSha256 = expectedSha256,
+            )
+        }
+    }
+
     private fun fetchReleaseChecksum(release: GitHubApiRelease, targetFileName: String): String? {
         val checksumAsset = release.assets.firstOrNull {
-            it.name.equals("checksums.txt", ignoreCase = true) ||
-            it.name.equals("SHA256SUMS.txt", ignoreCase = true) ||
-            it.name.equals("$targetFileName.sha256", ignoreCase = true)
-        } ?: return null
-
-        return try {
-            val req = Request.Builder().url(checksumAsset.browser_download_url).build()
-            client.newCall(req).execute().use { response ->
-                if (response.isSuccessful) {
-                    val body = response.body.string()
-                    parseSha256(body, targetFileName)
-                } else null
-            }
-        } catch (e: Exception) {
-            AppLogger.w("UnifiedUpdateManager: Failed to fetch checksum from ${checksumAsset.name}: ${e.message}")
-            null
+            it.name.equals("SHA2-256SUMS", ignoreCase = true) ||
+                it.name.equals("checksums.txt", ignoreCase = true) ||
+                it.name.equals("SHA256SUMS.txt", ignoreCase = true) ||
+                it.name.equals("SHA256SUMS", ignoreCase = true) ||
+                it.name.equals("$targetFileName.sha256", ignoreCase = true)
         }
+        if (checksumAsset != null) {
+            try {
+                val req = Request.Builder().url(checksumAsset.browser_download_url).build()
+                client.newCall(req).execute().use { response ->
+                    if (response.isSuccessful) {
+                        parseSha256(response.body.string(), targetFileName)?.let { return it }
+                    }
+                }
+            } catch (e: Exception) {
+                AppLogger.w("UnifiedUpdateManager: Failed to fetch checksum from ${checksumAsset.name}: ${e.message}")
+            }
+        }
+
+        val targetAsset = release.assets.firstOrNull { it.name.equals(targetFileName, ignoreCase = true) }
+        return extractSha256FromDigest(targetAsset?.digest)
     }
 
     fun getUpdatesDirectory(): File {
@@ -466,10 +529,13 @@ object UnifiedUpdateManager {
         return dir
     }
 
-    fun getAppInstallerFile(version: String): File {
+    fun getAppInstallerFile(
+        version: String,
+        flavor: PlatformPaths.Flavor = PlatformPaths.installationFlavor,
+    ): File {
         val cleanTag = version.removePrefix("v")
-        val fileName = when (PlatformPaths.installationFlavor) {
-            PlatformPaths.Flavor.PORTABLE -> "CloudStream-Portable-v$cleanTag-windows-x64.zip"
+        val fileName = when (flavor) {
+            PlatformPaths.Flavor.PORTABLE -> "CloudStream-Portable-$cleanTag-windows-x64.zip"
             PlatformPaths.Flavor.MSI -> "CloudStream-Desktop-$cleanTag.msi"
             PlatformPaths.Flavor.INNO_SETUP -> "CloudStream-Setup-$cleanTag-windows-x64.exe"
         }
@@ -539,7 +605,7 @@ object UnifiedUpdateManager {
                         f.delete()
                     } else {
                         val ver = extractVersionFromInstallerFileName(f.name)
-                        if (ver != null && com.lagradost.cloudstream3.desktop.AppUpdater.compareVersions(ver, currentVersion) <= 0) {
+                        if (ver != null && compareSemVer(ver, currentVersion) <= 0) {
                             f.delete()
                         }
                     }
@@ -563,6 +629,15 @@ object UnifiedUpdateManager {
             return false
         }
 
+        val expected = update.expectedSha256
+        if (expected.isNullOrBlank()) {
+            AppLogger.e("UnifiedUpdateManager: No expected SHA-256 available for ${update.newVersion}; refusing unverified download.")
+            com.lagradost.cloudstream3.desktop.ui.components.AppToastManager.showError(
+                "Update verification failed: Missing release checksum. Please update manually via GitHub.",
+            )
+            return false
+        }
+
         cleanOldInstallers(update.newVersion)
         val targetFile = getAppInstallerFile(update.newVersion)
         AppDownloadManager.startDownload(
@@ -570,26 +645,18 @@ object UnifiedUpdateManager {
             title = "CloudStream Desktop ${update.newVersion}",
             url = update.downloadUrl,
             targetFile = targetFile,
+            verifyTempFile = { tempFile ->
+                try {
+                    verifyFileSha256OrThrow(tempFile, expected, "Installer")
+                } catch (e: SecurityException) {
+                    AppLogger.e("UnifiedUpdateManager: ${e.message}", e)
+                    com.lagradost.cloudstream3.desktop.ui.components.AppToastManager.showError(
+                        "Update verification failed: Checksum mismatch. Download discarded for security.",
+                    )
+                    throw e
+                }
+            },
             onComplete = { file ->
-                val expected = update.expectedSha256
-                if (expected.isNullOrBlank()) {
-                    AppLogger.e("UnifiedUpdateManager: No expected SHA-256 available for ${file.name}; refusing unverified installation.")
-                    file.delete()
-                    com.lagradost.cloudstream3.desktop.ui.components.AppToastManager.showError(
-                        "Update verification failed: Missing release checksum. Please update manually via GitHub."
-                    )
-                    return@startDownload
-                }
-                val actual = computeSha256(file)
-                if (!actual.equals(expected, ignoreCase = true)) {
-                    AppLogger.e("UnifiedUpdateManager: SHA-256 verification failed for ${file.name}. Expected: $expected, Actual: $actual")
-                    file.delete()
-                    com.lagradost.cloudstream3.desktop.ui.components.AppToastManager.showError(
-                        "Update verification failed: Checksum mismatch. Download discarded for security."
-                    )
-                    return@startDownload
-                }
-                AppLogger.i("UnifiedUpdateManager: SHA-256 verified successfully for ${file.name}: $actual")
                 onComplete?.invoke(file)
             },
         )
@@ -729,19 +796,7 @@ object UnifiedUpdateManager {
         }
     }
 
-    fun compareSemVer(v1: String, v2: String): Int {
-        val clean1 = v1.removePrefix("v").substringBefore('-')
-        val clean2 = v2.removePrefix("v").substringBefore('-')
-        val parts1 = clean1.split(".").map { it.filter { c -> c.isDigit() }.toIntOrNull() ?: 0 }
-        val parts2 = clean2.split(".").map { it.filter { c -> c.isDigit() }.toIntOrNull() ?: 0 }
-        val length = maxOf(parts1.size, parts2.size)
-        for (i in 0 until length) {
-            val p1 = parts1.getOrElse(i) { 0 }
-            val p2 = parts2.getOrElse(i) { 0 }
-            if (p1 != p2) return p1.compareTo(p2)
-        }
-        return 0
-    }
+    fun compareSemVer(v1: String, v2: String): Int = AppConfig.compareSemVer(v1, v2)
 
     internal fun compareTorrVersions(v1: String, v2: String): Int {
         val clean1 = v1.removePrefix("MatriX.").removePrefix("v")

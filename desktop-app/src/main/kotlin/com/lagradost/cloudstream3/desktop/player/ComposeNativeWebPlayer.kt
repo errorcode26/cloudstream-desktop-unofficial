@@ -373,14 +373,49 @@ internal fun ComposeNativeWebPlayer(
     }
 
     val heroTitle = probingShowTitle?.takeIf { it.isNotBlank() } ?: title.orEmpty()
-    val probingArtwork = ProbingArtwork(
-        showKey = probingShowKey?.takeIf { it.isNotBlank() } ?: parentId ?: heroTitle,
-        title = heroTitle,
-        backdropCandidates = resolvedBackdropCandidates,
-        logoCandidates = probingLogoCandidates,
-    )
+    val probingArtwork = remember(heroTitle, probingShowKey, resolvedBackdropCandidates, probingLogoCandidates, parentId) {
+        ProbingArtwork(
+            showKey = probingShowKey?.takeIf { it.isNotBlank() } ?: parentId ?: heroTitle,
+            title = heroTitle,
+            backdropCandidates = resolvedBackdropCandidates,
+            logoCandidates = probingLogoCandidates,
+        )
+    }
 
-    fun pushSyncStateToWebView() {
+    fun buildAndPostSyncState(
+        snapshotLinks: List<com.lagradost.cloudstream3.utils.ExtractorLink> = links,
+        snapshotCurrentLinkIndex: Int = currentLinkIndex,
+        snapshotFailedLinks: Map<Int, String> = failedLinks,
+        snapshotIsProbing: Boolean = isProbing,
+        snapshotIsScraping: Boolean = isScraping,
+        snapshotEpisodes: List<com.lagradost.cloudstream3.Episode> = episodes,
+        snapshotCurrentEpisodeId: String? = currentEpisodeId,
+        snapshotCurrentEpisodeNumber: Int? = currentEpisodeNumber,
+        snapshotCurrentSeasonNumber: Int? = currentSeasonNumber,
+        snapshotHistoryLookup: com.lagradost.cloudstream3.desktop.ui.screens.details.EpisodeHistoryLookup = episodeHistoryLookup,
+        snapshotAudioTracks: List<com.lagradost.cloudstream3.desktop.ui.screens.player.PlayerState.VideoTrack> = audioTracks,
+        snapshotSubtitleTracks: List<com.lagradost.cloudstream3.desktop.ui.screens.player.PlayerState.VideoTrack> = subtitleTracks,
+        snapshotVideoTracks: List<com.lagradost.cloudstream3.desktop.ui.screens.player.PlayerState.VideoTrack> = videoTracks,
+        snapshotProxyAudioTracks: List<com.lagradost.player.impl.proxy.ProxyTrack> = proxyAudioTracks,
+        snapshotProxySubtitleTracks: List<com.lagradost.player.impl.proxy.ProxyTrack> = proxySubtitleTracks,
+        snapshotProxyVideoTracks: List<com.lagradost.player.impl.proxy.ProxyTrack> = proxyVideoTracks,
+        snapshotAutoFetchedSubtitleTracks: List<LazyTrackPayload> = autoFetchedSubtitleTracks,
+        snapshotActiveShader: String? = activeShader,
+        snapshotActiveLazyVideoUrl: String? = activeLazyVideoTrackUrl,
+        snapshotActiveLazyAudioUrl: String? = activeLazyAudioTrackUrl,
+        snapshotResolution: String? = resolution,
+        snapshotActiveSubOverride: Boolean = activeSubtitleOverrideEnabled,
+        snapshotChapters: List<com.lagradost.cloudstream3.desktop.ui.screens.player.PlayerState.Chapter> = chapters,
+        snapshotCurrentChapterIndex: Int = currentChapterIndex,
+        snapshotActiveSkipInterval: com.lagradost.cloudstream3.desktop.player.skip.SkipInterval? = activeSkipInterval,
+        snapshotSkipIntervals: List<com.lagradost.cloudstream3.desktop.player.skip.SkipInterval> = skipIntervals,
+        snapshotLiveFileSize: Long = liveFileSize,
+        snapshotIsAudioOnlyStream: Boolean = isAudioOnlyStream,
+        snapshotIsAudioMode: Boolean = isAudioMode,
+        snapshotIsExhausted: Boolean = isExhausted,
+        snapshotExhaustionReason: String? = exhaustionReason,
+        snapshotExhaustionDiagnostics: String? = exhaustionDiagnostics,
+    ) {
         try {
             val payload = PlayerSyncStateBuilder.buildMetadataUpdatePayload(
                 plot = plot,
@@ -388,48 +423,48 @@ internal fun ComposeNativeWebPlayer(
                 tags = tags,
                 contentRating = contentRating,
                 rating = rating,
-                isProbing = isProbing,
-                isScraping = isScraping,
+                isProbing = snapshotIsProbing,
+                isScraping = snapshotIsScraping,
                 backdropUrl = backdropUrl,
                 probingArtwork = probingArtwork,
                 logoUrl = logoUrl,
-                currentLinkIndex = currentLinkIndex,
-                failedLinks = failedLinks,
-                links = links,
-                liveFileSize = liveFileSize,
+                currentLinkIndex = snapshotCurrentLinkIndex,
+                failedLinks = snapshotFailedLinks,
+                links = snapshotLinks,
+                liveFileSize = snapshotLiveFileSize,
                 providerName = providerName,
-                episodes = episodes,
-                currentEpisodeId = currentEpisodeId,
-                currentEpisodeNumber = currentEpisodeNumber,
-                currentSeasonNumber = currentSeasonNumber,
+                episodes = snapshotEpisodes,
+                currentEpisodeId = snapshotCurrentEpisodeId,
+                currentEpisodeNumber = snapshotCurrentEpisodeNumber,
+                currentSeasonNumber = snapshotCurrentSeasonNumber,
                 seriesPosterUrl = seriesPosterUrl,
-                episodeHistoryLookup = episodeHistoryLookup,
-                audioTracks = audioTracks,
-                subtitleTracks = subtitleTracks,
-                videoTracks = videoTracks,
-                proxyAudioTracks = proxyAudioTracks,
-                proxySubtitleTracks = proxySubtitleTracks,
-                proxyVideoTracks = proxyVideoTracks,
-                autoFetchedSubtitleTracks = autoFetchedSubtitleTracks,
+                episodeHistoryLookup = snapshotHistoryLookup,
+                audioTracks = snapshotAudioTracks,
+                subtitleTracks = snapshotSubtitleTracks,
+                videoTracks = snapshotVideoTracks,
+                proxyAudioTracks = snapshotProxyAudioTracks,
+                proxySubtitleTracks = snapshotProxySubtitleTracks,
+                proxyVideoTracks = snapshotProxyVideoTracks,
+                autoFetchedSubtitleTracks = snapshotAutoFetchedSubtitleTracks,
                 startPositionMs = startPositionMs,
                 title = title,
-                activeShader = activeShader,
-                activeLazyVideoTrackUrl = activeLazyVideoTrackUrl,
-                activeLazyAudioTrackUrl = activeLazyAudioTrackUrl,
-                resolution = resolution,
-                activeSubtitleOverrideEnabled = activeSubtitleOverrideEnabled,
+                activeShader = snapshotActiveShader,
+                activeLazyVideoTrackUrl = snapshotActiveLazyVideoUrl,
+                activeLazyAudioTrackUrl = snapshotActiveLazyAudioUrl,
+                resolution = snapshotResolution,
+                activeSubtitleOverrideEnabled = snapshotActiveSubOverride,
                 isLive = isLive,
-                isAudioOnlyStream = isAudioOnlyStream,
-                isAudioMode = isAudioMode,
-                chapters = chapters,
-                currentChapterIndex = currentChapterIndex,
-                activeSkipInterval = activeSkipInterval,
-                skipIntervals = skipIntervals,
+                isAudioOnlyStream = snapshotIsAudioOnlyStream,
+                isAudioMode = snapshotIsAudioMode,
+                chapters = snapshotChapters,
+                currentChapterIndex = snapshotCurrentChapterIndex,
+                activeSkipInterval = snapshotActiveSkipInterval,
+                skipIntervals = snapshotSkipIntervals,
                 actors = actors,
                 isAnime = isAnime,
-                isExhausted = isExhausted,
-                exhaustionReason = exhaustionReason,
-                exhaustionDiagnostics = exhaustionDiagnostics,
+                isExhausted = snapshotIsExhausted,
+                exhaustionReason = snapshotExhaustionReason,
+                exhaustionDiagnostics = snapshotExhaustionDiagnostics,
                 resolvedImdbId = resolvedImdbId,
                 imdbScore = imdbScore,
                 tmdbScore = tmdbScore,
@@ -440,9 +475,15 @@ internal fun ComposeNativeWebPlayer(
 
             val json = playerObjectMapper.writeValueAsString(payload)
             webViewSession.ifCurrent { NativePlayerBridge.postMessage(json) }
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Throwable) {
             com.lagradost.common.logging.AppLogger.e("pushSyncStateToWebView error: ${e.message}")
         }
+    }
+
+    fun pushSyncStateToWebView() {
+        buildAndPostSyncState()
     }
 
     fun pushMetadataToWebView() {
@@ -483,13 +524,81 @@ internal fun ComposeNativeWebPlayer(
             val isPriorityChange = priorityKey != lastSyncPriorityKey
             lastSyncPriorityKey = priorityKey
             if (!isPriorityChange && isScraping && !isExhausted) {
+                val minCadenceMs = if (links.size > 24) 550L else 220L
                 val elapsed = System.currentTimeMillis() - lastSyncPushAtMs
-                if (elapsed < 220L) {
-                    kotlinx.coroutines.delay(220L - elapsed)
+                if (elapsed < minCadenceMs) {
+                    kotlinx.coroutines.delay(minCadenceMs - elapsed)
                 }
             }
+            val snapLinks = links
+            val snapCurrentLinkIndex = currentLinkIndex
+            val snapFailedLinks = failedLinks
+            val snapIsProbing = isProbing
+            val snapIsScraping = isScraping
+            val snapEpisodes = episodes
+            val snapCurrentEpisodeId = currentEpisodeId
+            val snapCurrentEpisodeNumber = currentEpisodeNumber
+            val snapCurrentSeasonNumber = currentSeasonNumber
+            val snapHistoryLookup = episodeHistoryLookup
+            val snapAudioTracks = audioTracks
+            val snapSubtitleTracks = subtitleTracks
+            val snapVideoTracks = videoTracks
+            val snapProxyAudioTracks = proxyAudioTracks
+            val snapProxySubtitleTracks = proxySubtitleTracks
+            val snapProxyVideoTracks = proxyVideoTracks
+            val snapAutoFetchedSubTracks = autoFetchedSubtitleTracks
+            val snapActiveShader = activeShader
+            val snapActiveLazyVideoUrl = activeLazyVideoTrackUrl
+            val snapActiveLazyAudioUrl = activeLazyAudioTrackUrl
+            val snapResolution = resolution
+            val snapActiveSubOverride = activeSubtitleOverrideEnabled
+            val snapChapters = chapters
+            val snapCurrentChapterIndex = currentChapterIndex
+            val snapActiveSkipInterval = activeSkipInterval
+            val snapSkipIntervals = skipIntervals
+            val snapLiveFileSize = liveFileSize
+            val snapIsAudioOnlyStream = isAudioOnlyStream
+            val snapIsAudioMode = isAudioMode
+            val snapIsExhausted = isExhausted
+            val snapExhaustionReason = exhaustionReason
+            val snapExhaustionDiagnostics = exhaustionDiagnostics
             lastSyncPushAtMs = System.currentTimeMillis()
-            pushSyncStateToWebView()
+            withContext(Dispatchers.Default) {
+                buildAndPostSyncState(
+                    snapshotLinks = snapLinks,
+                    snapshotCurrentLinkIndex = snapCurrentLinkIndex,
+                    snapshotFailedLinks = snapFailedLinks,
+                    snapshotIsProbing = snapIsProbing,
+                    snapshotIsScraping = snapIsScraping,
+                    snapshotEpisodes = snapEpisodes,
+                    snapshotCurrentEpisodeId = snapCurrentEpisodeId,
+                    snapshotCurrentEpisodeNumber = snapCurrentEpisodeNumber,
+                    snapshotCurrentSeasonNumber = snapCurrentSeasonNumber,
+                    snapshotHistoryLookup = snapHistoryLookup,
+                    snapshotAudioTracks = snapAudioTracks,
+                    snapshotSubtitleTracks = snapSubtitleTracks,
+                    snapshotVideoTracks = snapVideoTracks,
+                    snapshotProxyAudioTracks = snapProxyAudioTracks,
+                    snapshotProxySubtitleTracks = snapProxySubtitleTracks,
+                    snapshotProxyVideoTracks = snapProxyVideoTracks,
+                    snapshotAutoFetchedSubtitleTracks = snapAutoFetchedSubTracks,
+                    snapshotActiveShader = snapActiveShader,
+                    snapshotActiveLazyVideoUrl = snapActiveLazyVideoUrl,
+                    snapshotActiveLazyAudioUrl = snapActiveLazyAudioUrl,
+                    snapshotResolution = snapResolution,
+                    snapshotActiveSubOverride = snapActiveSubOverride,
+                    snapshotChapters = snapChapters,
+                    snapshotCurrentChapterIndex = snapCurrentChapterIndex,
+                    snapshotActiveSkipInterval = snapActiveSkipInterval,
+                    snapshotSkipIntervals = snapSkipIntervals,
+                    snapshotLiveFileSize = snapLiveFileSize,
+                    snapshotIsAudioOnlyStream = snapIsAudioOnlyStream,
+                    snapshotIsAudioMode = snapIsAudioMode,
+                    snapshotIsExhausted = snapIsExhausted,
+                    snapshotExhaustionReason = snapExhaustionReason,
+                    snapshotExhaustionDiagnostics = snapExhaustionDiagnostics,
+                )
+            }
         }
     }
 

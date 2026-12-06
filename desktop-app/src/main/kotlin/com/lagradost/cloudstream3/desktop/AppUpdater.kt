@@ -56,8 +56,7 @@ object AppUpdater {
                             val remoteVersion = release.tag_name.removePrefix("v")
 
                             val ignoredTag = DesktopDataStore.getKey<String>(PREF_IGNORED_UPDATE_TAG)
-                            val isDevBuild = AppConfig.APP_VERSION.startsWith("0.0.0") || AppConfig.APP_VERSION.contains("dev", ignoreCase = true)
-                            if (!isDevBuild && ignoredTag != release.tag_name && compareVersions(remoteVersion, AppConfig.APP_VERSION) > 0) {
+                            if (!AppConfig.isDevBuild() && ignoredTag != release.tag_name && compareVersions(remoteVersion, AppConfig.APP_VERSION) > 0) {
                                 _latestRelease.value = release
                             }
                         }
@@ -70,17 +69,5 @@ object AppUpdater {
         }
     }
 
-    internal fun compareVersions(v1: String, v2: String): Int {
-        val clean1 = v1.removePrefix("v").substringBefore('-')
-        val clean2 = v2.removePrefix("v").substringBefore('-')
-        val parts1 = clean1.split(".").map { it.filter { c -> c.isDigit() }.toIntOrNull() ?: 0 }
-        val parts2 = clean2.split(".").map { it.filter { c -> c.isDigit() }.toIntOrNull() ?: 0 }
-        val length = maxOf(parts1.size, parts2.size)
-        for (i in 0 until length) {
-            val p1 = parts1.getOrElse(i) { 0 }
-            val p2 = parts2.getOrElse(i) { 0 }
-            if (p1 != p2) return p1.compareTo(p2)
-        }
-        return 0
-    }
+    internal fun compareVersions(v1: String, v2: String): Int = AppConfig.compareSemVer(v1, v2)
 }

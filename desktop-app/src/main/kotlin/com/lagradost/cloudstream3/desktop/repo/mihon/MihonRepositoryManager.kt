@@ -6,6 +6,7 @@ import com.lagradost.cloudstream3.desktop.network.NetworkHealthMonitor
 import com.lagradost.cloudstream3.desktop.network.NetworkMonitor
 import com.lagradost.cloudstream3.desktop.profile.ProfileManager
 import com.lagradost.cloudstream3.desktop.repo.ExtensionRetryUtils
+import com.lagradost.cloudstream3.desktop.repo.ExtensionUpdateCoordinator
 import com.lagradost.cloudstream3.desktop.repo.PluginFileUtils
 import com.lagradost.cloudstream3.desktop.repo.PluginNetworkClient
 import com.lagradost.cloudstream3.desktop.sandbox.host.SandboxSecurityPolicy
@@ -335,9 +336,40 @@ object MihonRepositoryManager {
 
             if (remote.versionCode <= entry.versionCode) return@withContext false
 
-            PluginWarmupState.setUpdateInstalling(entry.name, entry.versionCode, remote.versionCode)
-            ExtensionRetryUtils.retryOnTransientError(maxAttempts = 2) {
-                installFromRepo(remote, profileId)
+            val fingerprint = ExtensionUpdateCoordinator.buildFingerprint(
+                version = remote.versionCode,
+                sourceUrl = remote.jarUrl?.takeIf { it.isNotBlank() } ?: remote.apkUrl,
+            )
+            val ledgerKey = ExtensionUpdateCoordinator.mihonLedgerKey(profileId, entry.pkgName)
+            if (ExtensionUpdateCoordinator.shouldSkipAutoUpdate(ledgerKey, fingerprint, force = false)) {
+                return@withContext false
+            }
+
+            val currentCasFile = casFileFor(entry.sha256, entry.archiveExtension)
+            ExtensionUpdateCoordinator.runUpdateFlight(
+                primaryKey = ExtensionUpdateCoordinator.mihonLookupKey(entry.pkgName),
+                aliases = listOf(ExtensionUpdateCoordinator.jarLookupKey(currentCasFile)),
+                displayName = entry.name,
+                fromVersion = entry.versionCode,
+                toVersion = remote.versionCode,
+                driveWarmupPill = true,
+            ) {
+                try {
+                    ExtensionRetryUtils.retryOnTransientError(maxAttempts = 2) {
+                        runCatching { workerUnloadHook(entry.pkgName) }
+                        installFromRepo(remote, profileId)
+                    }
+                    ExtensionUpdateCoordinator.clearRejection(ledgerKey)
+                    refreshStateFlows(profileId)
+                } catch (c: CancellationException) {
+                    throw c
+                } catch (t: Throwable) {
+                    ExtensionUpdateCoordinator.recordFailure(ledgerKey, fingerprint, t)
+                    if (currentCasFile.isFile) {
+                        runCatching { workerLoadHook(currentCasFile) }
+                    }
+                    throw t
+                }
             }
             PluginWarmupState.setUpdateSuccess(entry.name, remote.versionCode)
             terminalStateSet = true
@@ -584,6 +616,7 @@ object MihonRepositoryManager {
             sources = loadedDto.sources.ifEmpty { ext.sources },
         )
 
+        ExtensionUpdateCoordinator.clearRejection(ExtensionUpdateCoordinator.mihonLedgerKey(profileId, entry.pkgName))
         mutex.withLock {
             val list = getProfileExtensions(profileId).toMutableList()
             val previous = list.firstOrNull { it.pkgName.equals(entry.pkgName, ignoreCase = true) }
@@ -637,6 +670,7 @@ object MihonRepositoryManager {
             archiveExtension = archiveExt,
             sources = loadedPreview.sources,
         )
+        ExtensionUpdateCoordinator.clearRejection(ExtensionUpdateCoordinator.mihonLedgerKey(profileId, entry.pkgName))
         mutex.withLock {
             val list = getProfileExtensions(profileId).toMutableList()
             list.removeAll { it.pkgName.equals(entry.pkgName, ignoreCase = true) }
@@ -653,6 +687,7 @@ object MihonRepositoryManager {
         if (profileId == DesktopDataStore.activeProfileId) {
             runCatching { workerUnloadHook(pkgName) }
         }
+        ExtensionUpdateCoordinator.clearRejection(ExtensionUpdateCoordinator.mihonLedgerKey(profileId, pkgName))
         mutex.withLock {
             val remaining = getProfileExtensions(profileId).filterNot { it.pkgName.equals(pkgName, ignoreCase = true) }
             saveProfileExtensions(remaining, profileId)

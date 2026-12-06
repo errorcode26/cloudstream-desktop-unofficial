@@ -169,8 +169,8 @@ fun InstalledTab(
         }
 
         SettingsToggleItem(
-            label = "Low-memory extension loading",
-            subtitle = "After restart, load your active extensions first. Other extensions load as you use them.",
+            label = "Aggressive extension RAM saver",
+            subtitle = "Dynamic lazy loading and idle memory eviction are active by default. Enable this for tighter worker caps and faster idle unloading (2m/5m).",
             checked = uiState.lowMemoryExtensions,
             onCheckedChange = { viewModel.onEvent(ExtensionsUiEvent.OnSetLowMemoryExtensions(it)) },
         )

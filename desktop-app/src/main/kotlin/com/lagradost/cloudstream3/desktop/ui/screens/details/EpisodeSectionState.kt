@@ -140,6 +140,32 @@ object EpisodeSectionState {
         }
     }
 
+    private val EPISODE_NUMBER_QUERY_REGEX = Regex("""^(?:ep(?:isode)?|e)?\s*#?(\d+)$""", RegexOption.IGNORE_CASE)
+
+    fun filterEpisodesByQuery(
+        episodes: List<Episode>,
+        query: String,
+        isAntiSpoiler: Boolean,
+    ): List<Episode> {
+        val trimmed = query.trim()
+        if (trimmed.isEmpty()) return episodes
+        val numToken = EPISODE_NUMBER_QUERY_REGEX.matchEntire(trimmed)
+            ?.groupValues
+            ?.getOrNull(1)
+            ?.trimStart('0')
+            ?.ifEmpty { "0" }
+        return episodes.filter { ep ->
+            val epNum = ep.episode
+            val numMatched = numToken != null && epNum != null && (
+                epNum.toString() == numToken ||
+                    epNum.toString().startsWith(numToken)
+                )
+            val nameMatched = ep.name?.contains(trimmed, ignoreCase = true) == true
+            val descMatched = !isAntiSpoiler && ep.description?.contains(trimmed, ignoreCase = true) == true
+            numMatched || nameMatched || descMatched
+        }
+    }
+
     fun isSeasonCompleted(currentSeasonEpisodes: List<Episode>, historyLookup: EpisodeHistoryLookup): Boolean {
         return currentSeasonEpisodes.isNotEmpty() && currentSeasonEpisodes.all { ep ->
             val hist = historyLookup.find(ep)

@@ -2,11 +2,17 @@ package com.lagradost.cloudstream3.desktop.ui.screens.manga
 
 import androidx.compose.foundation.layout.width
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.click
 import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.performKeyInput
+import androidx.compose.ui.test.performMouseInput
 import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.pressKey
 import androidx.compose.ui.test.v2.runComposeUiTest
 import androidx.compose.ui.unit.dp
 import org.junit.jupiter.api.Assertions.assertEquals
@@ -60,5 +66,45 @@ class MangaReaderScrubberTest {
         onNodeWithTag("scrubber").performTouchInput { click(center) }
         assertEquals(5, previewPage)
         assertTrue(committed)
+    }
+
+    @Test
+    fun `ReaderPageScrubber supports mouse wheel and focused keyboard page stepping`() = runComposeUiTest {
+        val selectedPages = mutableListOf<Int>()
+        val scrubberFocus = FocusRequester()
+
+        setContent {
+            ReaderPageScrubber(
+                currentPage = 4,
+                pageCount = 11,
+                isDragging = false,
+                isRtl = false,
+                onValueChange = {},
+                onValueChangeFinished = {},
+                onDirectPageSelect = { selectedPages += it },
+                modifier = Modifier
+                    .width(360.dp)
+                    .focusRequester(scrubberFocus)
+                    .testTag("scrubber"),
+            )
+        }
+
+        // Scroll down over the scrubber steps forward one page
+        onNodeWithTag("scrubber").performMouseInput {
+            moveTo(center)
+            scroll(1f)
+        }
+        assertEquals(listOf(5), selectedPages)
+
+        // Focused keyboard ArrowLeft / ArrowRight / End jump cleanly
+        runOnUiThread { scrubberFocus.requestFocus() }
+        waitForIdle()
+        onNodeWithTag("scrubber").performKeyInput {
+            pressKey(Key.DirectionRight)
+            pressKey(Key.DirectionLeft)
+            pressKey(Key.MoveEnd)
+        }
+        // State stays at currentPage=4 in static fixture so each key steps relative to 4, then End jumps to 10
+        assertEquals(listOf(5, 5, 3, 10), selectedPages)
     }
 }

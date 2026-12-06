@@ -1,7 +1,9 @@
 package com.lagradost.cloudstream3.desktop.explore.ui
 
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.gestures.LocalBringIntoViewSpec
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
@@ -30,8 +32,11 @@ import com.lagradost.cloudstream3.desktop.explore.models.ManifestCatalogDescript
 import com.lagradost.cloudstream3.desktop.explore.models.StreamingPlatform
 import com.lagradost.cloudstream3.desktop.repo.HeroMeta
 import com.lagradost.cloudstream3.desktop.ui.DockPosition
+import com.lagradost.cloudstream3.desktop.ui.LocalSafeArea
 import com.lagradost.cloudstream3.desktop.ui.components.CategoryRowWithHeader
+import com.lagradost.cloudstream3.desktop.ui.components.DesktopVerticalScrollbar
 import com.lagradost.cloudstream3.desktop.ui.components.LocalDesktopTheme
+import com.lagradost.cloudstream3.desktop.ui.components.rememberDesktopVerticalBringIntoViewSpec
 import com.lagradost.cloudstream3.desktop.ui.navigation.Config
 import com.lagradost.cloudstream3.desktop.ui.screens.home.HomeHeroCarousel
 import com.lagradost.cloudstream3.desktop.ui.screens.home.HomeHeroCarouselPlaceholder
@@ -258,6 +263,15 @@ internal fun ExploreShelvesView(
         isCardsCarousel -> 116.dp
         else -> 0.dp
     }
+    val safeBottom = LocalSafeArea.current.calculateBottomPadding()
+    @OptIn(ExperimentalFoundationApi::class)
+    val bringIntoViewSpec = rememberDesktopVerticalBringIntoViewSpec(
+        topClearance = if (shouldPadTop) 124.dp else 72.dp,
+        bottomClearance = safeBottom + 16.dp,
+    )
+    Box(modifier = Modifier.fillMaxSize()) {
+    @OptIn(ExperimentalFoundationApi::class)
+    CompositionLocalProvider(LocalBringIntoViewSpec provides bringIntoViewSpec) {
     LazyColumn(
         state = state,
         modifier = Modifier.fillMaxSize(),
@@ -420,6 +434,18 @@ internal fun ExploreShelvesView(
             }
         }
     }
+    }
+    DesktopVerticalScrollbar(
+        listState = state,
+        modifier = Modifier
+            .align(Alignment.CenterEnd)
+            .fillMaxHeight()
+            .padding(
+                top = if (isHeroVisible && !isCardsCarousel) 6.dp else 118.dp,
+                bottom = safeBottom + 4.dp,
+            ),
+    )
+    }
 }
 
 @Composable
@@ -472,7 +498,18 @@ internal fun PlatformShelvesView(
 
     val isHeroVisible = searchQuery.isBlank() && (platformHeroes.isNotEmpty() || isPlatformShelvesLoading)
     val shouldPadTop = !isHeroVisible
+    val platformListState = rememberLazyListState()
+    val safeBottom = LocalSafeArea.current.calculateBottomPadding()
+    @OptIn(ExperimentalFoundationApi::class)
+    val bringIntoViewSpec = rememberDesktopVerticalBringIntoViewSpec(
+        topClearance = if (shouldPadTop) 124.dp else 72.dp,
+        bottomClearance = safeBottom + 16.dp,
+    )
+    Box(modifier = Modifier.fillMaxSize()) {
+    @OptIn(ExperimentalFoundationApi::class)
+    CompositionLocalProvider(LocalBringIntoViewSpec provides bringIntoViewSpec) {
     LazyColumn(
+        state = platformListState,
         modifier = Modifier.fillMaxSize(),
         verticalArrangement = Arrangement.spacedBy((homeVerticalSpacingDp * 0.5f).dp),
         contentPadding = PaddingValues(
@@ -598,5 +635,17 @@ internal fun PlatformShelvesView(
                 }
             }
         }
+    }
+    }
+    DesktopVerticalScrollbar(
+        listState = platformListState,
+        modifier = Modifier
+            .align(Alignment.CenterEnd)
+            .fillMaxHeight()
+            .padding(
+                top = if (isHeroVisible) 6.dp else 118.dp,
+                bottom = safeBottom + 4.dp,
+            ),
+    )
     }
 }

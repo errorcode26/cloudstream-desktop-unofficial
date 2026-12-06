@@ -4,7 +4,6 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.focusGroup
-import androidx.compose.foundation.gestures.BringIntoViewSpec
 import androidx.compose.foundation.gestures.LocalBringIntoViewSpec
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -20,12 +19,13 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.dp
 import coil3.request.crossfade
 import com.lagradost.cloudstream3.desktop.explore.ui.ExploreProviderDialog
+import com.lagradost.cloudstream3.desktop.ui.components.DesktopKeyboardFocusState
 import com.lagradost.cloudstream3.desktop.ui.components.DesktopVerticalScrollbar
 import com.lagradost.cloudstream3.desktop.ui.components.desktopLazyColumnBoundaryScroll
+import com.lagradost.cloudstream3.desktop.ui.components.rememberDesktopVerticalBringIntoViewSpec
 import com.lagradost.cloudstream3.desktop.ui.navigation.Config
 import com.lagradost.cloudstream3.desktop.ui.screens.home.*
 import com.lagradost.cloudstream3.desktop.ui.screens.home.contract.HomeUiEvent
@@ -201,40 +201,26 @@ fun ComposeHomeScreen(
                 }
             }
 
-            val density = LocalDensity.current
-            val topClearPx = with(density) { (safeTop + 12.dp).toPx() }
-            val bottomClearPx = with(density) { (safeBottom + 16.dp).toPx() }
             @OptIn(ExperimentalFoundationApi::class)
-            val verticalBringIntoViewSpec = remember(topClearPx, bottomClearPx) {
-                object : BringIntoViewSpec {
-                    override fun calculateScrollDistance(
-                        offset: Float,
-                        size: Float,
-                        containerSize: Float,
-                    ): Float {
-                        val safeBottomBound = (containerSize - bottomClearPx).coerceAtLeast(topClearPx + 1f)
-                        val availableSpan = safeBottomBound - topClearPx
-                        val trailing = offset + size
-                        if (size >= availableSpan) {
-                            return when {
-                                offset > topClearPx -> offset - topClearPx
-                                trailing < containerSize -> 0f
-                                else -> 0f
-                            }
-                        }
-                        return when {
-                            offset < topClearPx -> offset - topClearPx
-                            trailing > safeBottomBound -> trailing - safeBottomBound
-                            else -> 0f
-                        }
-                    }
-                }
-            }
+            val verticalBringIntoViewSpec = rememberDesktopVerticalBringIntoViewSpec(
+                topClearance = safeTop + 12.dp,
+                bottomClearance = safeBottom + 16.dp,
+            )
 
             val isHeroInViewport by remember(listState) {
                 derivedStateOf { listState.firstVisibleItemIndex == 0 }
             }
             val heroFocusRequester = remember { FocusRequester() }
+            LaunchedEffect(isHeroShowing, heroCandidates.isNotEmpty()) {
+                if (isHeroShowing &&
+                    heroCandidates.isNotEmpty() &&
+                    !DesktopKeyboardFocusState.isKeyboardModeActive &&
+                    listState.firstVisibleItemIndex == 0 &&
+                    listState.firstVisibleItemScrollOffset == 0
+                ) {
+                    runCatching { heroFocusRequester.requestFocus() }
+                }
+            }
             Box(modifier = Modifier.fillMaxSize()) {
                 @OptIn(ExperimentalFoundationApi::class)
                 CompositionLocalProvider(LocalBringIntoViewSpec provides verticalBringIntoViewSpec) {
@@ -347,7 +333,10 @@ fun ComposeHomeScreen(
                     modifier = Modifier
                         .align(Alignment.CenterEnd)
                         .fillMaxHeight()
-                        .padding(top = safeTop + 4.dp, bottom = safeBottom + 4.dp),
+                        .padding(
+                            top = if (isHeroShowing) 6.dp else safeTop + 4.dp,
+                            bottom = safeBottom + 4.dp,
+                        ),
                 )
             }
         } else if (providers.isEmpty()) {

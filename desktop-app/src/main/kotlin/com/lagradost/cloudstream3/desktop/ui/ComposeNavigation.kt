@@ -50,6 +50,7 @@ import com.lagradost.cloudstream3.desktop.ui.components.desktopDirectionalFocusN
 import com.lagradost.cloudstream3.desktop.ui.components.handleBubbledEscapeKey
 import com.lagradost.cloudstream3.desktop.ui.navigation.Config
 import com.lagradost.cloudstream3.desktop.ui.navigation.RootComponent
+import com.lagradost.cloudstream3.desktop.ui.navigation.toConfig
 import com.lagradost.cloudstream3.desktop.ui.screens.ComposeDetailsScreen
 import com.lagradost.cloudstream3.desktop.ui.screens.ComposeHomeScreen
 import com.lagradost.cloudstream3.desktop.ui.screens.ComposeLibraryScreen
@@ -336,7 +337,7 @@ fun CloudstreamApp(rootComponent: RootComponent) {
                                 awaitPointerEventScope {
                                     while (true) {
                                         val event = awaitPointerEvent()
-                                        if (event.type == PointerEventType.Release) {
+                                        if (event.type == PointerEventType.Release && event.changes.any { !it.isConsumed }) {
                                             // Ignore back/forward navigation if the video player is open
                                             if (currentVideo == null) {
                                                 when (event.button) {
@@ -691,6 +692,14 @@ fun CloudstreamApp(rootComponent: RootComponent) {
                                             ) {
                                                 com.lagradost.cloudstream3.desktop.ui.screens.profile.ProfileSelectScreen(
                                                     onNavigateHome = {
+                                                        val targetLanding = com.lagradost.cloudstream3.desktop.ui.theme.AppearanceConfig.defaultLandingScreen.value.toConfig()
+                                                        if (showStartupProfileSelect) {
+                                                            if (rootComponent is com.lagradost.cloudstream3.desktop.ui.navigation.DefaultRootComponent) {
+                                                                rootComponent.setLandingRoot(targetLanding)
+                                                            } else {
+                                                                rootComponent.replaceAll(targetLanding)
+                                                            }
+                                                        }
                                                         showStartupProfileSelect = false
                                                         showProfileManagerModal = false
                                                         com.lagradost.cloudstream3.desktop.profile.ProfileManager.triggerWelcomeToast(
@@ -1079,8 +1088,9 @@ private fun GlobalDevelopmentWatermark(modifier: Modifier = Modifier) {
                     .clip(CircleShape)
                     .background(MaterialTheme.colorScheme.primary),
             )
+            val channel = remember { com.lagradost.cloudstream3.desktop.AppConfig.releaseChannel() }
             Text(
-                text = "ALPHA • v${com.lagradost.cloudstream3.desktop.AppConfig.APP_VERSION} • $dateStr",
+                text = "${channel.label} • v${com.lagradost.cloudstream3.desktop.AppConfig.APP_VERSION} • $dateStr",
                 style = MaterialTheme.typography.labelSmall.copy(
                     fontSize = 10.sp,
                     letterSpacing = 0.5.sp,

@@ -12,10 +12,42 @@ import com.arkivanov.decompose.router.stack.push
 import com.arkivanov.decompose.router.stack.replaceAll
 import com.arkivanov.decompose.value.Value
 import com.arkivanov.decompose.value.subscribe
+import com.lagradost.cloudstream3.desktop.ui.theme.DefaultLandingScreen
+
+fun DefaultLandingScreen.toConfig(): Config = when (this) {
+    DefaultLandingScreen.HOME -> Config.Home
+    DefaultLandingScreen.EXPLORE -> Config.Explore
+    DefaultLandingScreen.MANGA -> Config.MangaHome
+    DefaultLandingScreen.LIBRARY -> Config.Library
+    DefaultLandingScreen.SEARCH -> Config.Search
+    DefaultLandingScreen.DOWNLOADS -> Config.Downloads
+    DefaultLandingScreen.HISTORY -> Config.History
+}
+
+private fun isTopLevelDestination(config: Config): Boolean = when (config) {
+    is Config.Home,
+    is Config.Explore,
+    is Config.MangaHome,
+    is Config.Search,
+    is Config.Library,
+    is Config.Downloads,
+    is Config.History,
+    is Config.Extensions,
+    is Config.Settings,
+    -> true
+    else -> false
+}
 
 class DefaultRootComponent(
     componentContext: ComponentContext,
+    initialConfiguration: Config = Config.Home,
 ) : RootComponent, ComponentContext by componentContext {
+
+    private var homeAnchor: Config = if (isTopLevelDestination(initialConfiguration)) {
+        initialConfiguration
+    } else {
+        Config.Home
+    }
 
     private val navigation = StackNavigation<Config>()
 
@@ -26,7 +58,7 @@ class DefaultRootComponent(
         childStack(
             source = navigation,
             serializer = null,
-            initialConfiguration = Config.Home, // Initial screen
+            initialConfiguration = initialConfiguration,
             handleBackButton = true, // Pops the stack on back button press
             childFactory = ::createChild,
         )
@@ -160,23 +192,20 @@ class DefaultRootComponent(
         navigation.replaceAll(config)
     }
 
+    fun setLandingRoot(config: Config) {
+        homeAnchor = if (isTopLevelDestination(config)) config else Config.Home
+        navigation.replaceAll(homeAnchor)
+    }
+
     override fun bringToFront(config: Config) {
-        when (config) {
-            is Config.Home -> {
-                navigation.replaceAll(Config.Home)
+        when {
+            config == homeAnchor -> {
+                navigation.replaceAll(homeAnchor)
             }
-            is Config.Explore,
-            is Config.MangaHome,
-            is Config.Search,
-            is Config.Library,
-            is Config.Downloads,
-            is Config.History,
-            is Config.Extensions,
-            is Config.Settings,
-            -> {
-                // Top-level Dock destinations are anchored directly to Home.
-                // Pressing Back on any top-level tab cleanly returns to Home!
-                navigation.navigate { listOf(Config.Home, config) }
+            isTopLevelDestination(config) -> {
+                // Top-level Dock destinations stay anchored directly to the landing screen
+                // so pressing Back returns cleanly to the configured start tab.
+                navigation.navigate { listOf(homeAnchor, config) }
             }
             else -> {
                 navigation.bringToFront(config)

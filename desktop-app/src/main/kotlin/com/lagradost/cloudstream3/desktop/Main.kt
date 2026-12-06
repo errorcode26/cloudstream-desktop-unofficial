@@ -52,6 +52,7 @@ import com.lagradost.cloudstream3.desktop.ui.CloudstreamApp
 import com.lagradost.cloudstream3.desktop.ui.LocalFullscreenController
 
 import com.lagradost.cloudstream3.desktop.ui.navigation.DefaultRootComponent
+import com.lagradost.cloudstream3.desktop.ui.navigation.toConfig
 import com.lagradost.cloudstream3.desktop.ui.screens.dev.DevStudioState
 import com.lagradost.cloudstream3.desktop.ui.screens.dev.DevStudioView
 import com.lagradost.common.logging.AppLogger
@@ -60,11 +61,90 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.launch
 import java.awt.Toolkit
+import java.nio.file.Files
+import java.util.concurrent.atomic.AtomicBoolean
+import kotlin.system.exitProcess
+
+internal data class SmokeTestOptions(
+    val enabled: Boolean,
+    val dataDir: String?,
+    val timeoutMs: Long,
+    val requireMpv: Boolean,
+)
+
+internal fun parseSmokeTestOptions(args: Array<String>): SmokeTestOptions {
+    val enabled = args.any { it.equals("--smoke-test", ignoreCase = true) } ||
+        System.getProperty("cloudstream.smoke.test")?.equals("true", ignoreCase = true) == true
+    var dataDir: String? = null
+    var timeoutMs = 30_000L
+    var requireMpv = System.getProperty("cloudstream.requireMpv")?.equals("true", ignoreCase = true) == true
+
+    var index = 0
+    while (index < args.size) {
+        val arg = args[index]
+        when {
+            arg.startsWith("--smoke-data-dir=", ignoreCase = true) -> {
+                dataDir = arg.substringAfter('=', "").trim().takeIf { it.isNotEmpty() }
+            }
+            arg.equals("--smoke-data-dir", ignoreCase = true) && index + 1 < args.size -> {
+                index++
+                dataDir = args[index].trim().takeIf { it.isNotEmpty() }
+            }
+            arg.startsWith("--smoke-timeout-ms=", ignoreCase = true) -> {
+                timeoutMs = arg.substringAfter('=', "").trim().toLongOrNull()?.coerceIn(5_000L, 120_000L) ?: timeoutMs
+            }
+            arg.equals("--smoke-timeout-ms", ignoreCase = true) && index + 1 < args.size -> {
+                index++
+                timeoutMs = args[index].trim().toLongOrNull()?.coerceIn(5_000L, 120_000L) ?: timeoutMs
+            }
+            arg.equals("--require-mpv", ignoreCase = true) -> {
+                requireMpv = true
+            }
+        }
+        index++
+    }
+
+    if (enabled && dataDir == null) {
+        dataDir = System.getProperty("cloudstream.data.dir")?.trim()?.takeIf { it.isNotEmpty() }
+            ?: Files.createTempDirectory("cs3-smoke-data-").toFile().absolutePath
+    }
+
+    return SmokeTestOptions(
+        enabled = enabled,
+        dataDir = dataDir,
+        timeoutMs = timeoutMs,
+        requireMpv = requireMpv,
+    )
+}
 
 /**
  * Single unified entry point for CloudStream Desktop Client.
  */
 fun main(args: Array<String> = emptyArray()) {
+    val smokeOptions = parseSmokeTestOptions(args)
+    val smokeCompleted = AtomicBoolean(false)
+    if (smokeOptions.enabled) {
+        smokeOptions.dataDir?.let { System.setProperty("cloudstream.data.dir", it) }
+        Thread {
+            try {
+                Thread.sleep(smokeOptions.timeoutMs)
+                if (!smokeCompleted.get()) {
+                    System.err.println("[SMOKE_TEST_FAIL] Timed out after ${smokeOptions.timeoutMs}ms waiting for startup readiness.")
+                    System.err.flush()
+                    AppLogger.e("SmokeTest", "Timed out after ${smokeOptions.timeoutMs}ms waiting for startup readiness.")
+                    runCatching { com.lagradost.cloudstream3.desktop.sandbox.SandboxedPluginManager.close() }
+                    runCatching { com.lagradost.cloudstream3.desktop.sandbox.mihon.MihonSandboxedHost.instance.close() }
+                    exitProcess(1)
+                }
+            } catch (_: InterruptedException) {
+            }
+        }.apply {
+            name = "smoke-test-watchdog"
+            isDaemon = true
+            start()
+        }
+    }
+
     // Archive previous session logs BEFORE Logback initializes and opens app.log for the new run.
     com.lagradost.cloudstream3.desktop.init.CrashRecoveryManager.checkPreviousSession()
     initCrashHandler()
@@ -142,7 +222,9 @@ fun main(args: Array<String> = emptyArray()) {
         ShaderManager.extractBundledShaders()
         com.lagradost.cloudstream3.desktop.ui.theme.CustomFontManager.extractBundledFonts()
     }
-    com.lagradost.cloudstream3.desktop.discord.DiscordRpcManager.init()
+    if (!smokeOptions.enabled) {
+        com.lagradost.cloudstream3.desktop.discord.DiscordRpcManager.init()
+    }
 
     // Initialize SQLite Database, Profiles, AppearanceConfig & MetadataConfig synchronously before Compose starts
     runCatching {
@@ -181,6 +263,12 @@ fun main(args: Array<String> = emptyArray()) {
                             window.isVisible = false
                             window.dispose()
                         }
+                        if (smokeOptions.enabled) {
+                            smokeCompleted.set(true)
+                            System.err.println("[SMOKE_TEST_FAIL] Unhandled window exception: ${throwable.stackTraceToString()}")
+                            System.err.flush()
+                            exitProcess(4)
+                        }
                         showFatalCrashDialog(Thread.currentThread(), throwable)
                     }
                 }
@@ -189,7 +277,7 @@ fun main(args: Array<String> = emptyArray()) {
                 androidx.compose.ui.window.LocalWindowExceptionHandlerFactory provides unifiedWindowExceptionHandler,
             ) {
         initCoil()
-        if (!com.lagradost.cloudstream3.desktop.init.SafeModeState.isSafeMode.value) {
+        if (!smokeOptions.enabled && !com.lagradost.cloudstream3.desktop.init.SafeModeState.isSafeMode.value) {
             launchPeriodicPluginUpdater()
         }
 
@@ -237,6 +325,40 @@ fun main(args: Array<String> = emptyArray()) {
                 com.lagradost.cloudstream3.desktop.ui.theme.LocalDesktopProfileShapes provides profileShapes,
             ) {
                 var isAppReady by remember { mutableStateOf(false) }
+
+                if (smokeOptions.enabled) {
+                    LaunchedEffect(isAppReady) {
+                        if (!isAppReady) return@LaunchedEffect
+                        // Ensure at least one Compose frame renders CloudstreamApp cleanly before shutdown.
+                        androidx.compose.runtime.withFrameNanos { }
+                        kotlinx.coroutines.withContext(Dispatchers.IO) {
+                            runCatching { com.lagradost.cloudstream3.desktop.sandbox.SandboxedPluginManager.close() }
+                            runCatching { com.lagradost.cloudstream3.desktop.sandbox.mihon.MihonSandboxedHost.instance.close() }
+                        }
+                        if (!com.lagradost.common.storage.DesktopDataStore.isPreCacheLoaded ||
+                            com.lagradost.cloudstream3.desktop.init.SafeModeState.isSafeMode.value
+                        ) {
+                            smokeCompleted.set(true)
+                            System.err.println("[SMOKE_TEST_FAIL] Safe Mode engaged or storage uninitialized during smoke test.")
+                            System.err.flush()
+                            exitApplication()
+                            exitProcess(2)
+                        }
+                        if (smokeOptions.requireMpv && !com.lagradost.cloudstream3.desktop.player.MpvLibrary.isAvailable) {
+                            smokeCompleted.set(true)
+                            System.err.println("[SMOKE_TEST_FAIL] --require-mpv requested but MpvLibrary is unavailable.")
+                            System.err.flush()
+                            exitApplication()
+                            exitProcess(3)
+                        }
+                        smokeCompleted.set(true)
+                        com.lagradost.cloudstream3.desktop.init.CrashRecoveryManager.markCleanShutdown()
+                        println("[SMOKE_TEST_OK] Startup & shell smoke test passed.")
+                        System.out.flush()
+                        exitApplication()
+                        exitProcess(0)
+                    }
+                }
 
                 LaunchedEffect(Unit) {
                     val startupJob = launch(Dispatchers.IO) {
@@ -319,41 +441,43 @@ fun main(args: Array<String> = emptyArray()) {
                             AppLogger.e("Background maintenance routine failure", throwable)
                         }
                     )
-                    backgroundMaintenanceScope.launch {
-                        startupJob.join()
+                    if (!smokeOptions.enabled) {
+                        backgroundMaintenanceScope.launch {
+                            startupJob.join()
 
 
 
-                        kotlinx.coroutines.delay(4_000L)
-                        if (!com.lagradost.cloudstream3.desktop.init.SafeModeState.isSafeMode.value) {
-                            runCatching {
-                                com.lagradost.cloudstream3.desktop.backup.DesktopBackupEngine.createDailyAutoBackupIfDue()
-                            }.onFailure { err ->
-                                AppLogger.w("Daily auto-backup skipped: ${err.message}")
-                            }
-                        }
-
-                        kotlinx.coroutines.delay(40_000L)
-
-                        if (initiallyOnline && !com.lagradost.cloudstream3.desktop.init.SafeModeState.isSafeMode.value) {
-                            launchAutoUpdater()
-                            com.lagradost.cloudstream3.desktop.updates.UnifiedUpdateManager.checkAllUpdates()
-                            com.lagradost.cloudstream3.desktop.AppUpdater.checkForUpdates()
-                        }
-
-                        // Reactive connection listener: instantly sync as soon as internet is restored
-                        var wasOffline = !initiallyOnline
-                        com.lagradost.cloudstream3.desktop.network.NetworkMonitor.isOnline.collect { online ->
-                            if (online) {
-                                if (wasOffline) {
-                                    com.lagradost.cloudstream3.desktop.ui.components.AppToastManager.showSuccess("Internet connection restored. Synchronizing online content...")
-                                    wasOffline = false
-                                    launchAutoUpdater()
-                                    com.lagradost.cloudstream3.desktop.updates.UnifiedUpdateManager.checkAllUpdates()
-                                    com.lagradost.cloudstream3.desktop.AppUpdater.checkForUpdates()
+                            kotlinx.coroutines.delay(4_000L)
+                            if (!com.lagradost.cloudstream3.desktop.init.SafeModeState.isSafeMode.value) {
+                                runCatching {
+                                    com.lagradost.cloudstream3.desktop.backup.DesktopBackupEngine.createDailyAutoBackupIfDue()
+                                }.onFailure { err ->
+                                    AppLogger.w("Daily auto-backup skipped: ${err.message}")
                                 }
-                            } else {
-                                wasOffline = true
+                            }
+
+                            kotlinx.coroutines.delay(40_000L)
+
+                            if (initiallyOnline && !com.lagradost.cloudstream3.desktop.init.SafeModeState.isSafeMode.value) {
+                                launchAutoUpdater()
+                                com.lagradost.cloudstream3.desktop.updates.UnifiedUpdateManager.checkAllUpdates()
+                                com.lagradost.cloudstream3.desktop.AppUpdater.checkForUpdates()
+                            }
+
+                            // Reactive connection listener: instantly sync as soon as internet is restored
+                            var wasOffline = !initiallyOnline
+                            com.lagradost.cloudstream3.desktop.network.NetworkMonitor.isOnline.collect { online ->
+                                if (online) {
+                                    if (wasOffline) {
+                                        com.lagradost.cloudstream3.desktop.ui.components.AppToastManager.showSuccess("Internet connection restored. Synchronizing online content...")
+                                        wasOffline = false
+                                        launchAutoUpdater()
+                                        com.lagradost.cloudstream3.desktop.updates.UnifiedUpdateManager.checkAllUpdates()
+                                        com.lagradost.cloudstream3.desktop.AppUpdater.checkForUpdates()
+                                    }
+                                } else {
+                                    wasOffline = true
+                                }
                             }
                         }
                     }
@@ -374,7 +498,8 @@ fun main(args: Array<String> = emptyArray()) {
                             val (root, rootLifecycle) = remember {
                                 val lifecycle = LifecycleRegistry()
                                 lifecycle.resume() // Start it immediately
-                                Pair(DefaultRootComponent(DefaultComponentContext(lifecycle)), lifecycle)
+                                val initialConfig = com.lagradost.cloudstream3.desktop.ui.theme.AppearanceConfig.defaultLandingScreen.value.toConfig()
+                                Pair(DefaultRootComponent(DefaultComponentContext(lifecycle), initialConfiguration = initialConfig), lifecycle)
                             }
 
                             DisposableEffect(rootLifecycle) {
@@ -453,6 +578,15 @@ fun main(args: Array<String> = emptyArray()) {
         }
     } catch (t: Throwable) {
     AppLogger.e("Fatal unhandled exception in Compose application", t)
+    if (smokeOptions.enabled) {
+        smokeCompleted.set(true)
+        System.err.println("[SMOKE_TEST_FAIL] Fatal unhandled exception: ${t.stackTraceToString()}")
+        System.err.flush()
+        exitProcess(4)
+    }
     showFatalCrashDialog(Thread.currentThread(), t)
+}
+if (smokeOptions.enabled) {
+    exitProcess(0)
 }
 }

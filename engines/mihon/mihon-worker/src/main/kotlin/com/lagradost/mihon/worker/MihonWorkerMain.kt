@@ -10,11 +10,14 @@ import eu.kanade.tachiyomi.network.interceptor.ChallengeSolveResult
 import eu.kanade.tachiyomi.network.interceptor.CloudflareSolverBridge
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import org.slf4j.LoggerFactory
 import java.io.BufferedReader
 import java.io.BufferedWriter
@@ -104,10 +107,23 @@ object MihonWorkerMain {
         val scope = CoroutineScope(Dispatchers.IO + SupervisorJob())
         MihonWorkerHostBridge.rpcWriter = writer
 
-        val gcJob = scope.launch {
-            while (isActive) {
-                delay(60_000L)
-                runCatching { System.gc() }
+        val inFlightRequests = java.util.concurrent.atomic.AtomicInteger(0)
+        val gcDirty = java.util.concurrent.atomic.AtomicBoolean(false)
+        val gcMutex = Mutex()
+        var postActionGcJob: Job? = null
+
+        fun scheduleDebouncedGc() {
+            if (!gcDirty.get()) return
+            scope.launch {
+                gcMutex.withLock {
+                    postActionGcJob?.cancel()
+                    postActionGcJob = scope.launch {
+                        delay(2_500L)
+                        if (inFlightRequests.get() == 0 && gcDirty.compareAndSet(true, false)) {
+                            runCatching { System.gc() }
+                        }
+                    }
+                }
             }
         }
 
@@ -127,17 +143,35 @@ object MihonWorkerMain {
                     }
                     is MihonProtocolSerializer.WorkerInboundMessage.Request -> {
                         val req = parsed.value
+                        inFlightRequests.incrementAndGet()
                         scope.launch {
-                            val response = handleRequest(req)
-                            synchronized(writer) {
-                                MihonProtocolSerializer.writeLine(writer, MihonProtocolSerializer.encode(response))
+                            try {
+                                val response = handleRequest(req)
+                                synchronized(writer) {
+                                    MihonProtocolSerializer.writeLine(writer, MihonProtocolSerializer.encode(response))
+                                }
+                            } finally {
+                                when (req.action) {
+                                    MihonWorkerRequest.ACTION_LOAD_EXTENSION,
+                                    MihonWorkerRequest.ACTION_UNLOAD_EXTENSION,
+                                    MihonWorkerRequest.ACTION_POPULAR_MANGA,
+                                    MihonWorkerRequest.ACTION_LATEST_UPDATES,
+                                    MihonWorkerRequest.ACTION_SEARCH_MANGA,
+                                    MihonWorkerRequest.ACTION_MANGA_DETAILS,
+                                    MihonWorkerRequest.ACTION_CHAPTER_LIST,
+                                    MihonWorkerRequest.ACTION_PAGE_LIST,
+                                    MihonWorkerRequest.ACTION_FETCH_IMAGE -> gcDirty.set(true)
+                                }
+                                if (inFlightRequests.decrementAndGet() == 0 && gcDirty.get()) {
+                                    scheduleDebouncedGc()
+                                }
                             }
                         }
                     }
                 }
             }
         } finally {
-            gcJob.cancel()
+            postActionGcJob?.cancel()
             MihonWorkerHostBridge.failAllPending("Worker input stream closed")
             MihonWorkerHostBridge.rpcWriter = null
             scope.cancel()

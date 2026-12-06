@@ -1,6 +1,8 @@
 package com.lagradost.cloudstream3.desktop.updates
 
 import com.lagradost.cloudstream3.desktop.AppConfig
+import com.lagradost.cloudstream3.desktop.player.ytdl.DesktopYtDlpBinary
+import com.lagradost.cloudstream3.desktop.torrent.DesktopTorrServerBinary
 import com.lagradost.common.storage.DesktopDataStore
 import kotlinx.coroutines.runBlocking
 import okhttp3.mockwebserver.Dispatcher
@@ -169,5 +171,108 @@ class UnifiedUpdateManagerE2ETest {
         UnifiedUpdateManager.cleanCompletedInstallers(targetDirectory = updatesDir, currentVersion = "1.5.0")
         assertFalse(oldInstaller.exists())
         assertTrue(newerInstaller.exists())
+    }
+
+    @Test
+    fun `yt-dlp download requires valid SHA2-256SUMS and TorrServer verifies asset digest`() = runBlocking {
+        val validPayload = ByteArray(6_000_000) { (it % 127).toByte() }
+        val validSha = UnifiedUpdateManager.computeSha256(
+            File(tempDir, "payload-ref.bin").apply { writeBytes(validPayload) },
+        )
+        val wrongSha = "f".repeat(64)
+
+        val ytdlpHelper = DesktopYtDlpBinary()
+        val ytdlpAssetName = ytdlpHelper.getExpectedAssetName()
+        val torrHelper = DesktopTorrServerBinary()
+        val torrAssetName = torrHelper.getExpectedAssetName()
+
+        var ytdlpSumsBody = "$validSha  $ytdlpAssetName\n"
+        var torrDigest = "sha256:$validSha"
+
+        val server = MockWebServer()
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                return when (request.path) {
+                    "/repos/yt-dlp/yt-dlp/releases/latest" -> MockResponse().setResponseCode(200).setBody(
+                        """
+                        {
+                          "tag_name": "2099.02.02",
+                          "name": "2099.02.02",
+                          "body": "Release",
+                          "html_url": "https://example.invalid/ytdlp",
+                          "published_at": "2026-01-01T00:00:00Z",
+                          "assets": [
+                            { "name": "$ytdlpAssetName", "browser_download_url": "${server.url("/dl/$ytdlpAssetName")}" },
+                            { "name": "SHA2-256SUMS", "browser_download_url": "${server.url("/dl/SHA2-256SUMS")}" }
+                          ]
+                        }
+                        """.trimIndent(),
+                    )
+                    "/dl/SHA2-256SUMS" -> MockResponse().setResponseCode(200).setBody(ytdlpSumsBody)
+                    "/dl/$ytdlpAssetName", "/dl/$torrAssetName" -> MockResponse().setResponseCode(200).setBody(okio.Buffer().write(validPayload))
+                    "/repos/YouROK/TorrServer/releases/latest" -> MockResponse().setResponseCode(200).setBody(
+                        """
+                        {
+                          "tag_name": "MatriX.999.1",
+                          "name": "MatriX.999.1",
+                          "body": "Torr Release",
+                          "html_url": "https://example.invalid/torr",
+                          "published_at": "2026-01-01T00:00:00Z",
+                          "assets": [
+                            {
+                              "name": "$torrAssetName",
+                              "browser_download_url": "${server.url("/dl/$torrAssetName")}",
+                              "digest": "$torrDigest"
+                            }
+                          ]
+                        }
+                        """.trimIndent(),
+                    )
+                    else -> MockResponse().setResponseCode(404)
+                }
+            }
+        }
+        server.start()
+        try {
+            UnifiedUpdateManager.githubApiBaseUrl = server.url("/").toString().trimEnd('/')
+
+            // 1. Tampered/mismatched SHA2-256SUMS must fail closed and preserve existing yt-dlp binary
+            ytdlpSumsBody = "$wrongSha  $ytdlpAssetName\n"
+            val ytdlpFile = ytdlpHelper.getBinaryFile().apply {
+                parentFile?.mkdirs()
+                writeText("previous-ytdlp")
+            }
+            var ytdlpCompleted = false
+            ytdlpHelper.downloadWithManager { ytdlpCompleted = true }.join()
+            assertFalse(ytdlpCompleted, "Tampered yt-dlp must be rejected")
+            assertEquals("previous-ytdlp", ytdlpFile.readText())
+
+            // 2. Matching SHA2-256SUMS must install verified binary and record exact release tag
+            ytdlpSumsBody = "$validSha  $ytdlpAssetName\n"
+            ytdlpHelper.downloadWithManager { ytdlpCompleted = true }.join()
+            assertTrue(ytdlpCompleted, "Verified yt-dlp download should succeed")
+            assertEquals(validPayload.size.toLong(), ytdlpFile.length())
+            assertEquals("2099.02.02", UnifiedUpdateManager.getYtDlpInstalledVersion())
+
+            // 3. Mismatched GitHub asset digest must fail closed and preserve existing TorrServer binary
+            torrDigest = "sha256:$wrongSha"
+            val torrFile = torrHelper.getBinaryFile().apply {
+                parentFile?.mkdirs()
+                writeText("previous-torr")
+            }
+            var torrCompleted = false
+            torrHelper.downloadWithManager { torrCompleted = true }.join()
+            assertFalse(torrCompleted, "Tampered TorrServer must be rejected")
+            assertEquals("previous-torr", torrFile.readText())
+
+            // 4. Matching GitHub asset digest must install verified binary and record exact release tag
+            torrDigest = "sha256:$validSha"
+            torrHelper.downloadWithManager { torrCompleted = true }.join()
+            assertTrue(torrCompleted, "Verified TorrServer download should succeed")
+            assertEquals(validPayload.size.toLong(), torrFile.length())
+            assertEquals("MatriX.999.1", UnifiedUpdateManager.getTorrServerInstalledVersion())
+        } finally {
+            server.shutdown()
+        }
     }
 }

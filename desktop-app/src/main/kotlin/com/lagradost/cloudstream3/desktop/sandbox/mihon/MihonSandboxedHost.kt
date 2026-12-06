@@ -2,8 +2,13 @@ package com.lagradost.cloudstream3.desktop.sandbox.mihon
 
 import com.lagradost.cloudstream3.desktop.core.preference.PreferenceKeys
 import com.lagradost.cloudstream3.desktop.network.NetworkHealthMonitor
+import com.lagradost.cloudstream3.desktop.repo.ExtensionUpdateCoordinator
 import com.lagradost.cloudstream3.desktop.sandbox.cache.BoundedExtensionWorkingSet
+import com.lagradost.cloudstream3.desktop.sandbox.cache.DesktopExtensionMemoryBudget
+import com.lagradost.cloudstream3.desktop.sandbox.cache.MemoryPressure
 import com.lagradost.cloudstream3.desktop.sandbox.cache.WorkingSetMemoryUsage
+import com.lagradost.cloudstream3.desktop.ui.components.AppToastManager
+import com.lagradost.common.logging.AppLogger
 import com.lagradost.common.platform.PlatformPaths
 import com.lagradost.common.storage.DesktopDataStore
 import com.lagradost.mihon.ipc.MihonChapterDto
@@ -20,9 +25,14 @@ import com.lagradost.mihon.ipc.MihonProtocolSerializer
 import com.lagradost.mihon.ipc.MihonRepoCatalogDto
 import com.lagradost.mihon.ipc.MihonWorkerRequest
 import com.lagradost.mihon.ipc.MihonWorkerResponse
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import java.io.Closeable
@@ -41,11 +51,15 @@ class MihonSandboxedHost(
 ) : Closeable {
 
     companion object {
-        internal const val DEFAULT_MAX_RESIDENT_EXTENSIONS = 6
-        internal const val LOW_MEMORY_MAX_RESIDENT_EXTENSIONS = 3
         internal const val MAX_CRASH_RESTORE_EXTENSIONS = 2
+        private const val IDLE_SWEEP_INTERVAL_MS = 45_000L
+        private const val CRITICAL_RECYCLE_METASPACE_RATIO = 0.90
 
         val instance: MihonSandboxedHost by lazy { MihonSandboxedHost() }
+
+        private fun isAggressiveRamSaverEnabled(): Boolean =
+            runCatching { DesktopDataStore.getKey<Boolean>(PreferenceKeys.PREF_LOW_MEMORY_EXTENSIONS) == true }
+                .getOrDefault(false)
     }
 
     data class ExtensionMount(
@@ -65,11 +79,13 @@ class MihonSandboxedHost(
 
     internal val workingSet = BoundedExtensionWorkingSet<String>(
         maxResidentProvider = {
-            if (DesktopDataStore.getKey<Boolean>(PreferenceKeys.PREF_LOW_MEMORY_EXTENSIONS) == true) {
-                LOW_MEMORY_MAX_RESIDENT_EXTENSIONS
-            } else {
-                DEFAULT_MAX_RESIDENT_EXTENSIONS
-            }
+            DesktopExtensionMemoryBudget.baseMaxResident(
+                isMihon = true,
+                aggressive = isAggressiveRamSaverEnabled(),
+            )
+        },
+        idlePolicyProvider = {
+            DesktopExtensionMemoryBudget.idlePolicy(isAggressiveRamSaverEnabled())
         },
     )
 
@@ -79,6 +95,39 @@ class MihonSandboxedHost(
         scope = scope,
         onPostLaunch = { onWorkerStarted() },
     )
+
+    init {
+        scope.launch {
+            while (isActive) {
+                delay(IDLE_SWEEP_INTERVAL_MS)
+                if (!processManager.isAlive() || workingSet.residentSize() == 0) continue
+                try {
+                    val sweep = workingSet.evictIdleEntries(
+                        onEvict = { evictPkg -> unloadExtensionFromWorkerOnly(evictPkg) },
+                        queryMemory = ::queryWorkerMemoryUsage,
+                    )
+                    if (sweep.evictedKeys.isNotEmpty()) {
+                        AppLogger.i(
+                            "MihonSandboxedHost",
+                            "Idle sweep evicted ${sweep.evictedKeys.size} Mihon extension(s) (${sweep.remainingResident} resident)",
+                        )
+                    }
+                    if (sweep.remainingResident == 0 &&
+                        workingSet.totalPins() == 0 &&
+                        sweep.pressure == MemoryPressure.CRITICAL &&
+                        sweep.maxRatio >= CRITICAL_RECYCLE_METASPACE_RATIO
+                    ) {
+                        AppLogger.w("MihonSandboxedHost", "Mihon worker remained critically constrained while idle (${String.format("%.2f", sweep.maxRatio)}); recycling worker process.")
+                        processManager.recycleWorker()
+                    }
+                } catch (c: CancellationException) {
+                    throw c
+                } catch (t: Throwable) {
+                    AppLogger.d("MihonSandboxedHost", "Idle sweep note: ${t.message}")
+                }
+            }
+        }
+    }
 
     private suspend fun onWorkerStarted() {
         val pingResp = processManager.sendDirectAwaitLocked(
@@ -114,7 +163,7 @@ class MihonSandboxedHost(
 
         for (pkg in restoreKeys) {
             val mount = loadedArchives[pkg] ?: continue
-            runCatching {
+            val outcome = runCatching {
                 processManager.sendDirectAwaitLocked(
                     MihonWorkerRequest(
                         id = nextRequestId.getAndIncrement(),
@@ -124,9 +173,11 @@ class MihonSandboxedHost(
                     ),
                     30_000L,
                 )
-            }.onSuccess {
+            }
+            val resp = outcome.getOrNull()
+            if (resp != null && resp.success) {
                 workingSet.markResident(pkg)
-            }.onFailure {
+            } else {
                 workingSet.markUnloaded(pkg)
             }
         }
@@ -144,9 +195,23 @@ class MihonSandboxedHost(
 
     fun isAlive(): Boolean = processManager.isAlive()
 
+    private suspend fun tryMemorySnapshot(): MihonMemorySnapshotDto? {
+        val resp = runCatching {
+            processManager.sendIfAlive(
+                MihonWorkerRequest(
+                    id = nextRequestId.getAndIncrement(),
+                    action = MihonWorkerRequest.ACTION_MEMORY_SNAPSHOT,
+                ),
+                timeoutMs = 2_500L,
+                recycleOnTimeout = false,
+            )
+        }.getOrNull() ?: return null
+        val payload = resp.takeIf { it.success }?.payloadJson ?: return null
+        return runCatching { MihonProtocolSerializer.decode<MihonMemorySnapshotDto>(payload) }.getOrNull()
+    }
+
     private suspend fun queryWorkerMemoryUsage(): WorkingSetMemoryUsage? {
-        if (!processManager.isAlive()) return null
-        val snap = runCatching { memorySnapshot() }.getOrNull() ?: return null
+        val snap = tryMemorySnapshot() ?: return null
         val maxMeta = if (snap.metaspaceMaxBytes > 0L) snap.metaspaceMaxBytes else 320L * 1024L * 1024L
         val usedMeta = if (snap.metaspaceUsedBytes > 0L) snap.metaspaceUsedBytes else snap.nonHeapUsedBytes
         return WorkingSetMemoryUsage(
@@ -178,6 +243,20 @@ class MihonSandboxedHost(
         timeoutMs: Long = 30_000L,
         crossinline buildRequest: (Long) -> MihonWorkerRequest,
     ): T {
+        val initialPkg = sourceToPkgName[sourceId]
+        val initialMount = initialPkg?.let { loadedArchives[it] } ?: sourceArchiveResolver?.invoke(sourceId)
+        val initialWaitPkg = initialMount?.pkgName?.ifBlank { initialPkg ?: "" } ?: initialPkg
+        val waitKeys = buildList {
+            if (!initialWaitPkg.isNullOrBlank()) add(ExtensionUpdateCoordinator.mihonLookupKey(initialWaitPkg))
+            initialMount?.archiveFile?.let { add(ExtensionUpdateCoordinator.jarLookupKey(it)) }
+        }
+        ExtensionUpdateCoordinator.awaitIfUpdating(waitKeys) { flight ->
+            AppToastManager.showInfo(
+                "Extension '${flight.displayName}' is being updated, please wait...",
+                durationMs = 4000L,
+            )
+        }
+
         val existingPkg = sourceToPkgName[sourceId]
         val mount = existingPkg?.let { loadedArchives[it] } ?: sourceArchiveResolver?.invoke(sourceId)
         val pkgName = mount?.pkgName?.ifBlank { existingPkg ?: "" } ?: existingPkg
@@ -187,7 +266,7 @@ class MihonSandboxedHost(
                 workingSet.withLease(
                     key = pkgName,
                     ensureMounted = { loadExtensionIntoWorker(mount.archiveFile, mount.translatedJarCache) },
-                    onEvict = ::unloadExtensionFromWorkerOnly,
+                    onEvict = { evictPkg -> unloadExtensionFromWorkerOnly(evictPkg) },
                     queryMemory = ::queryWorkerMemoryUsage,
                 ) {
                     callDecoded(action, timeoutMs, buildRequest)
@@ -210,19 +289,8 @@ class MihonSandboxedHost(
         workingSet.clearPrimaryKeys()
         MihonResponseCache.clearAll()
         processManager.recycleWorker()
-        val compatDir = File(File(PlatformPaths.sandboxDir, "mihon"), "profile_$profileId").apply { mkdirs() }
-        val resp = processManager.sendRequest(
-            MihonWorkerRequest(
-                id = nextRequestId.getAndIncrement(),
-                action = MihonWorkerRequest.ACTION_INIT,
-                sandboxDataDir = compatDir.absolutePath,
-                profileId = profileId,
-            ),
-            20_000L,
-        )
-        if (!resp.success) {
-            throw IOException("Failed switching Mihon worker to profile $profileId: ${resp.error}")
-        }
+        // ensureStarted() invokes onWorkerStarted() which sends ACTION_PING + ACTION_INIT for profileId.
+        processManager.ensureStarted()
     }
 
     suspend fun fetchRepoCatalog(repoUrl: String): MihonRepoCatalogDto =
@@ -239,18 +307,39 @@ class MihonSandboxedHost(
     suspend fun loadExtension(
         archiveFile: File,
         translatedJarCache: File? = null,
+        pkgNameHint: String? = null,
+        forceReload: Boolean = false,
     ): MihonExtensionDto {
-        val pressure = if (workingSet.residentSize() >= 2) {
-            runCatching { queryWorkerMemoryUsage()?.pressureLevel(0.72, 0.85) }.getOrNull()
-                ?: com.lagradost.cloudstream3.desktop.sandbox.cache.MemoryPressure.NORMAL
-        } else {
-            com.lagradost.cloudstream3.desktop.sandbox.cache.MemoryPressure.NORMAL
+        val resolvedHint = pkgNameHint?.takeIf { it.isNotBlank() }
+            ?: run {
+                val canonical = runCatching { archiveFile.canonicalPath }.getOrDefault(archiveFile.absolutePath)
+                loadedArchives.entries.firstOrNull { (_, mount) ->
+                    runCatching { mount.archiveFile.canonicalPath }.getOrDefault(mount.archiveFile.absolutePath) == canonical
+                }?.key
+            }
+        if (resolvedHint != null) {
+            var loadedDto: MihonExtensionDto? = null
+            workingSet.mountIfNeeded(
+                key = resolvedHint,
+                forceReload = forceReload,
+                ensureMounted = { loadedDto = loadExtensionIntoWorker(archiveFile, translatedJarCache) },
+                onEvict = { evictPkg -> unloadExtensionFromWorkerOnly(evictPkg) },
+                queryMemory = ::queryWorkerMemoryUsage,
+            )
+            loadedDto?.let { return it }
+            if (loadedArchives.containsKey(resolvedHint) && !forceReload) {
+                getLoadedExtensions().firstOrNull { it.pkgName == resolvedHint }?.let { return it }
+            }
         }
-        val targetBeforeMount = (workingSet.maxResidentCapacity() - 1).coerceAtLeast(0)
+
+        val usage = if (workingSet.residentSize() >= 1) queryWorkerMemoryUsage() else null
+        val dynamicCap = workingSet.estimateDynamicCapacity(usage)
+        val pressure = usage?.pressureLevel(0.72, 0.85) ?: MemoryPressure.NORMAL
+        val targetBeforeMount = (dynamicCap - 1).coerceAtLeast(0)
         workingSet.trimToBudget(
-            pressure = pressure,
+            pressure = if (pressure == MemoryPressure.CRITICAL) MemoryPressure.CRITICAL else MemoryPressure.NORMAL,
             targetCount = targetBeforeMount,
-            onEvict = ::unloadExtensionFromWorkerOnly,
+            onEvict = { evictPkg -> unloadExtensionFromWorkerOnly(evictPkg) },
         )
         val ext = loadExtensionIntoWorker(archiveFile, translatedJarCache)
         workingSet.markResident(ext.pkgName)
@@ -276,22 +365,38 @@ class MihonSandboxedHost(
     }
 
     suspend fun unloadExtension(pkgName: String): Boolean {
-        workingSet.markUnloaded(pkgName)
-        val affectedSources = sourceToPkgName.entries.filter { it.value == pkgName }.map { it.key }
-        affectedSources.forEach { MihonResponseCache.invalidateSourceCatalog(it) }
-        return unloadExtensionFromWorkerOnly(pkgName)
+        return workingSet.withExclusiveDrain(pkgName) {
+            workingSet.markUnloaded(pkgName)
+            loadedArchives.remove(pkgName)
+            val affectedSources = sourceToPkgName.entries.filter { it.value == pkgName }.map { it.key }
+            affectedSources.forEach { srcId ->
+                sourceToPkgName.remove(srcId)
+                MihonResponseCache.invalidateSourceCatalog(srcId)
+            }
+            unloadExtensionFromWorkerOnly(pkgName)
+        }
     }
 
     private suspend fun unloadExtensionFromWorkerOnly(pkgName: String): Boolean = lifecycleMutex.withLock {
-        loadedArchives.remove(pkgName)
         if (!processManager.isAlive()) return@withLock true
-        callDecoded(MihonWorkerRequest.ACTION_UNLOAD_EXTENSION, timeoutMs = 15_000L) { id ->
-            MihonWorkerRequest(
-                id = id,
-                action = MihonWorkerRequest.ACTION_UNLOAD_EXTENSION,
-                pkgName = pkgName,
-            )
+        val req = MihonWorkerRequest(
+            id = nextRequestId.getAndIncrement(),
+            action = MihonWorkerRequest.ACTION_UNLOAD_EXTENSION,
+            pkgName = pkgName,
+        )
+        try {
+            val resp = processManager.sendIfAlive(req, timeoutMs = 5_000L, recycleOnTimeout = true)
+            if (resp != null && !resp.success) {
+                AppLogger.w("MihonSandboxedHost", "Worker unload rejected for $pkgName: ${resp.error}; recycling worker.")
+                processManager.recycleWorker()
+            }
+        } catch (c: CancellationException) {
+            throw c
+        } catch (t: Throwable) {
+            AppLogger.w("MihonSandboxedHost", "Worker unload failed for $pkgName (${t.message}); recycling worker.")
+            processManager.recycleWorker()
         }
+        true
     }
 
     suspend fun getLoadedExtensions(): List<MihonExtensionDto> =
@@ -516,6 +621,7 @@ class MihonSandboxedHost(
         }
 
     override fun close() {
+        scope.cancel()
         loadedArchives.clear()
         sourceToPkgName.clear()
         workingSet.clear()

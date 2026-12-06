@@ -201,3 +201,22 @@ enum class CastProfileShapeStyle(val label: String, val description: String) {
         }
     }
 }
+
+enum class DefaultLandingScreen(val label: String, val subtitle: String) {
+    HOME("Home", "Featured hero banner and active extension catalogs"),
+    EXPLORE("Explore", "TMDB & add-on catalogs, streaming hubs, and discovery shelves"),
+    MANGA("Manga", "Manga reader library and Mihon extension catalogs"),
+    LIBRARY("Library", "Bookmarked titles and connected tracker lists"),
+    SEARCH("Search", "Global search across addons and extensions"),
+    DOWNLOADS("Downloads", "Offline downloads library and active transfer queue"),
+    HISTORY("Watch History", "Recently watched episodes and resume points"),
+    ;
+
+    companion object {
+        fun fromString(value: String?): DefaultLandingScreen {
+            return entries.find {
+                it.name.equals(value, ignoreCase = true) || it.label.equals(value, ignoreCase = true)
+            } ?: HOME
+        }
+    }
+}

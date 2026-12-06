@@ -52,6 +52,32 @@ class AppUpdaterTest {
     }
 
     @Test
+    fun `pre-release versions sort lower than stable releases and respect stage precedence`() {
+        assert(AppConfig.compareSemVer("0.1.5", "0.1.5-alpha") > 0)
+        assert(AppConfig.compareSemVer("0.1.5-alpha", "0.1.5") < 0)
+        assert(AppConfig.compareSemVer("0.1.5-pre-alpha", "0.1.5-alpha") < 0)
+        assert(AppConfig.compareSemVer("0.1.5-alpha", "0.1.5-beta") < 0)
+        assert(AppConfig.compareSemVer("0.1.5-beta", "0.1.5-rc") < 0)
+        assert(AppConfig.compareSemVer("0.1.5-rc.1", "0.1.5") < 0)
+        assert(AppConfig.compareSemVer("0.1.5-alpha.2", "0.1.5-alpha.10") < 0)
+        assert(AppConfig.compareSemVer("0.1.5-rc1", "0.1.5-rc2") < 0)
+        assert(AppConfig.compareSemVer("0.1.6-pre-alpha", "0.1.5") > 0)
+        assertEquals(0, AppConfig.compareSemVer("v0.1.5-alpha", "0.1.5-alpha"))
+    }
+
+    @Test
+    fun `releaseChannel derives dynamic channel labels from version string`() {
+        assertEquals(ReleaseChannel.DEV, AppConfig.releaseChannel("0.0.0-dev"))
+        assertEquals(ReleaseChannel.PRE_ALPHA, AppConfig.releaseChannel("0.1.5-pre-alpha"))
+        assertEquals(ReleaseChannel.ALPHA, AppConfig.releaseChannel("0.1.5-alpha"))
+        assertEquals(ReleaseChannel.ALPHA, AppConfig.releaseChannel("0.2.5"))
+        assertEquals(ReleaseChannel.BETA, AppConfig.releaseChannel("1.0.0-beta.1"))
+        assertEquals(ReleaseChannel.RC, AppConfig.releaseChannel("1.0.0-rc.2"))
+        assertEquals(ReleaseChannel.STABLE, AppConfig.releaseChannel("1.0.0"))
+        assertEquals(ReleaseChannel.STABLE, AppConfig.releaseChannel("v1.2.3"))
+    }
+
+    @Test
     fun `parseSha256 parses standard checksum format`() {
         val dummyChecksums = """
             # Checksums for Release v0.2.2

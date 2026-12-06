@@ -1,5 +1,6 @@
 package com.lagradost.cloudstream3.desktop.ui.components
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -10,10 +11,13 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.ManageAccounts
+import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -25,6 +29,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -35,8 +40,13 @@ import com.lagradost.cloudstream3.desktop.ui.navigation.Config
 import com.lagradost.cloudstream3.desktop.ui.theme.AppearanceConfig
 import com.lagradost.cloudstream3.desktop.ui.theme.ClockDisplayMode
 import com.lagradost.cloudstream3.desktop.ui.theme.LocalDesktopButtonShapes
+import com.lagradost.cloudstream3.desktop.utils.ExternalLinkHandler
+import com.lagradost.cloudstream3.desktop.utils.appScope
 import dev.chrisbanes.haze.hazeEffect
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 @Composable
 fun TopBar(
@@ -295,6 +305,8 @@ fun TopBar(
                 ) {
                     TopBarDownloadPill()
 
+                    TopBarDiscordButton()
+
                     TopBarNotificationCenter()
 
                     if (isHome && homeUiState != null && homeUiState.providers.isNotEmpty()) {
@@ -310,6 +322,232 @@ fun TopBar(
                     )
 
                     FullscreenToggleButton()
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun TopBarDiscordButton() {
+    val showDiscord by AppearanceConfig.topBarShowDiscord.collectAsState()
+    if (!showDiscord) return
+
+    val scope = rememberCoroutineScope()
+    var isFlyoutOpen by remember { mutableStateOf(false) }
+
+    val theme = LocalDesktopTheme.current
+    val isLightMode = theme.isLightMode
+    val isAmoled = theme.isAmoled
+    val discordBlurple = Color(0xFF5865F2)
+    val buttonBg = if (isLightMode) Color.White.copy(alpha = 0.85f) else Color(0xFF1E1E24).copy(alpha = 0.50f)
+    val buttonBorder = if (isLightMode) Color.Black.copy(alpha = 0.12f) else Color.White.copy(alpha = 0.12f)
+    val hoverBorder = discordBlurple.copy(alpha = 0.65f)
+
+    val interactionSource = remember { MutableInteractionSource() }
+    val isHovered by interactionSource.collectIsHoveredAsState()
+    val isFocused by interactionSource.collectIsKeyboardFocusedAsState()
+    val buttonShape = LocalDesktopButtonShapes.current.icon
+
+    Box {
+        Surface(
+            modifier = Modifier
+                .size(42.dp)
+                .clip(buttonShape)
+                .desktopInteractiveFocus(interactionSource = interactionSource, shape = buttonShape)
+                .clickable(
+                    interactionSource = interactionSource,
+                    indication = null,
+                    onClick = { isFlyoutOpen = !isFlyoutOpen },
+                )
+                .border(
+                    1.dp,
+                    if (isHovered || isFocused || isFlyoutOpen) hoverBorder else buttonBorder,
+                    buttonShape,
+                ),
+            color = buttonBg,
+            shape = buttonShape,
+        ) {
+            Box(
+                modifier = Modifier.fillMaxSize(),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    imageVector = BrandIcons.Discord,
+                    contentDescription = "Community Discord",
+                    tint = if (isHovered || isFocused || isFlyoutOpen) discordBlurple else discordBlurple.copy(alpha = 0.90f),
+                    modifier = Modifier.size(19.dp),
+                )
+            }
+        }
+
+        DropdownMenu(
+            expanded = isFlyoutOpen,
+            onDismissRequest = { isFlyoutOpen = false },
+            modifier = Modifier
+                .width(304.dp)
+                .clip(RoundedCornerShape(16.dp))
+                .background(
+                    when {
+                        isLightMode -> Color(0xFFFAFAFC)
+                        isAmoled -> Color(0xFF0F0F12)
+                        else -> Color(0xFF16161A)
+                    },
+                )
+                .border(
+                    1.dp,
+                    if (isLightMode) Color.Black.copy(alpha = 0.08f) else Color.White.copy(alpha = 0.12f),
+                    RoundedCornerShape(16.dp),
+                )
+                .padding(12.dp),
+        ) {
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = discordBlurple.copy(alpha = 0.13f),
+                    border = BorderStroke(1.dp, discordBlurple.copy(alpha = 0.30f)),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(11.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(11.dp),
+                    ) {
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = discordBlurple.copy(alpha = 0.18f),
+                            modifier = Modifier.size(38.dp),
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(
+                                    imageVector = BrandIcons.Discord,
+                                    contentDescription = null,
+                                    tint = discordBlurple,
+                                    modifier = Modifier.size(20.dp),
+                                )
+                            }
+                        }
+
+                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text(
+                                text = "Desktop Community Discord",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.onSurface,
+                            )
+                            Text(
+                                text = DISCORD_INVITE_URL.removePrefix("https://"),
+                                style = MaterialTheme.typography.bodySmall,
+                                fontFamily = FontFamily.Monospace,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+                }
+
+                Text(
+                    text = "Troubleshooting, alpha build updates, and desktop bug reports.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    lineHeight = 18.sp,
+                    modifier = Modifier.padding(horizontal = 2.dp),
+                )
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    DesktopButton(
+                        onClick = {
+                            isFlyoutOpen = false
+                            appScope.launch(Dispatchers.IO) {
+                                openDiscordInvite()
+                            }
+                        },
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = discordBlurple,
+                            contentColor = Color.White,
+                        ),
+                        shape = LocalDesktopButtonShapes.current.compact,
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Filled.OpenInNew,
+                            contentDescription = null,
+                            modifier = Modifier.size(15.dp),
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("Open Discord", fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold)
+                    }
+
+                    DesktopOutlinedButton(
+                        onClick = {
+                            scope.launch {
+                                val copied = withContext(Dispatchers.IO) {
+                                    ExternalLinkHandler.copyToClipboard(DISCORD_INVITE_URL)
+                                }
+                                isFlyoutOpen = false
+                                if (copied) {
+                                    AppToastManager.showSuccess("Discord invite copied to clipboard")
+                                } else {
+                                    AppToastManager.showError("Failed to copy Discord invite")
+                                }
+                            }
+                        },
+                        shape = LocalDesktopButtonShapes.current.compact,
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.ContentCopy,
+                            contentDescription = null,
+                            modifier = Modifier.size(14.dp),
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("Copy Invite", fontSize = 12.5.sp)
+                    }
+                }
+
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f))
+
+                val hideInteraction = remember { MutableInteractionSource() }
+                val isHideHovered by hideInteraction.collectIsHoveredAsState()
+                val isHideFocused by hideInteraction.collectIsKeyboardFocusedAsState()
+                val hideRowShape = RoundedCornerShape(10.dp)
+                Surface(
+                    shape = hideRowShape,
+                    color = if (isHideHovered || isHideFocused) MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f) else Color.Transparent,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(hideRowShape)
+                        .desktopInteractiveFocus(interactionSource = hideInteraction, shape = hideRowShape)
+                        .clickable(interactionSource = hideInteraction, indication = null) {
+                            isFlyoutOpen = false
+                            AppearanceConfig.setTopBarShowDiscord(false)
+                            AppToastManager.showInfo("Discord button hidden (re-enable in Appearance → Home Screen)")
+                        },
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.VisibilityOff,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(15.dp),
+                        )
+                        Text(
+                            text = "Hide from top bar",
+                            style = MaterialTheme.typography.bodySmall,
+                            fontWeight = FontWeight.Medium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
                 }
             }
         }

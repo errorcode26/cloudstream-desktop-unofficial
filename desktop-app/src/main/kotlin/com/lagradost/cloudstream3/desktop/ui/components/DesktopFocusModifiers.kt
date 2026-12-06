@@ -1,7 +1,9 @@
 package com.lagradost.cloudstream3.desktop.ui.components
 
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.focusable
+import androidx.compose.foundation.gestures.BringIntoViewSpec
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.interaction.InteractionSource
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -57,6 +59,7 @@ import androidx.compose.ui.input.pointer.pointerHoverIcon
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalInputModeManager
 import androidx.compose.ui.unit.Dp
@@ -910,6 +913,49 @@ fun Modifier.desktopFocusZone(
         .focusRequester(zoneRequester)
         .then(if (restoreFocus) Modifier.focusRestorer() else Modifier)
         .focusGroup()
+}
+
+/**
+ * Brings focused list items into view during active keyboard navigation while suppressing
+ * programmatic initial focus seeding from auto-scrolling screens away from the top on startup.
+ */
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+fun rememberDesktopVerticalBringIntoViewSpec(
+    topClearance: Dp = 12.dp,
+    bottomClearance: Dp = 16.dp,
+): BringIntoViewSpec {
+    val density = LocalDensity.current
+    val topClearPx = with(density) { topClearance.toPx() }
+    val bottomClearPx = with(density) { bottomClearance.toPx() }
+    return remember(topClearPx, bottomClearPx) {
+        object : BringIntoViewSpec {
+            override fun calculateScrollDistance(
+                offset: Float,
+                size: Float,
+                containerSize: Float,
+            ): Float {
+                if (!DesktopKeyboardFocusState.isKeyboardModeActive) {
+                    return 0f
+                }
+                val safeBottomBound = (containerSize - bottomClearPx).coerceAtLeast(topClearPx + 1f)
+                val availableSpan = safeBottomBound - topClearPx
+                val trailing = offset + size
+                if (size >= availableSpan) {
+                    return when {
+                        offset > topClearPx -> offset - topClearPx
+                        trailing < containerSize -> 0f
+                        else -> 0f
+                    }
+                }
+                return when {
+                    offset < topClearPx -> offset - topClearPx
+                    trailing > safeBottomBound -> trailing - safeBottomBound
+                    else -> 0f
+                }
+            }
+        }
+    }
 }
 
 /**

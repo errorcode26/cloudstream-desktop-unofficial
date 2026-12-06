@@ -181,10 +181,8 @@ fun ReleaseHistoryDialog(
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
                     items(releaseHistory, key = { it.tag_name }) { release ->
-                        val remoteVersion = release.tag_name.removePrefix("v").substringBefore('-')
-                        val localVersion = currentVersion.removePrefix("v").substringBefore('-')
-                        val isCurrent = remoteVersion == localVersion || release.tag_name.equals("v$currentVersion", ignoreCase = true)
-                        val semverCmp = UnifiedUpdateManager.compareSemVer(remoteVersion, localVersion)
+                        val semverCmp = UnifiedUpdateManager.compareSemVer(release.tag_name, currentVersion)
+                        val isCurrent = semverCmp == 0
                         val isNewer = semverCmp > 0
                         val isOlder = semverCmp < 0
                         val isExpanded = expandedReleaseTag == release.tag_name

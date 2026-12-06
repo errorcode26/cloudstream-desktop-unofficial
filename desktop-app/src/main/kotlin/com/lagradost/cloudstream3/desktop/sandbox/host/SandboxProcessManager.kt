@@ -580,6 +580,7 @@ class SandboxProcessManager(
         request: WorkerRequest,
         pending: PendingWorkerRequest,
         timeoutMs: Long,
+        recycleOnTimeout: Boolean = true,
     ): WorkerResponse {
         try {
             // Only recycle the worker if THIS IPC wait exceeds timeoutMs; outer coroutine
@@ -587,8 +588,10 @@ class SandboxProcessManager(
             return withTimeoutOrNull(timeoutMs) {
                 pending.deferred.await()
             } ?: run {
-                logger.warn("Request ${request.id} (action: '${request.action}') timed out after ${timeoutMs}ms on host. Recycling worker.")
-                recycleWorker(expectedGeneration = pending.generation)
+                if (recycleOnTimeout) {
+                    logger.warn("Request ${request.id} (action: '${request.action}') timed out after ${timeoutMs}ms on host. Recycling worker.")
+                    recycleWorker(expectedGeneration = pending.generation)
+                }
                 throw IOException("Sandbox worker request timed out after ${timeoutMs}ms (action: ${request.action})")
             }
         } finally {
@@ -605,7 +608,27 @@ class SandboxProcessManager(
             ensureStartedLocked(onEnsureStarted)
             registerAndWriteLocked(request)
         }
-        return awaitRegisteredResponse(request, pending, timeoutMs)
+        return awaitRegisteredResponse(request, pending, timeoutMs, recycleOnTimeout = true)
+    }
+
+    /**
+     * Dispatches [request] only when the worker is already alive; never respawns a dead worker
+     * for maintenance calls such as unloads or memory probes.
+     */
+    suspend fun sendIfAlive(
+        request: WorkerRequest,
+        timeoutMs: Long = 5_000L,
+        recycleOnTimeout: Boolean = false,
+    ): WorkerResponse? {
+        val pending = mutex.withLock {
+            if (!isAlive()) return@withLock null
+            try {
+                registerAndWriteLocked(request)
+            } catch (_: IOException) {
+                null
+            }
+        } ?: return null
+        return awaitRegisteredResponse(request, pending, timeoutMs, recycleOnTimeout = recycleOnTimeout)
     }
 
     suspend fun sendDirectAwaitLocked(request: WorkerRequest, timeoutMs: Long): WorkerResponse {

@@ -466,20 +466,24 @@ class PlayerScrapeCoordinator(
                 candidateToProbe = PlayerStreamSelector.pickBestActiveLink(combinedLinks, getState().failedLinks.keys, startPos)
             }
 
-            updateState {
-                if (!isScrapingLinks && !isPlaying) return@updateState this
-                val currentLaunch = launchData
-                val updatedLaunch = if (currentLaunch != null && currentLaunch.history.episodeId == targetEpisodeId) {
-                    currentLaunch.copy(links = combinedLinks, subtitles = combinedSubs)
-                } else {
-                    currentLaunch
-                }
+            val linksChanged = combinedLinks.size != currentLinks.size || combinedLinks != currentLinks
+            val subsChanged = combinedSubs.size != currentSubs.size || combinedSubs != currentSubs
+            if (linksChanged || subsChanged) {
+                updateState {
+                    if (!isScrapingLinks && !isPlaying) return@updateState this
+                    val currentLaunch = launchData
+                    val updatedLaunch = if (currentLaunch != null && currentLaunch.history.episodeId == targetEpisodeId) {
+                        currentLaunch.copy(links = combinedLinks, subtitles = combinedSubs)
+                    } else {
+                        currentLaunch
+                    }
 
-                copy(
-                    nextEpisodeLinks = combinedLinks,
-                    nextEpisodeSubtitles = combinedSubs,
-                    launchData = updatedLaunch,
-                )
+                    copy(
+                        nextEpisodeLinks = combinedLinks,
+                        nextEpisodeSubtitles = combinedSubs,
+                        launchData = updatedLaunch,
+                    )
+                }
             }
 
             if (candidateToProbe != null) {
@@ -490,7 +494,12 @@ class PlayerScrapeCoordinator(
         val hasFlushedInitialBatch = AtomicBoolean(false)
         val flusherJob = scope.launch(Dispatchers.Default) {
             while (isActive) {
-                delay(if (hasFlushedInitialBatch.get()) 300L else 150L)
+                val intervalMs = when {
+                    !hasFlushedInitialBatch.get() -> 150L
+                    getState().nextEpisodeLinks.size >= 30 || pendingLinks.size >= 30 -> 600L
+                    else -> 300L
+                }
+                delay(intervalMs)
                 if (pendingLinks.isNotEmpty() || pendingSubs.isNotEmpty()) {
                     hasFlushedInitialBatch.set(true)
                 }

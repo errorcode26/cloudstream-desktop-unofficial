@@ -2,18 +2,28 @@ package com.lagradost.cloudstream3.desktop.sandbox.host
 
 import com.lagradost.cloudstream3.desktop.core.preference.PreferenceKeys
 import com.lagradost.cloudstream3.desktop.network.NetworkHealthMonitor
+import com.lagradost.cloudstream3.desktop.repo.ExtensionRetryUtils
+import com.lagradost.cloudstream3.desktop.repo.ExtensionUpdateCoordinator
 import com.lagradost.cloudstream3.desktop.sandbox.cache.BoundedExtensionWorkingSet
+import com.lagradost.cloudstream3.desktop.sandbox.cache.DesktopExtensionMemoryBudget
+import com.lagradost.cloudstream3.desktop.sandbox.cache.MemoryPressure
 import com.lagradost.cloudstream3.desktop.sandbox.cache.WorkingSetMemoryUsage
 import com.lagradost.cloudstream3.desktop.sandbox.protocol.SandboxAuditReport
 import com.lagradost.cloudstream3.desktop.sandbox.protocol.SandboxedProviderMetadata
 import com.lagradost.cloudstream3.desktop.sandbox.protocol.WorkerProtocolSerializer
 import com.lagradost.cloudstream3.desktop.sandbox.protocol.WorkerRequest
 import com.lagradost.cloudstream3.desktop.sandbox.protocol.WorkerResponse
+import com.lagradost.cloudstream3.desktop.ui.components.AppToastManager
 import com.lagradost.common.logging.AppLogger
 import com.lagradost.common.storage.DesktopDataStore
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import org.slf4j.LoggerFactory
@@ -46,9 +56,9 @@ class SandboxedPluginHost(
 ) : Closeable {
 
     companion object {
-        internal const val DEFAULT_MAX_RESIDENT_PLUGINS = 10
-        internal const val LOW_MEMORY_MAX_RESIDENT_PLUGINS = 4
         internal const val MAX_CRASH_RESTORE_PLUGINS = 2
+        private const val IDLE_SWEEP_INTERVAL_MS = 45_000L
+        private const val CRITICAL_RECYCLE_METASPACE_RATIO = 0.90
 
         typealias ActiveLinkConsumer = com.lagradost.cloudstream3.desktop.sandbox.host.ActiveLinkConsumer
 
@@ -60,6 +70,10 @@ class SandboxedPluginHost(
 
         internal fun normalizeJarKey(jarFile: File): String =
             try { jarFile.canonicalPath } catch (_: Throwable) { jarFile.absolutePath }
+
+        private fun isAggressiveRamSaverEnabled(): Boolean =
+            runCatching { DesktopDataStore.getKey<Boolean>(PreferenceKeys.PREF_LOW_MEMORY_EXTENSIONS) == true }
+                .getOrDefault(false)
     }
 
     private val logger = LoggerFactory.getLogger(SandboxedPluginHost::class.java)
@@ -74,11 +88,13 @@ class SandboxedPluginHost(
 
     internal val workingSet = BoundedExtensionWorkingSet<String>(
         maxResidentProvider = {
-            if (DesktopDataStore.getKey<Boolean>(PreferenceKeys.PREF_LOW_MEMORY_EXTENSIONS) == true) {
-                LOW_MEMORY_MAX_RESIDENT_PLUGINS
-            } else {
-                DEFAULT_MAX_RESIDENT_PLUGINS
-            }
+            DesktopExtensionMemoryBudget.baseMaxResident(
+                isMihon = false,
+                aggressive = isAggressiveRamSaverEnabled(),
+            )
+        },
+        idlePolicyProvider = {
+            DesktopExtensionMemoryBudget.idlePolicy(isAggressiveRamSaverEnabled())
         },
     )
 
@@ -90,6 +106,38 @@ class SandboxedPluginHost(
             SandboxHostCallbackHandler(activeLinkConsumers, loadedPluginPaths, reply)
         },
     )
+
+    init {
+        scope.launch {
+            while (isActive) {
+                delay(IDLE_SWEEP_INTERVAL_MS)
+                if (!processManager.isAlive() || workingSet.residentSize() == 0) continue
+                try {
+                    val sweep = workingSet.evictIdleEntries(
+                        onEvict = { evictKey -> unloadPluginFromWorkerOnly(evictKey) },
+                        queryMemory = ::queryWorkerMemoryUsage,
+                    )
+                    if (sweep.evictedKeys.isNotEmpty()) {
+                        logger.info(
+                            "Idle sweep evicted ${sweep.evictedKeys.size} extension(s) from CS3 worker (${sweep.remainingResident} resident)",
+                        )
+                    }
+                    if (sweep.remainingResident == 0 &&
+                        workingSet.totalPins() == 0 &&
+                        sweep.pressure == MemoryPressure.CRITICAL &&
+                        sweep.maxRatio >= CRITICAL_RECYCLE_METASPACE_RATIO
+                    ) {
+                        logger.warn("CS3 worker remained critically constrained while idle (${String.format("%.2f", sweep.maxRatio)}); recycling worker process.")
+                        recycleWorker()
+                    }
+                } catch (c: CancellationException) {
+                    throw c
+                } catch (t: Throwable) {
+                    logger.debug("Idle working-set sweep note: ${t.message}")
+                }
+            }
+        }
+    }
 
     val isHostAvailable: Boolean
         get() = processManager.isHostAvailable
@@ -136,7 +184,7 @@ class SandboxedPluginHost(
             if (key !in restoreSet) workingSet.markUnloaded(key)
         }
         for (path in restoreKeys) {
-            runCatching {
+            val outcome = runCatching {
                 processManager.sendDirectAwaitLocked(
                     WorkerRequest(
                         id = nextRequestId.getAndIncrement(),
@@ -145,10 +193,12 @@ class SandboxedPluginHost(
                     ),
                     20_000L
                 )
-            }.onSuccess {
+            }
+            val resp = outcome.getOrNull()
+            if (resp != null && resp.success) {
                 loadedPluginPaths.add(path)
                 workingSet.markResident(path)
-            }.onFailure {
+            } else {
                 workingSet.markUnloaded(path)
             }
         }
@@ -252,25 +302,10 @@ class SandboxedPluginHost(
         if (!resp.success) {
             val err = resp.error ?: "Extension initialization failed inside sandbox"
             logger.warn("Sandboxed worker rejected plugin ${jarFile.name}: $err")
-            val deterministicSignatures = listOf(
-                "ClassNotFoundException",
-                "NoClassDefFoundError",
-                "VerifyError",
-                "ClassFormatError",
-                "UnsupportedClassVersionError",
-                "ZipException",
-                "SecurityException",
-                "NoSuchMethodError",
-                "NoSuchFieldError",
-                "IncompatibleClassChangeError",
-                "un-transpilable",
-                "no valid JAR was produced"
-            )
-            val isPermanentFailure = deterministicSignatures.any { err.contains(it, ignoreCase = true) }
             throw PluginLoadFailureException(
                 pluginFile = jarFile,
                 errorMessage = err,
-                isPermanent = isPermanentFailure
+                isPermanent = ExtensionRetryUtils.isDeterministicErrorMessage(err)
             )
         }
         loadedPluginPaths.add(key)
@@ -328,13 +363,36 @@ class SandboxedPluginHost(
             )
         }
 
-        cachedMetadataByJar[key] = loadResult.providers
-        loadResult.providers.forEach { provider ->
+        val normalizedTarget = key.replace('\\', '/')
+        val ownedProviders = loadResult.providers.filter { provider ->
+            val src = provider.sourcePlugin
+            src != null && src != "built-in" &&
+                normalizeJarKey(File(src)).replace('\\', '/').equals(normalizedTarget, ignoreCase = true)
+        }.ifEmpty {
+            loadResult.providers.filter { provider ->
+                val existingOwner = providerToJarKey[provider.name]
+                provider.sourcePlugin != "built-in" && (existingOwner == null || existingOwner == key)
+            }
+        }
+        cachedMetadataByJar[key] = ownedProviders
+        ownedProviders.forEach { provider ->
             if (provider.name.isNotBlank()) {
                 providerToJarKey[provider.name] = key
             }
         }
-        loadResult.providers
+        ownedProviders
+    }
+
+    fun isJarLoadedInWorker(jarFile: File): Boolean =
+        workingSet.isResident(normalizeJarKey(jarFile))
+
+    fun lookupProvidersForJar(jarFile: File): List<String> {
+        val key = normalizeJarKey(jarFile)
+        val cached = cachedMetadataByJar[key].orEmpty().map { it.name }
+        val mapped = providerToJarKey.entries
+            .filter { it.value == key }
+            .map { it.key }
+        return (cached + mapped).filter { it.isNotBlank() }.distinct()
     }
 
     private suspend fun <T> withProviderLease(
@@ -342,6 +400,19 @@ class SandboxedPluginHost(
         operationLabel: String,
         block: suspend () -> T,
     ): T {
+        val initialJarKey = resolveJarKeyForProvider(providerName)
+        val waitKeys = buildList {
+            add(ExtensionUpdateCoordinator.providerLookupKey(providerName))
+            if (initialJarKey != null) {
+                add(ExtensionUpdateCoordinator.jarLookupKey(File(initialJarKey)))
+            }
+        }
+        ExtensionUpdateCoordinator.awaitIfUpdating(waitKeys) { flight ->
+            AppToastManager.showInfo(
+                "Extension '${flight.displayName}' is being updated, please wait...",
+                durationMs = 4000L,
+            )
+        }
         val jarKey = resolveJarKeyForProvider(providerName)
         return NetworkHealthMonitor.trackOperation(operationLabel) {
             if (jarKey != null && File(jarKey).isFile) {
@@ -459,12 +530,14 @@ class SandboxedPluginHost(
 
     suspend fun unloadPlugin(jarFile: File): Boolean {
         val canonical = normalizeJarKey(jarFile)
-        workingSet.markUnloaded(canonical)
-        cachedMetadataByJar.remove(canonical)
-        providerToJarKey.entries.removeIf { it.value == canonical }
-        loadedPluginPaths.remove(jarFile.absolutePath)
-        loadedPluginPaths.remove(canonical)
-        return unloadPluginFromWorkerOnly(canonical)
+        return workingSet.withExclusiveDrain(canonical) {
+            workingSet.markUnloaded(canonical)
+            cachedMetadataByJar.remove(canonical)
+            providerToJarKey.entries.removeIf { it.value == canonical }
+            loadedPluginPaths.remove(jarFile.absolutePath)
+            loadedPluginPaths.remove(canonical)
+            unloadPluginFromWorkerOnly(canonical)
+        }
     }
 
     private suspend fun unloadPluginFromWorkerOnly(canonicalPath: String): Boolean = pluginLifecycleMutex.withLock {
@@ -480,11 +553,13 @@ class SandboxedPluginHost(
             pluginPath = file.absolutePath
         )
         try {
-            val resp = sendRequest(req, timeoutMs = 5_000L)
-            if (!resp.success) {
+            val resp = processManager.sendIfAlive(req, timeoutMs = 5_000L, recycleOnTimeout = true)
+            if (resp != null && !resp.success) {
                 logger.warn("Worker unload rejected for ${file.name}: ${resp.error}; recycling worker to release locks.")
                 recycleWorker()
             }
+        } catch (c: CancellationException) {
+            throw c
         } catch (t: Throwable) {
             logger.warn("Worker unload timed out or failed for ${file.name} (${t.message}); recycling worker to release locks.")
             recycleWorker()
@@ -539,6 +614,7 @@ class SandboxedPluginHost(
     }
 
     override fun close() {
+        scope.cancel()
         recycleWorker()
     }
 }

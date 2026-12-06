@@ -51,7 +51,8 @@ fun EpisodesOverlay(
 
     val seasons = remember(loadResponse) {
         if (loadResponse is TvSeriesLoadResponse) {
-            loadResponse.episodes.mapNotNull { it.season }.distinct().sorted()
+            val raw = loadResponse.episodes.mapNotNull { it.season }.distinct()
+            raw.filter { it > 0 }.sorted() + raw.filter { it <= 0 }.sorted()
         } else {
             emptyList()
         }
@@ -240,7 +241,15 @@ fun EpisodesOverlay(
                                     .clickable(interactionSource = selectorInteraction, indication = null) { expanded = !expanded }
                                     .padding(horizontal = 8.dp, vertical = 4.dp),
                             ) {
-                                val selectorText = if (loadResponse is TvSeriesLoadResponse) "Season $selectedSeason" else selectedDub?.name ?: ""
+                                val selectorText = if (loadResponse is TvSeriesLoadResponse) {
+                                    when (selectedSeason) {
+                                        0 -> "Specials"
+                                        null -> ""
+                                        else -> "Season $selectedSeason"
+                                    }
+                                } else {
+                                    selectedDub?.name ?: ""
+                                }
                                 Text(
                                     text = selectorText,
                                     color = Color.White,
@@ -267,7 +276,7 @@ fun EpisodesOverlay(
                                                 val isSelected = season == selectedSeason
                                                 val optionInteraction = remember { MutableInteractionSource() }
                                                 Text(
-                                                    text = "Season $season",
+                                                    text = if (season == 0) "Specials" else "Season $season",
                                                     fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
                                                     color = if (isSelected) Color(0xFF9151FF) else Color.White,
                                                     modifier = Modifier

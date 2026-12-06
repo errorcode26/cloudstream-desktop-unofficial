@@ -17,6 +17,7 @@ import androidx.compose.foundation.TooltipArea
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.focusable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -80,6 +81,13 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.PointerIcon
 import androidx.compose.ui.input.pointer.pointerHoverIcon
 import androidx.compose.ui.input.pointer.pointerInput
@@ -94,6 +102,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.lagradost.cloudstream3.desktop.ui.DesktopDimens
 import com.lagradost.cloudstream3.desktop.ui.components.AppDropdownMenu
+import com.lagradost.cloudstream3.desktop.ui.components.DesktopKeyboardFocusState
 import com.lagradost.cloudstream3.desktop.ui.components.LocalDesktopTheme
 import com.lagradost.cloudstream3.desktop.ui.components.collectIsKeyboardFocusedAsState
 import com.lagradost.cloudstream3.desktop.ui.components.desktopInteractiveFocus
@@ -162,6 +171,7 @@ internal fun ReaderGlassContainer(
     shape: Shape,
     hazeState: HazeState?,
     modifier: Modifier = Modifier,
+    onTapContainer: (() -> Unit)? = null,
     content: @Composable BoxScope.() -> Unit,
 ) {
     val theme = LocalDesktopTheme.current
@@ -235,7 +245,7 @@ internal fun ReaderGlassContainer(
             .background(backgroundFill)
             .border(1.dp, borderBrush, shape)
             // Absorb empty bar taps so they never trigger canvas page turns beneath the HUD.
-            .pointerInput(Unit) { detectTapGestures { } },
+            .pointerInput(onTapContainer) { detectTapGestures { onTapContainer?.invoke() } },
         content = content,
     )
 }
@@ -256,6 +266,7 @@ internal fun MangaReaderTopHud(
     onReloadChapter: () -> Unit,
     onToggleShortcutsSheet: () -> Unit,
     onHideHud: () -> Unit,
+    onRestoreCanvasFocus: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val theme = LocalDesktopTheme.current
@@ -271,6 +282,7 @@ internal fun MangaReaderTopHud(
         ReaderGlassContainer(
             shape = CircleShape,
             hazeState = hazeState,
+            onTapContainer = onRestoreCanvasFocus,
         ) {
             Row(
                 modifier = Modifier.padding(horizontal = 14.dp, vertical = 5.dp),
@@ -361,12 +373,14 @@ internal fun MangaReaderTopHud(
                     ReaderHudSegmentButton(
                         label = state.fitMode.shortLabel(),
                         tooltip = "Cycle page fit (V)",
+                        onRestoreCanvasFocus = onRestoreCanvasFocus,
                         onClick = onCycleFitMode,
                     )
                 } else {
                     ReaderHudSegmentButton(
                         label = if (state.webtoonGapDp == 0) "No Gap" else "Gap ${state.webtoonGapDp}dp",
                         tooltip = "Cycle panel spacing",
+                        onRestoreCanvasFocus = onRestoreCanvasFocus,
                         onClick = onCycleWebtoonGap,
                     )
                 }
@@ -375,6 +389,7 @@ internal fun MangaReaderTopHud(
                     icon = Icons.Default.Palette,
                     label = state.backdrop.shortLabel(),
                     tooltip = "Cycle canvas backdrop",
+                    onRestoreCanvasFocus = onRestoreCanvasFocus,
                     onClick = onCycleBackdrop,
                 )
 
@@ -384,6 +399,7 @@ internal fun MangaReaderTopHud(
                     icon = Icons.Default.Refresh,
                     contentDescription = "Reload chapter",
                     tooltip = "Reload chapter (R)",
+                    onRestoreCanvasFocus = onRestoreCanvasFocus,
                     onClick = onReloadChapter,
                 )
 
@@ -421,6 +437,8 @@ internal fun MangaReaderBottomHud(
     onNextPage: () -> Unit,
     onAdjustZoom: (Float) -> Unit,
     onResetZoom: () -> Unit,
+    onDirectPageJump: ((Int) -> Unit)? = null,
+    onRestoreCanvasFocus: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val theme = LocalDesktopTheme.current
@@ -486,6 +504,7 @@ internal fun MangaReaderBottomHud(
                 shape = RoundedCornerShape(22.dp),
                 hazeState = hazeState,
                 modifier = Modifier.fillMaxWidth(),
+                onTapContainer = onRestoreCanvasFocus,
             ) {
             Column(
                 modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
@@ -512,6 +531,8 @@ internal fun MangaReaderBottomHud(
                             isRtl = isRtl,
                             onValueChange = onPreviewPageChanged,
                             onValueChangeFinished = onCommitPreviewPage,
+                            onDirectPageSelect = onDirectPageJump,
+                            onRestoreCanvasFocus = onRestoreCanvasFocus,
                             modifier = Modifier.weight(1f),
                         )
                         Text(
@@ -533,6 +554,7 @@ internal fun MangaReaderBottomHud(
                         label = "Prev Ch",
                         enabled = state.hasPreviousChapter,
                         tooltip = "Previous chapter (P)",
+                        onRestoreCanvasFocus = onRestoreCanvasFocus,
                         onClick = onPreviousChapter,
                     )
 
@@ -571,6 +593,7 @@ internal fun MangaReaderBottomHud(
                             enabled = state.canStepPageBackward || state.hasPreviousChapter,
                             size = 28.dp,
                             iconSize = 17.dp,
+                            onRestoreCanvasFocus = onRestoreCanvasFocus,
                             onClick = onPreviousPage,
                         )
                         Text(
@@ -594,6 +617,7 @@ internal fun MangaReaderBottomHud(
                             enabled = state.canStepPageForward || state.hasNextChapter,
                             size = 28.dp,
                             iconSize = 17.dp,
+                            onRestoreCanvasFocus = onRestoreCanvasFocus,
                             onClick = onNextPage,
                         )
                     }
@@ -629,6 +653,7 @@ internal fun MangaReaderBottomHud(
                                 tooltip = "Zoom out (-)",
                                 size = 28.dp,
                                 iconSize = 15.dp,
+                                onRestoreCanvasFocus = onRestoreCanvasFocus,
                                 onClick = { onAdjustZoom(-0.15f) },
                             )
                             Text(
@@ -639,7 +664,11 @@ internal fun MangaReaderBottomHud(
                                 modifier = Modifier
                                     .clip(RoundedCornerShape(10.dp))
                                     .pointerHoverIcon(PointerIcon.Hand)
-                                    .clickable(onClick = onResetZoom)
+                                    .clickable {
+                                        val pointerClick = !DesktopKeyboardFocusState.isKeyboardModeActive
+                                        onResetZoom()
+                                        if (pointerClick) onRestoreCanvasFocus()
+                                    }
                                     .padding(horizontal = 6.dp, vertical = 3.dp),
                             )
                             ReaderHudIconButton(
@@ -648,6 +677,7 @@ internal fun MangaReaderBottomHud(
                                 tooltip = "Zoom in (+)",
                                 size = 28.dp,
                                 iconSize = 15.dp,
+                                onRestoreCanvasFocus = onRestoreCanvasFocus,
                                 onClick = { onAdjustZoom(+0.15f) },
                             )
                         }
@@ -657,6 +687,7 @@ internal fun MangaReaderBottomHud(
                             trailingIcon = Icons.Default.SkipNext,
                             enabled = state.hasNextChapter,
                             tooltip = "Next chapter (N)",
+                            onRestoreCanvasFocus = onRestoreCanvasFocus,
                             onClick = onNextChapter,
                         )
                     }
@@ -758,23 +789,29 @@ internal fun ReaderPageScrubber(
     onValueChange: (Int) -> Unit,
     onValueChangeFinished: () -> Unit,
     modifier: Modifier = Modifier,
+    onDirectPageSelect: ((Int) -> Unit)? = null,
+    onRestoreCanvasFocus: (() -> Unit)? = null,
 ) {
     val theme = LocalDesktopTheme.current
     val density = LocalDensity.current
     val interactionSource = remember { MutableInteractionSource() }
     val isHovered by interactionSource.collectIsHoveredAsState()
+    val isFocused by interactionSource.collectIsKeyboardFocusedAsState()
 
     val trackHeight by animateDpAsState(
-        targetValue = if (isHovered || isDragging) 6.dp else 4.dp,
+        targetValue = if (isHovered || isDragging || isFocused) 6.dp else 4.dp,
         label = "readerTrackHeight",
     )
     val thumbDiameter by animateDpAsState(
-        targetValue = if (isHovered || isDragging) 14.dp else 9.dp,
+        targetValue = if (isHovered || isDragging || isFocused) 14.dp else 9.dp,
         label = "readerThumbDiameter",
     )
 
+    val currentPageUpdated by rememberUpdatedState(currentPage)
     val currentOnValueChange by rememberUpdatedState(onValueChange)
     val currentOnValueChangeFinished by rememberUpdatedState(onValueChangeFinished)
+    val currentOnDirectPageSelect by rememberUpdatedState(onDirectPageSelect)
+    val currentOnRestoreFocus by rememberUpdatedState(onRestoreCanvasFocus)
     val maxThumbInsetPx = with(density) { 7.dp.toPx() }
     val borderThicknessPx = with(density) { 1.75.dp.toPx() }
     val activeTrackColor = MaterialTheme.colorScheme.primary
@@ -784,11 +821,63 @@ internal fun ReaderPageScrubber(
         Color.White.copy(alpha = 0.18f)
     }
 
+    fun commitSteppedPage(targetRaw: Int, restoreFocusIfPointer: Boolean) {
+        if (pageCount <= 1) return
+        val clamped = targetRaw.coerceIn(0, pageCount - 1)
+        val direct = currentOnDirectPageSelect
+        if (direct != null) {
+            direct(clamped)
+        } else {
+            currentOnValueChange(clamped)
+            currentOnValueChangeFinished()
+        }
+        if (restoreFocusIfPointer && !DesktopKeyboardFocusState.isKeyboardModeActive) {
+            currentOnRestoreFocus?.invoke()
+        }
+    }
+
     BoxWithConstraints(
         modifier = modifier
             .height(22.dp)
+            .desktopInteractiveFocus(interactionSource = interactionSource, shape = RoundedCornerShape(8.dp))
+            .focusable(interactionSource = interactionSource)
+            .onPreviewKeyEvent { keyEvent ->
+                if (keyEvent.type != KeyEventType.KeyDown || pageCount <= 1) return@onPreviewKeyEvent false
+                val target = when (keyEvent.key) {
+                    Key.DirectionLeft -> currentPageUpdated + if (isRtl) 1 else -1
+                    Key.DirectionRight -> currentPageUpdated + if (isRtl) -1 else 1
+                    Key.MoveHome -> 0
+                    Key.MoveEnd -> pageCount - 1
+                    else -> return@onPreviewKeyEvent false
+                }
+                commitSteppedPage(target, restoreFocusIfPointer = false)
+                true
+            }
             .hoverable(interactionSource)
-            .pointerHoverIcon(PointerIcon.Hand),
+            .pointerHoverIcon(PointerIcon.Hand)
+            .pointerInput(pageCount, isRtl) {
+                if (pageCount <= 1) return@pointerInput
+                awaitPointerEventScope {
+                    while (true) {
+                        val event = awaitPointerEvent(PointerEventPass.Main)
+                        if (event.type == PointerEventType.Scroll) {
+                            val delta = event.changes.firstOrNull()?.scrollDelta ?: Offset.Zero
+                            val step = when {
+                                delta.y != 0f -> if (delta.y > 0f) 1 else -1
+                                delta.x != 0f -> {
+                                    val horizontalSign = if (delta.x > 0f) 1 else -1
+                                    if (isRtl) -horizontalSign else horizontalSign
+                                }
+                                else -> 0
+                            }
+                            if (step != 0) {
+                                commitSteppedPage(currentPageUpdated + step, restoreFocusIfPointer = true)
+                                event.changes.forEach { it.consume() }
+                            }
+                        }
+                    }
+                }
+            },
         contentAlignment = Alignment.Center,
     ) {
         val totalWidthPx = with(density) { maxWidth.toPx() }.coerceAtLeast(1f)
@@ -894,6 +983,7 @@ private fun ReaderHudSegmentButton(
     active: Boolean = false,
     enabled: Boolean = true,
     tooltip: String? = null,
+    onRestoreCanvasFocus: (() -> Unit)? = null,
 ) {
     val theme = LocalDesktopTheme.current
     val interactionSource = remember { MutableInteractionSource() }
@@ -936,7 +1026,11 @@ private fun ReaderHudSegmentButton(
                     interactionSource = interactionSource,
                     indication = null,
                     enabled = enabled,
-                    onClick = onClick,
+                    onClick = {
+                        val pointerClick = !DesktopKeyboardFocusState.isKeyboardModeActive
+                        onClick()
+                        if (pointerClick) onRestoreCanvasFocus?.invoke()
+                    },
                 ),
         ) {
             Row(
@@ -1012,6 +1106,7 @@ private fun ReaderHudIconButton(
     enabled: Boolean = true,
     size: Dp = 30.dp,
     iconSize: Dp = 16.dp,
+    onRestoreCanvasFocus: (() -> Unit)? = null,
 ) {
     val theme = LocalDesktopTheme.current
     val interactionSource = remember { MutableInteractionSource() }
@@ -1059,7 +1154,11 @@ private fun ReaderHudIconButton(
                     interactionSource = interactionSource,
                     indication = null,
                     enabled = enabled,
-                    onClick = onClick,
+                    onClick = {
+                        val pointerClick = !DesktopKeyboardFocusState.isKeyboardModeActive
+                        onClick()
+                        if (pointerClick) onRestoreCanvasFocus?.invoke()
+                    },
                 ),
             contentAlignment = Alignment.Center,
         ) {

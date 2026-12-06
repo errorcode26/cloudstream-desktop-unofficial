@@ -20,6 +20,7 @@ import com.lagradost.cloudstream3.desktop.ui.theme.AppearanceConfig
 
 @Composable
 fun SettingsHomeFeedScreen(onNavigateToSubScreen: (SettingsSubScreen) -> Unit = {}) {
+    val defaultLandingScreen by AppearanceConfig.defaultLandingScreen.collectAsState()
     val heroEnabled by AppearanceConfig.heroEnabled.collectAsState()
     val showContinueWatching by AppearanceConfig.showContinueWatching.collectAsState()
     val continueWatchingStyle by AppearanceConfig.continueWatchingStyle.collectAsState()
@@ -28,8 +29,26 @@ fun SettingsHomeFeedScreen(onNavigateToSubScreen: (SettingsSubScreen) -> Unit = 
     val heroBackgroundBlurEnabled by AppearanceConfig.heroBackgroundBlurEnabled.collectAsState()
     val heroBackdropBlurRadius by AppearanceConfig.heroBackdropBlurRadius.collectAsState()
     val heroBackdropDarkening by AppearanceConfig.heroBackdropDarkening.collectAsState()
+    val topBarShowDiscord by AppearanceConfig.topBarShowDiscord.collectAsState()
 
     SettingsScrollablePage {
+        SettingsGroupCard(title = "Startup & Default Screen") {
+            SettingsDropdownItem(
+                label = "Default Landing Screen",
+                subtitle = "${defaultLandingScreen.label} — ${defaultLandingScreen.subtitle} (Applies on app startup and profile sign-in)",
+                options = com.lagradost.cloudstream3.desktop.ui.theme.DefaultLandingScreen.entries.map { it to it.label },
+                currentValue = defaultLandingScreen,
+                onSelectionChanged = { AppearanceConfig.setDefaultLandingScreen(it) },
+            )
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
+            SettingsToggleItem(
+                label = "Show Discord Button",
+                subtitle = "Display a quick Discord community icon button in the top-right header across screens",
+                checked = topBarShowDiscord,
+                onCheckedChange = { AppearanceConfig.setTopBarShowDiscord(it) },
+            )
+        }
+
         SettingsGroupCard(title = "Continue Watching Feed") {
             SettingsToggleItem(
                 label = "Show Continue Watching",

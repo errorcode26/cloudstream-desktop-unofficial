@@ -42,6 +42,7 @@ function getOrCreateElement(id, tag = 'div') {
     if (domElements.has(id)) return domElements.get(id);
     const classes = new Set();
     const children = [];
+    const attrs = Object.create(null);
     let text = '';
     const listeners = {};
     const el = {
@@ -87,10 +88,12 @@ function getOrCreateElement(id, tag = 'div') {
         clientWidth: 1920,
         clientHeight: 1080,
         parentNode: null,
-        setAttribute: (k, v) => {},
-        getAttribute: (k) => null,
-        hasAttribute: (k) => false,
-        removeAttribute: (k) => {},
+        setAttribute: (k, v) => { attrs[k] = String(v); },
+        getAttribute: (k) => (k in attrs ? attrs[k] : null),
+        hasAttribute: (k) => (k in attrs),
+        removeAttribute: (k) => { delete attrs[k]; },
+        get src() { return attrs.src || ''; },
+        set src(v) { attrs.src = String(v); },
         addEventListener: (evt, fn) => {
             listeners[evt] = listeners[evt] || [];
             listeners[evt].push(fn);
@@ -126,6 +129,7 @@ function getOrCreateElement(id, tag = 'div') {
             return child;
         },
         removeChild: (child) => child,
+        remove: () => {},
         querySelector: () => null,
         querySelectorAll: () => [],
         getBoundingClientRect: () => ({ left: 0, top: 0, right: 1920, bottom: 1080, width: 1920, height: 1080 }),
@@ -186,7 +190,14 @@ const mockWindow = {
             eventListeners[event] = eventListeners[event] || [];
             eventListeners[event].push(fn);
         },
-        removeEventListener: () => {}
+        removeEventListener: () => {},
+        dispatchEvent: (event) => {
+            const evtName = typeof event === 'string' ? event : (event && event.type) || 'click';
+            const fns = eventListeners[evtName] || [];
+            const baseEvt = typeof event === 'object' && event !== null ? event : {};
+            const evtObj = Object.assign({ type: evtName, stopPropagation: () => {}, preventDefault: () => {}, target: mockWindow.document.body, currentTarget: mockWindow.document }, baseEvt);
+            fns.forEach(fn => fn(evtObj));
+        }
     },
     chrome: {
         webview: {
@@ -525,6 +536,385 @@ sprite.jpg#xywh=160,0,160,90
     const failoverProgress = parseInt(probingWaveFill.style.getPropertyValue('--probing-progress'), 10);
     if (!Number.isFinite(failoverProgress) || failoverProgress <= 54 || failoverProgress >= 100) {
         throw new Error('Probing wave bar did not advance cleanly on failover: ' + probingWaveFill.style.getPropertyValue('--probing-progress'));
+    }
+
+    // ── Regression Test: Keyboard Seek HUD, Sync UI, Chapters & Back Nav ──
+    deliverMessage({ type: 'state_update', positionMs: 37000, durationMs: 3091000, isPlaying: true, isLoading: false });
+    mockWindow.document.body.classList.add('hidden-controls');
+    seekTooltip.classList.remove('visible');
+    mockWindow.document.dispatchEvent({ type: 'keydown', code: 'ArrowRight', key: 'ArrowRight', ctrlKey: false, shiftKey: false, altKey: false, metaKey: false, target: { closest: () => null }, preventDefault: () => {} });
+    mockWindow.document.dispatchEvent({ type: 'keydown', code: 'ArrowRight', key: 'ArrowRight', ctrlKey: false, shiftKey: false, altKey: false, metaKey: false, target: { closest: () => null }, preventDefault: () => {} });
+    const seekingBadge = domElements.get('seekingTimeBadge');
+    const feedbackTextEl = domElements.get('actionFeedbackText');
+    const elapsedEl = domElements.get('timeElapsed');
+    if (!seekingBadge || seekingBadge.innerText !== '0:57 / 51:31') {
+        throw new Error('Keyboard seek badge should show time without duplicating delta seconds: ' + (seekingBadge && seekingBadge.innerText));
+    }
+    if (!feedbackTextEl || feedbackTextEl.textContent !== '+20s') {
+        throw new Error('Screen action feedback missing cumulative +20s seek label: ' + (feedbackTextEl && feedbackTextEl.textContent));
+    }
+    if (!elapsedEl || elapsedEl.innerText !== '0:57') {
+        throw new Error('timeElapsed did not update immediately on relative seek: ' + (elapsedEl && elapsedEl.innerText));
+    }
+    if (seekTooltip.classList.contains('visible')) {
+        throw new Error('seekTooltip should stay hidden during keyboard seek');
+    }
+
+    // Subtitle timing controls + updateSyncUI must not crash on missing valAudioDelay
+    domElements.get('btnSubDelayCoarseInc').click();
+    if (domElements.get('valSubDelay').innerText !== '+500ms') {
+        throw new Error('Coarse subtitle delay increment failed: ' + domElements.get('valSubDelay').innerText);
+    }
+    domElements.get('btnSubDelayReset').click();
+    if (domElements.get('valSubDelay').innerText !== '0ms') {
+        throw new Error('Subtitle delay reset failed: ' + domElements.get('valSubDelay').innerText);
+    }
+
+    // Back navigation from Subtitles / Settings subviews back to Audio & Subtitles modal
+    domElements.get('audioSubsBtn').click();
+    domElements.get('popoverCustomizeSubsBtn').click();
+    if (!domElements.get('subsPanel').classList.contains('open') || domElements.get('subsBackBtn').style.display !== 'inline-flex') {
+        throw new Error('Customize subtitles subview did not open with visible back button');
+    }
+    domElements.get('subsBackBtn').click();
+    if (!domElements.get('audioSubsPopover').classList.contains('open')) {
+        throw new Error('Back button did not return to audioSubsPopover');
+    }
+    mockWindow.closeAllPanels();
+
+    // Chapters button toggles visibility cleanly on chapter metadata
+    deliverMessage({
+        type: 'metadata_update',
+        value: {
+            title: 'Sample Feature',
+            isProbing: false,
+            links: [{ index: 0, name: '1080p', quality: 1080, url: 'http://cdn.example.invalid/sf1.mkv' }],
+            chapters: [{ index: 0, title: 'Intro', timeMs: 0 }, { index: 1, title: 'Act 1', timeMs: 60000 }],
+            episodes: []
+        }
+    });
+    if (domElements.get('chaptersBtn').classList.contains('hidden')) {
+        throw new Error('chaptersBtn remained hidden when chapter metadata arrived');
+    }
+
+    // ── Regression Test: Aggregator Link Burst & Silk Wave Stability ──
+    deliverMessage({
+        type: 'metadata_update',
+        value: {
+            title: 'Aggregator Stress Series - S01E01 - Burst',
+            isProbing: true,
+            isScraping: true,
+            currentLinkIndex: -1,
+            links: [],
+            episodes: [{ id: 'ep-agg', title: 'Burst', season: 1, episode: 1, isActive: true }]
+        }
+    });
+    const probingListBeforeBurst = domElements.get('linkProbingList');
+    probingListBeforeBurst.children.length = 0;
+    const initialWavePct = parseInt(probingWaveFill.style.getPropertyValue('--probing-progress'), 10);
+    if (initialWavePct !== 18) {
+        throw new Error('Initial probing wave progress mismatch on new aggregator session: ' + initialWavePct);
+    }
+
+    const batch350 = Array.from({ length: 350 }, (_, i) => ({
+        index: i,
+        name: `[RD+] Aggregator Stream ${i} 1080p`,
+        quality: 1080,
+        isActive: i === 0,
+        url: `http://cdn.example.invalid/agg_${i}.mkv`,
+        source: 'AggregatorAddon'
+    }));
+    deliverMessage({
+        type: 'metadata_update',
+        value: {
+            title: 'Aggregator Stress Series - S01E01 - Burst',
+            isProbing: true,
+            isScraping: true,
+            currentLinkIndex: 0,
+            links: batch350,
+            episodes: [{ id: 'ep-agg', title: 'Burst', season: 1, episode: 1, isActive: true }]
+        }
+    });
+    if (probingBadge.textContent !== '350 sources found') {
+        throw new Error('Source badge failed to track 350 aggregator sources: ' + probingBadge.textContent);
+    }
+    if (probingListBeforeBurst.children.length !== 0) {
+        throw new Error('Collapsed probing list rebuilt 350 DOM cards unnecessarily: ' + probingListBeforeBurst.children.length);
+    }
+    if (domElements.get('serversList').innerHTML !== '') {
+        throw new Error('Closed servers panel rebuilt DOM eagerly during active 350-link scrape');
+    }
+
+    deliverMessage({ type: 'state_update', positionMs: 0, durationMs: 0, bufferMs: 4000, isPlaying: false, isLoading: false });
+    const bufferedWavePct = parseInt(probingWaveFill.style.getPropertyValue('--probing-progress'), 10);
+    if (!Number.isFinite(bufferedWavePct) || bufferedWavePct < 78) {
+        throw new Error('Buffering did not advance probing wave progress: ' + bufferedWavePct);
+    }
+
+    // Failover back into active scraping must never regress silk wave progress backwards
+    deliverMessage({
+        type: 'metadata_update',
+        value: {
+            title: 'Aggregator Stress Series - S01E01 - Burst',
+            isProbing: true,
+            isScraping: true,
+            currentLinkIndex: 1,
+            failedLinks: [{ index: 0, reason: 'Timeout' }],
+            links: batch350,
+            episodes: [{ id: 'ep-agg', title: 'Burst', season: 1, episode: 1, isActive: true }]
+        }
+    });
+    const afterFailoverPct = parseInt(probingWaveFill.style.getPropertyValue('--probing-progress'), 10);
+    if (afterFailoverPct < bufferedWavePct) {
+        throw new Error(`Silk wave regressed after failover (${bufferedWavePct}% -> ${afterFailoverPct}%)`);
+    }
+
+    deliverMessage({
+        type: 'metadata_update',
+        value: {
+            title: 'Aggregator Stress Series - S01E01 - Burst',
+            isProbing: true,
+            isScraping: true,
+            currentLinkIndex: -1,
+            links: batch350,
+            episodes: [{ id: 'ep-agg', title: 'Burst', season: 1, episode: 1, isActive: true }]
+        }
+    });
+    const afterSelectingPct = parseInt(probingWaveFill.style.getPropertyValue('--probing-progress'), 10);
+    if (afterSelectingPct < bufferedWavePct) {
+        throw new Error(`Silk wave regressed when returning to selecting (${bufferedWavePct}% -> ${afterSelectingPct}%)`);
+    }
+
+    // Expanding Source details renders deferred list on demand; opening Servers renders deferred server list
+    const toggleDetailsBtn = domElements.get('probingToggleDetailsBtn');
+    toggleDetailsBtn.click();
+    if (probingListBeforeBurst.children.length !== 350) {
+        throw new Error('Expanding probing details did not populate deferred 350 cards: ' + probingListBeforeBurst.children.length);
+    }
+    toggleDetailsBtn.click();
+
+    mockWindow.togglePanel('qualityServerPopover');
+    const deferredServersHtml = domElements.get('serversList').innerHTML;
+    if (!deferredServersHtml.includes('Aggregator Stream 0') || !deferredServersHtml.includes('Aggregator Stream 349')) {
+        throw new Error('Opening qualityServerPopover did not render deferred aggregator streams');
+    }
+    mockWindow.closeAllPanels();
+
+    // ── Regression Test: Containerless Episodes Drawer, Synopses, Anti-Spoiler & Draggable Seasons ──
+    deliverMessage({
+        type: 'metadata_update',
+        value: {
+            title: 'The Citadel Chronicles - S01E01 - Partings',
+            isProbing: false,
+            probingArtwork: {
+                showKey: 'citadel',
+                title: 'The Citadel Chronicles',
+                backdropCandidates: [],
+                logoCandidates: []
+            },
+            links: [{ index: 0, name: '1080p', quality: 1080, url: 'http://cdn.example.invalid/ep1.mkv' }],
+            episodes: [
+                {
+                    id: 's0e1',
+                    title: 'Behind the Scenes Special',
+                    season: 0,
+                    episode: 1,
+                    isActive: false,
+                    runTime: 18
+                },
+                {
+                    id: 's1e1',
+                    title: 'Opening Night',
+                    season: 1,
+                    episode: 1,
+                    isActive: true,
+                    runTime: 25,
+                    watchedPercentage: 40,
+                    posterUrl: 'http://cdn.example.invalid/t1.jpg',
+                    description: '||DATE:Oct 12|| First episode plot summary.'
+                },
+                {
+                    id: 's1e2',
+                    title: 'Partings',
+                    season: 1,
+                    episode: 2,
+                    isActive: false,
+                    runTime: 24,
+                    watchedPercentage: 0,
+                    posterUrl: 'http://cdn.example.invalid/t2.jpg',
+                    description: '||DATE:Oct 19|| Secret second episode synopsis.'
+                },
+                {
+                    id: 's2e1',
+                    title: 'Next Chapter',
+                    season: 2,
+                    episode: 1,
+                    isActive: false,
+                    runTime: 26
+                }
+            ]
+        }
+    });
+
+    const epHeaderTitle = domElements.get('epDrawerHeaderTitle');
+    const epHeaderSubtitle = domElements.get('epDrawerHeaderSubtitle');
+    const audioEpText = domElements.get('audioEpisodesBtnText');
+    if (epHeaderTitle.innerText !== 'The Citadel Chronicles') {
+        throw new Error('epDrawerHeaderTitle did not display show name: ' + epHeaderTitle.innerText);
+    }
+    if (epHeaderSubtitle.innerText !== 'Season 1 • 2 episodes') {
+        throw new Error('epDrawerHeaderSubtitle mismatch on initial season: ' + epHeaderSubtitle.innerText);
+    }
+    if (!audioEpText.innerText.startsWith('Episodes')) {
+        throw new Error('Episode titled Partings falsely switched collection label away from Episodes: ' + audioEpText.innerText);
+    }
+
+    const seasonBar = domElements.get('seasonChipsBar');
+    if (!seasonBar.innerHTML.includes('Season 1') || !seasonBar.innerHTML.includes('Season 2') || !seasonBar.innerHTML.includes('Specials')) {
+        throw new Error('seasonChipsBar failed to render seasons and Specials: ' + seasonBar.innerHTML);
+    }
+    if (seasonBar.innerHTML.includes('Season 0')) {
+        throw new Error('seasonChipsBar must label season 0 as Specials, not Season 0: ' + seasonBar.innerHTML);
+    }
+    if (seasonBar.innerHTML.indexOf('Specials') < seasonBar.innerHTML.indexOf('Season 2')) {
+        throw new Error('Specials chip should sort after numbered seasons: ' + seasonBar.innerHTML);
+    }
+    if (seasonBar.innerHTML.includes('ep-season-count')) {
+        throw new Error('Season buttons should not include episode counts: ' + seasonBar.innerHTML);
+    }
+    if (seasonBar.dataset.dragBound !== 'true') {
+        throw new Error('seasonChipsBar did not bind horizontal drag scrolling');
+    }
+
+    seasonBar.scrollWidth = 600;
+    seasonBar.clientWidth = 200;
+    seasonBar.scrollLeft = 0;
+    seasonBar.dispatchEvent({ type: 'mousedown', button: 0, clientX: 220 });
+    mockWindow.document.dispatchEvent({ type: 'mousemove', clientX: 140 });
+    mockWindow.document.dispatchEvent({ type: 'mouseup' });
+    if (seasonBar.scrollLeft !== 80) {
+        throw new Error('Dragging seasonChipsBar did not scroll horizontally as expected: ' + seasonBar.scrollLeft);
+    }
+
+    deliverMessage({ type: 'anti_spoiler_update', enabled: true });
+    const epHtmlMasked = domElements.get('episodesList').innerHTML;
+    if (!epHtmlMasked.includes('EP 01') || !epHtmlMasked.includes('25 min') || !epHtmlMasked.includes('Oct 12')) {
+        throw new Error('Episode card missing expected borderless thumb badge, duration, or air date: ' + epHtmlMasked);
+    }
+    if (!epHtmlMasked.includes('First episode plot summary.') || epHtmlMasked.includes('||DATE:')) {
+        throw new Error('Episode synopsis missing or left raw ||DATE:...|| marker: ' + epHtmlMasked);
+    }
+    if (!epHtmlMasked.includes('Synopsis hidden to avoid episode spoilers.') || epHtmlMasked.includes('Secret second episode synopsis.')) {
+        throw new Error('Anti-Spoiler failed to mask unwatched episode synopsis: ' + epHtmlMasked);
+    }
+
+    deliverMessage({ type: 'anti_spoiler_update', enabled: false });
+    const epHtmlUnmasked = domElements.get('episodesList').innerHTML;
+    if (!epHtmlUnmasked.includes('Secret second episode synopsis.')) {
+        throw new Error('Episode synopsis stayed hidden after disabling Anti-Spoiler: ' + epHtmlUnmasked);
+    }
+
+    mockWindow.renderFilteredEpisodes(0);
+    if (epHeaderSubtitle.innerText !== 'Specials • 1 episode') {
+        throw new Error('Switching to season 0 did not update subtitle to Specials: ' + epHeaderSubtitle.innerText);
+    }
+
+    // ── Regression Test: Next Episode & Up Next Thumbnail Fallbacks / Placeholders ──
+    deliverMessage({
+        type: 'metadata_update',
+        value: {
+            title: 'Placeholder Series - S01E01',
+            isProbing: false,
+            links: [{ index: 0, name: '1080p', quality: 1080, url: 'http://cdn.example.invalid/p1.mkv' }],
+            episodes: [
+                { id: 'p-ep1', title: 'Ep 1', season: 1, episode: 1, isActive: true },
+                { id: 'p-ep2', title: 'Ep 2 Missing Thumb', season: 1, episode: 2, isActive: false, posterUrl: '' }
+            ]
+        }
+    });
+    const nextEpBtnEl = domElements.get('nextEpBtn');
+    const nextEpWrapperEl = domElements.get('nextEpBtnWrapper');
+    const nextThumbEl = domElements.get('nextEpPreviewThumb');
+    const nextPlaceholderEl = domElements.get('nextEpPreviewPlaceholder');
+    const endedThumbEl = domElements.get('videoEndedThumb');
+    const endedPlaceholderEl = domElements.get('videoEndedThumbPlaceholder');
+    nextEpBtnEl.classList.remove('hidden');
+    nextEpWrapperEl.dispatchEvent({ type: 'mouseenter' });
+    if (nextThumbEl.hasAttribute('src') || nextThumbEl.style.display !== 'none' || nextPlaceholderEl.style.display !== 'flex') {
+        throw new Error('Missing next episode thumbnail did not keep img hidden and placeholder visible');
+    }
+    mockWindow.triggerUpNextPreRoll(12);
+    if (endedThumbEl.hasAttribute('src') || endedThumbEl.style.display !== 'none' || endedPlaceholderEl.style.display !== 'flex') {
+        throw new Error('Missing Up Next thumbnail did not show placeholder without broken src');
+    }
+    mockWindow.hideUpNextCard(false);
+
+    // Broken posterUrl -> fallback backdropUrl -> total failure reveals placeholder; working poster reveals img
+    deliverMessage({
+        type: 'metadata_update',
+        value: {
+            title: 'Fallback Series - S01E01',
+            isProbing: false,
+            backdropUrl: 'http://cdn.example.invalid/backdrop.jpg',
+            links: [{ index: 0, name: '1080p', quality: 1080, url: 'http://cdn.example.invalid/f1.mkv' }],
+            episodes: [
+                { id: 'f-ep1', title: 'Ep 1', season: 1, episode: 1, isActive: true },
+                { id: 'f-ep2', title: 'Ep 2 Broken Primary', season: 1, episode: 2, isActive: false, posterUrl: 'http://cdn.example.invalid/broken.jpg' }
+            ]
+        }
+    });
+    nextEpBtnEl.classList.remove('hidden');
+    nextEpWrapperEl.dispatchEvent({ type: 'mouseenter' });
+    if (nextThumbEl.getAttribute('src') !== 'http://cdn.example.invalid/broken.jpg' || nextThumbEl.style.display !== 'none') {
+        throw new Error('Pending thumbnail load must stay hidden behind placeholder before onload');
+    }
+    nextThumbEl.onerror();
+    if (nextThumbEl.getAttribute('src') !== 'http://cdn.example.invalid/backdrop.jpg' || nextThumbEl.style.display !== 'none' || nextPlaceholderEl.style.display !== 'flex') {
+        throw new Error('Broken primary poster did not fall back to backdropUrl');
+    }
+    nextThumbEl.onerror();
+    if (nextThumbEl.hasAttribute('src') || nextThumbEl.style.display !== 'none' || nextPlaceholderEl.style.display !== 'flex') {
+        throw new Error('Failing both primary and fallback thumbnails did not revert cleanly to placeholder');
+    }
+
+    mockWindow.triggerUpNextPreRoll(10);
+    if (endedThumbEl.getAttribute('src') !== 'http://cdn.example.invalid/broken.jpg') {
+        throw new Error('Up Next card did not try primary posterUrl first');
+    }
+    endedThumbEl.onerror();
+    if (endedThumbEl.getAttribute('src') !== 'http://cdn.example.invalid/backdrop.jpg') {
+        throw new Error('Up Next card did not fall back to backdropUrl on error');
+    }
+    endedThumbEl.onload();
+    if (endedThumbEl.style.display !== 'block' || endedPlaceholderEl.style.display !== 'none') {
+        throw new Error('Up Next card did not reveal loaded image and hide placeholder after onload');
+    }
+    mockWindow.hideUpNextCard(false);
+
+    // ── Regression Test: Probing episode subtitle formatting, escaping & visibility ──
+    const probingSubEl = domElements.get('linkProbingSubtitle');
+    deliverMessage({
+        type: 'metadata_update',
+        value: {
+            title: 'Editorial Series - S01E01',
+            isProbing: true,
+            links: [{ index: 0, name: '1080p', quality: 1080, url: 'http://cdn.example.invalid/p1.mkv' }],
+            episodes: [
+                { id: 'ed-ep1', title: 'Pilot & <Part 1> "Intro"', season: 1, episode: 1, isActive: true }
+            ]
+        }
+    });
+    const expectedProbingHtml = '<span class="probing-ep-code">S1:E1 •</span><span>Pilot &amp; &lt;Part 1&gt; &quot;Intro&quot;</span>';
+    if (probingSubEl.innerHTML !== expectedProbingHtml || probingSubEl.style.display !== 'block') {
+        throw new Error('Probing subtitle failed editorial HTML formatting or escaping: ' + probingSubEl.innerHTML);
+    }
+    mockWindow.syncProbingEpisodeSubtitle({ season: 0, episode: 2, title: '' });
+    if (probingSubEl.innerHTML !== '<span class="probing-ep-code">Special:E2 •</span><span>Episode 2</span>') {
+        throw new Error('Probing subtitle failed special season fallback formatting: ' + probingSubEl.innerHTML);
+    }
+    mockWindow.syncProbingEpisodeSubtitle(null);
+    if (probingSubEl.style.display !== 'none') {
+        throw new Error('Probing subtitle did not hide when no active episode exists');
     }
 
     // ── Regression Test: Hold-to-Speed preserves 1.0x instead of shifting to 1.25x ──

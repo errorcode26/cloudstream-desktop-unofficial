@@ -339,6 +339,10 @@
     let _probingTotalLinks = 0;
     let _probingFailedCount = 0;
     let _probingBufferedSec = 0;
+    let _probingMaxProgressPct = 18;
+    let _lastAppliedWaveProgress = '';
+    let _wasProbingExhausted = false;
+    let _serversListDirty = false;
     let probingDetailsExpanded = false;
     let appLoadingDetail = '';
     const probingSummary = {
@@ -368,22 +372,34 @@
 
     function computeProbingProgressPct(phase) {
         if (phase === 'exhausted') return 100;
+        let rawPct = 18;
         if (phase === 'buffering') {
             const targetSec = window.isLiveStream ? 3.0 : 5.0;
             const frac = Math.min(1, Math.max(0, _probingBufferedSec / targetSec));
-            return Math.round(78 + frac * 20);
+            rawPct = Math.round(78 + frac * 20);
+        } else if (phase === 'failover') {
+            if (_probingTotalLinks <= 0 || _probingFailedCount <= 0) {
+                rawPct = 64;
+            } else {
+                const windowSize = Math.max(1, Math.min(_probingTotalLinks, 8));
+                const ratio = Math.min(1, _probingFailedCount / windowSize);
+                rawPct = Math.round(54 + ratio * 26);
+            }
+        } else if (phase === 'connecting') {
+            if (_probingFailedCount > 0) {
+                const windowSize = Math.max(1, Math.min(_probingTotalLinks, 8));
+                const ratio = Math.min(1, _probingFailedCount / windowSize);
+                rawPct = Math.round(54 + ratio * 26);
+            } else {
+                rawPct = 54;
+            }
+        } else if (phase === 'selecting') {
+            rawPct = 36;
         }
-        if (phase === 'failover') {
-            if (_probingTotalLinks <= 0 || _probingFailedCount <= 0) return 64;
-            const windowSize = Math.max(1, Math.min(_probingTotalLinks, 8));
-            const ratio = Math.min(1, _probingFailedCount / windowSize);
-            return Math.round(54 + ratio * 26);
+        if (rawPct > _probingMaxProgressPct) {
+            _probingMaxProgressPct = rawPct;
         }
-        if (phase === 'connecting') {
-            return _probingFailedCount > 0 ? computeProbingProgressPct('failover') : 54;
-        }
-        if (phase === 'selecting') return 36;
-        return 18;
+        return _probingMaxProgressPct;
     }
 
     function syncProbingWaveBar(statusText = '') {
@@ -398,17 +414,26 @@
         }
         const waveBar = document.getElementById('probingWaveBar');
         if (waveBar) {
-            waveBar.setAttribute('aria-valuenow', String(progressPct));
-            if (statusText) waveBar.setAttribute('aria-valuetext', statusText);
+            const nextVal = String(progressPct);
+            if (waveBar.getAttribute('aria-valuenow') !== nextVal) {
+                waveBar.setAttribute('aria-valuenow', nextVal);
+            }
+            if (statusText && waveBar.getAttribute('aria-valuetext') !== statusText) {
+                waveBar.setAttribute('aria-valuetext', statusText);
+            }
         }
         const waveFill = document.getElementById('probingWaveFill');
         if (waveFill) {
-            waveFill.style.setProperty('--probing-progress', `${progressPct}%`);
+            const nextProgress = `${progressPct}%`;
+            if (_lastAppliedWaveProgress !== nextProgress) {
+                _lastAppliedWaveProgress = nextProgress;
+                waveFill.style.setProperty('--probing-progress', nextProgress);
+            }
         }
     }
 
     function renderProbingStatus() {
-        const phase = _probingPacerCurrentPhase || 'discovering';
+        const phase = _probingLivePhase || _probingPacerCurrentPhase || 'discovering';
         const targetSec = window.isLiveStream ? 3.0 : 5.0;
         let summary = probingSummary[phase] || probingSummary.discovering;
         if (phase === 'buffering' && _probingBufferedSec > 0.05) {
@@ -421,7 +446,10 @@
         if (status && status.textContent !== text) status.textContent = text;
         syncProbingWaveBar(text);
         if (loadingStatus && appLoadingDetail) {
-            loadingStatus.textContent = probingDetailsExpanded ? probingDetailText(appLoadingDetail) : 'Preparing playback…';
+            const nextLoadingText = probingDetailsExpanded ? probingDetailText(appLoadingDetail) : 'Preparing playback…';
+            if (loadingStatus.textContent !== nextLoadingText) {
+                loadingStatus.textContent = nextLoadingText;
+            }
         }
     }
 
@@ -475,8 +503,190 @@
         applyProbingStatusDirect(text, phase);
     };
 
+    function reconcileProbingList(meta) {
+        const pList = document.getElementById('linkProbingList');
+        if (!pList || !meta) return;
+        const failedArr = meta.failedLinks || [];
+        const currIdx = typeof meta.currentLinkIndex === 'number' ? meta.currentLinkIndex : -1;
+
+        if (meta.links && meta.links.length > 0) {
+            const initialSpinner = pList.querySelector('.probing-initial-spinner');
+            if (initialSpinner) {
+                pList.removeChild(initialSpinner);
+            }
+
+            const existingCards = new Map();
+            pList.querySelectorAll('.link-probing-item').forEach(el => {
+                if (el.dataset.url) existingCards.set(el.dataset.url, el);
+            });
+
+            const activeUrls = new Set(meta.links.map(l => l.url));
+
+            existingCards.forEach((card, url) => {
+                if (!activeUrls.has(url)) {
+                    card.remove();
+                }
+            });
+
+            meta.links.forEach((l, i) => {
+                let st = 'waiting';
+                let statusKey = '';
+                let statusBadgeHtml = '';
+                const failedInfo = failedArr.find(f => (f.url && f.url === l.url) || f.index === l.index);
+
+                const qVal = l.quality;
+                let qBadgeClass = 'fhd';
+                let qLabel = '';
+                if (qVal && qVal >= 2160) {
+                    qBadgeClass = 'uhd';
+                    qLabel = '4K UHD';
+                } else if (qVal && qVal >= 1080) {
+                    qBadgeClass = 'fhd';
+                    qLabel = '1080p FHD';
+                } else if (qVal && qVal >= 720) {
+                    qBadgeClass = 'fhd';
+                    qLabel = '720p HD';
+                } else if (qVal && qVal > 0 && qVal !== 400) {
+                    qBadgeClass = '';
+                    qLabel = `${qVal}p`;
+                }
+                const qualityKey = qLabel ? `${qBadgeClass}:${qLabel}` : '';
+                const qualityHtml = qLabel ? `<span class="link-quality-badge ${qBadgeClass}">${qLabel}</span>` : '';
+
+                if (failedInfo) {
+                    st = 'failed';
+                    const reason = probingDetailText(failedInfo.reason || '');
+                    const cleanReason = reason.length > 25 ? reason.slice(0, 25) + '…' : reason;
+                    const err = cleanReason ? `FAILED • ${cleanReason}` : 'FAILED';
+                    statusKey = `failed:${err}`;
+                    statusBadgeHtml = `<span class="link-status-badge failed"><svg width="10" height="10" viewBox="0 0 24 24" fill="currentColor"><path d="M19 6.41L17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z"/></svg> ${escapeHtml(err)}</span>`;
+                } else if (currIdx >= 0 && l.index === currIdx) {
+                    st = 'active';
+                    statusKey = 'active';
+                    statusBadgeHtml = `<span class="link-status-badge testing"><div class="link-spinner"><span></span></div> TESTING</span>`;
+                } else {
+                    st = 'waiting';
+                    statusKey = 'waiting';
+                    statusBadgeHtml = `<span class="link-status-badge queue">QUEUED</span>`;
+                }
+
+                const rawProbingName = probingDetailText(l.name || `Source ${i + 1}`);
+                let cleanProbingName = rawProbingName.replace(/^[⚡\s]+/, '').trim();
+                cleanProbingName = cleanProbingName.replace(/\[\s*0+(?:\.0+)?\s*(?:GB|MB|GiB|MiB|B|KB)\s*\]|\(\s*0+(?:\.0+)?\s*(?:GB|MB|GiB|MiB|B|KB)\s*\)|\b0+(?:\.0+)?\s*(?:GB|MB|GiB|MiB|B|KB)\b/gi, '').trim();
+                cleanProbingName = cleanProbingName.replace(/\[\s*\]|\(\s*\)/g, '').replace(/[\s\-_•/·:]+$/g, '').trim();
+                cleanProbingName = cleanProbingName || rawProbingName;
+
+                const probingTagsHtml = renderTechTagsHtml(l, { compact: true, maxTags: 5 });
+                const tagsKey = `${window.__BADGES_BASE_URL__ || ''}::${probingTagsHtml}`;
+                const targetClassName = `link-probing-item ${st}`;
+                let card = existingCards.get(l.url);
+
+                if (card) {
+                    if (card.className !== targetClassName) {
+                        card.className = targetClassName;
+                    }
+                    if (!card._clickBound) {
+                        card._clickBound = true;
+                        card.style.cursor = 'pointer';
+                        card.onclick = () => { send('changeLink', card.dataset.url); };
+                    }
+                    if (card._lastStatusKey !== statusKey) {
+                        card._lastStatusKey = statusKey;
+                        const badgeContainer = card.querySelector('.link-badge-container');
+                        if (badgeContainer) badgeContainer.innerHTML = statusBadgeHtml;
+                    }
+                    if (card._lastQualityKey !== qualityKey) {
+                        card._lastQualityKey = qualityKey;
+                        const qBadge = card.querySelector('.link-quality-badge');
+                        if (qualityHtml) {
+                            if (qBadge) {
+                                qBadge.outerHTML = qualityHtml;
+                            } else {
+                                const titleWrap = card.querySelector('.link-title-wrap');
+                                if (titleWrap) titleWrap.insertAdjacentHTML('beforeend', qualityHtml);
+                            }
+                        } else if (qBadge) {
+                            qBadge.remove();
+                        }
+                    }
+                    if (card._lastTagsKey !== tagsKey) {
+                        card._lastTagsKey = tagsKey;
+                        const tagsRow = card.querySelector('.link-probing-tags-row');
+                        if (probingTagsHtml) {
+                            if (tagsRow) {
+                                tagsRow.innerHTML = probingTagsHtml;
+                            } else {
+                                const mainWrap = card.querySelector('.link-probing-main');
+                                if (mainWrap) mainWrap.insertAdjacentHTML('beforeend', `<div class="link-probing-tags-row">${probingTagsHtml}</div>`);
+                            }
+                        } else if (tagsRow) {
+                            tagsRow.remove();
+                        }
+                    }
+                } else {
+                    card = document.createElement('div');
+                    card.className = targetClassName;
+                    card.dataset.url = l.url;
+                    card._lastStatusKey = statusKey;
+                    card._lastQualityKey = qualityKey;
+                    card._lastTagsKey = tagsKey;
+                    card._clickBound = true;
+                    card.style.cursor = 'pointer';
+                    card.onclick = () => { send('changeLink', card.dataset.url); };
+                    const provider = probingDetailText(l.source || '');
+                    card.innerHTML = `
+                        <div class="link-probing-main">
+                            <div class="link-title-wrap" style="display: flex; align-items: center; gap: 4px; min-width: 0;">
+                                <span style="font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 420px;">${escapeHtml(cleanProbingName)}</span>
+                                ${qualityHtml}
+                            </div>
+                            ${provider && !cleanProbingName.toLowerCase().includes(provider.toLowerCase()) ? `<span class="link-probing-provider">${escapeHtml(provider)}</span>` : ''}
+                            ${probingTagsHtml ? `<div class="link-probing-tags-row">${probingTagsHtml}</div>` : ''}
+                        </div>
+                        <div class="link-badge-container">${statusBadgeHtml}</div>
+                    `;
+                }
+                const currentChildAtIndex = pList.children[i];
+                if (currentChildAtIndex !== card) {
+                    pList.insertBefore(card, currentChildAtIndex || null);
+                }
+            });
+
+            const activeProb = pList.querySelector('.link-probing-item.active');
+            const activeUrl = activeProb ? activeProb.dataset.url : null;
+            if (activeProb && pList.scrollHeight > pList.clientHeight && activeUrl && window._lastScrolledActiveUrl !== activeUrl) {
+                if (!window.probingScrollRaf) {
+                    window.probingScrollRaf = requestAnimationFrame(() => {
+                        window.probingScrollRaf = null;
+                        const target = pList.querySelector('.link-probing-item.active');
+                        if (target && pList.scrollHeight > pList.clientHeight) {
+                            const listRect = pList.getBoundingClientRect();
+                            const targetRect = target.getBoundingClientRect();
+                            const isVisible = targetRect.top >= listRect.top && targetRect.bottom <= listRect.bottom;
+                            if (!isVisible) {
+                                target.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+                            }
+                            window._lastScrolledActiveUrl = target.dataset.url;
+                        }
+                    });
+                }
+            }
+        } else if (!_probingHasDiscoveredSources) {
+            const hasExistingCards = pList.querySelector('.link-probing-item') !== null;
+            if (!meta.isExhausted && !hasExistingCards && !pList.querySelector('.probing-initial-spinner')) {
+                pList.innerHTML = `<div class="probing-initial-spinner">
+                    <div class="link-spinner"><span></span></div>
+                    <span>Discovering high-speed playback sources…</span>
+                </div>`;
+            }
+        }
+    }
+
     function applyProbingListVisibility(showDetails) {
         probingDetailsExpanded = showDetails;
+        if (showDetails && window._latestProbingMeta && typeof reconcileProbingList === 'function') {
+            reconcileProbingList(window._latestProbingMeta);
+        }
         const listEl = document.getElementById('linkProbingList');
         if (listEl) {
             listEl.classList.toggle('collapsed', !showDetails);
@@ -576,6 +786,49 @@
         hero?.classList.remove('logo-pending');
     }
 
+    function formatProbingSubtitleParts(epCode, epTitle) {
+        return `<span class="probing-ep-code">${escapeHtml(epCode)} •</span><span>${escapeHtml(epTitle)}</span>`;
+    }
+
+    let _lastProbingSubtitleKey = '';
+    function syncProbingEpisodeSubtitle(activeEp) {
+        const pSubtitle = document.getElementById('linkProbingSubtitle');
+        if (!pSubtitle) return;
+        if (!activeEp) {
+            if (_lastProbingSubtitleKey !== 'none' || pSubtitle.style.display !== 'none') {
+                _lastProbingSubtitleKey = 'none';
+                pSubtitle.style.display = 'none';
+            }
+            return;
+        }
+        const s = activeEp.season !== undefined && activeEp.season !== null ? activeEp.season : 1;
+        const ep = activeEp.episode;
+        const epCode = `${formatSeasonShort(s)}:E${ep}`;
+        const epTitle = activeEp.title ? activeEp.title : `Episode ${ep}`;
+        const nextKey = `${epCode} • ${epTitle}`;
+        if (_lastProbingSubtitleKey !== nextKey) {
+            _lastProbingSubtitleKey = nextKey;
+            pSubtitle.innerHTML = formatProbingSubtitleParts(epCode, epTitle);
+        }
+        if (pSubtitle.style.display !== 'block') pSubtitle.style.display = 'block';
+    }
+    window.syncProbingEpisodeSubtitle = syncProbingEpisodeSubtitle;
+
+    function hydrateInitialProbingSubtitle() {
+        const pSubtitle = document.getElementById('linkProbingSubtitle');
+        if (!pSubtitle) return;
+        const rawText = (pSubtitle.textContent || '').trim();
+        if (!rawText || rawText.includes('{{')) return;
+        const sepIdx = rawText.indexOf(' • ');
+        if (sepIdx <= 0) return;
+        const epCode = rawText.slice(0, sepIdx).trim();
+        const epTitle = rawText.slice(sepIdx + 3).trim();
+        if (!epCode || !epTitle) return;
+        _lastProbingSubtitleKey = `${epCode} • ${epTitle}`;
+        pSubtitle.innerHTML = formatProbingSubtitleParts(epCode, epTitle);
+        pSubtitle.style.display = 'block';
+    }
+
     function syncProbingArtwork(artwork) {
         if (!artwork) return;
         const title = document.getElementById('linkProbingTitle');
@@ -598,6 +851,7 @@
         void updateProbingImage('linkProbingLogo', artwork.logoCandidates, artwork.title);
     }
 
+    hydrateInitialProbingSubtitle();
     syncProbingArtwork(window.initialProbingArtwork);
 
     function hardResetAllOverlays(options = {}) {
@@ -623,6 +877,11 @@
         _probingTotalLinks = 0;
         _probingFailedCount = 0;
         _probingBufferedSec = 0;
+        _probingMaxProgressPct = 18;
+        _lastAppliedWaveProgress = '';
+        _wasProbingExhausted = false;
+        _serversListDirty = false;
+        window._latestProbingMeta = null;
         appLoadingDetail = '';
         renderProbingStatus();
         _probingHasDiscoveredSources = hasIncomingLinks;
@@ -1195,14 +1454,27 @@
     });
 
     // Panel Management
+    let _returnToPanelId = null;
+    const syncPanelBackButtons = () => {
+        const subsBack = document.getElementById('subsBackBtn');
+        const settingsBack = document.getElementById('settingsBackBtn');
+        const showSubsBack = _returnToPanelId === 'audioSubsPopover';
+        const showSettingsBack = _returnToPanelId === 'audioSubsPopover';
+        if (subsBack) subsBack.style.display = showSubsBack ? 'inline-flex' : 'none';
+        if (settingsBack) settingsBack.style.display = showSettingsBack ? 'inline-flex' : 'none';
+    };
+
     const closeAllPanels = () => {
         panels.forEach(id => document.getElementById(id)?.classList.remove('open'));
         document.getElementById('playerModalBackdrop')?.classList.remove('active');
         document.getElementById('qualityServerBtn')?.classList.remove('active');
         document.getElementById('audioSubsBtn')?.classList.remove('active');
+        document.getElementById('chaptersBtn')?.classList.remove('active');
         document.getElementById('speedBtn')?.classList.remove('active');
         document.getElementById('aspectBtn')?.classList.remove('active');
         if (typeof switchToSubTracksView === 'function') switchToSubTracksView();
+        _returnToPanelId = null;
+        syncPanelBackButtons();
         isMenuOpen = false;
         document.body.classList.remove('panel-open');
         document.body.classList.remove('subs-panel-open');
@@ -1211,12 +1483,30 @@
     };
     // Expose on window so inline onclick="closeAllPanels()" attributes work
     window.closeAllPanels = closeAllPanels;
-    const togglePanel = (id) => {
+    const isServersViewOpen = () => {
+        const popover = document.getElementById('qualityServerPopover');
+        const legacyPanel = document.getElementById('serversPanel');
+        return Boolean(
+            (popover && popover.classList.contains('open')) ||
+            (legacyPanel && legacyPanel.classList.contains('open'))
+        );
+    };
+
+    const flushDirtyServersList = () => {
+        if (_serversListDirty && typeof renderFilteredServers === 'function') {
+            _serversListDirty = false;
+            renderFilteredServers();
+        }
+    };
+
+    const togglePanel = (id, returnToPanelId = null) => {
         const el = document.getElementById(id);
         if (!el) return;
         const wasOpen = el.classList.contains('open');
         closeAllPanels();
         if (!wasOpen) {
+            _returnToPanelId = returnToPanelId || null;
+            syncPanelBackButtons();
             el.classList.add('open');
             document.getElementById('playerModalBackdrop')?.classList.add('active');
             isMenuOpen = true;
@@ -1230,8 +1520,11 @@
             if (sBtn) sBtn.style.display = 'none';
             if (id === 'qualityServerPopover') {
                 document.getElementById('qualityServerBtn')?.classList.add('active');
+                flushDirtyServersList();
             } else if (id === 'audioSubsPopover') {
                 document.getElementById('audioSubsBtn')?.classList.add('active');
+            } else if (id === 'chaptersPanel') {
+                document.getElementById('chaptersBtn')?.classList.add('active');
             } else if (id === 'speedPanel') {
                 document.getElementById('speedBtn')?.classList.add('active');
             } else if (id === 'aspectPanel') {
@@ -1241,6 +1534,8 @@
                 if (typeof renderFilteredEpisodes === 'function' && typeof currentSelectedSeason !== 'undefined') {
                     renderFilteredEpisodes(currentSelectedSeason, typeof currentSelectedChunk !== 'undefined' ? currentSelectedChunk : -1, true);
                 }
+            } else if (id === 'serversPanel') {
+                flushDirtyServersList();
             }
         }
     };
@@ -1449,27 +1744,12 @@
             seekFill.style.width = `${pct}%`;
             seekBar.value = pct * 10;
         }
-        const timeFormatted = `${fmt(currentPosMs)} / ${fmt(durationMs)}`;
-        timeDisplay.innerText = timeFormatted;
-        const timeBadge = document.getElementById('seekingTimeBadge');
-        if (timeBadge) {
-            const stepSec = Math.round(Math.abs(deltaMs) / 1000);
-            const arrow = deltaMs >= 0 ? '→' : '←';
-            timeBadge.innerText = `${arrow} ${stepSec}s  ·  ${timeFormatted}`;
-        }
-        const seekTooltip = document.getElementById('seekTooltip');
-        if (seekTooltip && durationMs > 0) {
-            const tipTime = document.getElementById('seekTooltipTime');
-            if (tipTime) {
-                tipTime.innerText = timeFormatted;
-            } else {
-                seekTooltip.innerText = timeFormatted;
-            }
-            seekTooltip.style.left = `${pct}%`;
-        }
-        if (document.body.classList.contains('hidden-controls')) {
-            triggerKeyboardSeekingHud();
-        }
+        const curStr = fmt(currentPosMs);
+        const totStr = fmt(durationMs);
+        const timeFormatted = `${curStr} / ${totStr}`;
+        if (timeDisplay) timeDisplay.innerText = timeFormatted;
+        if (timeElapsed) timeElapsed.innerText = curStr;
+        if (timeDuration) timeDuration.innerText = totStr;
 
         const currentSign = Math.sign(deltaMs);
         if (lastSeekSign !== currentSign) {
@@ -1489,6 +1769,13 @@
 
         const absSeconds = Math.round(Math.abs(cumulativeSeekMs) / 1000);
         const seekText = (cumulativeSeekMs < 0 ? `-${absSeconds}s` : `+${absSeconds}s`);
+        const timeBadge = document.getElementById('seekingTimeBadge');
+        if (timeBadge) {
+            timeBadge.innerText = timeFormatted;
+        }
+        if (document.body.classList.contains('hidden-controls')) {
+            triggerKeyboardSeekingHud();
+        }
 
         if (deltaMs < 0) {
             triggerActionFeedback(SVGS.rewind10, 'left', seekText);
@@ -1611,10 +1898,12 @@
             window._latestStateBufferMs = s.bufferMs;
             const bufAheadSec = Math.max(0, (s.bufferMs - incomingPos) / 1000);
             if (!window.hasDismissedInitialProbing && bufAheadSec > 0.05) {
+                const prevTextKey = `${_probingLivePhase}:${_probingBufferedSec.toFixed(1)}`;
                 _probingBufferedSec = Math.max(_probingBufferedSec, bufAheadSec);
+                const nextTextKey = `buffering:${_probingBufferedSec.toFixed(1)}`;
                 const pOverlay = document.getElementById('linkProbingOverlay');
                 if (pOverlay && pOverlay.classList.contains('active') && !pOverlay.classList.contains('dismissing')) {
-                    if (_probingLivePhase !== 'exhausted') {
+                    if (_probingLivePhase !== 'exhausted' && prevTextKey !== nextTextKey) {
                         _probingLivePhase = 'buffering';
                         _probingPacerCurrentPhase = 'buffering';
                         renderProbingStatus();
@@ -1983,7 +2272,8 @@
     };
 
     // Expose globally so input handlers can use it
-    window.renderFilteredEpisodes = (selectedSeason) => renderFilteredEpisodes(selectedSeason);
+    window.renderFilteredEpisodes = (selectedSeason = currentSelectedSeason, targetChunk = -1, shouldScroll = false) =>
+        renderFilteredEpisodes(selectedSeason, targetChunk, shouldScroll);
 
     let activeServerFilter = 'All';
 
@@ -2509,12 +2799,81 @@
         });
     };
 
-    const renderFilteredEpisodes = (selectedSeason, targetChunk = -1, shouldScroll = false) => {
+    const formatSeasonLabel = (season) => {
+        if (season === 0) return 'Specials';
+        if (typeof season === 'number' && season < 0) return `Special ${Math.abs(season)}`;
+        return `Season ${season}`;
+    };
+
+    const formatSeasonShort = (season) => {
+        if (season === 0) return 'Special';
+        if (typeof season === 'number' && season < 0) return `Special ${Math.abs(season)}`;
+        return `S${season}`;
+    };
+
+    const sortSeasonNumbers = (list) => {
+        const regular = list.filter(s => s > 0).sort((a, b) => a - b);
+        const specials = list.filter(s => s <= 0).sort((a, b) => a - b);
+        return regular.concat(specials);
+    };
+
+    const isAudioPartsCollection = (episodes, meta) => {
+        const isAudioType = !!(meta && (meta.type === 'AudioBook' || meta.type === 'Music' || meta.type === 'Podcast'));
+        const isAudioActive = !!(meta?.isAudioMode || document.body.classList.contains('audio-mode-active'));
+        if (!isAudioType && !isAudioActive) return false;
+        return Array.isArray(episodes) && episodes.some(e => /^(?:part|pt)\s*(?:\d+|[ivxlcdm]+)\b/i.test((e.title || '').trim()));
+    };
+
+    const getEpisodeCollectionLabels = (episodes, meta) => {
+        const isAudioActive = !!(meta?.isAudioMode || document.body.classList.contains('audio-mode-active'));
+        const isAudioType = !!(meta && (meta.type === 'AudioBook' || meta.type === 'Music' || meta.type === 'Podcast'));
+        if (isAudioPartsCollection(episodes, meta)) {
+            return { heading: 'Parts', unitSingular: 'part', unitPlural: 'parts', isAudioCollection: true };
+        }
+        if (isAudioActive || isAudioType) {
+            return { heading: 'Chapters', unitSingular: 'chapter', unitPlural: 'chapters', isAudioCollection: true };
+        }
+        return { heading: 'Episodes', unitSingular: 'episode', unitPlural: 'episodes', isAudioCollection: false };
+    };
+
+    const resolveShowDisplayTitle = (meta) => {
+        if (!meta) return '';
+        if (meta.probingArtwork && typeof meta.probingArtwork.title === 'string' && meta.probingArtwork.title.trim()) {
+            return meta.probingArtwork.title.trim();
+        }
+        let raw = (meta.title || '').trim();
+        if (!raw) return '';
+        raw = raw.replace(/\s*-\s*(?:S\d+[:\s-]*)?E(?:pisode)?\s*\d+.*$/i, '').trim();
+        if (raw.includes(' - ')) {
+            const parts = raw.split(' - ').map(p => p.trim()).filter(Boolean);
+            if (parts.length >= 2) {
+                raw = parts[0];
+            }
+        }
+        return raw;
+    };
+
+    const renderFilteredEpisodes = (selectedSeason = currentSelectedSeason, targetChunk = -1, shouldScroll = false) => {
+        if (selectedSeason === undefined || selectedSeason === null) {
+            selectedSeason = (currentSelectedSeason !== null && currentSelectedSeason !== undefined) ? currentSelectedSeason : 1;
+        }
         currentSelectedSeason = selectedSeason;
         const filtered = episodesData.filter(ep => {
             const epSeason = ep.season !== undefined && ep.season !== null ? ep.season : 1;
             return epSeason === selectedSeason;
         });
+
+        const epDrawerHeaderSubtitle = document.getElementById('epDrawerHeaderSubtitle');
+        if (epDrawerHeaderSubtitle && episodesData.length > 0) {
+            const labels = getEpisodeCollectionLabels(episodesData, window.lastMeta);
+            const countNum = filtered.length;
+            const unitLabel = countNum === 1 ? labels.unitSingular : labels.unitPlural;
+            const countText = `${Number(countNum).toLocaleString()} ${unitLabel}`;
+            epDrawerHeaderSubtitle.innerText = labels.isAudioCollection
+                ? countText
+                : `${formatSeasonLabel(selectedSeason)} • ${countText}`;
+            epDrawerHeaderSubtitle.style.display = 'block';
+        }
 
         const chunkSize = getEpisodeChunkSize(filtered.length);
         const chunkWrap = document.getElementById('chunkSelectWrap');
@@ -2560,7 +2919,7 @@
             const isAudioActive = !!(document.body.classList.contains('audio-mode-active') || (window.lastMeta && window.lastMeta.isAudioMode));
             const spoilerActive = typeof antiSpoilerEnabled !== 'undefined' ? antiSpoilerEnabled : true;
             const spoilerRevealed = typeof isEpisodesSpoilerRevealed !== 'undefined' ? isEpisodesSpoilerRevealed : false;
-            const epSignature = `${selectedSeason}:${currentSelectedChunk}:${chunkSize}:${isAudioActive}:${spoilerActive}:${spoilerRevealed}:${episodesToRender.map(e => `${e.id}:${e.isActive}:${e.isSeen}:${Math.round(e.watchedPercentage || 0)}:${!!e.isLocked}:${!!e.isUnreleased}:${!!e.isMissingFromProvider}:${e.formattedReleaseDate || ''}:${e.releaseDateText || ''}`).join('|')}`;
+            const epSignature = `${selectedSeason}:${currentSelectedChunk}:${chunkSize}:${isAudioActive}:${spoilerActive}:${spoilerRevealed}:${episodesToRender.map(e => `${e.id}:${e.isActive}:${e.isSeen}:${Math.round(e.watchedPercentage || 0)}:${!!e.isLocked}:${!!e.isUnreleased}:${!!e.isMissingFromProvider}:${e.formattedReleaseDate || ''}:${e.releaseDateText || ''}:${e.description || ''}:${e.date || ''}:${e.runTime || ''}:${e.posterUrl || ''}`).join('|')}`;
             if (listEl._lastEpSignature === epSignature && listEl.children.length === episodesToRender.length) {
                 // Update active episode progress fill in-place without destroying DOM under hover cursor
                 const activeEp = episodesToRender.find(e => e.isActive);
@@ -2676,21 +3035,39 @@
                     ? `showHudToast('${safeToastAttr}')`
                     : `send('loadEpisode', decodeURIComponent('${epIdEncoded}'));closeAllPanels();`;
 
+                const rawDescription = ep.description || '';
+                const dateMatch = rawDescription.match(/\|\|DATE:(.*?)\|\|/i);
+                const airDateStr = (dateMatch ? dateMatch[1] : (ep.date || '')).trim();
+                const cleanSynopsis = rawDescription.replace(/\|\|DATE:.*?\|\|/gi, '').trim();
+
+                const synopsisHtml = cleanSynopsis
+                    ? (shouldHideSpoilers
+                        ? `<p class="ep-row-synopsis spoiler-masked">Synopsis hidden to avoid episode spoilers.</p>`
+                        : `<p class="ep-row-synopsis">${escapeHtml(cleanSynopsis)}</p>`)
+                    : '';
+
                 const subParts = [];
                 if (isLocked) {
                     subParts.push(`<span class="ep-row-status-tag ${lockStatusClass}">${escapeHtml(lockText)}</span>`);
                 }
-                if (ep.runTime) {
-                    subParts.push(`<span class="ep-row-duration">${ep.runTime} min</span>`);
+                if (airDateStr) {
+                    subParts.push(`<span class="ep-row-date">${escapeHtml(airDateStr)}</span>`);
                 }
                 const sublineHtml = subParts.length > 0
                     ? `<div class="ep-row-meta-line">${subParts.join('')}</div>`
+                    : '';
+
+                const thumbDurationHtml = ep.runTime
+                    ? `<span class="ep-row-thumb-dur">${escapeHtml(String(ep.runTime))} min</span>`
                     : '';
 
                 return `<div class="ep-row-desk ${ep.isActive ? 'active' : ''} ${isCompletedWatched ? 'watched' : ''} ${isLocked ? 'locked' : ''} ${shouldHideSpoilers ? 'spoiler-blurred' : ''}" onclick="${cardClickHandler}">
                     <div class="ep-row-thumb-wrap">
                         <svg class="ep-card-desk-thumb-fallback" viewBox="0 0 24 24" fill="currentColor"><path d="M8 5v14l11-7z"/></svg>
                         ${thumbImg}
+                        <div class="ep-row-thumb-scrim"></div>
+                        <span class="ep-row-thumb-ep">EP ${padNum}</span>
+                        ${thumbDurationHtml}
                         ${watchedBadge}
                         ${thumbOverlay}
                         ${progBar}
@@ -2698,11 +3075,11 @@
                     <div class="ep-row-info">
                         <div class="ep-row-header-line">
                             <div class="ep-row-title-line">
-                                <span class="ep-row-num-inline">${padNum}</span>
                                 <span class="ep-row-title">${epTitleEscaped}</span>
                             </div>
                             ${playingEq}
                         </div>
+                        ${synopsisHtml}
                         ${sublineHtml}
                     </div>
                 </div>`;
@@ -2728,9 +3105,61 @@
             }
         }, { passive: false });
     };
-    enableHorizontalWheelScroll(document.getElementById('seasonChipsBar'));
+
+    const enableHorizontalDragScroll = (el) => {
+        if (!el || el.dataset.dragBound) return;
+        el.dataset.dragBound = 'true';
+        let isDown = false;
+        let didDrag = false;
+        let startX = 0;
+        let startScrollLeft = 0;
+        let suppressClickUntil = 0;
+
+        el.addEventListener('mousedown', (e) => {
+            if (e.button !== 0 || el.scrollWidth <= el.clientWidth) return;
+            isDown = true;
+            didDrag = false;
+            startX = e.clientX || 0;
+            startScrollLeft = el.scrollLeft || 0;
+        });
+
+        window.addEventListener('mousemove', (e) => {
+            if (!isDown) return;
+            const dx = (e.clientX || 0) - startX;
+            if (!didDrag && Math.abs(dx) > 4) {
+                didDrag = true;
+                el.classList.add('is-dragging');
+            }
+            if (didDrag) {
+                e.preventDefault();
+                el.scrollLeft = startScrollLeft - dx;
+            }
+        });
+
+        window.addEventListener('mouseup', () => {
+            if (!isDown) return;
+            isDown = false;
+            el.classList.remove('is-dragging');
+            if (didDrag) {
+                suppressClickUntil = Date.now() + 80;
+                didDrag = false;
+            }
+        });
+
+        el.addEventListener('click', (e) => {
+            if (Date.now() < suppressClickUntil) {
+                e.preventDefault();
+                e.stopPropagation();
+            }
+        }, true);
+    };
+
+    const seasonChipsBarEl = document.getElementById('seasonChipsBar');
+    enableHorizontalWheelScroll(seasonChipsBarEl);
+    enableHorizontalDragScroll(seasonChipsBarEl);
     const chunkChipsScrollEl = document.getElementById('chunkChipsScroll');
     enableHorizontalWheelScroll(chunkChipsScrollEl);
+    enableHorizontalDragScroll(chunkChipsScrollEl);
     chunkChipsScrollEl?.addEventListener('scroll', syncChunkNavButtons, { passive: true });
     document.getElementById('chunkPrevBtn')?.addEventListener('click', (e) => {
         e.stopPropagation();
@@ -2887,7 +3316,6 @@
 
                 // Immediately pre-fill the probing screen with the NEW episode's data
                 // so there is zero window where old/stale data is visible on screen.
-                const pSubtitle = document.getElementById('linkProbingSubtitle');
                 const pStatus = document.getElementById('linkProbingStatus');
                 const pList = document.getElementById('linkProbingList');
 
@@ -2902,19 +3330,7 @@
                     setProbingStatus('Discovering streaming sources…', 'discovering', true);
                 }
 
-                // Unified Probing Hero & Backdrop Sync
-
-                if (activeEp) {
-                    const s = activeEp.season !== undefined && activeEp.season !== null ? activeEp.season : 1;
-                    const ep = activeEp.episode;
-                    const epTitle = activeEp.title ? activeEp.title : `Episode ${ep}`;
-                    if (pSubtitle) {
-                        pSubtitle.innerText = `S${s}:E${ep} • ${epTitle}`;
-                        pSubtitle.style.display = 'block';
-                    }
-                } else {
-                    if (pSubtitle) pSubtitle.style.display = 'none';
-                }
+                syncProbingEpisodeSubtitle(activeEp);
             }
               let niceTitle = meta.title;
             if (niceTitle) {
@@ -3325,6 +3741,12 @@
 
         if (meta.isExhausted === true) {
             userDismissedProbing = false;
+            _wasProbingExhausted = true;
+        } else if (_wasProbingExhausted) {
+            _wasProbingExhausted = false;
+            _probingMaxProgressPct = 18;
+            _lastAppliedWaveProgress = '';
+            _probingBufferedSec = 0;
         }
 
         if ((meta.isProbing === true || meta.isExhausted === true) && !userDismissedProbing) {
@@ -3348,19 +3770,7 @@
             if (resumeOvl) resumeOvl.style.display = 'none';
 
             const activeEpInfo = (meta.episodes || []).find(e => e.isActive);
-
-            const pSubtitle = document.getElementById('linkProbingSubtitle');
-            if (activeEpInfo) {
-                const s = activeEpInfo.season !== undefined && activeEpInfo.season !== null ? activeEpInfo.season : 1;
-                const ep = activeEpInfo.episode;
-                const epTitle = activeEpInfo.title ? activeEpInfo.title : `Episode ${ep}`;
-                if (pSubtitle) {
-                    pSubtitle.innerText = `S${s}:E${ep} • ${epTitle}`;
-                    pSubtitle.style.display = 'inline-block';
-                }
-            } else {
-                if (pSubtitle) pSubtitle.style.display = 'none';
-            }
+            syncProbingEpisodeSubtitle(activeEpInfo);
             // Steady Live Status label
             const totalLinks = (meta.links || []).length;
             if (totalLinks > 0) {
@@ -3368,6 +3778,13 @@
             }
             const failedArr = meta.failedLinks || [];
             const failedCount = failedArr.length;
+            if (failedCount > _probingFailedCount) {
+                _probingBufferedSec = 0;
+            } else if (meta.isScraping === true && totalLinks === 0 && failedCount === 0 && _probingFailedCount > 0) {
+                _probingMaxProgressPct = 18;
+                _lastAppliedWaveProgress = '';
+                _probingBufferedSec = 0;
+            }
             _probingTotalLinks = totalLinks;
             _probingFailedCount = failedCount;
             const lastFailed = failedArr[failedArr.length - 1];
@@ -3416,181 +3833,14 @@
                 }
             }
 
-            // High-detail Glassmorphic Link cards (in-place keyed reconciliation to eliminate DOM thrashing & animation resets)
-            if (meta.links && meta.links.length > 0) {
-                // Remove initial spinner placeholder if present
+            window._latestProbingMeta = meta;
+            if (probingDetailsExpanded) {
+                reconcileProbingList(meta);
+            } else if (pList) {
                 const initialSpinner = pList.querySelector('.probing-initial-spinner');
-                if (initialSpinner) {
-                    pList.removeChild(initialSpinner);
-                }
-
-                // Index existing cards by data-url
-                const existingCards = new Map();
-                pList.querySelectorAll('.link-probing-item').forEach(el => {
-                    if (el.dataset.url) existingCards.set(el.dataset.url, el);
-                });
-
-                const activeUrls = new Set(meta.links.map(l => l.url));
-
-                // Remove stale cards
-                existingCards.forEach((card, url) => {
-                    if (!activeUrls.has(url)) {
-                        card.remove();
-                    }
-                });
-
-                meta.links.forEach((l, i) => {
-                    let st = 'waiting';
-                    let statusKey = '';
-                    let statusBadgeHtml = '';
-                    const failedInfo = failedArr.find(f => (f.url && f.url === l.url) || f.index === l.index);
-
-                    const qVal = l.quality;
-                    let qBadgeClass = 'fhd';
-                    let qLabel = '';
-                    if (qVal && qVal >= 2160) {
-                        qBadgeClass = 'uhd';
-                        qLabel = '4K UHD';
-                    } else if (qVal && qVal >= 1080) {
-                        qBadgeClass = 'fhd';
-                        qLabel = '1080p FHD';
-                    } else if (qVal && qVal >= 720) {
-                        qBadgeClass = 'fhd';
-                        qLabel = '720p HD';
-                    } else if (qVal && qVal > 0 && qVal !== 400) {
-                        qBadgeClass = '';
-                        qLabel = `${qVal}p`;
-                    }
-                    const qualityKey = qLabel ? `${qBadgeClass}:${qLabel}` : '';
-                    const qualityHtml = qLabel ? `<span class="link-quality-badge ${qBadgeClass}">${qLabel}</span>` : '';
-
-                    if (failedInfo) {
-                        st = 'failed';
-                        const reason = probingDetailText(failedInfo.reason || '');
-                        const cleanReason = reason.length > 25 ? reason.slice(0, 25) + '…' : reason;
-                        const err = cleanReason ? `FAILED • ${cleanReason}` : 'FAILED';
-                        statusKey = `failed:${err}`;
-                        statusBadgeHtml = `<span class="link-status-badge failed"><svg width="10" height="10" viewBox="0 0 24 24" fill="currentColor"><path d="M19 6.41L17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z"/></svg> ${escapeHtml(err)}</span>`;
-                    } else if (currIdx >= 0 && l.index === currIdx) {
-                        st = 'active';
-                        statusKey = 'active';
-                        statusBadgeHtml = `<span class="link-status-badge testing"><div class="link-spinner"><span></span></div> TESTING</span>`;
-                    } else {
-                        st = 'waiting';
-                        statusKey = 'waiting';
-                        statusBadgeHtml = `<span class="link-status-badge queue">QUEUED</span>`;
-                    }
-
-                    const rawProbingName = probingDetailText(l.name || `Source ${i + 1}`);
-                    let cleanProbingName = rawProbingName.replace(/^[⚡\s]+/, '').trim();
-                    cleanProbingName = cleanProbingName.replace(/\[\s*0+(?:\.0+)?\s*(?:GB|MB|GiB|MiB|B|KB)\s*\]|\(\s*0+(?:\.0+)?\s*(?:GB|MB|GiB|MiB|B|KB)\s*\)|\b0+(?:\.0+)?\s*(?:GB|MB|GiB|MiB|B|KB)\b/gi, '').trim();
-                    cleanProbingName = cleanProbingName.replace(/\[\s*\]|\(\s*\)/g, '').replace(/[\s\-_•/·:]+$/g, '').trim();
-                    cleanProbingName = cleanProbingName || rawProbingName;
-
-                    const probingTagsHtml = renderTechTagsHtml(l, { compact: true, maxTags: 5 });
-                    const tagsKey = `${window.__BADGES_BASE_URL__ || ''}::${probingTagsHtml}`;
-                    const targetClassName = `link-probing-item ${st}`;
-                    let card = existingCards.get(l.url);
-
-                    if (card) {
-                        // Compare cached raw keys (not browser-normalized innerHTML) so valid nodes/images are never churned
-                        if (card.className !== targetClassName) {
-                            card.className = targetClassName;
-                        }
-                        if (!card._clickBound) {
-                            card._clickBound = true;
-                            card.style.cursor = 'pointer';
-                            card.onclick = () => { send('changeLink', card.dataset.url); };
-                        }
-                        if (card._lastStatusKey !== statusKey) {
-                            card._lastStatusKey = statusKey;
-                            const badgeContainer = card.querySelector('.link-badge-container');
-                            if (badgeContainer) badgeContainer.innerHTML = statusBadgeHtml;
-                        }
-                        if (card._lastQualityKey !== qualityKey) {
-                            card._lastQualityKey = qualityKey;
-                            const qBadge = card.querySelector('.link-quality-badge');
-                            if (qualityHtml) {
-                                if (qBadge) {
-                                    qBadge.outerHTML = qualityHtml;
-                                } else {
-                                    const titleWrap = card.querySelector('.link-title-wrap');
-                                    if (titleWrap) titleWrap.insertAdjacentHTML('beforeend', qualityHtml);
-                                }
-                            } else if (qBadge) {
-                                qBadge.remove();
-                            }
-                        }
-                        if (card._lastTagsKey !== tagsKey) {
-                            card._lastTagsKey = tagsKey;
-                            const tagsRow = card.querySelector('.link-probing-tags-row');
-                            if (probingTagsHtml) {
-                                if (tagsRow) {
-                                    tagsRow.innerHTML = probingTagsHtml;
-                                } else {
-                                    const mainWrap = card.querySelector('.link-probing-main');
-                                    if (mainWrap) mainWrap.insertAdjacentHTML('beforeend', `<div class="link-probing-tags-row">${probingTagsHtml}</div>`);
-                                }
-                            } else if (tagsRow) {
-                                tagsRow.remove();
-                            }
-                        }
-                    } else {
-                        // Create new card
-                        card = document.createElement('div');
-                        card.className = targetClassName;
-                        card.dataset.url = l.url;
-                        card._lastStatusKey = statusKey;
-                        card._lastQualityKey = qualityKey;
-                        card._lastTagsKey = tagsKey;
-                        card._clickBound = true;
-                        card.style.cursor = 'pointer';
-                        card.onclick = () => { send('changeLink', card.dataset.url); };
-                        const provider = probingDetailText(l.source || '');
-                        card.innerHTML = `
-                            <div class="link-probing-main">
-                                <div class="link-title-wrap" style="display: flex; align-items: center; gap: 4px; min-width: 0;">
-                                    <span style="font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 420px;">${escapeHtml(cleanProbingName)}</span>
-                                    ${qualityHtml}
-                                </div>
-                                ${provider && !cleanProbingName.toLowerCase().includes(provider.toLowerCase()) ? `<span class="link-probing-provider">${escapeHtml(provider)}</span>` : ''}
-                                ${probingTagsHtml ? `<div class="link-probing-tags-row">${probingTagsHtml}</div>` : ''}
-                            </div>
-                            <div class="link-badge-container">${statusBadgeHtml}</div>
-                        `;
-                    }
-                    // In-place reconciliation: only reposition if DOM order differs
-                    const currentChildAtIndex = pList.children[i];
-                    if (currentChildAtIndex !== card) {
-                        pList.insertBefore(card, currentChildAtIndex || null);
-                    }
-                });
-
-                // Guarded smooth scroll: only scroll when active target changes or genuinely out of viewport
-                const activeProb = pList.querySelector('.link-probing-item.active');
-                const activeUrl = activeProb ? activeProb.dataset.url : null;
-                if (activeProb && pList.scrollHeight > pList.clientHeight && activeUrl && window._lastScrolledActiveUrl !== activeUrl) {
-                    if (!window.probingScrollRaf) {
-                        window.probingScrollRaf = requestAnimationFrame(() => {
-                            window.probingScrollRaf = null;
-                            const target = pList.querySelector('.link-probing-item.active');
-                            if (target && pList.scrollHeight > pList.clientHeight) {
-                                const listRect = pList.getBoundingClientRect();
-                                const targetRect = target.getBoundingClientRect();
-                                const isVisible = targetRect.top >= listRect.top && targetRect.bottom <= listRect.bottom;
-                                if (!isVisible) {
-                                    target.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
-                                }
-                                window._lastScrolledActiveUrl = target.dataset.url;
-                            }
-                        });
-                    }
-                }
-            } else if (!_probingHasDiscoveredSources) {
-                // If cards are already rendered in the DOM, keep them stable.
-                // Never wipe existing cards with the initial spinner on transient empty updates.
-                const hasExistingCards = pList && pList.querySelector('.link-probing-item') !== null;
-                if (!meta.isExhausted && !hasExistingCards && !pList.querySelector('.probing-initial-spinner')) {
+                if (meta.links && meta.links.length > 0) {
+                    if (initialSpinner) pList.removeChild(initialSpinner);
+                } else if (!_probingHasDiscoveredSources && !meta.isExhausted && !initialSpinner && !pList.querySelector('.link-probing-item')) {
                     pList.innerHTML = `<div class="probing-initial-spinner">
                         <div class="link-spinner"><span></span></div>
                         <span>Discovering high-speed playback sources…</span>
@@ -3669,30 +3919,24 @@
         if (meta.episodes && meta.episodes.length > 0) {
             episodesBtn.classList.remove('hidden');
             episodesData = meta.episodes;
-            const isAudioActive = !!(meta.isAudioMode || document.body.classList.contains('audio-mode-active'));
-            const isParts = meta.episodes.some(e => (e.title || '').trim().toLowerCase().startsWith('part'));
-            const isAudiobookOrTrack = isAudioActive || isParts || (meta.type === 'AudioBook' || meta.type === 'Music');
+            const collectionLabels = getEpisodeCollectionLabels(meta.episodes, meta);
+            const drawerHeading = collectionLabels.heading;
 
             const epPanelTitle = document.getElementById('epPanelTitle');
             if (epPanelTitle) {
-                epPanelTitle.innerText = isAudiobookOrTrack ? (isParts ? 'Parts' : 'Chapters') : 'Episodes';
+                epPanelTitle.innerText = drawerHeading;
             }
-            let showTitle = (meta.title || '').trim();
-            if (showTitle.includes(' - ')) {
-                showTitle = showTitle.split(' - ')[0].trim();
-            }
+            const showTitle = resolveShowDisplayTitle(meta);
 
             const epSeriesTitle = document.getElementById('epSeriesTitle');
             if (epSeriesTitle) {
                 epSeriesTitle.innerText = showTitle || meta.title || '';
             }
-            const drawerHeading = isAudiobookOrTrack ? (isParts ? 'Parts' : 'Chapters') : 'Episodes';
             const epDrawerHeaderTitle = document.getElementById('epDrawerHeaderTitle');
             if (epDrawerHeaderTitle) {
-                epDrawerHeaderTitle.innerText = drawerHeading;
+                epDrawerHeaderTitle.innerText = showTitle || drawerHeading;
                 epDrawerHeaderTitle.style.display = 'block';
             }
-            const epDrawerHeaderSubtitle = document.getElementById('epDrawerHeaderSubtitle');
             const episodesBtnTitle = episodesBtn ? episodesBtn.querySelector('.capsule-title') : null;
             if (episodesBtnTitle) {
                 episodesBtnTitle.innerText = drawerHeading;
@@ -3717,13 +3961,13 @@
             }
             const epPanelSub = document.getElementById('epPanelSub');
             if (epPanelSub) {
-                const countUnit = isAudiobookOrTrack ? (isParts ? 'parts' : 'chapters') : 'episodes';
+                const countUnit = meta.episodes.length === 1 ? collectionLabels.unitSingular : collectionLabels.unitPlural;
                 epPanelSub.innerText = `${meta.episodes.length} ${countUnit}`;
             }
 
-            // Detect unique seasons
-            const seasons = [...new Set(meta.episodes.map(ep => ep.season !== undefined && ep.season !== null ? ep.season : 1))];
-            seasons.sort((a, b) => a - b);
+            // Detect unique seasons (regular seasons > 0 first, Specials <= 0 after)
+            const rawSeasons = [...new Set(meta.episodes.map(ep => ep.season !== undefined && ep.season !== null ? ep.season : 1))];
+            const seasons = sortSeasonNumbers(rawSeasons);
 
             // Populate Show Identity in Drawer Sidebar
             const epLogo = document.getElementById('epDrawerLogo');
@@ -3783,27 +4027,14 @@
                 currentSelectedSeason = activeSeason;
             }
 
-            if (epDrawerHeaderSubtitle) {
-                const countUnit = isAudiobookOrTrack ? (isParts ? 'parts' : 'chapters') : 'episodes';
-                const totalFormatted = Number(meta.episodes.length).toLocaleString();
-                if (seasons.length <= 1) {
-                    epDrawerHeaderSubtitle.innerText = `Season ${seasons[0]} • ${totalFormatted} ${countUnit}`;
-                } else {
-                    epDrawerHeaderSubtitle.innerText = `${seasons.length} Seasons • ${totalFormatted} ${countUnit}`;
-                }
-                epDrawerHeaderSubtitle.style.display = 'block';
-            }
-
             if (seasonSelectWrap) {
                 seasonSelectWrap.style.display = seasons.length > 1 ? 'flex' : 'none';
             }
             if (sChipsBar) {
                 const seasonsHtml = seasons.map(s => {
                     const isSActive = (s === currentSelectedSeason);
-                    const epCount = meta.episodes.filter(ep => (ep.season !== undefined && ep.season !== null ? ep.season : 1) === s).length;
-                    return `<button class="ep-season-btn ${isSActive ? 'active' : ''}" data-season="${s}" onclick="onSeasonChipClick(${s})">
-                        <span class="ep-season-title">Season ${s}</span>
-                        <span class="ep-season-count">${epCount}</span>
+                    return `<button type="button" class="ep-season-btn ${isSActive ? 'active' : ''}" data-season="${s}" onclick="onSeasonChipClick(${s})">
+                        <span class="ep-season-title">${formatSeasonLabel(s)}</span>
                     </button>`;
                 }).join('');
                 if (sChipsBar._lastSeasonsHtml !== seasonsHtml) {
@@ -3837,19 +4068,32 @@
             linksData = meta.links;
             const filterWrap = document.getElementById('serversFilterWrap');
             if (filterWrap) {
-                if (meta.links.length > 1) {
-                    filterWrap.style.display = 'block';
-                } else {
-                    filterWrap.style.display = 'none';
+                const nextFilterDisplay = meta.links.length > 1 ? 'block' : 'none';
+                if (filterWrap.style.display !== nextFilterDisplay) {
+                    filterWrap.style.display = nextFilterDisplay;
                 }
             }
-            renderFilteredServers();
+            if (!isServersViewOpen() && meta.isScraping === true && meta.links.length > 24) {
+                _serversListDirty = true;
+                const serverSub = document.getElementById('serverSubtitle');
+                if (serverSub) {
+                    const nextSub = `${meta.links.length} source${meta.links.length !== 1 ? 's' : ''} available`;
+                    if (serverSub.innerText !== nextSub) serverSub.innerText = nextSub;
+                }
+            } else {
+                _serversListDirty = false;
+                renderFilteredServers();
+            }
         } else {
             linksData = [];
+            _serversListDirty = false;
             const serverSub = document.getElementById('serverSubtitle');
             if (serverSub) serverSub.innerText = '0 sources available';
             const sList = document.getElementById('serversList');
-            if (sList) sList.innerHTML = '';
+            if (sList) {
+                sList.innerHTML = '';
+                sList._lastSignature = null;
+            }
         }
         // Audio Tracks
         let audioHtml = '';
@@ -4322,7 +4566,7 @@
                 if (audioStationSub) audioStationSub.innerText = bookOrSeriesTitle || 'Unknown Artist';
             } else if (activeEp) {
                 let epStr = '';
-                if (activeEp.season && activeEp.episode) epStr = `Season ${activeEp.season} • Episode ${activeEp.episode}`;
+                if (activeEp.season !== undefined && activeEp.season !== null && activeEp.episode) epStr = `${formatSeasonLabel(activeEp.season)} • Episode ${activeEp.episode}`;
                 else if (activeEp.episode) epStr = `Episode ${activeEp.episode}`;
                 audioStationTitle.innerText = epStr || bookOrSeriesTitle || 'Audio Stream';
                 if (audioStationSub) audioStationSub.innerText = bookOrSeriesTitle || 'Audio Stream';
@@ -4392,9 +4636,8 @@
             const hasMultipleEpisodes = episodesData && episodesData.length > 0;
             audioEpisodesBtn.style.display = hasMultipleEpisodes ? 'inline-flex' : 'none';
             if (hasMultipleEpisodes && audioEpisodesBtnText) {
-                const isParts = episodesData.some(e => (e.title || '').trim().toLowerCase().startsWith('part'));
-                const label = isParts ? 'Parts' : 'Episodes';
-                audioEpisodesBtnText.innerText = `${label} (${episodesData.length})`;
+                const labels = getEpisodeCollectionLabels(episodesData, meta);
+                audioEpisodesBtnText.innerText = `${labels.heading} (${episodesData.length})`;
             }
         }
 
@@ -4818,7 +5061,11 @@
             if (nextFileSize !== window.currentFileSize) {
                 window.currentFileSize = nextFileSize;
                 if (typeof updateClockDisplay === 'function') updateClockDisplay();
-                if (typeof renderFilteredServers === 'function') renderFilteredServers();
+                if (isServersViewOpen() || !window.lastMeta?.isScraping || linksData.length <= 24) {
+                    if (typeof renderFilteredServers === 'function') renderFilteredServers();
+                } else {
+                    _serversListDirty = true;
+                }
             }
         }
 
@@ -4834,7 +5081,7 @@
         if (s.isAppLoading !== undefined) {
             isAppLoading = s.isAppLoading === true;
         }
-        if (typeof s.loadingStatusText === 'string') {
+        if (typeof s.loadingStatusText === 'string' && appLoadingDetail !== s.loadingStatusText) {
             appLoadingDetail = s.loadingStatusText;
             renderProbingStatus();
         }
@@ -6264,6 +6511,74 @@
     const nextEpWrapper = document.getElementById('nextEpBtnWrapper');
     const nextEpCard = document.getElementById('nextEpPreviewCard');
 
+    function applyEpisodeThumbWithFallback(thumb, placeholder, primaryUrl, fallbackUrl) {
+        if (!thumb) return;
+        const cleanUrl = (u) => {
+            const s = typeof u === 'string' ? u.trim() : '';
+            return (!s || s === 'null' || s === 'undefined') ? '' : s;
+        };
+        const candidates = [];
+        for (const raw of [primaryUrl, fallbackUrl]) {
+            const clean = cleanUrl(raw);
+            if (clean && !candidates.includes(clean)) candidates.push(clean);
+        }
+        const showPlaceholder = () => {
+            thumb.onload = null;
+            thumb.onerror = null;
+            thumb._loadedThumbUrl = '';
+            thumb.removeAttribute('src');
+            thumb.style.display = 'none';
+            if (placeholder) placeholder.style.display = 'flex';
+        };
+        if (candidates.length === 0) {
+            thumb._thumbReqToken = (thumb._thumbReqToken || 0) + 1;
+            showPlaceholder();
+            return;
+        }
+        if (
+            thumb._loadedThumbUrl === candidates[0] &&
+            thumb.getAttribute('src') === candidates[0] &&
+            (typeof thumb.naturalWidth !== 'number' || (thumb.complete && thumb.naturalWidth > 0))
+        ) {
+            thumb.style.display = 'block';
+            if (placeholder) placeholder.style.display = 'none';
+            return;
+        }
+        const reqToken = (thumb._thumbReqToken || 0) + 1;
+        thumb._thumbReqToken = reqToken;
+        let idx = 0;
+        const tryNext = () => {
+            if (thumb._thumbReqToken !== reqToken) return;
+            if (idx >= candidates.length) {
+                showPlaceholder();
+                return;
+            }
+            const url = candidates[idx++];
+            thumb.style.display = 'none';
+            if (placeholder) placeholder.style.display = 'flex';
+            thumb.onload = () => {
+                if (thumb._thumbReqToken !== reqToken) return;
+                if (typeof thumb.naturalWidth === 'number' && thumb.naturalWidth === 0) {
+                    tryNext();
+                    return;
+                }
+                thumb._loadedThumbUrl = url;
+                thumb.style.display = 'block';
+                if (placeholder) placeholder.style.display = 'none';
+            };
+            thumb.onerror = () => {
+                if (thumb._thumbReqToken !== reqToken) return;
+                tryNext();
+            };
+            thumb.setAttribute('src', url);
+            thumb.src = url;
+            if (thumb.complete && typeof thumb.naturalWidth === 'number' && thumb.naturalWidth > 0) {
+                thumb.onload();
+            }
+        };
+        tryNext();
+    }
+
     function updateNextEpPreview() {
         if (!episodesData || episodesData.length === 0) return false;
         const activeIdx = episodesData.findIndex(e => e.isActive);
@@ -6271,6 +6586,7 @@
         if (!nextEp || !nextEpCard) return false;
 
         const thumb = document.getElementById('nextEpPreviewThumb');
+        const placeholder = document.getElementById('nextEpPreviewPlaceholder');
         const title = document.getElementById('nextEpPreviewTitle');
         const metaEl = document.getElementById('nextEpPreviewMeta');
         const desc = document.getElementById('nextEpPreviewDesc');
@@ -6289,7 +6605,7 @@
 
         const metaParts = [];
         const sNum = (nextEp.season !== undefined && nextEp.season !== null) ? nextEp.season : 1;
-        metaParts.push(`S${sNum} E${epNum}`);
+        metaParts.push(`${formatSeasonShort(sNum)} E${epNum}`);
         if (dateStr) metaParts.push(dateStr);
         if (nextEp.runTime) metaParts.push(`${nextEp.runTime}m`);
         if (metaEl) metaEl.innerText = metaParts.join(' • ');
@@ -6297,16 +6613,8 @@
         const cleanDesc = (nextEp.description || '').replace(/\|\|DATE:.*?\|\|/gi, '').trim();
         if (desc) desc.innerText = cleanDesc || 'No episode description available.';
 
-        if (thumb) {
-            const fallbackBackdrop = (window.lastMeta && window.lastMeta.backdropUrl) || '';
-            const targetSrc = nextEp.posterUrl || fallbackBackdrop || '';
-            if (targetSrc) {
-                thumb.src = targetSrc;
-                thumb.style.display = 'block';
-            } else {
-                thumb.style.display = 'none';
-            }
-        }
+        const fallbackBackdrop = (window.lastMeta && window.lastMeta.backdropUrl) || '';
+        applyEpisodeThumbWithFallback(thumb, placeholder, nextEp.posterUrl, fallbackBackdrop);
         return true;
     }
 
@@ -6443,17 +6751,23 @@
     });
     document.getElementById('popoverCustomizeSubsBtn')?.addEventListener('click', (e) => {
         e.stopPropagation();
-        closeAllPanels();
-        togglePanel('subsPanel');
+        togglePanel('subsPanel', 'audioSubsPopover');
         const styleTabBtn = document.querySelector('.settings-tab-btn[data-tab-target="sub-style"]');
         if (styleTabBtn) styleTabBtn.click();
     });
     document.getElementById('popoverAudioSettingsBtn')?.addEventListener('click', (e) => {
         e.stopPropagation();
-        closeAllPanels();
-        togglePanel('settingsPanel');
+        togglePanel('settingsPanel', 'audioSubsPopover');
         const audioTabBtn = document.querySelector('.settings-tab-btn[data-tab-target="set-audio"]');
         if (audioTabBtn) audioTabBtn.click();
+    });
+    document.getElementById('subsBackBtn')?.addEventListener('click', (e) => {
+        e.stopPropagation();
+        togglePanel(_returnToPanelId || 'audioSubsPopover');
+    });
+    document.getElementById('settingsBackBtn')?.addEventListener('click', (e) => {
+        e.stopPropagation();
+        togglePanel(_returnToPanelId || 'audioSubsPopover');
     });
     document.getElementById('playerModalBackdrop')?.addEventListener('click', (e) => {
         e.stopPropagation();
@@ -6539,7 +6853,7 @@
         const loopBadge = document.getElementById('ctxLoopBadge');
         if (loopBadge) {
             loopBadge.innerText = isLooping ? 'On' : 'Off';
-            loopBadge.style.color = isLooping ? '#9D4EDD' : 'rgba(255, 255, 255, 0.6)';
+            loopBadge.style.color = isLooping ? 'var(--accent-color)' : 'rgba(255, 255, 255, 0.6)';
         }
     });
 
@@ -6849,11 +7163,30 @@
     });
     // Sync
     const updateSyncUI = () => {
-        document.getElementById('valSubDelay').innerText = `${subDelaySec > 0 ? '+' : ''}${Math.round(subDelaySec * 1000)}ms`;
-        document.getElementById('valAudioDelay').innerText = `${audioDelaySec > 0 ? '+' : ''}${Math.round(audioDelaySec * 1000)}ms`;
+        const subValEl = document.getElementById('valSubDelay');
+        if (subValEl) {
+            subValEl.innerText = `${subDelaySec > 0 ? '+' : ''}${Math.round(subDelaySec * 1000)}ms`;
+        }
+        const audioValEl = document.getElementById('valAudioDelay') || document.getElementById('audioDelayVal');
+        if (audioValEl) {
+            audioValEl.innerText = `${audioDelaySec > 0 ? '+' : ''}${audioDelaySec.toFixed(2)}s`;
+        }
+        const audioSlider = document.getElementById('audioDelaySlider');
+        if (audioSlider) {
+            audioSlider.value = String(audioDelaySec);
+        }
     };
-    document.getElementById('btnSubDelayInc').addEventListener('click', e => { e.stopPropagation(); subDelaySec += 0.1; send('setMpvProperty', `sub-delay:${subDelaySec.toFixed(1)}`); updateSyncUI(); });
-    document.getElementById('btnSubDelayDec').addEventListener('click', e => { e.stopPropagation(); subDelaySec -= 0.1; send('setMpvProperty', `sub-delay:${subDelaySec.toFixed(1)}`); updateSyncUI(); });
+    const adjustSubDelaySec = (nextSec) => {
+        subDelaySec = Math.round(nextSec * 10) / 10;
+        if (Math.abs(subDelaySec) < 0.01) subDelaySec = 0;
+        send('setMpvProperty', `sub-delay:${subDelaySec.toFixed(1)}`);
+        updateSyncUI();
+    };
+    document.getElementById('btnSubDelayInc')?.addEventListener('click', e => { e.stopPropagation(); adjustSubDelaySec(subDelaySec + 0.1); });
+    document.getElementById('btnSubDelayDec')?.addEventListener('click', e => { e.stopPropagation(); adjustSubDelaySec(subDelaySec - 0.1); });
+    document.getElementById('btnSubDelayCoarseInc')?.addEventListener('click', e => { e.stopPropagation(); adjustSubDelaySec(subDelaySec + 0.5); });
+    document.getElementById('btnSubDelayCoarseDec')?.addEventListener('click', e => { e.stopPropagation(); adjustSubDelaySec(subDelaySec - 0.5); });
+    document.getElementById('btnSubDelayReset')?.addEventListener('click', e => { e.stopPropagation(); adjustSubDelaySec(0); });
     // Subtitle styling live preview
     window.updateSubtitlePreview = () => {
         const textEl = document.getElementById('subLivePreviewText');
@@ -7495,8 +7828,9 @@
         document.querySelectorAll('#ctxSubmenuTheme .ctx-sub-item').forEach(item => {
             const isMatch = item.dataset.themeVal === themeId;
             item.classList.toggle('selected', isMatch);
+            item.classList.toggle('active', isMatch);
             const check = item.querySelector('.ctx-sub-check');
-            if (check) check.innerText = isMatch ? '✓' : '';
+            if (check) check.innerHTML = isMatch ? SVGS.check : '';
         });
 
         send('setPlayerTheme', themeId);
@@ -7559,7 +7893,11 @@
         if (typeof renderFilteredEpisodes !== 'function') return;
         const listEl = document.getElementById('episodesList');
         const prevScroll = listEl ? listEl.scrollTop : 0;
-        renderFilteredEpisodes();
+        renderFilteredEpisodes(
+            typeof currentSelectedSeason !== 'undefined' ? currentSelectedSeason : null,
+            typeof currentSelectedChunk !== 'undefined' ? currentSelectedChunk : -1,
+            false
+        );
         if (listEl) listEl.scrollTop = prevScroll;
     }
 
@@ -7736,7 +8074,7 @@
 
                     html += `
                         <div class="ctx-sub-item ${t.isSelected ? 'active' : ''}" onclick="send('setAudioTrack','${t.id}');closeContextMenu();">
-                            <span>${name}</span>
+                            <span>${escapeHtml(name)}</span>
                             <span class="ctx-sub-check">${t.isSelected ? SVGS.check : ''}</span>
                         </div>`;
                 }
@@ -7752,7 +8090,7 @@
                     if (!isAttached && !isRendered) {
                         html += `
                             <div class="ctx-sub-item" onclick="send('loadLazyAudioTrack','${t.url}');closeContextMenu();">
-                                <span>${name}</span>
+                                <span>${escapeHtml(name)}</span>
                                 <span class="ctx-sub-check"></span>
                             </div>`;
                     }
@@ -7800,7 +8138,7 @@
                     const name = t.name || ('Track ' + t.id);
                     html += `
                         <div class="ctx-sub-item ${t.isSelected ? 'active' : ''}" onclick="send('setSubtitleTrack','${t.id}');closeContextMenu();">
-                            <span>${name}</span>
+                            <span>${escapeHtml(name)}</span>
                             <span class="ctx-sub-check">${t.isSelected ? SVGS.check : ''}</span>
                         </div>`;
                 }
@@ -7813,7 +8151,7 @@
                     if (!renderedSubNames.has(name.toLowerCase().trim())) {
                         html += `
                             <div class="ctx-sub-item" onclick="send('loadLazySubtitleTrack','${t.url}');closeContextMenu();">
-                                <span>${name}</span>
+                                <span>${escapeHtml(name)}</span>
                                 <span class="ctx-sub-check"></span>
                             </div>`;
                     }
@@ -7940,7 +8278,7 @@
                     const time = fmt(ch.timeMs);
                     html += `
                         <div class="ctx-sub-item ${isAct ? 'active' : ''}" onclick="send('seekToChapter',${ch.index});closeContextMenu();">
-                            <span>${ch.title} <span style="opacity: 0.5; font-size: 11px;">(${time})</span></span>
+                            <span>${escapeHtml(ch.title || `Chapter ${idx + 1}`)} <span style="opacity: 0.5; font-size: 11px;">(${time})</span></span>
                             <span class="ctx-sub-check">${isAct ? SVGS.check : ''}</span>
                         </div>`;
                 });
@@ -8055,7 +8393,7 @@
         const loopBadge = document.getElementById('ctxLoopBadge');
         if (loopBadge) {
             loopBadge.innerText = isLooping ? 'On' : 'Off';
-            loopBadge.style.color = isLooping ? '#9D4EDD' : 'rgba(255, 255, 255, 0.6)';
+            loopBadge.style.color = isLooping ? 'var(--accent-color)' : 'rgba(255, 255, 255, 0.6)';
         }
 
         updatePauseInfoBadge();
@@ -8257,12 +8595,28 @@
         if (!e.ctrlKey && !e.altKey && !e.metaKey && e.key >= '0' && e.key <= '9') {
             const pct = parseInt(e.key) * 0.1;
             if (durationMs > 0) {
+                isSeeking = true;
                 const targetMs = durationMs * pct;
+                currentPosMs = targetMs;
+                const pctVal = Math.max(0, Math.min(100, pct * 100));
+                if (seekFill) seekFill.style.width = `${pctVal}%`;
+                if (seekBar) seekBar.value = pctVal * 10;
+                const curStr = fmt(targetMs);
+                const totStr = fmt(durationMs);
+                if (timeDisplay) timeDisplay.innerText = `${curStr} / ${totStr}`;
+                if (timeElapsed) timeElapsed.innerText = curStr;
+                if (timeDuration) timeDuration.innerText = totStr;
+                const timeBadge = document.getElementById('seekingTimeBadge');
+                if (timeBadge) {
+                    timeBadge.innerText = `Jump ${Math.round(pctVal)}%  ·  ${curStr} / ${totStr}`;
+                }
                 send('seekTo', targetMs);
-                showHudToast(`Seek: ${Math.round(pct * 100)}% (${fmt(targetMs)})`);
+                showHudToast(`Seek: ${Math.round(pctVal)}% (${curStr})`);
                 if (document.body.classList.contains('hidden-controls')) {
                     triggerKeyboardSeekingHud();
                 }
+                clearTimeout(seekLockTimer);
+                seekLockTimer = setTimeout(() => { isSeeking = false; }, 800);
             }
             return;
         }
@@ -8499,8 +8853,9 @@
     if (audioDelaySlider && audioDelayVal) {
         audioDelaySlider.addEventListener('input', (e) => {
             e.stopPropagation();
-            const val = parseFloat(audioDelaySlider.value).toFixed(2);
-            audioDelayVal.innerText = val + 's';
+            const parsed = parseFloat(audioDelaySlider.value) || 0;
+            audioDelaySec = parsed;
+            audioDelayVal.innerText = `${parsed > 0 ? '+' : ''}${parsed.toFixed(2)}s`;
         });
         audioDelaySlider.addEventListener('change', (e) => {
             e.stopPropagation();
@@ -8582,6 +8937,7 @@
         const overlay = document.getElementById('videoEndedOverlay');
         const card = document.getElementById('videoEndedNextCard');
         const thumb = document.getElementById('videoEndedThumb');
+        const thumbPlaceholder = document.getElementById('videoEndedThumbPlaceholder');
         const epLabel = document.getElementById('videoEndedNextEp');
         const titleLabel = document.getElementById('videoEndedNextTitle');
         const descLabel = document.getElementById('videoEndedNextDesc');
@@ -8589,24 +8945,13 @@
         const durationLabel = document.getElementById('videoEndedDuration');
         const progressFill = document.getElementById('videoEndedProgressBar');
 
-        if (thumb) {
-            const fallbackSrc = (window.lastMeta && window.lastMeta.backdropUrl) || '';
-            const targetSrc = nextEp.posterUrl || fallbackSrc || '';
-            thumb.onerror = function() {
-                if (fallbackSrc && this.src !== fallbackSrc) {
-                    this.src = fallbackSrc;
-                } else {
-                    this.style.display = 'none';
-                }
-            };
-            thumb.src = targetSrc;
-            thumb.style.display = targetSrc ? 'block' : 'none';
-        }
+        const fallbackSrc = (window.lastMeta && window.lastMeta.backdropUrl) || '';
+        applyEpisodeThumbWithFallback(thumb, thumbPlaceholder, nextEp.posterUrl, fallbackSrc);
 
         const sNum = (nextEp.season !== undefined && nextEp.season !== null) ? nextEp.season : 1;
         const epNum = nextEp.episode || (activeIdx + 2);
         if (epLabel) {
-            epLabel.innerText = `S${sNum} E${epNum}`;
+            epLabel.innerText = `${formatSeasonShort(sNum)} E${epNum}`;
         }
         if (titleLabel) {
             titleLabel.innerText = nextEp.title || ('Episode ' + epNum);
@@ -8723,8 +9068,8 @@
             let titleStr = currentTitle || (meta && meta.title) || '';
             const activeEp = episodesData && episodesData.find(e => e.isActive);
             if (activeEp) {
-                if (activeEp.season && activeEp.episode) {
-                    titleStr = `${titleStr ? titleStr + ' • ' : ''}S${activeEp.season} E${activeEp.episode}`;
+                if (activeEp.season !== undefined && activeEp.season !== null && activeEp.episode) {
+                    titleStr = `${titleStr ? titleStr + ' • ' : ''}${formatSeasonShort(activeEp.season)} E${activeEp.episode}`;
                 } else if (activeEp.episode) {
                     titleStr = `${titleStr ? titleStr + ' • ' : ''}E${activeEp.episode}`;
                 }

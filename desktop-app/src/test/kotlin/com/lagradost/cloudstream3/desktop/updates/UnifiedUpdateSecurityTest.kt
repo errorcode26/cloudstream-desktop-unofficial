@@ -1,6 +1,13 @@
 package com.lagradost.cloudstream3.desktop.updates
 
+import com.lagradost.cloudstream3.desktop.download.AppDownloadManager
+import com.lagradost.cloudstream3.desktop.download.TaskStatus
+import com.lagradost.common.platform.PlatformPaths
+import kotlinx.coroutines.runBlocking
+import okhttp3.mockwebserver.MockResponse
+import okhttp3.mockwebserver.MockWebServer
 import java.io.File
+import java.nio.file.Files
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertNotNull
@@ -82,6 +89,78 @@ class UnifiedUpdateSecurityTest {
             assertFalse(partialDownload.exists(), "Partial .tmp file must be deleted")
             assertTrue(futureInstaller.exists(), "Pending future installer 0.2.3 must be preserved")
         } finally {
+            tempDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun testExtractSha256FromDigestHeader() {
+        val hex = "a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90"
+        assertEquals(hex, UnifiedUpdateManager.extractSha256FromDigest("sha256:$hex"))
+        assertEquals(hex, UnifiedUpdateManager.extractSha256FromDigest("SHA256:${hex.uppercase()}"))
+        assertNull(UnifiedUpdateManager.extractSha256FromDigest("sha256:tooshort"))
+        assertNull(UnifiedUpdateManager.extractSha256FromDigest(null))
+    }
+
+    @Test
+    fun testGetAppInstallerFileMatchesPortableNaming() {
+        val portableZip = UnifiedUpdateManager.getAppInstallerFile("v0.2.5", PlatformPaths.Flavor.PORTABLE)
+        assertEquals("CloudStream-Portable-0.2.5-windows-x64.zip", portableZip.name)
+    }
+
+    @Test
+    fun testAppDownloadManagerVerifiesTempFileBeforeReplacingTarget() = runBlocking {
+        val tempDir = Files.createTempDirectory("cs3_dl_verify_").toFile()
+        val server = MockWebServer()
+        try {
+            server.enqueue(MockResponse().setResponseCode(200).setBody("new-untrusted-payload"))
+            server.enqueue(MockResponse().setResponseCode(200).setBody("trusted-payload"))
+            server.start()
+
+            val existingTarget = File(tempDir, "binary.bin").apply { writeText("known-good-previous-binary") }
+            var completed = false
+            val failJob = AppDownloadManager.startDownload(
+                id = "verify_fail_test",
+                title = "Fail Verification Test",
+                url = server.url("/bad").toString(),
+                targetFile = existingTarget,
+                verifyTempFile = { tempFile ->
+                    UnifiedUpdateManager.verifyFileSha256OrThrow(
+                        tempFile,
+                        "0000000000000000000000000000000000000000000000000000000000000000",
+                        "TestBinary",
+                    )
+                },
+                onComplete = { completed = true },
+            )
+            failJob.join()
+
+            assertFalse(completed, "onComplete must not execute when temp verification fails")
+            assertEquals("known-good-previous-binary", existingTarget.readText())
+            assertFalse(File(tempDir, "binary.bin.download.tmp").exists())
+            assertEquals(TaskStatus.FAILED, AppDownloadManager.getTask("verify_fail_test")?.status)
+
+            val trustedBytes = "trusted-payload".toByteArray()
+            val trustedSha = UnifiedUpdateManager.computeSha256(
+                File(tempDir, "expected.bin").apply { writeBytes(trustedBytes) },
+            )
+            val passJob = AppDownloadManager.startDownload(
+                id = "verify_pass_test",
+                title = "Pass Verification Test",
+                url = server.url("/good").toString(),
+                targetFile = existingTarget,
+                verifyTempFile = { tempFile ->
+                    UnifiedUpdateManager.verifyFileSha256OrThrow(tempFile, trustedSha, "TestBinary")
+                },
+                onComplete = { completed = true },
+            )
+            passJob.join()
+
+            assertTrue(completed, "onComplete must execute when verification succeeds")
+            assertEquals("trusted-payload", existingTarget.readText())
+            assertEquals(TaskStatus.COMPLETED, AppDownloadManager.getTask("verify_pass_test")?.status)
+        } finally {
+            server.shutdown()
             tempDir.deleteRecursively()
         }
     }

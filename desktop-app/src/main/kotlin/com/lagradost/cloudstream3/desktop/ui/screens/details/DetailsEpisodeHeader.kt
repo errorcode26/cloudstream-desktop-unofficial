@@ -1,5 +1,11 @@
 package com.lagradost.cloudstream3.desktop.ui.screens.details
 
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -10,21 +16,36 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.CloudOff
 import androidx.compose.material.icons.filled.GridView
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.TableRows
 import androidx.compose.material.icons.filled.ViewCarousel
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.scale
+import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -152,6 +173,10 @@ fun DetailsEpisodeCompactHeader(
     showTrackerIndicators: Boolean = true,
     isSortAscending: Boolean,
     currentMode: Int,
+    searchQuery: String = "",
+    isSearchExpanded: Boolean = false,
+    onSearchQueryChange: (String) -> Unit = {},
+    onSearchExpandedChange: (Boolean) -> Unit = {},
     onSeasonSelect: (Int) -> Unit,
     onShowSeasonModal: () -> Unit,
     onSelectDub: (DubStatus) -> Unit,
@@ -207,6 +232,25 @@ fun DetailsEpisodeCompactHeader(
 
             Spacer(Modifier.width(8.dp))
 
+            val isSearchActive = isSearchExpanded || searchQuery.isNotEmpty()
+            DesktopIconButton(
+                icon = Icons.Default.Search,
+                contentDescription = if (isSearchActive) "Close episode search" else "Find episode",
+                onClick = {
+                    if (isSearchActive) {
+                        onSearchQueryChange("")
+                        onSearchExpandedChange(false)
+                    } else {
+                        onSearchExpandedChange(true)
+                    }
+                },
+                size = 34.dp,
+                iconSize = 18.dp,
+                isActive = isSearchActive,
+            )
+
+            Spacer(Modifier.width(6.dp))
+
             DesktopFilterChip(
                 text = if (isSortAscending) "▼" else "▲",
                 isSelected = false,
@@ -237,6 +281,16 @@ fun DetailsEpisodeCompactHeader(
             )
         }
 
+        AnimatedVisibility(visible = isSearchExpanded || searchQuery.isNotEmpty()) {
+            EpisodeSearchInputPill(
+                query = searchQuery,
+                isCompact = true,
+                onQueryChange = onSearchQueryChange,
+                onCollapse = { onSearchExpandedChange(false) },
+                modifier = Modifier.fillMaxWidth(),
+            )
+        }
+
         if (dubStatuses.size > 1) {
             SubDubSegmentedSwitch(
                 dubStatuses = dubStatuses,
@@ -251,11 +305,12 @@ fun DetailsEpisodeCompactHeader(
             horizontalArrangement = Arrangement.SpaceBetween,
         ) {
             if (currentSeasonEpisodes.isNotEmpty() && releasedEpisodesCount > 0) {
-                val badgeText = when {
-                    isSeasonWatched -> "✓ Watched"
-                    releasedEpisodesCount < currentSeasonEpisodes.size -> "Mark Released ($releasedEpisodesCount)"
-                    else -> "Mark Watched"
-                }
+                val badgeText = resolveSeasonWatchBadgeText(
+                    isSeasonWatched = isSeasonWatched,
+                    releasedCount = releasedEpisodesCount,
+                    totalCount = currentSeasonEpisodes.size,
+                    isCompact = true,
+                )
                 DesktopActionBadge(
                     text = badgeText,
                     onClick = { onToggleSeasonWatched(currentSeasonEpisodes, !isSeasonWatched) },
@@ -278,6 +333,122 @@ fun DetailsEpisodeCompactHeader(
                 isCompact = true,
             )
         }
+    }
+}
+
+@Composable
+private fun EpisodeSearchInputPill(
+    query: String,
+    isCompact: Boolean,
+    onQueryChange: (String) -> Unit,
+    onCollapse: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val pillShape = com.lagradost.cloudstream3.desktop.ui.theme.LocalDesktopButtonShapes.current.compact
+    val focusRequester = remember { FocusRequester() }
+    var hasFocus by remember { mutableStateOf(false) }
+
+    LaunchedEffect(Unit) {
+        runCatching { focusRequester.requestFocus() }
+    }
+
+    Surface(
+        shape = pillShape,
+        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f),
+        border = BorderStroke(
+            if (hasFocus) 1.5.dp else 1.dp,
+            if (hasFocus) MaterialTheme.colorScheme.primary else Color.White.copy(alpha = 0.16f),
+        ),
+        modifier = modifier.height(if (isCompact) 34.dp else 40.dp),
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(horizontal = 12.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Icon(
+                imageVector = Icons.Default.Search,
+                contentDescription = null,
+                tint = Color.White.copy(alpha = 0.62f),
+                modifier = Modifier.size(16.dp),
+            )
+            Box(
+                modifier = Modifier.weight(1f),
+                contentAlignment = Alignment.CenterStart,
+            ) {
+                if (query.isEmpty()) {
+                    Text(
+                        text = "Find episode...",
+                        color = Color.White.copy(alpha = 0.45f),
+                        fontSize = 13.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                BasicTextField(
+                    value = query,
+                    onValueChange = onQueryChange,
+                    singleLine = true,
+                    textStyle = MaterialTheme.typography.bodySmall.copy(
+                        color = Color.White,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Medium,
+                    ),
+                    cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .focusRequester(focusRequester)
+                        .onFocusChanged { hasFocus = it.isFocused }
+                        .onPreviewKeyEvent { event ->
+                            if (event.type == KeyEventType.KeyDown && event.key == Key.Escape) {
+                                onQueryChange("")
+                                onCollapse()
+                                true
+                            } else {
+                                false
+                            }
+                        },
+                )
+            }
+            Box(
+                modifier = Modifier
+                    .size(22.dp)
+                    .clip(CircleShape)
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                    ) {
+                        if (query.isNotEmpty()) {
+                            onQueryChange("")
+                        } else {
+                            onCollapse()
+                        }
+                    },
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    imageVector = Icons.Default.Close,
+                    contentDescription = if (query.isNotEmpty()) "Clear episode search" else "Close episode search",
+                    tint = Color.White.copy(alpha = 0.68f),
+                    modifier = Modifier.size(15.dp),
+                )
+            }
+        }
+    }
+}
+
+internal fun resolveSeasonWatchBadgeText(
+    isSeasonWatched: Boolean,
+    releasedCount: Int,
+    totalCount: Int,
+    isCompact: Boolean,
+): String {
+    return when {
+        isSeasonWatched -> if (isCompact) "✓ Watched" else "✓ Season Watched"
+        releasedCount < totalCount -> "Mark Watched ($releasedCount/$totalCount)"
+        else -> if (isCompact) "Mark Watched" else "Mark Season Watched"
     }
 }
 
@@ -371,6 +542,7 @@ fun DetailsEpisodeDesktopHeader(
     dubStatuses: List<DubStatus>,
     selectedDub: DubStatus?,
     currentSeasonEpisodes: List<Episode>,
+    matchingEpisodesCount: Int = currentSeasonEpisodes.size,
     releasedEpisodesCount: Int = currentSeasonEpisodes.size,
     isSeasonWatched: Boolean,
     isAntiSpoiler: Boolean,
@@ -378,6 +550,10 @@ fun DetailsEpisodeDesktopHeader(
     showTrackerIndicators: Boolean = true,
     isSortAscending: Boolean,
     currentMode: Int,
+    searchQuery: String = "",
+    isSearchExpanded: Boolean = false,
+    onSearchQueryChange: (String) -> Unit = {},
+    onSearchExpandedChange: (Boolean) -> Unit = {},
     onSeasonSelect: (Int) -> Unit,
     onShowSeasonModal: () -> Unit,
     onSelectDub: (DubStatus) -> Unit,
@@ -433,8 +609,13 @@ fun DetailsEpisodeDesktopHeader(
                 }
 
                 if (currentSeasonEpisodes.isNotEmpty()) {
+                    val countLabel = if (searchQuery.isNotBlank()) {
+                        "•   $matchingEpisodesCount/${currentSeasonEpisodes.size} matching"
+                    } else {
+                        "•   ${currentSeasonEpisodes.size} ${if (currentSeasonEpisodes.size == 1) "Episode" else "Episodes"}"
+                    }
                     Text(
-                        text = "•   ${currentSeasonEpisodes.size} ${if (currentSeasonEpisodes.size == 1) "Episode" else "Episodes"}",
+                        text = countLabel,
                         color = Color.White.copy(alpha = 0.55f),
                         fontSize = 14.sp,
                         fontWeight = FontWeight.Medium,
@@ -456,11 +637,12 @@ fun DetailsEpisodeDesktopHeader(
             horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             if (currentSeasonEpisodes.isNotEmpty() && releasedEpisodesCount > 0) {
-                val badgeText = when {
-                    isSeasonWatched -> "✓ Season Watched"
-                    releasedEpisodesCount < currentSeasonEpisodes.size -> "Mark Released ($releasedEpisodesCount/${currentSeasonEpisodes.size})"
-                    else -> "Mark Season Watched"
-                }
+                val badgeText = resolveSeasonWatchBadgeText(
+                    isSeasonWatched = isSeasonWatched,
+                    releasedCount = releasedEpisodesCount,
+                    totalCount = currentSeasonEpisodes.size,
+                    isCompact = false,
+                )
                 DesktopActionBadge(
                     text = badgeText,
                     onClick = { onToggleSeasonWatched(currentSeasonEpisodes, !isSeasonWatched) },
@@ -487,6 +669,31 @@ fun DetailsEpisodeDesktopHeader(
                 onClick = onToggleSort,
                 minWidth = 70.dp,
             )
+
+            AnimatedContent(
+                targetState = isSearchExpanded || searchQuery.isNotEmpty(),
+                transitionSpec = { fadeIn(tween(150)) togetherWith fadeOut(tween(120)) },
+                label = "episodeSearchControl",
+            ) { expanded ->
+                if (expanded) {
+                    EpisodeSearchInputPill(
+                        query = searchQuery,
+                        isCompact = false,
+                        onQueryChange = onSearchQueryChange,
+                        onCollapse = { onSearchExpandedChange(false) },
+                        modifier = Modifier.width(210.dp),
+                    )
+                } else {
+                    DesktopIconButton(
+                        icon = Icons.Default.Search,
+                        contentDescription = "Find episode",
+                        onClick = { onSearchExpandedChange(true) },
+                        size = 40.dp,
+                        iconSize = 19.dp,
+                        isActive = false,
+                    )
+                }
+            }
 
             DesktopIconButton(
                 icon = when (currentMode) {

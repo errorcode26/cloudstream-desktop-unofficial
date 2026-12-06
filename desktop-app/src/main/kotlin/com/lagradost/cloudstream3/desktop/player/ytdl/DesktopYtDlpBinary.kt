@@ -36,15 +36,33 @@ class DesktopYtDlpBinary {
 
     fun downloadWithManager(onComplete: ((File) -> Unit)? = null): Job {
         val target = getBinaryFile()
-        val downloadUrl = getReleaseDownloadUrl()
+        val assetName = getExpectedAssetName()
+        var resolvedTag: String? = null
         return AppDownloadManager.startDownload(
             id = "ytdl",
             title = "yt-dlp Stream Resolver",
-            url = downloadUrl,
+            url = getReleaseDownloadUrl(),
             targetFile = target,
+            resolveSource = {
+                val source = UnifiedUpdateManager.resolveCompanionBinaryDownload(
+                    repoSlug = "yt-dlp/yt-dlp",
+                    expectedAssetName = assetName,
+                    requireChecksum = true,
+                )
+                resolvedTag = source.tag
+                AppDownloadManager.ResolvedDownload(
+                    url = source.downloadUrl,
+                    verifyTempFile = { tempFile ->
+                        val expected = source.expectedSha256
+                            ?: throw SecurityException("yt-dlp SHA-256 checksum missing for $assetName")
+                        UnifiedUpdateManager.verifyFileSha256OrThrow(tempFile, expected, "yt-dlp")
+                    },
+                )
+            },
             onComplete = { file ->
                 file.setExecutable(true)
-                val releaseTag = UnifiedUpdateManager.availableUpdates.value.firstOrNull { it.id == "ytdl" }?.newVersion
+                val releaseTag = resolvedTag
+                    ?: UnifiedUpdateManager.availableUpdates.value.firstOrNull { it.id == "ytdl" }?.newVersion
                     ?: UnifiedUpdateManager.DEFAULT_YTDL_VERSION
                 UnifiedUpdateManager.setYtDlpInstalledVersion(releaseTag)
                 AppLogger.i("DesktopYtDlpBinary", "yt-dlp installed successfully: version=$releaseTag, size=${file.length()} bytes")
@@ -53,14 +71,17 @@ class DesktopYtDlpBinary {
         )
     }
 
-    private fun getReleaseDownloadUrl(): String {
+    internal fun getExpectedAssetName(): String {
         return when (PlatformPaths.currentOS) {
-            PlatformPaths.OS.WINDOWS -> "https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp.exe"
-            PlatformPaths.OS.MACOS -> "https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp_macos"
-            PlatformPaths.OS.LINUX -> "https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp_linux"
-            else -> "https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp.exe"
+            PlatformPaths.OS.WINDOWS -> "yt-dlp.exe"
+            PlatformPaths.OS.MACOS -> "yt-dlp_macos"
+            PlatformPaths.OS.LINUX -> "yt-dlp_linux"
+            else -> "yt-dlp.exe"
         }
     }
+
+    private fun getReleaseDownloadUrl(): String =
+        "https://github.com/yt-dlp/yt-dlp/releases/latest/download/${getExpectedAssetName()}"
 
     companion object {
         fun isYouTubeUrl(url: String?): Boolean {

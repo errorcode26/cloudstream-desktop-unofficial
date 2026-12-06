@@ -7,7 +7,64 @@ import kotlinx.coroutines.delay
 import java.io.IOException
 import java.util.zip.ZipException
 
+internal enum class FailureCategory {
+    TRANSIENT,
+    DETERMINISTIC,
+    CANCELLED,
+}
+
 internal object ExtensionRetryUtils {
+
+    private val deterministicMessageMarkers = listOf(
+        "ClassNotFoundException",
+        "NoClassDefFoundError",
+        "VerifyError",
+        "ClassFormatError",
+        "UnsupportedClassVersionError",
+        "ZipException",
+        "SecurityException",
+        "NoSuchMethodError",
+        "NoSuchFieldError",
+        "IncompatibleClassChangeError",
+        "un-transpilable",
+        "no valid JAR was produced",
+        "disagrees with the update catalog",
+        "checksum mismatch",
+        "corrupted or not a valid ZIP",
+        "pluginClassName",
+        "SHA-256 mismatch",
+    )
+
+    fun isDeterministicErrorMessage(message: String?): Boolean {
+        val msg = message ?: return false
+        return deterministicMessageMarkers.any { marker -> msg.contains(marker, ignoreCase = true) }
+    }
+
+    fun classifyFailure(error: Throwable): FailureCategory {
+        if (error is CancellationException && error !is TimeoutCancellationException) {
+            return FailureCategory.CANCELLED
+        }
+        val deterministic = generateSequence(error) { it.cause }
+            .take(16)
+            .any { t ->
+                when (t) {
+                    is TimeoutCancellationException -> false
+                    is CancellationException -> false
+                    is PluginLoadFailureException -> t.isPermanent
+                    is SecurityException,
+                    is ZipException,
+                    is IllegalArgumentException,
+                    is LinkageError,
+                    is ClassNotFoundException -> true
+                    else -> isDeterministicErrorMessage(t.message)
+                }
+            }
+        if (deterministic) return FailureCategory.DETERMINISTIC
+        return if (isDefaultRetryable(error)) FailureCategory.TRANSIENT else FailureCategory.DETERMINISTIC
+    }
+
+    fun isDeterministicFailure(error: Throwable): Boolean =
+        classifyFailure(error) == FailureCategory.DETERMINISTIC
 
     fun isDefaultRetryable(error: Throwable): Boolean {
         return when (error) {
@@ -16,8 +73,13 @@ internal object ExtensionRetryUtils {
             is SecurityException -> false
             is ZipException -> false
             is IllegalArgumentException -> false
+            is LinkageError -> false
+            is ClassNotFoundException -> false
             is PluginLoadFailureException -> !error.isPermanent
-            is IOException -> true
+            is IOException -> {
+                val msg = error.message.orEmpty()
+                deterministicMessageMarkers.none { msg.contains(it, ignoreCase = true) }
+            }
             else -> {
                 val cause = error.cause
                 cause != null && cause !== error && isDefaultRetryable(cause)

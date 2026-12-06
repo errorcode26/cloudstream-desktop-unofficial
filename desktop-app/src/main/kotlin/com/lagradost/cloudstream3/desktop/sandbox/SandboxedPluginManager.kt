@@ -86,6 +86,12 @@ object SandboxedPluginManager : Closeable {
 
     internal suspend fun captureWorkerMemory() = activeHost?.captureWorkerMemory()
 
+    fun isPluginLoadedInWorker(jarFile: File): Boolean =
+        activeHost?.isJarLoadedInWorker(jarFile) == true
+
+    fun lookupProvidersForJar(jarFile: File): List<String> =
+        activeHost?.lookupProvidersForJar(jarFile).orEmpty()
+
     suspend fun loadPlugin(jarFile: File, forceRetry: Boolean = false): List<MainAPI> {
         return com.lagradost.cloudstream3.desktop.repo.PluginUpdateEngine.activateWithRollback(
             archive = jarFile,

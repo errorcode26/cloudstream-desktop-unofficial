@@ -172,6 +172,7 @@ object ProfileExtensionStore {
         description: String? = null,
         expectedHash: String? = null,
         deleteStagedOnHit: Boolean = true,
+        deferBlobSweep: Boolean = false,
     ): CasInstallResult = mutex.withLock {
         require(stagedArchive.isFile && stagedArchive.length() > 0L) {
             "Staged extension archive does not exist or is empty: ${stagedArchive.absolutePath}"
@@ -236,7 +237,7 @@ object ProfileExtensionStore {
         )
         upsertProfileExtensionLocked(profileId, entry)
 
-        if (previousForInternal != null && !previousForInternal.sha256.equals(actualHash, ignoreCase = true)) {
+        if (!deferBlobSweep && previousForInternal != null && !previousForInternal.sha256.equals(actualHash, ignoreCase = true)) {
             sweepUnreferencedBlobsLocked()
         }
 
@@ -265,6 +266,9 @@ object ProfileExtensionStore {
         }
         if (remaining.size != current.size) {
             writeProfileExtensionsLocked(profileId, remaining)
+        }
+        targetNames.forEach { name ->
+            ExtensionUpdateCoordinator.clearRejection(ExtensionUpdateCoordinator.casLedgerKey(profileId, name))
         }
         sweepUnreferencedBlobsLocked()
     }
