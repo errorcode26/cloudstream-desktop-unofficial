@@ -275,4 +275,102 @@ class UnifiedUpdateManagerE2ETest {
             server.shutdown()
         }
     }
+
+    @Test
+    fun `fetchReleaseHistory handles nullable fields, 304 ETag cache, and 403 rate limit Atom fallback`() = runBlocking {
+        var mode = "nullable_ok"
+        var lastIfNoneMatch: String? = null
+        var lastUserAgent: String? = null
+
+        val server = MockWebServer()
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                val p = request.path ?: ""
+                if (p.startsWith("/repos/${AppConfig.GITHUB_REPO}/releases")) {
+                    lastIfNoneMatch = request.getHeader("If-None-Match")
+                    lastUserAgent = request.getHeader("User-Agent")
+                    return when (mode) {
+                        "nullable_ok" -> MockResponse()
+                            .setResponseCode(200)
+                            .addHeader("ETag", "\"etag-v1\"")
+                            .setBody(
+                                """
+                                [
+                                  {
+                                    "tag_name": "v1.2.3",
+                                    "name": null,
+                                    "body": "Release body",
+                                    "html_url": "https://example.invalid/releases/tag/v1.2.3",
+                                    "published_at": null,
+                                    "draft": false,
+                                    "assets": []
+                                  }
+                                ]
+                                """.trimIndent(),
+                            )
+                        "not_modified" -> if (lastIfNoneMatch == "\"etag-v1\"") {
+                            MockResponse().setResponseCode(304)
+                        } else {
+                            MockResponse().setResponseCode(500)
+                        }
+                        "rate_limited" -> MockResponse()
+                            .setResponseCode(403)
+                            .addHeader("X-RateLimit-Remaining", "0")
+                            .addHeader("X-RateLimit-Reset", "1796577218")
+                            .setBody("""{"message":"API rate limit exceeded"}""")
+                        else -> MockResponse().setResponseCode(500)
+                    }
+                }
+                if (p == "/${AppConfig.GITHUB_REPO}/releases.atom") {
+                    return MockResponse().setResponseCode(200).setBody(
+                        """
+                        <?xml version="1.0" encoding="UTF-8"?>
+                        <feed xmlns="http://www.w3.org/2005/Atom">
+                          <entry>
+                            <id>tag:github.com,2008:Repository/1/v2.0.0</id>
+                            <updated>2026-12-06T12:00:00Z</updated>
+                            <link rel="alternate" type="text/html" href="https://github.com/${AppConfig.GITHUB_REPO}/releases/tag/v2.0.0"/>
+                            <title>v2.0.0 Atom Release</title>
+                            <content type="html">&lt;ul&gt;&lt;li&gt;Added fallback&lt;/li&gt;&lt;/ul&gt;</content>
+                          </entry>
+                        </feed>
+                        """.trimIndent(),
+                    )
+                }
+                return MockResponse().setResponseCode(404)
+            }
+        }
+        server.start()
+        try {
+            val baseUrl = server.url("/").toString().trimEnd('/')
+            UnifiedUpdateManager.githubApiBaseUrl = baseUrl
+            UnifiedUpdateManager.githubWebBaseUrl = baseUrl
+
+            // 1. Nullable name & published_at deserialize cleanly and set User-Agent + ETag
+            val initial = UnifiedUpdateManager.fetchReleaseHistory(force = true)
+            assertEquals(1, initial.size)
+            assertEquals("v1.2.3", initial.first().tag_name)
+            assertNull(UnifiedUpdateManager.releaseHistoryError.value)
+            assertTrue(lastUserAgent?.startsWith("CloudStream-Desktop/") == true)
+
+            // 2. Subsequent force-refresh sends If-None-Match and reuses cached JSON on 304
+            mode = "not_modified"
+            val cached304 = UnifiedUpdateManager.fetchReleaseHistory(force = true)
+            assertEquals("\"etag-v1\"", lastIfNoneMatch)
+            assertEquals(1, cached304.size)
+            assertEquals("v1.2.3", cached304.first().tag_name)
+            assertNull(UnifiedUpdateManager.releaseHistoryError.value)
+
+            // 3. HTTP 403 rate limit falls back cleanly to Atom feed and populates diagnostic banner
+            mode = "rate_limited"
+            val fallback = UnifiedUpdateManager.fetchReleaseHistory(force = true)
+            assertEquals(1, fallback.size)
+            assertEquals("v2.0.0", fallback.first().tag_name)
+            assertEquals("v2.0.0 Atom Release", fallback.first().name)
+            assertTrue(fallback.first().body?.contains("Added fallback") == true)
+            assertTrue(UnifiedUpdateManager.releaseHistoryError.value?.contains("rate limit") == true)
+        } finally {
+            server.shutdown()
+        }
+    }
 }

@@ -22,11 +22,19 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import org.w3c.dom.Element
+import org.xml.sax.InputSource
 import java.awt.Desktop
 import java.io.File
+import java.io.StringReader
 import java.net.URI
 import java.security.MessageDigest
+import java.time.Instant
+import java.time.ZoneOffset
+import java.time.format.DateTimeFormatter
 import java.util.Locale
+import javax.xml.XMLConstants
+import javax.xml.parsers.DocumentBuilderFactory
 
 enum class UpdateType {
     APP_CLIENT,
@@ -66,10 +74,10 @@ data class CompanionBinarySource(
 @JsonIgnoreProperties(ignoreUnknown = true)
 data class GitHubApiRelease(
     val tag_name: String,
-    val name: String,
-    val body: String?,
+    val name: String? = null,
+    val body: String? = null,
     val html_url: String,
-    val published_at: String,
+    val published_at: String? = null,
     val prerelease: Boolean = false,
     val draft: Boolean = false,
     val assets: List<GitHubAsset> = emptyList(),
@@ -81,6 +89,8 @@ object UnifiedUpdateManager {
     const val PREF_YTDL_VERSION = "YTDL_INSTALLED_VERSION"
     const val DEFAULT_YTDL_VERSION = "2025.01.26"
     const val PREF_IGNORED_UPDATE_PREFIX = "pref_ignored_update_"
+    private const val PREF_RELEASE_HISTORY_ETAG = "PREF_RELEASE_HISTORY_ETAG"
+    private const val PREF_RELEASE_HISTORY_JSON = "PREF_RELEASE_HISTORY_JSON"
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val client: OkHttpClient get() = com.lagradost.cloudstream3.app.baseClient
@@ -90,15 +100,20 @@ object UnifiedUpdateManager {
     internal var githubApiBaseUrl: String = "https://api.github.com"
 
     @Volatile
+    internal var githubWebBaseUrl: String = "https://github.com"
+
+    @Volatile
     internal var appVersionOverride: String? = null
 
     internal fun resetForTesting() {
         githubApiBaseUrl = "https://api.github.com"
+        githubWebBaseUrl = "https://github.com"
         appVersionOverride = null
         hasCheckedInitial = false
         _availableUpdates.value = emptyList()
         _activeDialogUpdate.value = null
         _releaseHistory.value = emptyList()
+        _releaseHistoryError.value = null
         _isFetchingHistory.value = false
     }
 
@@ -111,8 +126,24 @@ object UnifiedUpdateManager {
     private val _releaseHistory = MutableStateFlow<List<GitHubApiRelease>>(emptyList())
     val releaseHistory: StateFlow<List<GitHubApiRelease>> = _releaseHistory.asStateFlow()
 
+    private val _releaseHistoryError = MutableStateFlow<String?>(null)
+    val releaseHistoryError: StateFlow<String?> = _releaseHistoryError.asStateFlow()
+
     private val _isFetchingHistory = MutableStateFlow(false)
     val isFetchingHistory: StateFlow<Boolean> = _isFetchingHistory.asStateFlow()
+
+    private fun githubApiRequest(url: String, etag: String? = null): Request {
+        return Request.Builder()
+            .url(url)
+            .header("Accept", "application/vnd.github.v3+json")
+            .header("User-Agent", "CloudStream-Desktop/${AppConfig.APP_VERSION}")
+            .apply {
+                if (!etag.isNullOrBlank()) {
+                    header("If-None-Match", etag)
+                }
+            }
+            .build()
+    }
 
     fun resolveInstallerAsset(
         release: GitHubApiRelease,
@@ -136,36 +167,225 @@ object UnifiedUpdateManager {
     suspend fun fetchReleaseHistory(force: Boolean = false): List<GitHubApiRelease> = withContext(Dispatchers.IO) {
         if (!force && _releaseHistory.value.isNotEmpty()) return@withContext _releaseHistory.value
         _isFetchingHistory.value = true
+        val cachedList = loadCachedReleaseHistory()
+        var failureReason: String? = null
+
         try {
             val url = "$githubApiBaseUrl/repos/${AppConfig.GITHUB_REPO}/releases?per_page=30"
-            val req = Request.Builder()
-                .url(url)
-                .header("Accept", "application/vnd.github.v3+json")
-                .build()
+            val savedEtag = DesktopDataStore.getKey<String>(PREF_RELEASE_HISTORY_ETAG)
+            val req = githubApiRequest(url, etag = if (cachedList.isNotEmpty()) savedEtag else null)
 
             client.newCall(req).execute().use { response ->
-                if (response.isSuccessful) {
-                    val body = response.body.string()
-                    val list = mapper.readValue<List<GitHubApiRelease>>(body).filterNot { it.draft }
-                    _releaseHistory.value = list
-                    return@withContext list
+                when {
+                    response.code == 304 && cachedList.isNotEmpty() -> {
+                        _releaseHistory.value = cachedList
+                        _releaseHistoryError.value = null
+                        return@withContext cachedList
+                    }
+                    response.isSuccessful -> {
+                        val body = response.body.string()
+                        val list = mapper.readValue<List<GitHubApiRelease>>(body).filterNot { it.draft }
+                        response.header("ETag")?.takeIf { it.isNotBlank() }?.let { etag ->
+                            DesktopDataStore.setKey(PREF_RELEASE_HISTORY_ETAG, etag)
+                        }
+                        DesktopDataStore.setKey(PREF_RELEASE_HISTORY_JSON, body)
+                        _releaseHistory.value = list
+                        _releaseHistoryError.value = null
+                        return@withContext list
+                    }
+                    else -> {
+                        val rateRemaining = response.header("X-RateLimit-Remaining")
+                        val rateReset = response.header("X-RateLimit-Reset")?.toLongOrNull()
+                        val errorBody = runCatching { response.body.string() }.getOrNull().orEmpty()
+                        failureReason = formatGitHubHttpError(response.code, rateRemaining, rateReset)
+                        AppLogger.w(
+                            "UnifiedUpdateManager fetchReleaseHistory HTTP ${response.code} " +
+                                "(remaining=$rateRemaining): ${errorBody.take(240)}",
+                        )
+                    }
                 }
             }
         } catch (t: Throwable) {
+            failureReason = "Network error while contacting GitHub (${t.message ?: t::class.simpleName})."
             AppLogger.e("UnifiedUpdateManager fetchReleaseHistory error: ${t.message}", t)
         } finally {
             _isFetchingHistory.value = false
         }
+
+        // Fall back to GitHub's Atom feed (independent of the api.github.com IP quota) or local disk cache.
+        val atomFallback = fetchReleasesAtomFallback()
+        if (atomFallback.isNotEmpty()) {
+            _releaseHistory.value = atomFallback
+            _releaseHistoryError.value = if (failureReason != null) {
+                "$failureReason Showing releases via Atom feed."
+            } else {
+                null
+            }
+            return@withContext atomFallback
+        }
+
+        if (cachedList.isNotEmpty()) {
+            _releaseHistory.value = cachedList
+            _releaseHistoryError.value = failureReason?.let { "$it Showing cached history." }
+            return@withContext cachedList
+        }
+
+        _releaseHistoryError.value = failureReason
         _releaseHistory.value
+    }
+
+    private fun loadCachedReleaseHistory(): List<GitHubApiRelease> {
+        val raw = DesktopDataStore.getKey<String>(PREF_RELEASE_HISTORY_JSON) ?: return emptyList()
+        return try {
+            mapper.readValue<List<GitHubApiRelease>>(raw).filterNot { it.draft }
+        } catch (t: Throwable) {
+            AppLogger.w("UnifiedUpdateManager: Discarding unreadable cached release history (${t.message})")
+            emptyList()
+        }
+    }
+
+    private fun formatGitHubHttpError(code: Int, rateRemaining: String?, resetEpochSec: Long?): String {
+        if (code == 403 && rateRemaining == "0") {
+            val resetText = resetEpochSec?.let { epoch ->
+                DateTimeFormatter.ofPattern("HH:mm 'UTC'").withZone(ZoneOffset.UTC).format(Instant.ofEpochSecond(epoch))
+            }
+            return if (resetText != null) {
+                "GitHub API rate limit reached for this network IP (resets at $resetText)."
+            } else {
+                "GitHub API rate limit reached for this network IP."
+            }
+        }
+        return "GitHub API returned HTTP $code."
+    }
+
+    private fun fetchReleasesAtomFallback(): List<GitHubApiRelease> {
+        return try {
+            val atomUrl = "$githubWebBaseUrl/${AppConfig.GITHUB_REPO}/releases.atom"
+            val req = Request.Builder()
+                .url(atomUrl)
+                .header("Accept", "application/atom+xml, application/xml, text/xml")
+                .header("User-Agent", "CloudStream-Desktop/${AppConfig.APP_VERSION}")
+                .build()
+            client.newCall(req).execute().use { response ->
+                if (!response.isSuccessful) {
+                    AppLogger.w("UnifiedUpdateManager releases.atom HTTP ${response.code}")
+                    return emptyList()
+                }
+                parseReleasesAtom(response.body.string())
+            }
+        } catch (t: Throwable) {
+            AppLogger.w("UnifiedUpdateManager releases.atom fallback failed: ${t.message}")
+            emptyList()
+        }
+    }
+
+    internal fun parseReleasesAtom(xmlBody: String): List<GitHubApiRelease> {
+        if (xmlBody.isBlank()) return emptyList()
+        return try {
+            val factory = DocumentBuilderFactory.newInstance().apply {
+                isNamespaceAware = true
+                setFeature(XMLConstants.FEATURE_SECURE_PROCESSING, true)
+                setFeature("http://apache.org/xml/features/disallow-doctype-decl", true)
+                setFeature("http://xml.org/sax/features/external-general-entities", false)
+                setFeature("http://xml.org/sax/features/external-parameter-entities", false)
+                isExpandEntityReferences = false
+            }
+            val doc = factory.newDocumentBuilder().parse(InputSource(StringReader(xmlBody)))
+            val entries = doc.getElementsByTagNameNS("*", "entry")
+            val results = mutableListOf<GitHubApiRelease>()
+            for (i in 0 until entries.length) {
+                val entry = entries.item(i) as? Element ?: continue
+                var htmlUrl = ""
+                val links = entry.getElementsByTagNameNS("*", "link")
+                for (j in 0 until links.length) {
+                    val linkEl = links.item(j) as? Element ?: continue
+                    val rel = linkEl.getAttribute("rel")
+                    val href = linkEl.getAttribute("href")
+                    if (href.isNotBlank() && (rel.isBlank() || rel == "alternate")) {
+                        htmlUrl = href
+                        break
+                    }
+                }
+                val idText = entry.getElementsByTagNameNS("*", "id").item(0)?.textContent?.trim().orEmpty()
+                val tag = when {
+                    htmlUrl.contains("/releases/tag/") -> htmlUrl.substringAfterLast("/releases/tag/")
+                    idText.contains('/') -> idText.substringAfterLast('/')
+                    else -> ""
+                }.trim()
+                if (tag.isBlank()) continue
+
+                val title = entry.getElementsByTagNameNS("*", "title").item(0)?.textContent?.trim()
+                val updated = entry.getElementsByTagNameNS("*", "updated").item(0)?.textContent?.trim()
+                val contentHtml = entry.getElementsByTagNameNS("*", "content").item(0)?.textContent
+                val resolvedHtmlUrl = htmlUrl.ifBlank { "$githubWebBaseUrl/${AppConfig.GITHUB_REPO}/releases/tag/$tag" }
+                results += GitHubApiRelease(
+                    tag_name = tag,
+                    name = title?.ifBlank { tag } ?: tag,
+                    body = contentHtml?.let(::atomHtmlToPlainText),
+                    html_url = resolvedHtmlUrl,
+                    published_at = updated,
+                    prerelease = tag.contains('-'),
+                    draft = false,
+                    assets = emptyList(),
+                )
+            }
+            results
+        } catch (t: Throwable) {
+            AppLogger.w("UnifiedUpdateManager parseReleasesAtom failed: ${t.message}")
+            emptyList()
+        }
+    }
+
+    private fun atomHtmlToPlainText(html: String): String {
+        val withBreaks = html
+            .replace(Regex("(?i)<br\\s*/?>"), "\n")
+            .replace(Regex("(?i)<li[^>]*>"), "\n• ")
+            .replace(Regex("(?i)</(p|div|h[1-6]|tr|ul|ol)>"), "\n")
+            .replace(Regex("<[^>]+>"), "")
+        return withBreaks
+            .replace("&amp;", "&")
+            .replace("&lt;", "<")
+            .replace("&gt;", ">")
+            .replace("&quot;", "\"")
+            .replace("&#39;", "'")
+            .replace("&apos;", "'")
+            .replace("&nbsp;", " ")
+            .replace(Regex("\n{3,}"), "\n\n")
+            .trim()
     }
 
     fun installRelease(release: GitHubApiRelease) {
         scope.launch {
-            val installerAsset = resolveInstallerAsset(release)
-            val downloadUrl = installerAsset?.browser_download_url ?: release.html_url
-            val expectedSha256 = if (installerAsset != null) {
+            var installerAsset = resolveInstallerAsset(release)
+            var downloadUrl = installerAsset?.browser_download_url ?: release.html_url
+            var expectedSha256 = if (installerAsset != null) {
                 fetchReleaseChecksum(release, installerAsset.name)
             } else null
+
+            // Releases loaded from Atom fallback have no inline asset list; resolve from direct release checksums.
+            if (installerAsset == null) {
+                val expectedAssetName = getAppInstallerFile(release.tag_name).name
+                val directChecksumsUrl = "$githubWebBaseUrl/${AppConfig.GITHUB_REPO}/releases/download/${release.tag_name}/checksums.txt"
+                val directSha = runCatching {
+                    val req = Request.Builder()
+                        .url(directChecksumsUrl)
+                        .header("User-Agent", "CloudStream-Desktop/${AppConfig.APP_VERSION}")
+                        .build()
+                    client.newCall(req).execute().use { resp ->
+                        if (resp.isSuccessful) parseSha256(resp.body.string(), expectedAssetName) else null
+                    }
+                }.getOrNull()
+
+                if (!directSha.isNullOrBlank()) {
+                    installerAsset = GitHubAsset(
+                        name = expectedAssetName,
+                        browser_download_url = "$githubWebBaseUrl/${AppConfig.GITHUB_REPO}/releases/download/${release.tag_name}/$expectedAssetName",
+                    )
+                    downloadUrl = installerAsset.browser_download_url
+                    expectedSha256 = directSha
+                }
+            }
+
             val update = PendingUpdate(
                 id = "app_client_${release.tag_name}",
                 type = UpdateType.APP_CLIENT,
@@ -256,10 +476,7 @@ object UnifiedUpdateManager {
     suspend fun checkAppUpdate(force: Boolean = false): PendingUpdate? = withContext(Dispatchers.IO) {
         try {
             val url = "$githubApiBaseUrl/repos/${AppConfig.GITHUB_REPO}/releases?per_page=5"
-            val req = Request.Builder()
-                .url(url)
-                .header("Accept", "application/vnd.github.v3+json")
-                .build()
+            val req = githubApiRequest(url)
 
             client.newCall(req).execute().use { response ->
                 if (response.isSuccessful) {
@@ -311,10 +528,7 @@ object UnifiedUpdateManager {
     suspend fun checkTorrServerUpdate(force: Boolean = false): PendingUpdate? = withContext(Dispatchers.IO) {
         try {
             val url = "$githubApiBaseUrl/repos/YouROK/TorrServer/releases/latest"
-            val req = Request.Builder()
-                .url(url)
-                .header("Accept", "application/vnd.github.v3+json")
-                .build()
+            val req = githubApiRequest(url)
 
             client.newCall(req).execute().use { response ->
                 if (response.isSuccessful) {
@@ -355,10 +569,7 @@ object UnifiedUpdateManager {
     suspend fun checkYtDlpUpdate(force: Boolean = false): PendingUpdate? = withContext(Dispatchers.IO) {
         try {
             val url = "$githubApiBaseUrl/repos/yt-dlp/yt-dlp/releases/latest"
-            val req = Request.Builder()
-                .url(url)
-                .header("Accept", "application/vnd.github.v3+json")
-                .build()
+            val req = githubApiRequest(url)
 
             client.newCall(req).execute().use { response ->
                 if (response.isSuccessful) {
@@ -470,10 +681,7 @@ object UnifiedUpdateManager {
         requireChecksum: Boolean,
     ): CompanionBinarySource {
         val url = "$githubApiBaseUrl/repos/$repoSlug/releases/latest"
-        val req = Request.Builder()
-            .url(url)
-            .header("Accept", "application/vnd.github.v3+json")
-            .build()
+        val req = githubApiRequest(url)
 
         client.newCall(req).execute().use { response ->
             if (!response.isSuccessful) {

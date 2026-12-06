@@ -36,6 +36,7 @@ fun ReleaseHistoryDialog(
 
     val scope = rememberCoroutineScope()
     val releaseHistory by UnifiedUpdateManager.releaseHistory.collectAsState()
+    val releaseHistoryError by UnifiedUpdateManager.releaseHistoryError.collectAsState()
     val isFetching by UnifiedUpdateManager.isFetchingHistory.collectAsState()
 
     var pendingRollbackRelease by remember { mutableStateOf<GitHubApiRelease?>(null) }
@@ -160,7 +161,7 @@ fun ReleaseHistoryDialog(
                         verticalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
                         Text(
-                            "Could not retrieve release history from GitHub.",
+                            releaseHistoryError ?: "No published releases found on GitHub.",
                             style = MaterialTheme.typography.bodyLarge,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
@@ -176,10 +177,27 @@ fun ReleaseHistoryDialog(
                     }
                 }
             } else {
-                LazyColumn(
-                    modifier = Modifier.fillMaxSize(),
-                    verticalArrangement = Arrangement.spacedBy(12.dp),
-                ) {
+                Column(modifier = Modifier.fillMaxSize()) {
+                    if (!releaseHistoryError.isNullOrBlank()) {
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f)),
+                            modifier = Modifier.fillMaxWidth().padding(bottom = 12.dp),
+                        ) {
+                            Text(
+                                text = releaseHistoryError!!,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                            )
+                        }
+                    }
+
+                    LazyColumn(
+                        modifier = Modifier.weight(1f).fillMaxWidth(),
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
                     items(releaseHistory, key = { it.tag_name }) { release ->
                         val semverCmp = UnifiedUpdateManager.compareSemVer(release.tag_name, currentVersion)
                         val isCurrent = semverCmp == 0
@@ -216,7 +234,7 @@ fun ReleaseHistoryDialog(
                                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                                         ) {
                                             Text(
-                                                text = release.name.ifBlank { release.tag_name },
+                                                text = release.name.orEmpty().ifBlank { release.tag_name },
                                                 style = MaterialTheme.typography.titleMedium,
                                                 fontWeight = FontWeight.Bold,
                                                 color = MaterialTheme.colorScheme.onSurface,
@@ -274,8 +292,9 @@ fun ReleaseHistoryDialog(
                                         }
 
                                         Spacer(modifier = Modifier.height(2.dp))
+                                        val publishedDate = release.published_at.orEmpty().substringBefore('T').ifBlank { "Unknown" }
                                         Text(
-                                            text = "Tag: ${release.tag_name} • Published: ${release.published_at.substringBefore('T')}",
+                                            text = "Tag: ${release.tag_name} • Published: $publishedDate",
                                             style = MaterialTheme.typography.bodySmall,
                                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                                         )
@@ -394,6 +413,7 @@ fun ReleaseHistoryDialog(
                             }
                         }
                     }
+                }
                 }
             }
         }
