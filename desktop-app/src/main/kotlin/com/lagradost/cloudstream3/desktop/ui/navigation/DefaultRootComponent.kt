@@ -176,6 +176,7 @@ class DefaultRootComponent(
             )
         }
 
+    @OptIn(com.arkivanov.decompose.DelicateDecomposeApi::class)
     override fun push(config: Config) {
         navigation.push(config)
     }

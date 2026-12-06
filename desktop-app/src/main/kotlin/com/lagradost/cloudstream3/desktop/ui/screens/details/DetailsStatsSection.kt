@@ -556,7 +556,7 @@ private fun formatCountry(raw: String): String {
         .map { it.trim() }
         .map { code ->
             if (code.length == 2) {
-                val display = java.util.Locale("", code).displayCountry
+                val display = java.util.Locale.of("", code).displayCountry
                 if (display.isNotBlank() && !display.equals(code, ignoreCase = true)) display else code
             } else {
                 code

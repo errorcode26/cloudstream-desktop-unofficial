@@ -492,7 +492,7 @@ class SearchViewModel(
     }
 
     private fun openProviderPicker(item: ExploreItem) {
-        val sameTitle = uiState.value.run { selectedItemForMatch?.id == item.id && selectedItemForMatch?.type == item.type }
+        val sameTitle = uiState.value.run { selectedItemForMatch?.id == item.id && selectedItemForMatch.type == item.type }
         val previousSearch = providerSearchJob
         if (sameTitle && previousSearch?.isActive == true) return
         updateState {

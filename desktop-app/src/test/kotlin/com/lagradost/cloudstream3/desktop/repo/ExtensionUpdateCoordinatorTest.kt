@@ -140,13 +140,16 @@ class ExtensionUpdateCoordinatorTest {
 
         flightEntered.await()
 
+        val waiterEntered = CompletableDeferred<Unit>()
         val waitJob = async(Dispatchers.Default) {
             ExtensionUpdateCoordinator.awaitIfUpdating(listOf(providerKey)) { flight ->
                 toastWaitCount.incrementAndGet()
                 assertEquals("Sample Ext", flight.displayName)
+                waiterEntered.complete(Unit)
             }
         }
 
+        waiterEntered.await()
         releaseFlight.complete(Unit)
         assertTrue(waitJob.await())
         assertTrue(updateJob.await())

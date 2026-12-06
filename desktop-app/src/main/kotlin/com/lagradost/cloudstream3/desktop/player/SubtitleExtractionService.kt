@@ -179,7 +179,7 @@ object SubtitleExtractionService {
                     AppLogger.w(TAG, "Failed to fetch subtitle at $url (status: ${resp.code})")
                     return@withContext null
                 }
-                resp.body?.bytes() ?: return@withContext null
+                resp.body.bytes()
             } else if (url.startsWith("file://", ignoreCase = true)) {
                 val f = File(URI(url))
                 if (!f.exists()) return@withContext null

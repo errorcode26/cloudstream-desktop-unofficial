@@ -349,7 +349,7 @@ object TvMazeMetadataProvider : MetadataProvider {
 
                         tvmazeCast.forEach { member ->
                             val actorName = member.person?.name?.trim() ?: return@forEach
-                            val actorImage = member.person?.image?.original ?: member.person?.image?.medium
+                            val actorImage = member.person.image?.original ?: member.person.image?.medium
 
                             if (!existingActorNames.contains(actorName.lowercase())) {
                                 currentActors.add(

@@ -74,7 +74,7 @@ internal fun cleanTrackDisplayName(
     val cleanLang = rawLang?.trim()?.lowercase()
     val resolvedLang = if (!cleanLang.isNullOrBlank()) {
         ISO_639_LANG_MAP[cleanLang] ?: try {
-            val loc = java.util.Locale(cleanLang)
+            val loc = java.util.Locale.of(cleanLang)
             val d = loc.getDisplayLanguage(java.util.Locale.ENGLISH)
             if (d.isNotBlank() && !d.equals(cleanLang, ignoreCase = true)) d else cleanLang.uppercase()
         } catch (_: Throwable) {

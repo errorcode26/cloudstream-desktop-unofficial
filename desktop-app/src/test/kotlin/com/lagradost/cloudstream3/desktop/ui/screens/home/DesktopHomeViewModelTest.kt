@@ -147,7 +147,7 @@ class DesktopHomeViewModelTest {
         assertFalse(catState.isLoading)
         assertNull(catState.error)
         assertNotNull(catState.response)
-        assertEquals(1, catState.response!!.items.size)
+        assertEquals(1, catState.response.items.size)
     }
 
     @Test

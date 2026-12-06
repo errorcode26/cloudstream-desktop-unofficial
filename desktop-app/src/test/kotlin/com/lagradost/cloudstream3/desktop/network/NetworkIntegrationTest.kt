@@ -120,8 +120,7 @@ class NetworkIntegrationTest {
 
         // Should normalize without throwing CertificateException: Unknown authType: GENERIC
         val dummyTrustManager = AuthorityCertificateTrust.wrap(trustManager)
-        val dummyWrap = dummyTrustManager as? X509ExtendedTrustManager
-        assertNotNull(dummyWrap)
+        assertNotNull(dummyTrustManager)
     }
 
     @Test

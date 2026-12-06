@@ -72,8 +72,8 @@ class SettingsViewModelTest {
 
         entries.forEach { provider ->
             assertTrue(provider.title.isNotBlank(), "Provider title must be non-blank")
-            if (provider.url != null) {
-                assertTrue(provider.url!!.isNotBlank(), "Provider URL when present must be non-blank")
+            provider.url?.let { url ->
+                assertTrue(url.isNotBlank(), "Provider URL when present must be non-blank")
             }
         }
 
@@ -165,8 +165,8 @@ class SettingsViewModelTest {
         val successState = testingState.copy(isTesting = false, result = successResult)
         assertFalse(successState.isTesting)
         assertTrue(successState.result?.isSuccess == true)
-        assertEquals(24L, successState.result?.latencyMs)
-        assertEquals("1.1.1.1", successState.result?.resolvedIp)
+        assertEquals(24L, successState.result.latencyMs)
+        assertEquals("1.1.1.1", successState.result.resolvedIp)
 
         val failResult = DnsTestResult(isSuccess = false, latencyMs = 3000L, errorMessage = "Timeout")
         val failState = testingState.copy(isTesting = false, result = failResult)

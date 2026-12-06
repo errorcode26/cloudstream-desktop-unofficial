@@ -555,7 +555,7 @@ internal fun DetailsMetadata(
                                         end = if (isNarrowBtn) 10.dp else 14.dp,
                                     ),
                                 ) {
-                                    if (showTrackerPills && trackersUiState != null) {
+                                    if (showTrackerPills) {
                                         DetailsTrackersHeroCluster(
                                             trackersState = trackersUiState,
                                             isButtonsNarrow = isNarrowBtn,

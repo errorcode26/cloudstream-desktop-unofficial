@@ -50,7 +50,7 @@ object AppUpdater {
                     .build()
                 client.newCall(request).execute().use { response ->
                     if (response.isSuccessful) {
-                        response.body?.string()?.let { bodyString ->
+                        response.body.string().let { bodyString ->
                             val releases = mapper.readValue<List<GitHubRelease>>(bodyString)
                             val release = releases.firstOrNull { !it.draft } ?: return@use
                             val remoteVersion = release.tag_name.removePrefix("v")

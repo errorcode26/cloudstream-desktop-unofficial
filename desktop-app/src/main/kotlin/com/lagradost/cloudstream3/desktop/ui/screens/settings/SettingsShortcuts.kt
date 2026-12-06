@@ -6,6 +6,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.*
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -52,7 +53,7 @@ fun SettingsShortcutsScreen() {
                     ShortcutEntry(listOf("Ctrl", "U"), "Play Network Stream (M3U8 / MPD / Direct URL)", "Global", Icons.Default.Link),
                     ShortcutEntry(listOf("F12"), "Toggle Developer Studio Inspector", "Global", Icons.Default.Code),
                     ShortcutEntry(listOf("Esc"), "Close Overlay / Back / Exit Fullscreen", "Global", Icons.Default.Close),
-                    ShortcutEntry(listOf("Alt", "←"), "Navigate Back in Settings Sub-screens", "Settings", Icons.Default.ArrowBack),
+                    ShortcutEntry(listOf("Alt", "←"), "Navigate Back in Settings Sub-screens", "Settings", Icons.AutoMirrored.Filled.ArrowBack),
                     ShortcutEntry(listOf("F1"), "Open Keyboard Shortcuts Reference", "Global", Icons.Default.Keyboard),
                 ),
             ),
@@ -70,9 +71,9 @@ fun SettingsShortcutsScreen() {
                     ShortcutEntry(listOf("Mouse 5"), "Thumb Forward Button (+10s Seek)", "Player", Icons.Default.Mouse),
                     ShortcutEntry(listOf("Hold Click"), "2x Turbo Playback Speed Boost", "Player", Icons.Default.Speed),
                     ShortcutEntry(listOf("Double Click"), "Toggle Fullscreen Mode", "Player", Icons.Default.Fullscreen),
-                    ShortcutEntry(listOf("↑"), "Volume Up (+5%)", "Player", Icons.Default.VolumeUp),
-                    ShortcutEntry(listOf("↓"), "Volume Down (-5%)", "Player", Icons.Default.VolumeDown),
-                    ShortcutEntry(listOf("M"), "Mute / Unmute Audio", "Player", Icons.Default.VolumeOff),
+                    ShortcutEntry(listOf("↑"), "Volume Up (+5%)", "Player", Icons.AutoMirrored.Filled.VolumeUp),
+                    ShortcutEntry(listOf("↓"), "Volume Down (-5%)", "Player", Icons.AutoMirrored.Filled.VolumeDown),
+                    ShortcutEntry(listOf("M"), "Mute / Unmute Audio", "Player", Icons.AutoMirrored.Filled.VolumeOff),
                     ShortcutEntry(listOf("S"), "Take Clean Screenshot to Pictures", "Player", Icons.Default.CameraAlt),
                     ShortcutEntry(listOf("C"), "Toggle Subtitles On / Off", "Player", Icons.Default.Subtitles),
                     ShortcutEntry(listOf("["), "Decrease Playback Speed (-0.25x)", "Player", Icons.Default.Speed),
@@ -90,8 +91,8 @@ fun SettingsShortcutsScreen() {
                 shortcuts = listOf(
                     ShortcutEntry(listOf("/"), "Quick Focus Search Input", "Navigation", Icons.Default.Search),
                     ShortcutEntry(listOf("Ctrl", "F"), "Open Global Media Finder", "Navigation", Icons.Default.Search),
-                    ShortcutEntry(listOf("Tab"), "Navigate Focus Forward", "Navigation", Icons.Default.KeyboardTab),
-                    ShortcutEntry(listOf("Shift", "Tab"), "Navigate Focus Backward", "Navigation", Icons.Default.KeyboardTab),
+                    ShortcutEntry(listOf("Tab"), "Navigate Focus Forward", "Navigation", Icons.AutoMirrored.Filled.KeyboardTab),
+                    ShortcutEntry(listOf("Shift", "Tab"), "Navigate Focus Backward", "Navigation", Icons.AutoMirrored.Filled.KeyboardTab),
                     ShortcutEntry(listOf("Enter"), "Activate / Play Selected Item", "Navigation", Icons.Default.Check),
                 ),
             ),

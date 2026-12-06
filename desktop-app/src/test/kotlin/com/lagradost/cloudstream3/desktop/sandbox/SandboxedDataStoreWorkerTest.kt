@@ -38,7 +38,7 @@ class SandboxedDataStoreWorkerTest {
 
     @Test
     fun testTypedMissingKeyReturnsNullWithoutSQLiteAccess() {
-        val result = DesktopDataStore.getKey("non_existent_typed_key", Integer::class.java)
+        val result = DesktopDataStore.getKey("non_existent_typed_key", Int::class.javaObjectType)
         assertNull(result, "Typed missing key in worker mode should return null without invoking SQLite")
     }
 
