@@ -721,11 +721,13 @@ private fun HeroCardDetailsOverlay(
                     if (!logoFailed) {
                         AsyncImage(
                             model = ImageRequest.Builder(LocalPlatformContext.current)
-                                .data(logoUrl)
+                                .data(ImageUtils.enhanceLogoUrl(logoUrl))
+                                .size(1200, 600)
                                 .crossfade(true)
                                 .build(),
                             contentDescription = displayTitle,
                             contentScale = ContentScale.Fit,
+                            filterQuality = androidx.compose.ui.graphics.FilterQuality.High,
                             alignment = Alignment.CenterStart,
                             modifier = Modifier
                                 .heightIn(max = if (isCompact) 42.dp else 56.dp)

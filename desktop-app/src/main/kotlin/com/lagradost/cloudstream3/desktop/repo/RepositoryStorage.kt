@@ -34,9 +34,15 @@ internal object RepositoryStorage {
 
     private val syncMutex = Mutex()
 
+    fun normalizeRepoUrl(url: String): String = url.trim().trimEnd('/')
+
     fun getSavedRepositories(): List<RepositoryData> = _savedRepositories.value
 
-    fun getRepositoryManifest(url: String): Repository? = repoCache[url]
+    fun getRepositoryManifest(url: String): Repository? {
+        repoCache[url]?.let { return it }
+        val target = normalizeRepoUrl(url)
+        return repoCache.entries.firstOrNull { normalizeRepoUrl(it.key).equals(target, ignoreCase = true) }?.value
+    }
 
     fun getPluginsJsonUrl(repoUrl: String): String {
         val cached = repoCache[repoUrl]?.pluginLists?.firstOrNull()
@@ -105,8 +111,9 @@ internal object RepositoryStorage {
         profileId: Int = DesktopDataStore.activeProfileId,
     ): Boolean = syncMutex.withLock {
         val incoming = normalizeRepositoryData(repository)
+        val incomingNorm = normalizeRepoUrl(incoming.url)
         val current = readRepositoriesFromDisk(profileId).toMutableList()
-        val index = current.indexOfFirst { it.url == incoming.url }
+        val index = current.indexOfFirst { normalizeRepoUrl(it.url).equals(incomingNorm, ignoreCase = true) }
         val isNew = index < 0
         if (index >= 0) {
             if (!updateExisting) return false
@@ -123,32 +130,36 @@ internal object RepositoryStorage {
         } else {
             current.add(incoming)
         }
-        writeRepositoriesToDisk(current.distinctBy { it.url }, profileId)
+        writeRepositoriesToDisk(current.distinctBy { normalizeRepoUrl(it.url).lowercase() }, profileId)
         isNew
     }
 
     suspend fun removeRepository(url: String, profileId: Int = DesktopDataStore.activeProfileId) = syncMutex.withLock {
+        val targetNorm = normalizeRepoUrl(url)
         val currentList = readRepositoriesFromDisk(profileId)
-        val repoToRemove = currentList.find { it.url == url }
+        val repoToRemove = currentList.find { normalizeRepoUrl(it.url).equals(targetNorm, ignoreCase = true) }
 
-        val current = currentList.filter { it.url != url }
+        val current = currentList.filterNot { normalizeRepoUrl(it.url).equals(targetNorm, ignoreCase = true) }
         writeRepositoriesToDisk(current, profileId)
 
         val stillUsedElsewhere = ProfileExtensionStore.allProfileIdsProvider()
             .filter { it != profileId }
             .any { otherId ->
                 ProfileExtensionStore.getProfileRepositories(otherId)
-                    ?.any { it.url.equals(url, ignoreCase = true) } == true
+                    ?.any { normalizeRepoUrl(it.url).equals(targetNorm, ignoreCase = true) } == true
             }
 
+        val matchingCacheKey = repoCache.keys.firstOrNull { normalizeRepoUrl(it).equals(targetNorm, ignoreCase = true) }
         val repo = if (stillUsedElsewhere) {
-            repoCache[url]
+            matchingCacheKey?.let { repoCache[it] }
         } else {
-            repoCache.remove(url)?.also { removed ->
-                for (listUrl in removed.pluginLists) {
-                    pluginsCache.remove(listUrl)
+            matchingCacheKey?.let { key ->
+                repoCache.remove(key)?.also { removed ->
+                    for (listUrl in removed.pluginLists) {
+                        pluginsCache.remove(listUrl)
+                    }
+                    saveCachesToDisk()
                 }
-                saveCachesToDisk()
             }
         }
 

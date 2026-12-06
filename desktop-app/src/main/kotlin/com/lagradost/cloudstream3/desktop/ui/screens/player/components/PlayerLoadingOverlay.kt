@@ -250,10 +250,11 @@ fun PlayerLoadingOverlay(
             verticalArrangement = Arrangement.Center,
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
-            if (!logoUrl.isNullOrBlank()) {
+            val displayLogoUrl = com.lagradost.cloudstream3.desktop.utils.ImageUtils.enhanceLogoUrl(logoUrl)
+            if (!displayLogoUrl.isNullOrBlank()) {
                 coil3.compose.AsyncImage(
                     model = coil3.request.ImageRequest.Builder(coil3.compose.LocalPlatformContext.current)
-                        .data(logoUrl)
+                        .data(displayLogoUrl)
                         .size(1600, 800)
                         .build(),
                     contentDescription = "Logo",
@@ -265,6 +266,7 @@ fun PlayerLoadingOverlay(
                             scaleY = logoScale
                         },
                     contentScale = ContentScale.Fit,
+                    filterQuality = androidx.compose.ui.graphics.FilterQuality.High,
                 )
             } else if (title.isNotBlank()) {
                 Text(

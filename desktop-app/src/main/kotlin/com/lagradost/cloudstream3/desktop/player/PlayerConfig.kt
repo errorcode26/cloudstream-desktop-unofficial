@@ -146,10 +146,6 @@ object PlayerConfig {
         val ambientMode = isAmbientModeEnabled()
         val voDriver = resolveEffectiveVoDriver()
         lib.mpv_set_option_string(handle, "vo", voDriver)
-        if (ambientMode) {
-            lib.mpv_set_option_string(handle, "border-background", "blur")
-            lib.mpv_set_option_string(handle, "background-blur-radius", resolveAmbientBlurRadius())
-        }
 
         // Rendering profile & scalers
         val qualityProfile = DesktopDataStore.getKey<String>(PREF_VIDEO_QUALITY_PROFILE) ?: "balanced"
@@ -171,6 +167,11 @@ object PlayerConfig {
                 lib.mpv_set_option_string(handle, "cscale", "spline36")
                 lib.mpv_set_option_string(handle, "dscale", "mitchell")
             }
+        }
+        // Apply Ambient Mode border options after quality profiles so profiles cannot override them.
+        if (ambientMode) {
+            lib.mpv_set_option_string(handle, "border-background", "blur")
+            lib.mpv_set_option_string(handle, "background-blur-radius", resolveAmbientBlurRadius())
         }
         lib.mpv_set_option_string(handle, "framedrop", "vo")
         lib.mpv_set_option_string(handle, "hr-seek-framedrop", "yes")

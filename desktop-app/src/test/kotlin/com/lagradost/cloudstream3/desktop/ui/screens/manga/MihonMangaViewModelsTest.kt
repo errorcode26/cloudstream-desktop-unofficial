@@ -570,4 +570,124 @@ class MihonMangaViewModelsTest {
             vm.dispose()
         }
     }
+
+    @Test
+    fun `MangaReaderViewModel serializes progress recording, guards loading turns, completes last spread, and resumes saved pages`() = runBlocking {
+        val manga = MihonMangaDto(url = "/manga/nav-record", title = "Nav & Recording")
+        val ch1 = MihonChapterDto(url = "/nr/1", name = "Chapter 1", chapterNumber = 1f)
+        val ch2 = MihonChapterDto(url = "/nr/2", name = "Chapter 2", chapterNumber = 2f)
+        val ch3 = MihonChapterDto(url = "/nr/3", name = "Chapter 3", chapterNumber = 3f)
+        val encodedDummy = Base64.getEncoder().encodeToString(byteArrayOf(1, 2, 3, 4))
+        val recordedWrites = java.util.Collections.synchronizedList(mutableListOf<MangaReadingProgress>())
+        var delayCh2LoadMs = 0L
+
+        val vm = MangaReaderViewModel(
+            sourceId = 99L,
+            sourceName = "Test Source",
+            manga = manga,
+            chapters = listOf(ch3, ch2, ch1),
+            initialChapter = ch1,
+            fetchPageListAction = { _, ch ->
+                when (ch.url) {
+                    ch1.url -> listOf(
+                        MihonPageDto(index = 0, url = "/c1p0", imageUrl = "https://example.invalid/c1p0.png"),
+                        MihonPageDto(index = 1, url = "/c1p1", imageUrl = "https://example.invalid/c1p1.png"),
+                        MihonPageDto(index = 2, url = "/c1p2", imageUrl = "https://example.invalid/c1p2.png"),
+                        MihonPageDto(index = 3, url = "/c1p3", imageUrl = "https://example.invalid/c1p3.png"),
+                    )
+                    ch2.url -> {
+                        if (delayCh2LoadMs > 0L) delay(delayCh2LoadMs)
+                        listOf(
+                            MihonPageDto(index = 0, url = "/c2p0", imageUrl = "https://example.invalid/c2p0.png"),
+                            MihonPageDto(index = 1, url = "/c2p1", imageUrl = "https://example.invalid/c2p1.png"),
+                            MihonPageDto(index = 2, url = "/c2p2", imageUrl = "https://example.invalid/c2p2.png"),
+                            MihonPageDto(index = 3, url = "/c2p3", imageUrl = "https://example.invalid/c2p3.png"),
+                            MihonPageDto(index = 4, url = "/c2p4", imageUrl = "https://example.invalid/c2p4.png"),
+                            MihonPageDto(index = 5, url = "/c2p5", imageUrl = "https://example.invalid/c2p5.png"),
+                        )
+                    }
+                    else -> listOf(
+                        MihonPageDto(index = 0, url = "/c3p0", imageUrl = "https://example.invalid/c3p0.png"),
+                    )
+                }
+            },
+            fetchImageAction = { _, _, _ -> MihonImageBytesDto(base64Data = encodedDummy, contentType = "image/png") },
+            decodeBitmap = { ImageBitmap(width = 100, height = 150) },
+            saveProgressAction = { progress ->
+                // Simulate slower IO when persisting Ch. 1 completion vs Ch. 2 open to prove FIFO ordering.
+                if (progress.chapterUrl == ch1.url && ch1.url in progress.readChapterUrls) {
+                    delay(45L)
+                }
+                recordedWrites.add(progress)
+            },
+            initialSettings = MangaReaderSettings(readingMode = MangaReadingMode.DOUBLE_LTR),
+            saveSettingsAction = {},
+        )
+
+        try {
+            awaitUntil { !vm.uiState.value.isLoadingPages && vm.uiState.value.pages.size == 4 }
+
+            // Advancing to the second spread (2..3) in a 4-page double-page chapter marks Ch. 1 complete!
+            vm.onEvent(MangaReaderUiEvent.OnNextPage)
+            assertEquals(2, vm.uiState.value.currentPageIndex)
+            assertFalse(vm.uiState.value.canStepPageForward)
+            awaitUntil { recordedWrites.any { it.chapterUrl == ch1.url && ch1.url in it.readChapterUrls } }
+
+            // Reset recorded writes and navigate to Ch. 2 while Ch. 2 load takes 80ms; extra OnNextPage during load must NOT skip to Ch. 3!
+            recordedWrites.clear()
+            delayCh2LoadMs = 80L
+            vm.onEvent(MangaReaderUiEvent.OnNextChapter)
+            assertTrue(vm.uiState.value.isLoadingPages)
+            vm.onEvent(MangaReaderUiEvent.OnNextPage)
+            assertEquals(ch2.url, vm.uiState.value.currentChapter.url, "OnNextPage during chapter loading must not skip chapters")
+
+            awaitUntil { !vm.uiState.value.isLoadingPages && vm.uiState.value.currentChapter.url == ch2.url }
+            // Wait until both Ch. 1 completion write (with 45ms simulated delay) and Ch. 2 initial open write flush
+            awaitUntil { recordedWrites.count { it.chapterUrl == ch2.url } >= 1 && recordedWrites.count { it.chapterUrl == ch1.url } >= 1 }
+            // FIFO queue guarantees Ch. 2 open write commits strictly AFTER Ch. 1 flush
+            assertEquals(ch2.url, recordedWrites.last().chapterUrl)
+
+            // Turn to mid-chapter spread (2..3 of 6 pages) in Ch. 2, switch to Ch. 3, then Prev Ch -> resumes at index 2;
+            // returning to completed Ch. 1 via Prev Ch restarts at 0 rather than finished last spread.
+            vm.onEvent(MangaReaderUiEvent.OnNextPage)
+            assertEquals(2, vm.uiState.value.currentPageIndex)
+
+            delayCh2LoadMs = 0L
+            vm.onEvent(MangaReaderUiEvent.OnOpenChapter(ch3))
+            awaitUntil { !vm.uiState.value.isLoadingPages && vm.uiState.value.currentChapter.url == ch3.url }
+
+            vm.onEvent(MangaReaderUiEvent.OnPreviousChapter)
+            awaitUntil { !vm.uiState.value.isLoadingPages && vm.uiState.value.currentChapter.url == ch2.url }
+            assertEquals(2, vm.uiState.value.currentPageIndex)
+
+            vm.onEvent(MangaReaderUiEvent.OnPreviousChapter)
+            awaitUntil { !vm.uiState.value.isLoadingPages && vm.uiState.value.currentChapter.url == ch1.url }
+            assertEquals(0, vm.uiState.value.currentPageIndex)
+        } finally {
+            vm.dispose()
+        }
+    }
+
+    @Test
+    fun `orderChaptersForDisplay respects ascending unnumbered chapter names and dates`() {
+        val ascByName = listOf(
+            MihonChapterDto(url = "/n1", name = "Chapter 1", chapterNumber = 0f),
+            MihonChapterDto(url = "/n2", name = "Chapter 2", chapterNumber = 0f),
+            MihonChapterDto(url = "/n3", name = "Chapter 3", chapterNumber = 0f),
+        )
+        assertEquals(
+            listOf("/n1", "/n2", "/n3"),
+            MangaDetailsViewModel.orderChaptersForDisplay(ascByName, descending = false).map { it.url },
+        )
+
+        val ascByDate = listOf(
+            MihonChapterDto(url = "/d1", name = "Prologue", chapterNumber = -1f, dateUpload = 1000L),
+            MihonChapterDto(url = "/d2", name = "Side Story", chapterNumber = -1f, dateUpload = 2000L),
+            MihonChapterDto(url = "/d3", name = "Epilogue", chapterNumber = -1f, dateUpload = 3000L),
+        )
+        assertEquals(
+            listOf("/d1", "/d2", "/d3"),
+            MangaDetailsViewModel.orderChaptersForDisplay(ascByDate, descending = false).map { it.url },
+        )
+    }
 }

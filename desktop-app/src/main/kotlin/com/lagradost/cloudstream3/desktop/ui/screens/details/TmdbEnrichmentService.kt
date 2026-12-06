@@ -220,6 +220,155 @@ object TmdbEnrichmentService {
         }
     }
 
+    internal fun pickBestTmdbLogoUrl(
+        logosNode: com.fasterxml.jackson.databind.JsonNode?,
+        cleanName: String,
+        enforceSubtitleVoteGate: Boolean = true,
+    ): String? {
+        if (logosNode == null || !logosNode.isArray || logosNode.size() == 0) return null
+        val allLogos = logosNode.mapNotNull { node ->
+            val path = node.get("file_path")?.asText()
+            val lang = node.get("iso_639_1")?.asText()
+            val votes = node.get("vote_average")?.asDouble() ?: 0.0
+            val count = node.get("vote_count")?.asInt() ?: 0
+            if (!path.isNullOrBlank() && path != "null") Triple(path, lang, Pair(votes, count)) else null
+        }
+        if (allLogos.isEmpty()) return null
+
+        val logoScore = { candidate: Triple<String, String?, Pair<Double, Int>> ->
+            val (votes, count) = candidate.third
+            if (count > 0) votes * count else votes * 0.1
+        }
+
+        val pngEnglish = allLogos.filter { it.first.endsWith(".png", ignoreCase = true) && (it.second == "en" || it.second == "en-US") }
+        val pngNeutral = allLogos.filter { it.first.endsWith(".png", ignoreCase = true) && (it.second.isNullOrBlank() || it.second == "null") }
+        val pngAny = allLogos.filter { it.first.endsWith(".png", ignoreCase = true) }
+        val anyEnglish = allLogos.filter { it.second == "en" || it.second == "en-US" }
+        val anyNeutral = allLogos.filter { it.second.isNullOrBlank() || it.second == "null" }
+
+        val bestLogoCandidate = pngEnglish.maxByOrNull(logoScore)
+            ?: pngNeutral.maxByOrNull(logoScore)
+            ?: anyEnglish.maxByOrNull(logoScore)
+            ?: anyNeutral.maxByOrNull(logoScore)
+            ?: pngAny.maxByOrNull(logoScore)
+            ?: allLogos.maxByOrNull(logoScore)
+            ?: return null
+
+        val (bestLogoPath, _, ratingAndCount) = bestLogoCandidate
+        val (voteAvg, voteCount) = ratingAndCount
+        if (enforceSubtitleVoteGate) {
+            val isSubtitled = cleanName.contains(":") || cleanName.contains(" - ")
+            if (isSubtitled && (voteCount < 4 || voteAvg < 4.0)) {
+                com.lagradost.common.logging.AppLogger.i(
+                    "Enrichment",
+                    "  ℹ TMDB logo '$bestLogoPath' rejected for subtitled title '$cleanName' (votes=$voteCount, avg=$voteAvg). Using font typography.",
+                )
+                return null
+            }
+        }
+        return tmdbImageUrl(bestLogoPath, "original")
+    }
+
+    /**
+     * Resolves TMDB widescreen backdrop, gallery stills, and title clearlogo for anime titles
+     * without modifying anime titles, plots, scores, voice actors, or episodes.
+     */
+    suspend fun resolveAnimeArtwork(
+        loaded: LoadResponse,
+        directTmdbId: Int? = null,
+        directImdbId: String? = null,
+        callbacks: com.lagradost.cloudstream3.desktop.metadata.MetadataEnrichmentCallbacks,
+    ) = withContext(Dispatchers.IO) {
+        if (TMDB_API_KEY.isBlank()) return@withContext
+        try {
+            val (cleanName, titleParsedYear) = TitleUtils.cleanProviderTitle(loaded.name)
+            val tempYear = loaded.year ?: titleParsedYear
+            val isMovieType = loaded.type == com.lagradost.cloudstream3.TvType.Movie ||
+                loaded.type == com.lagradost.cloudstream3.TvType.AnimeMovie
+
+            var tmdbId = directTmdbId ?: loaded.syncData["tmdb"]?.toIntOrNull()?.takeIf { it > 0 }
+            var useMovieEndpoint = isMovieType
+
+            if (tmdbId == null) {
+                val imdbId = directImdbId ?: loaded.syncData["imdb"]?.takeIf { it.startsWith("tt") && it != "tt0000000" }
+                if (imdbId != null) {
+                    TmdbRateLimiter.acquire()
+                    val findUrl = "https://api.themoviedb.org/3/find/$imdbId?api_key=$TMDB_API_KEY&external_source=imdb_id"
+                    val findData = com.lagradost.cloudstream3.app.get(findUrl, timeout = 5000L)
+                        .parsedSafe<com.fasterxml.jackson.databind.JsonNode>()
+                    val tvNode = findData?.get("tv_results")?.firstOrNull()
+                    val movieNode = findData?.get("movie_results")?.firstOrNull()
+                    val picked = if (isMovieType) (movieNode ?: tvNode) else (tvNode ?: movieNode)
+                    if (picked != null) {
+                        tmdbId = picked.get("id")?.asInt()?.takeIf { it > 0 }
+                        useMovieEndpoint = (picked === movieNode)
+                    }
+                }
+            }
+
+            if (tmdbId == null) {
+                val match = TmdbMatchResolver.resolve(
+                    loaded = loaded,
+                    cleanName = cleanName,
+                    isAnime = true,
+                    isTv = !isMovieType,
+                    tempYear = tempYear,
+                    directTmdbId = null,
+                    directImdbId = null,
+                    apiKey = TMDB_API_KEY,
+                )
+                if (match != null) {
+                    tmdbId = match.id
+                    useMovieEndpoint = match.isMovie
+                }
+            }
+
+            if (tmdbId == null) return@withContext
+
+            suspend fun fetchDetailsWithImages(isMovie: Boolean): com.fasterxml.jackson.databind.JsonNode? {
+                TmdbRateLimiter.acquire()
+                val ep = if (isMovie) "movie" else "tv"
+                val url = "https://api.themoviedb.org/3/$ep/$tmdbId?api_key=$TMDB_API_KEY&append_to_response=images&include_image_language=en,null,ja"
+                return com.lagradost.cloudstream3.app.get(url, timeout = 5000L)
+                    .parsedSafe<com.fasterxml.jackson.databind.JsonNode>()
+            }
+
+            val primaryData = fetchDetailsWithImages(useMovieEndpoint)
+                ?: if (directTmdbId != null && !useMovieEndpoint) fetchDetailsWithImages(true) else null
+            val tmdbData = primaryData ?: return@withContext
+
+            val bgPath = tmdbData.get("backdrop_path")?.asText()?.takeIf { it.isNotBlank() && it != "null" }
+            val resolvedBackdrop = tmdbImageUrl(bgPath, "original")
+            if (!resolvedBackdrop.isNullOrBlank()) {
+                callbacks.onBackdropLoaded(resolvedBackdrop)
+            }
+
+            val backdropsNode = tmdbData.get("images")?.get("backdrops")
+            if (backdropsNode != null && backdropsNode.isArray) {
+                val gallery = backdropsNode
+                    .filter { it.get("iso_639_1")?.isNull ?: true }
+                    .mapNotNull { tmdbImageUrl(it.get("file_path")?.asText(), "original") }
+                    .take(15)
+                if (gallery.isNotEmpty()) {
+                    callbacks.onScreenshotsLoaded(gallery)
+                }
+            }
+
+            val resolvedLogo = pickBestTmdbLogoUrl(
+                logosNode = tmdbData.get("images")?.get("logos"),
+                cleanName = cleanName,
+                enforceSubtitleVoteGate = false,
+            )
+            if (!resolvedLogo.isNullOrBlank()) {
+                callbacks.onLogoLoaded(resolvedLogo)
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            com.lagradost.common.logging.AppLogger.w("Enrichment", "Anime TMDB artwork lookup failed for '${loaded.name}': ${e.message}")
+        }
+    }
+
     suspend fun enrich(
         loaded: LoadResponse,
         url: String,
@@ -491,15 +640,20 @@ object TmdbEnrichmentService {
                             val bgPath = tmdbData.get("backdrop_path")?.asText()
                             val posterPath = tmdbData.get("poster_path")?.asText()
 
+                            val tmdbBackdropUrl = tmdbImageUrl(bgPath, "original")
+                            val tmdbPosterBackdropUrl = tmdbImageUrl(posterPath, "original")
                             withContext(Dispatchers.Main.immediate) {
-                                if (bgPath != null && bgPath != "null" && (overwrite || loaded.backgroundPosterUrl.isNullOrBlank())) {
-                                    loaded.backgroundPosterUrl = tmdbImageUrl(bgPath, "original")
+                                if (tmdbBackdropUrl != null) {
+                                    loaded.backgroundPosterUrl = tmdbBackdropUrl
                                     com.lagradost.common.logging.AppLogger.i("Enrichment", "  ✓ TMDB: set backdrop from backdrop_path")
-                                } else if (posterPath != null && posterPath != "null" && loaded.backgroundPosterUrl.isNullOrBlank()) {
-                                    loaded.backgroundPosterUrl = tmdbImageUrl(posterPath, "original")
+                                    onBackdropLoaded(tmdbBackdropUrl)
+                                } else if (tmdbPosterBackdropUrl != null && loaded.backgroundPosterUrl.isNullOrBlank()) {
+                                    loaded.backgroundPosterUrl = tmdbPosterBackdropUrl
                                     com.lagradost.common.logging.AppLogger.i("Enrichment", "  ✓ TMDB: set backdrop from poster_path (fallback)")
+                                    onBackdropLoaded(tmdbPosterBackdropUrl)
+                                } else {
+                                    loaded.backgroundPosterUrl?.let { onBackdropLoaded(it) }
                                 }
-                                loaded.backgroundPosterUrl?.let { onBackdropLoaded(it) }
 
                                 if (posterPath != null && posterPath != "null") {
                                     loaded.posterUrl = tmdbImageUrl(posterPath, "original")
@@ -714,58 +868,21 @@ object TmdbEnrichmentService {
                                 onEpisodeRatingSourcesLoaded = onEpisodeRatingSourcesLoaded,
                             )
 
-                            var resolvedLogoUrl: String? = null
                             val logosNode = tmdbData.get("images")?.get("logos")
-                            if (logosNode != null && logosNode.isArray && logosNode.size() > 0) {
-                                val allLogos = logosNode.mapNotNull { node ->
-                                    val path = node.get("file_path")?.asText()
-                                    val lang = node.get("iso_639_1")?.asText()
-                                    val votes = node.get("vote_average")?.asDouble() ?: 0.0
-                                    val count = node.get("vote_count")?.asInt() ?: 0
-                                    if (path != null && path != "null") Triple(path, lang, Pair(votes, count)) else null
-                                }
-
-                                val logoScore = { candidate: Triple<String, String?, Pair<Double, Int>> ->
-                                    val (votes, count) = candidate.third
-                                    if (count > 0) votes * count else votes * 0.1
-                                }
-
-                                val pngEnglish = allLogos.filter { it.first.endsWith(".png", ignoreCase = true) && (it.second == "en" || it.second == "en-US") }
-                                val pngNeutral = allLogos.filter { it.first.endsWith(".png", ignoreCase = true) && (it.second.isNullOrBlank() || it.second == "null") }
-                                val pngAny = allLogos.filter { it.first.endsWith(".png", ignoreCase = true) }
-                                val anyEnglish = allLogos.filter { it.second == "en" || it.second == "en-US" }
-
-                                val bestLogoCandidate = pngEnglish.maxByOrNull(logoScore)
-                                    ?: pngNeutral.maxByOrNull(logoScore)
-                                    ?: pngAny.maxByOrNull(logoScore)
-                                    ?: anyEnglish.maxByOrNull(logoScore)
-                                    ?: allLogos.firstOrNull()
-
-                                if (bestLogoCandidate != null) {
-                                    val (bestLogoPath, _, ratingAndCount) = bestLogoCandidate
-                                    val (voteAvg, voteCount) = ratingAndCount
-                                    val isSubtitled = cleanName.contains(":") || cleanName.contains(" - ")
-                                    // Protect anthology/subtitled shows from inherited predecessor logos
-                                    if (isSubtitled && (voteCount < 4 || voteAvg < 4.0)) {
-                                        com.lagradost.common.logging.AppLogger.i(
-                                            "Enrichment",
-                                            "  ℹ TMDB logo '$bestLogoPath' rejected for subtitled title '$cleanName' (votes=$voteCount, avg=$voteAvg). Using font typography.",
-                                        )
-                                    } else {
-                                        val sizeParam = if (bestLogoPath.endsWith(".svg", ignoreCase = true)) "original" else "w500"
-                                        resolvedLogoUrl = tmdbImageUrl(bestLogoPath, sizeParam)
-                                    }
-                                }
-                            }
+                            val resolvedLogoUrl = pickBestTmdbLogoUrl(
+                                logosNode = logosNode,
+                                cleanName = cleanName,
+                                enforceSubtitleVoteGate = true,
+                            )
 
                             if (!resolvedLogoUrl.isNullOrBlank()) {
                                 withContext(Dispatchers.Main.immediate) {
                                     if (loaded is com.lagradost.cloudstream3.MovieLoadResponse) {
-                                        if (overwrite || loaded.logoUrl.isNullOrBlank()) loaded.logoUrl = resolvedLogoUrl
+                                        loaded.logoUrl = resolvedLogoUrl
                                     } else if (loaded is com.lagradost.cloudstream3.TvSeriesLoadResponse) {
-                                        if (overwrite || loaded.logoUrl.isNullOrBlank()) loaded.logoUrl = resolvedLogoUrl
+                                        loaded.logoUrl = resolvedLogoUrl
                                     } else if (loaded is com.lagradost.cloudstream3.AnimeLoadResponse) {
-                                        if (overwrite || loaded.logoUrl.isNullOrBlank()) loaded.logoUrl = resolvedLogoUrl
+                                        loaded.logoUrl = resolvedLogoUrl
                                     }
                                 }
                                 onLogoLoaded(resolvedLogoUrl)

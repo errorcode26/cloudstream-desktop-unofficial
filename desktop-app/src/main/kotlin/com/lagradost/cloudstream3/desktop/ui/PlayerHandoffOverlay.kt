@@ -153,6 +153,7 @@ internal data class PlayerHandoffArtwork(
             return listOfNotNull(video.enrichedLogoUrl, video.loadResponse?.logoUrl)
                 .filter(String::isNotBlank)
                 .map { normalizeMediaUrl(it, provider) }
+                .flatMap { ImageUtils.logoCandidatesFor(it) }
                 .distinct()
         }
     }

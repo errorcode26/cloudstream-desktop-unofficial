@@ -56,7 +56,9 @@ fun FloatingEpisodeCard(
 ) {
     if (response == null) return
 
-    val logoUrl = enrichedLogoUrl ?: uiState?.enrichedLogoUrl ?: response.logoUrl
+    val logoUrl = com.lagradost.cloudstream3.desktop.utils.ImageUtils.enhanceLogoUrl(
+        enrichedLogoUrl ?: uiState?.enrichedLogoUrl ?: response.logoUrl,
+    )
     val rawShowName = response.name.ifBlank { activeHistory?.showName ?: "" }
     val showName = remember(rawShowName) {
         com.lagradost.cloudstream3.desktop.utils.TitleUtils.cleanProviderTitle(rawShowName).first.ifBlank { rawShowName }

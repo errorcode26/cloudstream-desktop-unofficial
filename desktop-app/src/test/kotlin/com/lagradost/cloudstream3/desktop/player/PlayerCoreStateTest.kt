@@ -247,4 +247,18 @@ class PlayerCoreStateTest {
         assertEquals(1, state.chapters.size)
         assertEquals("tt1234567", state.imdbId)
     }
+
+    @Test
+    fun `resolveEffectiveVoDriver switches to gpu-next when ambient mode is enabled`() {
+        DesktopDataStore.setKey(PlayerConfig.PREF_VO_DRIVER, "gpu")
+        DesktopDataStore.setKey(PlayerConfig.PREF_AMBIENT_MODE, false)
+        assertEquals("gpu", PlayerConfig.resolveEffectiveVoDriver())
+
+        runBlocking {
+            val playerState = PlayerState()
+            playerState.applyAmbientMode(true)
+            assertTrue(playerState.isAmbientModeEnabled.value)
+        }
+        assertEquals("gpu-next", PlayerConfig.resolveEffectiveVoDriver())
+    }
 }

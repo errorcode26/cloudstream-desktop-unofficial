@@ -103,6 +103,8 @@ object MihonRepoClient {
             val shortName: String? = null,
             val website: String = "",
             val signingKeyFingerprint: String = "",
+            val icon: String? = null,
+            val iconUrl: String? = null,
         )
     }
 
@@ -152,12 +154,14 @@ object MihonRepoClient {
                         if (meta?.indexV2 != null) {
                             return fetchCatalog(meta.indexV2, depth + 1)
                         }
+                        val resolvedIcon = meta?.meta?.let { resolveMetaIcon(it.iconUrl ?: it.icon, baseUrl) }
                         MihonRepoCatalogDto(
                             repoUrl = repoUrl,
                             name = meta?.meta?.name?.takeIf { it.isNotBlank() } ?: baseUrl,
                             badgeLabel = meta?.meta?.shortName ?: "",
                             signingKey = meta?.meta?.signingKeyFingerprint ?: "",
                             website = meta?.meta?.website ?: "",
+                            iconUrl = resolvedIcon,
                             extensions = legacyItems.map { it.toDto(repoUrl, baseUrl) },
                         )
                     }
@@ -179,12 +183,14 @@ object MihonRepoClient {
                                     json.decodeFromBufferedSource<List<LegacyExtension>>(extSrc)
                                 }
                             }
+                            val resolvedIcon = resolveMetaIcon(parsedLegacy.meta.iconUrl ?: parsedLegacy.meta.icon, baseUrl)
                             return MihonRepoCatalogDto(
                                 repoUrl = repoUrl,
                                 name = parsedLegacy.meta.name,
                                 badgeLabel = parsedLegacy.meta.shortName ?: "",
                                 signingKey = parsedLegacy.meta.signingKeyFingerprint,
                                 website = parsedLegacy.meta.website,
+                                iconUrl = resolvedIcon,
                                 extensions = legacyItems.map { it.toDto(repoUrl, baseUrl) },
                             )
                         }
@@ -286,6 +292,15 @@ object MihonRepoClient {
                 )
             },
         )
+
+    private fun resolveMetaIcon(raw: String?, baseUrl: String): String? {
+        val candidate = raw?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+        return if (candidate.startsWith("http://", ignoreCase = true) || candidate.startsWith("https://", ignoreCase = true)) {
+            candidate
+        } else {
+            "${baseUrl.trimEnd('/')}/${candidate.trimStart('/')}"
+        }
+    }
 
     private fun BufferedSource.decompressIfGzipped(): BufferedSource {
         val isGzip = runCatching {

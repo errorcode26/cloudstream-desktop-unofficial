@@ -2,20 +2,20 @@ package com.lagradost.cloudstream3.desktop.ui.screens.extensions
 
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.lazy.grid.GridCells
-import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowForward
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Extension
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.outlined.ExtensionOff
+import androidx.compose.material.icons.outlined.FolderOpen
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import com.lagradost.cloudstream3.desktop.ui.components.CloudstreamAlertDialog
 import com.lagradost.cloudstream3.desktop.ui.components.DesktopButton
 import com.lagradost.cloudstream3.desktop.ui.components.DesktopFilledTonalButton
@@ -47,8 +47,22 @@ fun InstalledTab(
     val uiState by viewModel.uiState.collectAsState()
     val installedPlugins = uiState.installedPlugins
     var selectedPlugins by remember { mutableStateOf(setOf<LocalPlugin>()) }
+    var searchQuery by remember { mutableStateOf("") }
     val remoteIcons = uiState.remotePluginIcons
     val coroutineScope = rememberCoroutineScope()
+
+    val filteredInstalledPlugins = remember(installedPlugins, searchQuery) {
+        if (searchQuery.isBlank()) {
+            installedPlugins
+        } else {
+            val q = searchQuery.trim()
+            installedPlugins.filter { plugin ->
+                plugin.name.contains(q, ignoreCase = true) ||
+                    plugin.internalName.contains(q, ignoreCase = true) ||
+                    plugin.repoName.contains(q, ignoreCase = true)
+            }
+        }
+    }
 
     var showDeleteConfirm by remember { mutableStateOf(false) }
     var activeSettingsPlugin by remember { mutableStateOf<LocalPlugin?>(null) }
@@ -101,19 +115,19 @@ fun InstalledTab(
         )
     }
 
-    Column(modifier = Modifier.fillMaxSize()) {
-        Row(
-            modifier = Modifier.fillMaxWidth().padding(bottom = 16.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween,
-        ) {
-            Text("Installed Plugins (${installedPlugins.size})", style = MaterialTheme.typography.titleMedium)
-
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                val coroutineScope = rememberCoroutineScope()
+    Column(
+        modifier = Modifier.fillMaxSize(),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        ExtensionSectionHeader(
+            title = "Installed Plugins",
+            count = installedPlugins.size,
+            subtitle = "Manage installed extensions, configure provider settings, or sideload local archives",
+            leadingIcon = Icons.Default.Extension,
+            actions = {
                 DesktopFilledTonalButton(
                     onClick = {
-                        coroutineScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+                        coroutineScope.launch(Dispatchers.IO) {
                             val sourceFile = com.lagradost.cloudstream3.desktop.utils.NativeFileDialog.open(
                                 title = "Load Local Plugin (.cs3 / .jar)",
                                 allowedExtensions = listOf(".cs3", ".jar"),
@@ -125,6 +139,8 @@ fun InstalledTab(
                         }
                     },
                 ) {
+                    Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(6.dp))
                     Text("Load Local")
                 }
 
@@ -140,7 +156,16 @@ fun InstalledTab(
                         Text("Uninstall (${selectedPlugins.size})")
                     }
                 }
-            }
+            },
+        )
+
+        if (installedPlugins.isNotEmpty()) {
+            ExtensionSearchToolbar(
+                query = searchQuery,
+                onQueryChange = { searchQuery = it },
+                placeholder = "Search ${installedPlugins.size} installed plugins by name or repository...",
+                matchCount = filteredInstalledPlugins.size,
+            )
         }
 
         SettingsToggleItem(
@@ -149,14 +174,13 @@ fun InstalledTab(
             checked = uiState.lowMemoryExtensions,
             onCheckedChange = { viewModel.onEvent(ExtensionsUiEvent.OnSetLowMemoryExtensions(it)) },
         )
-        Spacer(Modifier.height(12.dp))
 
         if (installedPlugins.size > 15) {
             Surface(
                 shape = RoundedCornerShape(8.dp),
                 color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f),
                 border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.15f)),
-                modifier = Modifier.fillMaxWidth().padding(bottom = 12.dp),
+                modifier = Modifier.fillMaxWidth(),
             ) {
                 Row(
                     modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
@@ -182,63 +206,32 @@ fun InstalledTab(
         val posterWidthDp by AppearanceConfig.posterWidthDp.collectAsState()
         val extMinSize = (posterWidthDp * 2.2f).coerceAtLeast(320f).dp
 
-        if (installedPlugins.isEmpty()) {
-            Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                Card(
-                    modifier = Modifier.widthIn(max = 400.dp).fillMaxWidth(),
-                    shape = androidx.compose.foundation.shape.RoundedCornerShape(20.dp),
-                    colors = CardDefaults.cardColors(
-                        containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
-                    ),
-                    border = androidx.compose.foundation.BorderStroke(
-                        1.dp,
-                        MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.3f),
-                    ),
-                ) {
-                    Column(
-                        modifier = Modifier.padding(36.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(12.dp),
-                    ) {
-                        Icon(
-                            Icons.Outlined.ExtensionOff,
-                            contentDescription = null,
-                            modifier = Modifier.size(56.dp),
-                            tint = MaterialTheme.colorScheme.primary.copy(alpha = 0.7f),
-                        )
-                        Text(
-                            "Nothing Installed",
-                            style = MaterialTheme.typography.titleLarge,
-                            fontWeight = androidx.compose.ui.text.font.FontWeight.Bold,
-                            color = MaterialTheme.colorScheme.onSurface,
-                        )
-                        Text(
-                            "You haven't installed any extensions yet. Browse the catalog to find extensions to install.",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            textAlign = androidx.compose.ui.text.style.TextAlign.Center,
-                        )
-                        Spacer(Modifier.height(8.dp))
-                        DesktopButton(
-                            onClick = onNavigateToBrowse,
-                            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
-                        ) {
-                            Text("Browse Catalog", fontSize = 13.sp, fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold)
-                            Spacer(Modifier.width(6.dp))
-                            Icon(Icons.AutoMirrored.Filled.ArrowForward, contentDescription = null, modifier = Modifier.size(16.dp))
-                        }
-                    }
-                }
+        when {
+            installedPlugins.isEmpty() -> {
+                ExtensionEmptyStateCard(
+                    icon = Icons.Outlined.ExtensionOff,
+                    title = "Nothing Installed",
+                    description = "You haven't installed any extensions yet. Browse the catalog to find extensions to install.",
+                    actionLabel = "Browse Catalog",
+                    actionIcon = Icons.AutoMirrored.Filled.ArrowForward,
+                    onAction = onNavigateToBrowse,
+                )
             }
-        } else {
-            LazyVerticalGrid(
-                columns = GridCells.Adaptive(minSize = extMinSize),
-                modifier = Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(bottom = 16.dp),
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp),
-            ) {
-                items(installedPlugins, key = { it.file.absolutePath }) { plugin ->
+            filteredInstalledPlugins.isEmpty() -> {
+                ExtensionEmptyStateCard(
+                    icon = Icons.Outlined.FolderOpen,
+                    title = "No matching plugins",
+                    description = "No installed plugins matched \"$searchQuery\".",
+                    actionLabel = "Clear Search",
+                    onAction = { searchQuery = "" },
+                )
+            }
+            else -> {
+                ExtensionAdaptiveGrid(
+                    minColumnWidth = extMinSize,
+                    modifier = Modifier.weight(1f),
+                ) {
+                    items(filteredInstalledPlugins, key = { it.file.absolutePath }) { plugin ->
                     val finalIcon = plugin.iconUrl
                         ?: remoteIcons[plugin.internalName]
                         ?: remoteIcons[plugin.name]
@@ -307,6 +300,7 @@ fun InstalledTab(
                     )
                 }
             }
+        }
         }
     }
 }

@@ -282,10 +282,11 @@ internal fun EmbeddedVideoPlayer(
                     val isRuntimeLive by playerState.isLiveStream.collectAsState()
                     val effectiveIsLive = isMetadataLive || isRuntimeLive
 
-                    ComposeNativeWebPlayer(
-                        sessionRef = webViewSession,
-                        link = safeLink,
-                        reloadKey = uiState.reloadNonce,
+                    key(uiState.engineReloadNonce) {
+                        ComposeNativeWebPlayer(
+                            sessionRef = webViewSession,
+                            link = safeLink,
+                            reloadKey = uiState.reloadNonce,
                         title = displayTitle,
                         seriesPosterUrl = resolvedSeriesPosterUrl,
                         plot = plot,
@@ -422,7 +423,8 @@ internal fun EmbeddedVideoPlayer(
                         onSetSleepTimer = { mode -> viewModel.onEvent(PlayerUiEvent.OnSetSleepTimer(mode)) },
                         onContinueFromInactivity = { viewModel.onEvent(PlayerUiEvent.OnContinueFromInactivity) },
                         playerState = playerState,
-                    )
+                        )
+                    }
                 } // end outer Box
             } // end if (!error && !finished)
 

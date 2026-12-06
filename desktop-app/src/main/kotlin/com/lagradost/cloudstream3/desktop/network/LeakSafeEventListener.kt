@@ -18,9 +18,15 @@ class LeakSafeEventListener : EventListener() {
     private val trackedCalls = ConcurrentHashMap<Call, Long>()
 
     override fun callStart(call: Call) {
-        val url = call.request().url
+        val request = call.request()
+        val url = request.url
         val path = url.encodedPath.lowercase(Locale.US)
-        val isBackgroundAsset = MEDIA_OR_IMAGE_EXTENSIONS.any { path.endsWith(it) }
+        val accept = request.header("Accept")?.lowercase(Locale.US).orEmpty()
+        val isBackgroundAsset = MEDIA_OR_IMAGE_EXTENSIONS.any { path.endsWith(it) } ||
+            accept.startsWith("image/") ||
+            accept.startsWith("video/") ||
+            accept.startsWith("audio/") ||
+            BACKGROUND_ASSET_PATH_SEGMENTS.any { path.contains(it) }
         val callId = NetworkHealthMonitor.startCallTracking(
             host = url.host,
             isBackgroundAsset = isBackgroundAsset,
@@ -61,6 +67,9 @@ class LeakSafeEventListener : EventListener() {
         private val MEDIA_OR_IMAGE_EXTENSIONS = listOf(
             ".jpg", ".jpeg", ".png", ".webp", ".gif", ".avif", ".svg",
             ".mp4", ".m3u8", ".ts", ".mkv", ".webm", ".mp3", ".aac",
+        )
+        private val BACKGROUND_ASSET_PATH_SEGMENTS = listOf(
+            "/t/p/", "/avatar", "/avatars/", "/favicon",
         )
         val FACTORY: Factory = Factory { LeakSafeEventListener() }
     }

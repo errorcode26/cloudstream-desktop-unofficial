@@ -324,10 +324,12 @@ object MetadataPipeline {
                 callbacks.onIdentityResolved(resolvedTmdbId, resolvedImdbId, resolvedAnilistId, resolvedMalId)
             }
             val lateImdbId = java.util.concurrent.atomic.AtomicReference<String?>(resolvedImdbId)
+            val lateTmdbId = java.util.concurrent.atomic.AtomicInteger(resolvedTmdbId ?: 0)
             val lateAnilistId = java.util.concurrent.atomic.AtomicInteger(resolvedAnilistId ?: 0)
             val lateMalId = java.util.concurrent.atomic.AtomicInteger(resolvedMalId ?: 0)
             val wrappedCallbacks = callbacks.copy(
                 onIdentityResolved = { tId, iId, aId, mId ->
+                    if (tId != null && tId > 0) lateTmdbId.compareAndSet(0, tId)
                     if (!iId.isNullOrBlank()) lateImdbId.compareAndSet(null, iId)
                     if (aId != null && aId > 0) lateAnilistId.compareAndSet(0, aId)
                     if (mId != null && mId > 0) lateMalId.compareAndSet(0, mId)
@@ -370,12 +372,23 @@ object MetadataPipeline {
                 ),
             )
 
-            // Run enrichers in parallel so total time = max(provider time) instead of sum(provider time)
+            val arbitrator = ArtworkArbitrator(
+                initialBackdropUrl = loaded.backgroundPosterUrl,
+                initialPosterUrl = loaded.posterUrl,
+                initialLogoUrl = loaded.logoUrl,
+            )
+
+            // Run enrichers in parallel with per-source artwork arbitration so TMDB and Cinemeta
+            // collaborate monotonically without overwriting higher-tier assets.
             coroutineScope {
                 val enrichJobs = sortedEnrichers.map { enricher ->
+                    val source = ArtworkArbitrator.sourceForProviderId(enricher.id)
+                    val sourcedCallbacks = arbitrator.wrapCallbacks(source, wrappedCallbacks) { candidateUrl ->
+                        !loaded.posterUrl.isNullOrBlank() && candidateUrl == loaded.posterUrl
+                    }
                     async(Dispatchers.IO) {
                         try {
-                            enricher.enrich(loaded, activeMatch, context, wrappedCallbacks)
+                            enricher.enrich(loaded, activeMatch, context, sourcedCallbacks)
                         } catch (e: CancellationException) {
                             throw e
                         } catch (e: Exception) {
@@ -392,11 +405,14 @@ object MetadataPipeline {
                 sortedEnrichers.any { it.id == ImdbMetadataProvider.id }
             ) {
                 try {
+                    val imdbCallbacks = arbitrator.wrapCallbacks(ArtworkSource.SECONDARY, wrappedCallbacks) { candidateUrl ->
+                        !loaded.posterUrl.isNullOrBlank() && candidateUrl == loaded.posterUrl
+                    }
                     ImdbMetadataProvider.enrich(
                         loaded = loaded,
                         match = activeMatch,
                         context = context.copy(directImdbId = discoveredImdb),
-                        callbacks = wrappedCallbacks,
+                        callbacks = imdbCallbacks,
                     )
                 } catch (e: CancellationException) {
                     throw e
@@ -411,16 +427,68 @@ object MetadataPipeline {
                 sortedEnrichers.any { it.id == AniZipMetadataProvider.id }
             ) {
                 try {
+                    val anizipCallbacks = arbitrator.wrapCallbacks(ArtworkSource.SECONDARY, wrappedCallbacks)
                     AniZipMetadataProvider.enrich(
                         loaded = loaded,
                         match = activeMatch,
                         context = context.copy(directAnilistId = discoveredAnilist, directMalId = discoveredMal),
-                        callbacks = wrappedCallbacks,
+                        callbacks = anizipCallbacks,
                     )
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
                     AppLogger.w(TAG, "Follow-up AniZip enrichment failed", e)
+                }
+            }
+
+            // Capture secondary non-callback artwork mutations (e.g. AniList/Kitsu/TVmaze) at secondary tier
+            loaded.backgroundPosterUrl?.let { bg ->
+                arbitrator.submitBackdrop(bg, ArtworkSource.SECONDARY, isPosterFallback = (bg == loaded.posterUrl))
+                    ?.let { winner -> wrappedCallbacks.onBackdropLoaded(winner) }
+            }
+            loaded.logoUrl?.let { logo ->
+                arbitrator.submitLogo(logo, ArtworkSource.SECONDARY)
+                    ?.let { winner -> wrappedCallbacks.onLogoLoaded(winner) }
+            }
+
+            if (isAnime) {
+                val effectiveTmdbId = resolvedTmdbId ?: lateTmdbId.get().takeIf { it > 0 }
+                val effectiveImdbId = resolvedImdbId ?: lateImdbId.get()
+                if (MetadataConfig.isProviderEnabled("tmdb")) {
+                    val tmdbCallbacks = arbitrator.wrapCallbacks(ArtworkSource.TMDB, wrappedCallbacks)
+                    com.lagradost.cloudstream3.desktop.ui.screens.details.TmdbEnrichmentService.resolveAnimeArtwork(
+                        loaded = loaded,
+                        directTmdbId = effectiveTmdbId,
+                        directImdbId = effectiveImdbId,
+                        callbacks = tmdbCallbacks,
+                    )
+                }
+                if ((!arbitrator.hasPriorityBackdrop() || !arbitrator.hasPriorityLogo()) &&
+                    MetadataConfig.isProviderEnabled("cinemeta")
+                ) {
+                    val cinemetaCallbacks = arbitrator.wrapCallbacks(ArtworkSource.CINEMETA, wrappedCallbacks)
+                    com.lagradost.cloudstream3.desktop.metadata.providers.CinemetaMetadataProvider.enrichAnimeArtworkFallback(
+                        loaded = loaded,
+                        directImdbId = effectiveImdbId,
+                        callbacks = cinemetaCallbacks,
+                    )
+                }
+            }
+
+            // Finalize the highest-scoring TMDB/Cinemeta winner onto LoadResponse before HeroCache storage
+            val finalBackdrop = arbitrator.bestBackdrop()
+            val finalLogo = arbitrator.bestLogo()
+            withContext(Dispatchers.Main.immediate) {
+                if (finalBackdrop != null) {
+                    loaded.backgroundPosterUrl = finalBackdrop
+                }
+                if (finalLogo != null) {
+                    when (loaded) {
+                        is com.lagradost.cloudstream3.MovieLoadResponse -> loaded.logoUrl = finalLogo
+                        is com.lagradost.cloudstream3.TvSeriesLoadResponse -> loaded.logoUrl = finalLogo
+                        is com.lagradost.cloudstream3.AnimeLoadResponse -> loaded.logoUrl = finalLogo
+                        else -> {}
+                    }
                 }
             }
 

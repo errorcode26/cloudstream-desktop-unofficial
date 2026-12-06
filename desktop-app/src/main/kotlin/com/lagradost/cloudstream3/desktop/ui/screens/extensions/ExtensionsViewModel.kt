@@ -58,7 +58,7 @@ class ExtensionsViewModel(
     init {
         viewModelScope.launch {
             com.lagradost.cloudstream3.desktop.profile.ProfileManager.activeProfile.collect { profile ->
-                updateState { copy(activeProfileName = profile.name) }
+                updateState { copy(activeProfileName = profile.name, inspectedRepoName = null) }
                 refreshInstalled()
                 loadPluginsFromManager()
             }
@@ -66,6 +66,7 @@ class ExtensionsViewModel(
         viewModelScope.launch {
             getPluginRepositories.subscribe().collect { repos ->
                 updateState { copy(savedRepositories = repos) }
+                loadPluginsFromManager()
             }
         }
         viewModelScope.launch {

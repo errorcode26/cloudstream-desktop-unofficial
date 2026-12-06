@@ -13,6 +13,8 @@ import com.lagradost.mihon.ipc.MihonPageDto
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
@@ -53,6 +55,14 @@ class MangaReaderViewModel(
     private val findOfflineChapterPagesAction: (Long, String) -> List<File>? = { sid, chUrl ->
         MangaDownloadManager.getOfflineChapterPages(sid, chUrl)
     },
+    private val resolveSavedPageForChapterAction: (MihonChapterDto) -> Int = { chapter ->
+        val progress = MangaLibraryStore.progressMap.value[MangaLibraryStore.compositeKey(sourceId, manga.url)]
+        if (progress != null && !progress.isChapterCompleted(chapter.url)) {
+            progress.progressForChapter(chapter.url)?.pageIndex ?: 0
+        } else {
+            0
+        }
+    },
 ) : BaseMviViewModel<MangaReaderUiState, MangaReaderUiEvent, MangaReaderUiEffect>(
     initialState = MangaReaderUiState(
         sourceId = sourceId,
@@ -73,8 +83,20 @@ class MangaReaderViewModel(
     private var chapterJob: Job? = null
     private var hydrateChaptersJob: Job? = null
     private val activePageJobs = mutableMapOf<Int, Job>()
+    private val progressWriteQueue = Channel<MangaReadingProgress>(Channel.UNLIMITED)
+    private val sessionChapterPages = mutableMapOf<String, Int>()
+    private val sessionCompletedChapters = mutableSetOf<String>()
 
     init {
+        viewModelScope.launch {
+            for (progress in progressWriteQueue) {
+                runCatching {
+                    withContext(NonCancellable + Dispatchers.IO) {
+                        saveProgressAction(progress)
+                    }
+                }
+            }
+        }
         loadChapter(initialChapter, initialPageIndex)
         if (chapters.size <= 1) {
             hydrateChaptersQuietly()
@@ -85,7 +107,16 @@ class MangaReaderViewModel(
         when (event) {
             is MangaReaderUiEvent.OnOpenChapter -> {
                 updateState { copy(showChapterDrawer = false) }
-                loadChapter(event.chapter, event.initialPageIndex)
+                val snap = uiState.value
+                if (findChapterIndex(listOf(snap.currentChapter), event.chapter) == 0 && snap.errorMessage == null) {
+                    return
+                }
+                if (snap.pages.isNotEmpty()) {
+                    sessionChapterPages[snap.currentChapter.url] = snap.currentPageIndex
+                    persistProgress(pageIndex = snap.currentPageIndex)
+                }
+                val targetPage = event.initialPageIndex ?: resolveInitialPageForChapter(event.chapter)
+                loadChapter(event.chapter, targetPage)
             }
             MangaReaderUiEvent.OnPreviousChapter -> openAdjacentChapter(delta = -1, startAtEnd = false)
             MangaReaderUiEvent.OnNextChapter -> openAdjacentChapter(delta = +1, startAtEnd = false)
@@ -172,6 +203,7 @@ class MangaReaderViewModel(
 
     private fun stepPageForward() {
         val state = uiState.value
+        if (state.isLoadingPages) return
         val pages = state.pages
         if (pages.isEmpty()) {
             if (state.hasNextChapter) openAdjacentChapter(+1, startAtEnd = false)
@@ -190,11 +222,14 @@ class MangaReaderViewModel(
             sendEffect(MangaReaderUiEffect.ScrollToPage(nextIndex))
         } else if (state.hasNextChapter) {
             openAdjacentChapter(delta = +1, startAtEnd = false)
+        } else {
+            persistProgress(pageIndex = state.currentPageIndex, forceComplete = true)
         }
     }
 
     private fun stepPageBackward() {
         val state = uiState.value
+        if (state.isLoadingPages) return
         val pages = state.pages
         if (pages.isEmpty()) {
             if (state.hasPreviousChapter) openAdjacentChapter(-1, startAtEnd = true)
@@ -223,16 +258,31 @@ class MangaReaderViewModel(
         val state = uiState.value
         val nextIndex = state.currentChapterPos + delta
         if (nextIndex in state.chaptersAscending.indices) {
-            if (delta > 0) {
-                // Advancing forward marks the finished chapter as read cleanly
-                persistProgress(
-                    pageIndex = (state.pages.lastIndex).coerceAtLeast(0),
-                    extraReadUrls = setOf(state.currentChapter.url),
-                )
+            if (state.pages.isNotEmpty()) {
+                if (delta > 0) {
+                    // Advancing forward marks the finished chapter as read before opening the next chapter.
+                    sessionCompletedChapters.add(state.currentChapter.url)
+                    sessionChapterPages.remove(state.currentChapter.url)
+                    persistProgress(
+                        pageIndex = state.pages.lastIndex.coerceAtLeast(0),
+                        extraReadUrls = setOf(state.currentChapter.url),
+                        forceComplete = true,
+                    )
+                } else {
+                    sessionChapterPages[state.currentChapter.url] = state.currentPageIndex
+                    persistProgress(pageIndex = state.currentPageIndex)
+                }
             }
-            val targetPage = if (startAtEnd) Int.MAX_VALUE else 0
-            loadChapter(state.chaptersAscending[nextIndex], initialPage = targetPage)
+            val targetChapter = state.chaptersAscending[nextIndex]
+            val targetPage = if (startAtEnd) Int.MAX_VALUE else resolveInitialPageForChapter(targetChapter)
+            loadChapter(targetChapter, initialPage = targetPage)
         }
+    }
+
+    private fun resolveInitialPageForChapter(chapter: MihonChapterDto): Int {
+        if (chapter.url in sessionCompletedChapters) return 0
+        sessionChapterPages[chapter.url]?.let { return it }
+        return resolveSavedPageForChapterAction(chapter).coerceAtLeast(0)
     }
 
     private fun hydrateChaptersQuietly() {
@@ -315,6 +365,18 @@ class MangaReaderViewModel(
         chapterJob?.cancel()
         activePageJobs.values.forEach { it.cancel() }
         activePageJobs.clear()
+
+        // Mark loading state synchronously so back-to-back page turns never skip chapters before Main dispatch runs.
+        updateState {
+            copy(
+                currentChapter = chapter,
+                pages = emptyList(),
+                currentPageIndex = initialPage.coerceAtLeast(0),
+                isLoadingPages = true,
+                isOfflineChapter = false,
+                errorMessage = null,
+            )
+        }
 
         chapterJob = viewModelScope.launch {
             loadChapterInternal(
@@ -512,29 +574,51 @@ class MangaReaderViewModel(
     private fun persistProgress(
         pageIndex: Int,
         extraReadUrls: Set<String> = emptySet(),
+        forceComplete: Boolean = false,
     ) {
         val state = uiState.value
+        if (state.pages.isEmpty() && !forceComplete) return
+        val completed = forceComplete || isAtChapterCompletion(pageIndex, state.pages, state.readingMode)
         val completedUrls = extraReadUrls.toMutableSet()
-        if (state.pages.isNotEmpty() && pageIndex >= state.pages.lastIndex) {
+        if (completed) {
             completedUrls.add(state.currentChapter.url)
+            sessionCompletedChapters.add(state.currentChapter.url)
+            sessionChapterPages.remove(state.currentChapter.url)
+        } else if (state.pages.isNotEmpty()) {
+            sessionChapterPages[state.currentChapter.url] = pageIndex
+        }
+        val recordedPage = if (completed && state.readingMode.isDoublePage && state.pages.isNotEmpty()) {
+            state.pages.lastIndex
+        } else {
+            pageIndex
         }
         val progress = MangaReadingProgress(
             sourceId = sourceId,
             mangaUrl = manga.url,
             chapterUrl = state.currentChapter.url,
             chapterName = state.currentChapter.name,
-            pageIndex = pageIndex,
+            pageIndex = recordedPage,
             totalPages = state.pages.size,
             sourceName = sourceName,
             mangaTitle = manga.title,
             thumbnailUrl = manga.thumbnailUrl,
             readChapterUrls = completedUrls,
         )
-        viewModelScope.launch {
-            runCatching {
-                withContext(Dispatchers.IO) { saveProgressAction(progress) }
-            }
+        progressWriteQueue.trySend(progress)
+    }
+
+    private fun isAtChapterCompletion(
+        pageIndex: Int,
+        pages: List<MangaReaderPageState>,
+        mode: MangaReadingMode,
+    ): Boolean {
+        if (pages.isEmpty()) return false
+        val lastIdx = pages.lastIndex
+        if (mode.isDoublePage) {
+            val lastSpread = buildSpreadRanges(pages).lastOrNull() ?: return false
+            return pageIndex in lastSpread || pageIndex >= lastIdx
         }
+        return pages.size > 1 && pageIndex >= lastIdx
     }
 
     private fun persistReaderSettings() {
@@ -555,6 +639,7 @@ class MangaReaderViewModel(
     }
 
     override fun dispose() {
+        progressWriteQueue.close()
         chapterJob?.cancel()
         hydrateChaptersJob?.cancel()
         activePageJobs.values.forEach { it.cancel() }
@@ -606,17 +691,27 @@ class MangaReaderViewModel(
             return spreads.firstOrNull { clamped in it }?.first ?: clamped
         }
 
+        internal fun findChapterIndex(
+            chapters: List<MihonChapterDto>,
+            target: MihonChapterDto,
+        ): Int {
+            if (chapters.isEmpty()) return -1
+            chapters.indexOfFirst { it.url == target.url }.takeIf { it >= 0 }?.let { return it }
+            val normTarget = normalizeChapterUrl(target.url)
+            chapters.indexOfFirst { normalizeChapterUrl(it.url) == normTarget }.takeIf { it >= 0 }?.let { return it }
+            if (target.chapterNumber >= 0f) {
+                chapters.indexOfFirst { it.chapterNumber >= 0f && it.chapterNumber == target.chapterNumber }
+                    .takeIf { it >= 0 }
+                    ?.let { return it }
+            }
+            return chapters.indexOfFirst { it.name.equals(target.name, ignoreCase = true) }
+        }
+
+        private fun normalizeChapterUrl(url: String): String = url.trim().trimEnd('/')
+
         internal fun matchChapter(
             chapters: List<MihonChapterDto>,
             target: MihonChapterDto,
-        ): MihonChapterDto? {
-            return chapters.firstOrNull { it.url == target.url }
-                ?: chapters.firstOrNull {
-                    target.chapterNumber >= 0f &&
-                        it.chapterNumber >= 0f &&
-                        it.chapterNumber == target.chapterNumber
-                }
-                ?: chapters.firstOrNull { it.name.equals(target.name, ignoreCase = true) }
-        }
+        ): MihonChapterDto? = chapters.getOrNull(findChapterIndex(chapters, target))
     }
 }

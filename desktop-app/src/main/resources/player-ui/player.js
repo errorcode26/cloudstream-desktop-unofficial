@@ -2481,7 +2481,33 @@
 
     let currentSelectedSeason = null;
     let currentSelectedChunk = 0;
-    const EPISODE_CHUNK_SIZE = 25;
+
+    const getEpisodeChunkSize = (count) => (count > 200 ? 50 : 25);
+
+    const syncChunkNavButtons = () => {
+        const scroller = document.getElementById('chunkChipsScroll');
+        const prevBtn = document.getElementById('chunkPrevBtn');
+        const nextBtn = document.getElementById('chunkNextBtn');
+        if (!scroller || !prevBtn || !nextBtn) return;
+        const maxScroll = Math.max(0, scroller.scrollWidth - scroller.clientWidth);
+        const hasOverflow = maxScroll > 4;
+        prevBtn.style.display = hasOverflow ? 'inline-flex' : 'none';
+        nextBtn.style.display = hasOverflow ? 'inline-flex' : 'none';
+        prevBtn.disabled = scroller.scrollLeft <= 2;
+        nextBtn.disabled = scroller.scrollLeft >= maxScroll - 2;
+    };
+
+    const scrollEpisodeDrawerToActive = () => {
+        requestAnimationFrame(() => {
+            const activeSeasonBtn = document.querySelector('#seasonChipsBar .ep-season-btn.active');
+            if (activeSeasonBtn) activeSeasonBtn.scrollIntoView({ inline: 'center', block: 'nearest', behavior: 'auto' });
+            const activeChunkBtn = document.querySelector('#chunkChipsBar .chunk-chip.active');
+            if (activeChunkBtn) activeChunkBtn.scrollIntoView({ inline: 'center', block: 'nearest', behavior: 'auto' });
+            syncChunkNavButtons();
+            const active = document.querySelector('#episodesList .ep-row-desk.active') || document.querySelector('#episodesList .ep-card-desk.active') || document.querySelector('#episodesList .ep-card.active');
+            if (active) active.scrollIntoView({ block: 'center', behavior: 'auto' });
+        });
+    };
 
     const renderFilteredEpisodes = (selectedSeason, targetChunk = -1, shouldScroll = false) => {
         currentSelectedSeason = selectedSeason;
@@ -2490,25 +2516,26 @@
             return epSeason === selectedSeason;
         });
 
+        const chunkSize = getEpisodeChunkSize(filtered.length);
         const chunkWrap = document.getElementById('chunkSelectWrap');
         const chunkBar = document.getElementById('chunkChipsBar');
 
         let episodesToRender = filtered;
-        if (filtered.length > EPISODE_CHUNK_SIZE) {
-            if (chunkWrap) chunkWrap.style.display = 'block';
-            const totalChunks = Math.ceil(filtered.length / EPISODE_CHUNK_SIZE);
-            
+        if (filtered.length > chunkSize) {
+            if (chunkWrap) chunkWrap.style.display = 'flex';
+            const totalChunks = Math.ceil(filtered.length / chunkSize);
+
             if (targetChunk < 0) {
                 const activeIdx = filtered.findIndex(e => e.isActive);
-                currentSelectedChunk = activeIdx >= 0 ? Math.floor(activeIdx / EPISODE_CHUNK_SIZE) : 0;
+                currentSelectedChunk = activeIdx >= 0 ? Math.floor(activeIdx / chunkSize) : 0;
             } else {
-                currentSelectedChunk = targetChunk;
+                currentSelectedChunk = Math.min(Math.max(0, targetChunk), totalChunks - 1);
             }
 
             if (chunkBar) {
                 const chunkHtml = Array.from({ length: totalChunks }, (_, cIdx) => {
-                    const start = cIdx * EPISODE_CHUNK_SIZE + 1;
-                    const end = Math.min((cIdx + 1) * EPISODE_CHUNK_SIZE, filtered.length);
+                    const start = cIdx * chunkSize + 1;
+                    const end = Math.min((cIdx + 1) * chunkSize, filtered.length);
                     const isChunkActive = cIdx === currentSelectedChunk;
                     return `<button class="chunk-chip ${isChunkActive ? 'active' : ''}" onclick="onChunkChipClick(${selectedSeason}, ${cIdx})">
                         ${start}–${end}
@@ -2520,8 +2547,9 @@
                 }
             }
 
-            const startIdx = currentSelectedChunk * EPISODE_CHUNK_SIZE;
-            episodesToRender = filtered.slice(startIdx, startIdx + EPISODE_CHUNK_SIZE);
+            const startIdx = currentSelectedChunk * chunkSize;
+            episodesToRender = filtered.slice(startIdx, startIdx + chunkSize);
+            requestAnimationFrame(syncChunkNavButtons);
         } else {
             if (chunkWrap) chunkWrap.style.display = 'none';
             currentSelectedChunk = 0;
@@ -2532,7 +2560,7 @@
             const isAudioActive = !!(document.body.classList.contains('audio-mode-active') || (window.lastMeta && window.lastMeta.isAudioMode));
             const spoilerActive = typeof antiSpoilerEnabled !== 'undefined' ? antiSpoilerEnabled : true;
             const spoilerRevealed = typeof isEpisodesSpoilerRevealed !== 'undefined' ? isEpisodesSpoilerRevealed : false;
-            const epSignature = `${selectedSeason}:${currentSelectedChunk}:${isAudioActive}:${spoilerActive}:${spoilerRevealed}:${episodesToRender.map(e => `${e.id}:${e.isActive}:${e.isSeen}:${Math.round(e.watchedPercentage || 0)}:${!!e.isLocked}:${!!e.isUnreleased}:${!!e.isMissingFromProvider}:${e.formattedReleaseDate || ''}:${e.releaseDateText || ''}`).join('|')}`;
+            const epSignature = `${selectedSeason}:${currentSelectedChunk}:${chunkSize}:${isAudioActive}:${spoilerActive}:${spoilerRevealed}:${episodesToRender.map(e => `${e.id}:${e.isActive}:${e.isSeen}:${Math.round(e.watchedPercentage || 0)}:${!!e.isLocked}:${!!e.isUnreleased}:${!!e.isMissingFromProvider}:${e.formattedReleaseDate || ''}:${e.releaseDateText || ''}`).join('|')}`;
             if (listEl._lastEpSignature === epSignature && listEl.children.length === episodesToRender.length) {
                 // Update active episode progress fill in-place without destroying DOM under hover cursor
                 const activeEp = episodesToRender.find(e => e.isActive);
@@ -2553,11 +2581,16 @@
                         }
                     }
                 }
+                if (shouldScroll) {
+                    scrollEpisodeDrawerToActive();
+                } else {
+                    requestAnimationFrame(syncChunkNavButtons);
+                }
                 return;
             }
             listEl._lastEpSignature = epSignature;
             listEl.innerHTML = episodesToRender.map((ep, i) => {
-                const num = ep.episode || (i + 1 + (currentSelectedChunk * EPISODE_CHUNK_SIZE));
+                const num = ep.episode || (i + 1 + (currentSelectedChunk * chunkSize));
                 const padNum = String(num).padStart(2, '0');
                 const epIdEncoded = encodeURIComponent(ep.id || '');
                 const epTitleEscaped = (ep.title || ('Episode ' + num)).replace(/</g, "&lt;").replace(/>/g, "&gt;");
@@ -2677,14 +2710,7 @@
         }
 
         if (shouldScroll) {
-            setTimeout(() => {
-                const activeSeasonBtn = document.querySelector('#seasonChipsBar .ep-season-btn.active');
-                if (activeSeasonBtn) activeSeasonBtn.scrollIntoView({ inline: 'nearest', block: 'nearest' });
-                const activeChunkBtn = document.querySelector('#chunkChipsBar .chunk-chip.active');
-                if (activeChunkBtn) activeChunkBtn.scrollIntoView({ inline: 'nearest', block: 'nearest' });
-                const active = document.querySelector('#episodesList .ep-row-desk.active') || document.querySelector('#episodesList .ep-card-desk.active') || document.querySelector('#episodesList .ep-card.active');
-                if (active) active.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
-            }, 80);
+            scrollEpisodeDrawerToActive();
         }
     };
     window.renderFilteredEpisodes = renderFilteredEpisodes;
@@ -2703,7 +2729,21 @@
         }, { passive: false });
     };
     enableHorizontalWheelScroll(document.getElementById('seasonChipsBar'));
-    enableHorizontalWheelScroll(document.getElementById('chunkSelectWrap'));
+    const chunkChipsScrollEl = document.getElementById('chunkChipsScroll');
+    enableHorizontalWheelScroll(chunkChipsScrollEl);
+    chunkChipsScrollEl?.addEventListener('scroll', syncChunkNavButtons, { passive: true });
+    document.getElementById('chunkPrevBtn')?.addEventListener('click', (e) => {
+        e.stopPropagation();
+        if (chunkChipsScrollEl) {
+            chunkChipsScrollEl.scrollBy({ left: -240, behavior: 'smooth' });
+        }
+    });
+    document.getElementById('chunkNextBtn')?.addEventListener('click', (e) => {
+        e.stopPropagation();
+        if (chunkChipsScrollEl) {
+            chunkChipsScrollEl.scrollBy({ left: 240, behavior: 'smooth' });
+        }
+    });
 
     const onSeasonChipClick = (s) => {
         const seasonNum = parseInt(s, 10);
@@ -2730,7 +2770,8 @@
             if (listEl) listEl.scrollTop = 0;
             renderFilteredEpisodes(seasonNum, chunkIdx, false);
             const activeChunkBtn = document.querySelector('#chunkChipsBar .chunk-chip.active');
-            if (activeChunkBtn) activeChunkBtn.scrollIntoView({ inline: 'nearest', block: 'nearest', behavior: 'smooth' });
+            if (activeChunkBtn) activeChunkBtn.scrollIntoView({ inline: 'center', block: 'nearest', behavior: 'smooth' });
+            syncChunkNavButtons();
         });
     };
     window.onChunkChipClick = onChunkChipClick;
@@ -3651,6 +3692,7 @@
                 epDrawerHeaderTitle.innerText = drawerHeading;
                 epDrawerHeaderTitle.style.display = 'block';
             }
+            const epDrawerHeaderSubtitle = document.getElementById('epDrawerHeaderSubtitle');
             const episodesBtnTitle = episodesBtn ? episodesBtn.querySelector('.capsule-title') : null;
             if (episodesBtnTitle) {
                 episodesBtnTitle.innerText = drawerHeading;
@@ -3741,7 +3783,20 @@
                 currentSelectedSeason = activeSeason;
             }
 
-            if (seasonSelectWrap) seasonSelectWrap.style.display = 'flex';
+            if (epDrawerHeaderSubtitle) {
+                const countUnit = isAudiobookOrTrack ? (isParts ? 'parts' : 'chapters') : 'episodes';
+                const totalFormatted = Number(meta.episodes.length).toLocaleString();
+                if (seasons.length <= 1) {
+                    epDrawerHeaderSubtitle.innerText = `Season ${seasons[0]} • ${totalFormatted} ${countUnit}`;
+                } else {
+                    epDrawerHeaderSubtitle.innerText = `${seasons.length} Seasons • ${totalFormatted} ${countUnit}`;
+                }
+                epDrawerHeaderSubtitle.style.display = 'block';
+            }
+
+            if (seasonSelectWrap) {
+                seasonSelectWrap.style.display = seasons.length > 1 ? 'flex' : 'none';
+            }
             if (sChipsBar) {
                 const seasonsHtml = seasons.map(s => {
                     const isSActive = (s === currentSelectedSeason);

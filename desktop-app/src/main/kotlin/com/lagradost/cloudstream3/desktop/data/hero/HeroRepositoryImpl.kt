@@ -11,6 +11,7 @@ import com.lagradost.cloudstream3.desktop.repo.HeroMeta
 import com.lagradost.cloudstream3.desktop.ui.screens.details.DetailsCache
 import com.lagradost.cloudstream3.desktop.ui.screens.details.DetailsRepository
 import com.lagradost.cloudstream3.desktop.ui.screens.details.HybridEnrichmentService
+import com.lagradost.cloudstream3.desktop.utils.ImageUtils
 import com.lagradost.cloudstream3.desktop.utils.TitleUtils
 import com.lagradost.cloudstream3.fixUrlNull
 import com.lagradost.cloudstream3.newMovieLoadResponse
@@ -156,7 +157,7 @@ class HeroRepositoryImpl : HeroRepository {
                     )
 
                     val backdropUrl = target.backgroundPosterUrl?.takeIf { it.isNotBlank() }?.let { provider.fixUrlNull(it) }
-                    val logoUrl = target.logoUrl?.takeIf { it.isNotBlank() }?.let { provider.fixUrlNull(it) }
+                    val logoUrl = target.logoUrl?.takeIf { it.isNotBlank() }?.let { ImageUtils.enhanceLogoUrl(provider.fixUrlNull(it)) }
                     val title = target.name.takeIf { it.isNotBlank() && it != dummyTitle && it != item.name } ?: dummyTitle
                     val tags = target.tags?.take(4) ?: emptyList()
                     val plot = TitleUtils.cleanPlot(target.plot)?.replace(Regex("""\s*\n+\s*"""), " ")?.take(250)

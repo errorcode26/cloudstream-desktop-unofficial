@@ -63,6 +63,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -148,6 +149,7 @@ fun MangaReaderScreen(
     var hoverZone by remember { mutableStateOf(ReaderHoverZone.NONE) }
     var lastWheelFlipMs by remember { mutableLongStateOf(0L) }
     var wheelDeltaAccum by remember { mutableFloatStateOf(0f) }
+    var webtoonScrollReadyKey by remember { mutableStateOf<String?>(null) }
 
     // Keep keyboard shortcuts reliably bound to the reading canvas whenever popups close
     LaunchedEffect(
@@ -202,41 +204,57 @@ fun MangaReaderScreen(
         }
     }
 
-    // Ensure Webtoon LazyColumn always lands on currentPageIndex after chapter load or mode switch
-    LaunchedEffect(state.currentChapter.url, state.pages.size, state.readingMode) {
-        if (state.readingMode == MangaReadingMode.VERTICAL_WEBTOON &&
-            state.pages.isNotEmpty() &&
-            state.currentPageIndex in state.pages.indices
-        ) {
-            webtoonListState.scrollToItem(state.currentPageIndex)
-        }
+    val activeWebtoonKey = if (state.readingMode == MangaReadingMode.VERTICAL_WEBTOON && state.pages.isNotEmpty()) {
+        "${state.currentChapter.url}|${state.pages.size}"
+    } else {
+        null
     }
 
-    // Sync reading progress smoothly as user scrolls through Webtoon mode (handles short final items too)
-    LaunchedEffect(webtoonListState, state.currentChapter.url, state.readingMode, state.pages.size) {
-        if (state.readingMode == MangaReadingMode.VERTICAL_WEBTOON && state.pages.isNotEmpty()) {
-            snapshotFlow {
-                val pages = state.pages
-                if (pages.isEmpty()) {
-                    null
+    // Ensure Webtoon LazyColumn finishes positioning on currentPageIndex before tracking scroll progress.
+    LaunchedEffect(activeWebtoonKey) {
+        val readyKey = activeWebtoonKey ?: run {
+            webtoonScrollReadyKey = null
+            return@LaunchedEffect
+        }
+        webtoonScrollReadyKey = null
+        val snap = viewModel.uiState.value
+        val targetIdx = snap.currentPageIndex.coerceIn(0, snap.pages.lastIndex)
+        webtoonListState.scrollToItem(targetIdx, 0)
+        withFrameNanos { }
+        webtoonScrollReadyKey = readyKey
+    }
+
+    // Sync reading progress smoothly as user scrolls through Webtoon mode (handles short final items too).
+    LaunchedEffect(webtoonListState, activeWebtoonKey, webtoonScrollReadyKey) {
+        val readyKey = activeWebtoonKey ?: return@LaunchedEffect
+        if (webtoonScrollReadyKey != readyKey) return@LaunchedEffect
+        snapshotFlow {
+            val pages = state.pages
+            if (pages.isEmpty()) {
+                null
+            } else {
+                val lastIdx = pages.lastIndex
+                val layoutInfo = webtoonListState.layoutInfo
+                val lastVisiblePage = layoutInfo.visibleItemsInfo
+                    .lastOrNull { it.index < pages.size }
+                val hasScrolledFromTop =
+                    webtoonListState.firstVisibleItemIndex > 0 || webtoonListState.firstVisibleItemScrollOffset > 0
+                if (!webtoonListState.canScrollForward &&
+                    hasScrolledFromTop &&
+                    lastVisiblePage != null &&
+                    lastVisiblePage.index >= lastIdx
+                ) {
+                    lastIdx
                 } else {
-                    val lastIdx = pages.lastIndex
-                    val layoutInfo = webtoonListState.layoutInfo
-                    val lastVisiblePage = layoutInfo.visibleItemsInfo
-                        .lastOrNull { it.index < pages.size }
-                    if (!webtoonListState.canScrollForward && lastVisiblePage != null && lastVisiblePage.index >= lastIdx) {
-                        lastIdx
-                    } else {
-                        webtoonListState.firstVisibleItemIndex.coerceIn(0, lastIdx)
-                    }
+                    webtoonListState.firstVisibleItemIndex.coerceIn(0, lastIdx)
                 }
             }
-                .filterNotNull()
-                .distinctUntilChanged()
-                .collect { visibleIdx ->
-                    viewModel.onEvent(MangaReaderUiEvent.OnPageChanged(visibleIdx))
-                }
         }
+            .filterNotNull()
+            .distinctUntilChanged()
+            .collect { visibleIdx ->
+                viewModel.onEvent(MangaReaderUiEvent.OnPageChanged(visibleIdx))
+            }
     }
 
     val canvasBackground = when (state.backdrop) {
@@ -1057,7 +1075,7 @@ fun MangaReaderScreen(
                     chaptersAscending = state.chaptersAscending,
                     currentChapterUrl = state.currentChapter.url,
                     hazeState = hudHazeState,
-                    onSelectChapter = { ch -> viewModel.onEvent(MangaReaderUiEvent.OnOpenChapter(ch, initialPageIndex = 0)) },
+                    onSelectChapter = { ch -> viewModel.onEvent(MangaReaderUiEvent.OnOpenChapter(ch)) },
                     onClose = { viewModel.onEvent(MangaReaderUiEvent.OnSetChapterDrawerOpen(false)) },
                 )
             }

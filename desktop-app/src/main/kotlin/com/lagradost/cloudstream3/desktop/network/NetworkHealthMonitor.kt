@@ -36,11 +36,12 @@ data class NetworkHealthSnapshot(
  * misclassifying normal large downloads or fast local errors.
  */
 object NetworkHealthMonitor {
-    internal const val STALL_THRESHOLD_MS = 2_800L
-    internal const val SLOW_TTFB_THRESHOLD_MS = 2_200L
-    internal const val SLOW_PROBE_RTT_THRESHOLD_MS = 1_500L
-    internal const val FAST_RECOVERY_TTFB_MS = 1_000L
-    internal const val COOLDOWN_MS = 6_000L
+    internal const val STALL_THRESHOLD_MS = 10_000L
+    internal const val SLOW_TTFB_THRESHOLD_MS = 10_000L
+    internal const val SLOW_PROBE_RTT_THRESHOLD_MS = 10_000L
+    internal const val FAST_RECOVERY_TTFB_MS = 3_000L
+    internal const val COOLDOWN_MS = 4_000L
+    internal const val RE_ALERT_SUPPRESS_MS = 180_000L
 
     private data class InFlightCall(
         val id: Long,
@@ -67,6 +68,7 @@ object NetworkHealthMonitor {
     @Volatile private var lastSlowLatencyMs: Long = 0L
     @Volatile private var lastSlowReason: String = ""
     @Volatile private var lastSlowOperation: String? = null
+    @Volatile private var suppressSlowUntilMs: Long = 0L
     @Volatile private var consecutiveFastRecoveries: Int = 0
     @Volatile private var isOnlineState: Boolean = true
     @Volatile internal var clockMillis: () -> Long = System::currentTimeMillis
@@ -77,6 +79,7 @@ object NetworkHealthMonitor {
     private var tickerJob: Job? = null
 
     fun recordProbeResult(online: Boolean, rttMs: Long) {
+        val wasOffline = !isOnlineState
         isOnlineState = online
         if (!online) {
             consecutiveFastRecoveries = 0
@@ -84,6 +87,9 @@ object NetworkHealthMonitor {
             return
         }
         val nowMs = clockMillis()
+        if (wasOffline) {
+            suppressSlowUntilMs = 0L
+        }
         if (rttMs >= SLOW_PROBE_RTT_THRESHOLD_MS) {
             markSlowSample(
                 nowMs = nowMs,
@@ -91,6 +97,9 @@ object NetworkHealthMonitor {
                 operation = "Connectivity probe",
                 reason = "High network latency (${formatSeconds(rttMs)})",
             )
+        } else if (rttMs < FAST_RECOVERY_TTFB_MS) {
+            // An explicit healthy connectivity check clears any active slow banner immediately.
+            clearActiveSlowState(suppressFollowUps = lastSlowEventAtMs > 0L, nowMs = nowMs)
         } else {
             recordFastCompletion(rttMs)
         }
@@ -98,10 +107,19 @@ object NetworkHealthMonitor {
     }
 
     fun onOnlineStateChanged(online: Boolean) {
+        val wasOffline = !isOnlineState
         isOnlineState = online
         if (!online) {
             consecutiveFastRecoveries = 0
+        } else if (wasOffline) {
+            suppressSlowUntilMs = 0L
         }
+        recomputeLocked()
+    }
+
+    fun dismissSlowWarning() {
+        val nowMs = clockMillis()
+        clearActiveSlowState(suppressFollowUps = true, nowMs = nowMs)
         recomputeLocked()
     }
 
@@ -184,6 +202,7 @@ object NetworkHealthMonitor {
         lastSlowLatencyMs = 0L
         lastSlowReason = ""
         lastSlowOperation = null
+        suppressSlowUntilMs = 0L
         consecutiveFastRecoveries = 0
         isOnlineState = true
         _snapshot.value = NetworkHealthSnapshot()
@@ -193,12 +212,27 @@ object NetworkHealthMonitor {
         }
     }
 
+    private fun isSuppressed(nowMs: Long): Boolean =
+        suppressSlowUntilMs > 0L && nowMs < suppressSlowUntilMs
+
+    private fun clearActiveSlowState(suppressFollowUps: Boolean, nowMs: Long) {
+        lastSlowEventAtMs = 0L
+        lastSlowLatencyMs = 0L
+        lastSlowReason = ""
+        lastSlowOperation = null
+        consecutiveFastRecoveries = 0
+        if (suppressFollowUps) {
+            suppressSlowUntilMs = nowMs + RE_ALERT_SUPPRESS_MS
+        }
+    }
+
     private fun markSlowSample(
         nowMs: Long,
         delayMs: Long,
         operation: String?,
         reason: String,
     ) {
+        if (isSuppressed(nowMs)) return
         lastSlowEventAtMs = nowMs
         lastSlowLatencyMs = delayMs
         lastSlowOperation = operation
@@ -211,10 +245,7 @@ object NetworkHealthMonitor {
         if (ttfbMs <= FAST_RECOVERY_TTFB_MS && lastSlowEventAtMs > 0L) {
             consecutiveFastRecoveries++
             if (consecutiveFastRecoveries >= 2) {
-                lastSlowEventAtMs = 0L
-                lastSlowLatencyMs = 0L
-                lastSlowReason = ""
-                lastSlowOperation = null
+                clearActiveSlowState(suppressFollowUps = true, nowMs = clockMillis())
             }
         }
     }
@@ -231,6 +262,15 @@ object NetworkHealthMonitor {
         val nowNanos = clockNanos()
         val nowMs = clockMillis()
 
+        if (isSuppressed(nowMs)) {
+            lastSlowEventAtMs = 0L
+            lastSlowLatencyMs = 0L
+            lastSlowReason = ""
+            lastSlowOperation = null
+            _snapshot.value = NetworkHealthSnapshot(level = NetworkSpeedLevel.NORMAL)
+            return
+        }
+
         val stalledCalls = activeCalls.values.filter { !it.headersStarted && !it.isBackgroundAsset }
             .map { it to ((nowNanos - it.startNanos) / 1_000_000L) }
             .filter { (_, elapsed) -> elapsed >= STALL_THRESHOLD_MS }
@@ -243,13 +283,13 @@ object NetworkHealthMonitor {
         val worstOp = stalledOps.maxByOrNull { it.second }
 
         if (worstOp != null || worstCall != null) {
-            val useOp = worstOp != null && (worstCall == null || worstOp.second >= worstCall.second)
-            val delayMs = if (useOp) worstOp!!.second else worstCall!!.second
-            val opName = if (useOp) worstOp!!.first.label else worstCall!!.first.host
-            val reason = if (useOp) {
-                "${worstOp!!.first.label} (${formatSeconds(delayMs)})"
+            val (delayMs, opName, reason) = if (worstOp != null && (worstCall == null || worstOp.second >= worstCall.second)) {
+                val d = worstOp.second
+                val label = worstOp.first.label
+                Triple(d, label, "$label (${formatSeconds(d)})")
             } else {
-                "Waiting on ${worstCall!!.first.host} (${formatSeconds(delayMs)})"
+                val call = worstCall!!
+                Triple(call.second, call.first.host, "Waiting on ${call.first.host} (${formatSeconds(call.second)})")
             }
             lastSlowEventAtMs = nowMs
             lastSlowLatencyMs = delayMs
@@ -279,10 +319,8 @@ object NetworkHealthMonitor {
             return
         }
 
-        lastSlowEventAtMs = 0L
-        lastSlowLatencyMs = 0L
-        lastSlowReason = ""
-        lastSlowOperation = null
+        // Once the active slow episode finishes its display grace window, suppress repeat alerts for RE_ALERT_SUPPRESS_MS.
+        clearActiveSlowState(suppressFollowUps = lastSlowEventAtMs > 0L, nowMs = nowMs)
         _snapshot.value = NetworkHealthSnapshot(level = NetworkSpeedLevel.NORMAL)
     }
 

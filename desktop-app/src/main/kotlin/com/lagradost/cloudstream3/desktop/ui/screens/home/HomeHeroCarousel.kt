@@ -1,20 +1,25 @@
 package com.lagradost.cloudstream3.desktop.ui.screens.home
 
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.requiredHeight
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.wrapContentHeight
 import androidx.compose.runtime.Composable
@@ -41,8 +46,13 @@ import com.lagradost.cloudstream3.desktop.repo.HeroMeta
 import com.lagradost.cloudstream3.desktop.ui.DockPosition
 import com.lagradost.cloudstream3.desktop.ui.LocalSafeArea
 import com.lagradost.cloudstream3.desktop.ui.components.LocalDesktopTheme
+import com.lagradost.cloudstream3.desktop.ui.screens.details.ArtworkCandidate
+import com.lagradost.cloudstream3.desktop.ui.screens.details.DetailsHeroFallbackCard
+import com.lagradost.cloudstream3.desktop.ui.screens.details.rememberDetailsArtwork
+import com.lagradost.cloudstream3.desktop.ui.screens.details.shouldShowHomeHeroFallbackCard
 import com.lagradost.cloudstream3.desktop.ui.theme.AppearanceConfig
 import com.lagradost.cloudstream3.desktop.ui.theme.HeroBannerStyle
+import com.lagradost.cloudstream3.desktop.utils.ImageUtils
 import com.lagradost.cloudstream3.fixUrlNull
 import com.lagradost.common.storage.DesktopBookmark
 import kotlinx.coroutines.delay
@@ -260,6 +270,7 @@ fun HomeHeroCarousel(
             maxWidth = maxWidth,
             maxHeight = maxHeight,
         )
+        val heroMaxWidth = maxWidth
 
         Box(
             modifier = Modifier
@@ -280,12 +291,33 @@ fun HomeHeroCarousel(
                     ?: return@AnimatedContent
                 val posterUrl = provider?.fixUrlNull(item.posterUrl)
                 val meta = heroMetaMap[item.url]
+                val showHeroFallback = shouldShowHomeHeroFallbackCard(
+                    isCompact = isCompact,
+                    meta = meta,
+                    posterUrl = posterUrl,
+                )
                 val ambientBg = meta?.backdropUrl ?: posterUrl
+                val fallbackCandidates = remember(posterUrl) {
+                    val enhanced = posterUrl?.takeIf(String::isNotBlank)?.let { ImageUtils.enhancePosterUrl(it) ?: it }
+                    listOfNotNull(enhanced).map { ArtworkCandidate(url = it, isPoster = true) }
+                }
+                val fallbackArtwork = if (showHeroFallback && fallbackCandidates.isNotEmpty()) {
+                    rememberDetailsArtwork(
+                        owner = item.url,
+                        candidates = fallbackCandidates,
+                        width = 900,
+                        height = 900,
+                    )
+                } else {
+                    null
+                }
+                val maxCardHeight = (dynamicHeight - layoutPaddings.infoBlockBottomPadding - 76.dp).coerceIn(220.dp, 410.dp)
+                val maxCardWidth = (heroMaxWidth * 0.34f).coerceIn(220.dp, 460.dp)
 
                 Box(modifier = Modifier.fillMaxSize()) {
                     HeroBackdropLayer(
                         ambientBg = ambientBg,
-                        isBackdropNull = meta?.backdropUrl == null,
+                        isBackdropNull = meta?.backdropUrl.isNullOrBlank() || showHeroFallback,
                         isLightMode = isLightMode,
                         heroBannerStyle = heroBannerStyle,
                         backdropHeight = backdropHeight,
@@ -304,11 +336,13 @@ fun HomeHeroCarousel(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .padding(start = layoutPaddings.paddingStart, end = layoutPaddings.paddingEnd),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.Start,
+                            verticalAlignment = Alignment.Bottom,
+                            horizontalArrangement = Arrangement.SpaceBetween,
                         ) {
                             Column(
-                                modifier = Modifier.widthIn(max = layoutPaddings.infoBlockMaxWidth),
+                                modifier = Modifier
+                                    .weight(1f, fill = false)
+                                    .widthIn(max = layoutPaddings.infoBlockMaxWidth),
                             ) {
                                 HeroMetadataLayer(
                                     item = item,
@@ -327,6 +361,29 @@ fun HomeHeroCarousel(
                                         onItemClick(targetItem, backdrop, false)
                                     },
                                 )
+                            }
+
+                            if (!isCompact) {
+                                AnimatedVisibility(
+                                    visible = showHeroFallback && fallbackArtwork != null,
+                                    enter = fadeIn(tween(durationMillis = 300)) +
+                                        scaleIn(initialScale = 0.96f, animationSpec = tween(durationMillis = 300)),
+                                    exit = fadeOut(tween(durationMillis = 200)) +
+                                        scaleOut(targetScale = 0.96f, animationSpec = tween(durationMillis = 200)),
+                                    modifier = Modifier.padding(start = 32.dp),
+                                ) {
+                                    fallbackArtwork?.let { art ->
+                                        DetailsHeroFallbackCard(
+                                            artwork = art,
+                                            title = meta?.title ?: item.name,
+                                            isCompactHeight = dynamicHeight < 460.dp,
+                                            isMediumHeight = dynamicHeight < 560.dp,
+                                            maxCardWidth = maxCardWidth,
+                                            maxCardHeight = maxCardHeight,
+                                            onClick = { onItemClick(item, ambientBg, false) },
+                                        )
+                                    }
+                                }
                             }
                         }
                     }

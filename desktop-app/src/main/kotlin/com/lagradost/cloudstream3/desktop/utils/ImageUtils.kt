@@ -78,6 +78,40 @@ object ImageUtils {
     }
 
     /**
+     * Upgrades title logo URLs to crisp uncompressed original assets for desktop hero and details headers.
+     */
+    fun enhanceLogoUrl(url: String?): String? {
+        if (url.isNullOrBlank()) return null
+        var normalized = url.trim()
+        if (normalized.startsWith("//")) {
+            normalized = "https:$normalized"
+        }
+        if (normalized.startsWith("http://assets.fanart.tv/", ignoreCase = true)) {
+            normalized = "https://" + normalized.removePrefix("http://")
+        }
+        if (normalized.contains("image.tmdb.org/t/p/", ignoreCase = true)) {
+            return Regex("/t/p/(?:w\\d+|h\\d+)/", RegexOption.IGNORE_CASE)
+                .replace(normalized, "/t/p/original/")
+        }
+        return normalized
+    }
+
+    /**
+     * Builds ordered logo URL candidates from highest resolution to safe fallback.
+     */
+    fun logoCandidatesFor(url: String?): List<String> {
+        val enhanced = enhanceLogoUrl(url) ?: return emptyList()
+        if (enhanced.contains("metahub.space/logo/", ignoreCase = true)) {
+            val original = Regex("/logo/(?:small|medium|large)/", RegexOption.IGNORE_CASE)
+                .replace(enhanced, "/logo/original/")
+            val large = Regex("/logo/(?:small|medium)/", RegexOption.IGNORE_CASE)
+                .replace(enhanced, "/logo/large/")
+            return listOf(original, large, enhanced).distinct()
+        }
+        return listOf(enhanced)
+    }
+
+    /**
      * Enhances plugin and repository icon URLs.
      */
     fun enhanceIconUrl(url: String?): String? {
@@ -153,14 +187,52 @@ object ImageUtils {
         ),
     )
 
+    private inline fun withAnalysisBitmap(
+        image: coil3.Image?,
+        block: (org.jetbrains.skia.Bitmap) -> Boolean,
+    ): Boolean {
+        if (image == null) return false
+        (image as? coil3.BitmapImage)?.bitmap?.let { return block(it) }
+
+        val srcW = image.width.takeIf { it > 0 } ?: 128
+        val srcH = image.height.takeIf { it > 0 } ?: 128
+        val maxDim = 128
+        val scale = minOf(maxDim.toFloat() / srcW, maxDim.toFloat() / srcH, 1f)
+        val targetW = (srcW * scale).toInt().coerceAtLeast(1)
+        val targetH = (srcH * scale).toInt().coerceAtLeast(1)
+
+        val tempBitmap = org.jetbrains.skia.Bitmap()
+        if (!tempBitmap.allocPixels(org.jetbrains.skia.ImageInfo.makeN32Premul(targetW, targetH))) {
+            tempBitmap.close()
+            return false
+        }
+        val canvas = org.jetbrains.skia.Canvas(tempBitmap)
+        return try {
+            canvas.clear(0)
+            if (image.width > 0 && image.height > 0 && scale < 1f) {
+                canvas.scale(scale, scale)
+            }
+            image.draw(canvas)
+            block(tempBitmap)
+        } finally {
+            canvas.close()
+            tempBitmap.close()
+        }
+    }
+
     /**
      * Validates whether an image is a true transparent clearlogo (cutout typography/symbol)
      * rather than an opaque rectangular card, banner, or solid-fill sticker.
      */
     fun isClearLogo(image: coil3.Image?): Boolean {
         if (image == null) return false
-        val bitmap = (image as? coil3.BitmapImage)?.bitmap ?: return false
-        return isClearBitmap(bitmap)
+        if (image !is coil3.BitmapImage) {
+            // Vector/SVG clearlogos are transparent cutouts unless rasterized as solid opaque plates.
+            return withAnalysisBitmap(image) { bmp ->
+                isClearBitmap(bmp)
+            }
+        }
+        return isClearBitmap(image.bitmap)
     }
 
     fun isClearBitmap(bitmap: org.jetbrains.skia.Bitmap): Boolean {
@@ -214,8 +286,9 @@ object ImageUtils {
      */
     fun isDarkImage(image: coil3.Image?): Boolean {
         if (image == null) return false
-        val bitmap = (image as? coil3.BitmapImage)?.bitmap ?: return false
-        return isDarkBitmap(bitmap)
+        return withAnalysisBitmap(image) { bitmap ->
+            isDarkBitmap(bitmap)
+        }
     }
 
     fun isDarkBitmap(bitmap: org.jetbrains.skia.Bitmap): Boolean {

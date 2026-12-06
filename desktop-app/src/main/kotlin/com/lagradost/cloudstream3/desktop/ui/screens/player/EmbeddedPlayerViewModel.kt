@@ -121,6 +121,12 @@ class EmbeddedPlayerViewModel(
             }
         }
 
+        viewModelScope.launch {
+            playerState.engineReloadRequested.collect {
+                reloadEngineForDriverChange()
+            }
+        }
+
         viewModelScope.launch(Dispatchers.IO) {
             val autoPlay = DesktopDataStore.getKey<Boolean>(PlayerConfig.PREF_AUTO_PLAY) ?: true
             val timeoutStr = DesktopDataStore.getKey<String>(PlayerConfig.PREF_AUTO_PLAY_TIMEOUT) ?: "20000"
@@ -336,6 +342,26 @@ class EmbeddedPlayerViewModel(
             is PlayerUiEvent.OnContinueFromInactivity -> continueFromInactivity()
             is PlayerUiEvent.OnDismissInactivity -> dismissInactivity()
             is PlayerUiEvent.OnRetryPlayback -> retryPlayback()
+        }
+    }
+
+    private fun reloadEngineForDriverChange() {
+        val currentState = uiState.value
+        val currentLink = currentState.activeLink
+        val resumePos = playerState.positionMs.value.takeIf { it > 0L }
+            ?: currentState.launchData?.startPositionMs ?: 0L
+        updateState {
+            copy(
+                launchData = launchData?.copy(startPositionMs = resumePos),
+                reloadNonce = reloadNonce + 1,
+                engineReloadNonce = engineReloadNonce + 1,
+            )
+        }
+        if (currentLink != null) {
+            updatePhase(
+                PlayerPhase.Probing(currentLink, currentState.isScrapingLinks, isInitial = false, isRetry = true),
+                currentState.failedLinks,
+            )
         }
     }
 

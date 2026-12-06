@@ -195,10 +195,12 @@ fun ComposeDetailsScreen(
                     .fillMaxSize()
                     .hazeSource(state = hazeState),
             ) {
-                if (currentStage != com.lagradost.cloudstream3.desktop.ui.components.ScreenStage.ERROR) {
-                    val providerPoster = provider.fixUrlNull(response?.posterUrl)
-                    val preloadedPoster = provider.fixUrlNull(viewModel.preloadedPoster)
-                    val backdrop = rememberDetailsArtwork(
+                val providerPoster = provider.fixUrlNull(response?.posterUrl)
+                val preloadedPoster = provider.fixUrlNull(viewModel.preloadedPoster)
+                val enhancedProviderPoster = providerPoster?.let { ImageUtils.enhanceBackdropUrl(it) ?: it }
+                val enhancedPreloadedPoster = preloadedPoster?.let { ImageUtils.enhanceBackdropUrl(it) ?: it }
+                val backdrop = if (currentStage != com.lagradost.cloudstream3.desktop.ui.components.ScreenStage.ERROR) {
+                    rememberDetailsArtwork(
                         owner = viewModel,
                         candidates = listOfNotNull(
                             provider.fixUrlNull(uiState.enrichedBackdropUrl),
@@ -208,23 +210,38 @@ fun ComposeDetailsScreen(
                             preloadedPoster,
                         )
                             .mapNotNull { url ->
-                                ImageUtils.enhanceBackdropUrl(url)
-                                    ?.let { ArtworkCandidate(it, isPoster = url == providerPoster || url == preloadedPoster) }
+                                ImageUtils.enhanceBackdropUrl(url)?.let { enhanced ->
+                                    val isPosterCandidate = url == providerPoster ||
+                                        url == preloadedPoster ||
+                                        enhanced == enhancedProviderPoster ||
+                                        enhanced == enhancedPreloadedPoster
+                                    ArtworkCandidate(enhanced, isPoster = isPosterCandidate)
+                                }
                             }
                             .distinctBy { it.url },
                         width = 1600,
                         height = 900,
                     )
-                    val screenshotArtwork = if (screenshot != null) {
-                        rememberDetailsArtwork(
-                            owner = viewModel,
-                            candidates = listOfNotNull(ImageUtils.enhanceBackdropUrl(screenshot)?.let { ArtworkCandidate(it) }),
-                            width = 1600,
-                            height = 900,
-                        )
-                    } else null
+                } else null
+                val screenshotArtwork = if (currentStage != com.lagradost.cloudstream3.desktop.ui.components.ScreenStage.ERROR && screenshot != null) {
+                    rememberDetailsArtwork(
+                        owner = viewModel,
+                        candidates = listOfNotNull(ImageUtils.enhanceBackdropUrl(screenshot)?.let { ArtworkCandidate(it) }),
+                        width = 1600,
+                        height = 900,
+                    )
+                } else null
+                val activeBackdrop = screenshotArtwork ?: backdrop
+                val hasGenuineBackdrop = com.lagradost.cloudstream3.desktop.ui.screens.details.isGenuineLandscapeBackdrop(activeBackdrop)
+                if (currentStage != com.lagradost.cloudstream3.desktop.ui.components.ScreenStage.ERROR) {
                     DetailsBackdrop(
-                        artwork = screenshotArtwork ?: backdrop,
+                        artwork = activeBackdrop?.let { art ->
+                            if (!art.candidate.isPoster && art.image.width > 0 && art.image.height > 0 && art.image.width <= art.image.height) {
+                                art.copy(candidate = art.candidate.copy(isPoster = true))
+                            } else {
+                                art
+                            }
+                        },
                         scrollState = scrollState,
                         showAmbient = heroBackgroundBlurEnabled && !performanceModeEnabled,
                         ambientBlur = heroBackdropBlurRadius.dp,
@@ -235,6 +252,7 @@ fun ComposeDetailsScreen(
                     owner = viewModel,
                     candidates = listOfNotNull(uiState.enrichedLogoUrl, response?.logoUrl)
                         .mapNotNull { provider.fixUrlNull(it)?.takeIf(String::isNotBlank) }
+                        .flatMap { ImageUtils.logoCandidatesFor(it) }
                         .distinct()
                         .map { ArtworkCandidate(it) },
                     width = 1600,
@@ -284,6 +302,8 @@ fun ComposeDetailsScreen(
                                 showHistory = showHistory,
                                 scrollState = scrollState,
                                 logo = logo,
+                                hasGenuineBackdrop = hasGenuineBackdrop,
+                                preloadedPoster = preloadedPoster,
                                 onEvent = viewModel::onEvent,
                                 topActionsRequester = topActionsRequester,
                                 detailsContentRequester = detailsContentRequester,
@@ -446,6 +466,8 @@ internal fun DetailsContent(
     showHistory: Map<String, com.lagradost.common.storage.WatchHistory> = emptyMap(),
     scrollState: androidx.compose.foundation.lazy.LazyListState,
     logo: DetailsArtwork?,
+    hasGenuineBackdrop: Boolean = true,
+    preloadedPoster: String? = null,
     onEvent: (DetailsUiEvent) -> Unit = {},
     topActionsRequester: FocusRequester = remember { FocusRequester() },
     detailsContentRequester: FocusRequester = remember { FocusRequester() },
@@ -568,6 +590,8 @@ internal fun DetailsContent(
                         isLoading = isLoading,
                         uiState = uiState,
                         screenshots = screenshots,
+                        hasGenuineBackdrop = hasGenuineBackdrop,
+                        preloadedPoster = preloadedPoster,
                         onPhotosClick = {
                             coroutineScope.launch { scrollState.animateScrollToItem(1) }
                         },

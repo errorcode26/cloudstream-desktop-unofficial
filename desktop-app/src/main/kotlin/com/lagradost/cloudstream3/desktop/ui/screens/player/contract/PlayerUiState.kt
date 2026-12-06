@@ -22,6 +22,7 @@ data class PlayerUiState(
     val sleepTimerMode: String = "OFF",
     val sleepTimerRemainingSec: Int? = null,
     val reloadNonce: Int = 0,
+    val engineReloadNonce: Int = 0,
     /** Single source of truth for the scrape/playback pipeline state. */
     val phase: PlayerPhase = PlayerPhase.Idle,
 ) : UiState {

@@ -54,11 +54,17 @@ internal object PluginCatalogSync {
 
     fun refreshIconsForActiveProfile() {
         val icons = mutableMapOf<String, String>()
-        RepositoryStorage.pluginsCache.values.flatten().forEach { plugin ->
-            val icon = plugin.iconUrl
-            if (!icon.isNullOrEmpty()) {
-                icons[plugin.internalName] = icon
-                icons[plugin.name] = icon
+        for (saved in RepositoryStorage.getSavedRepositories()) {
+            val repo = RepositoryStorage.getRepositoryManifest(saved.url)
+            val lists = repo?.pluginLists?.takeIf { it.isNotEmpty() } ?: listOf(RepositoryStorage.getPluginsJsonUrl(saved.url))
+            for (listUrl in lists) {
+                RepositoryStorage.pluginsCache[listUrl]?.forEach { plugin ->
+                    val icon = plugin.iconUrl
+                    if (!icon.isNullOrEmpty()) {
+                        icons[plugin.internalName] = icon
+                        icons[plugin.name] = icon
+                    }
+                }
             }
         }
         _remotePluginIcons.value = icons + scanLocalPluginIcons()
@@ -120,8 +126,7 @@ internal object PluginCatalogSync {
                     addSingleRepository(url)?.let { addedRepos.add(it) }
                 }
                 if (addedRepos.isNotEmpty()) {
-                    rebuildRemotePluginCatalog()
-                    incrementSyncGeneration()
+                    refreshIconsForActiveProfile()
                 }
                 return@withContext addedRepos.takeIf { it.isNotEmpty() }
             } catch (e: Exception) {
@@ -131,15 +136,15 @@ internal object PluginCatalogSync {
 
         val repo = addSingleRepository(resolvedUrl)
         if (repo != null) {
-            rebuildRemotePluginCatalog()
-            incrementSyncGeneration()
+            refreshIconsForActiveProfile()
         }
         return@withContext if (repo != null) listOf(repo) else null
     }
 
     suspend fun addSingleRepository(url: String): Repository? {
         val resolvedUrl = PluginNetworkClient.parseRepoUrl(url) ?: url
-        val manifest = PluginNetworkClient.fetchRepository(resolvedUrl) ?: return null
+        val cachedManifest = RepositoryStorage.getRepositoryManifest(resolvedUrl)
+        val manifest = cachedManifest ?: PluginNetworkClient.fetchRepository(resolvedUrl) ?: return null
 
         RepositoryStorage.repoCache[resolvedUrl] = manifest
         RepositoryStorage.saveRepository(RepositoryData(iconUrl = manifest.iconUrl, name = manifest.name, url = resolvedUrl))
@@ -281,7 +286,7 @@ internal object PluginCatalogSync {
     fun getAllPlugins(): List<Pair<String, SitePlugin>> {
         val list = mutableListOf<Pair<String, SitePlugin>>()
         for (saved in RepositoryStorage.getSavedRepositories()) {
-            val repo = RepositoryStorage.repoCache[saved.url]
+            val repo = RepositoryStorage.getRepositoryManifest(saved.url)
             val lists = repo?.pluginLists?.takeIf { it.isNotEmpty() } ?: listOf(RepositoryStorage.getPluginsJsonUrl(saved.url))
             for (listUrl in lists) {
                 RepositoryStorage.pluginsCache[listUrl]?.forEach { list.add(Pair(saved.name, it)) }

@@ -102,6 +102,8 @@ internal fun DetailsMetadata(
     isLoading: Boolean = false,
     uiState: DetailsUiState? = null,
     screenshots: List<String>? = null,
+    hasGenuineBackdrop: Boolean = true,
+    preloadedPoster: String? = null,
     onPhotosClick: () -> Unit = {},
     onCastClick: () -> Unit = {},
     onActorClick: (ActorData) -> Unit = {},
@@ -606,17 +608,63 @@ internal fun DetailsMetadata(
                 },
                 sideContent = {
                     if (!isLoading) {
-                        DetailsSidebarStats(
-                            provider = provider,
-                            data = data,
-                            uiState = uiState,
-                            isNarrow = isNarrow,
-                            isRightColumnPinned = isRightColumnPinned,
-                            rightColumnAlpha = rightColumnAlpha,
-                            isRightColumnHovered = isRightColumnHovered,
-                            onHoverChange = { isRightColumnHovered = it },
-                            onTogglePin = { onEvent(DetailsUiEvent.OnTogglePinRightColumn) },
-                        )
+                        val fallbackCandidates = remember(provider, data, preloadedPoster, screenshots, uiState?.selectedSeason) {
+                            resolveHeroFallbackCandidates(
+                                provider = provider,
+                                data = data,
+                                preloadedPoster = preloadedPoster,
+                                screenshots = screenshots,
+                                selectedSeason = uiState?.selectedSeason,
+                            )
+                        }
+                        val fallbackArtwork = if (!hasGenuineBackdrop && fallbackCandidates.isNotEmpty()) {
+                            rememberDetailsArtwork(
+                                owner = data.url,
+                                candidates = fallbackCandidates,
+                                width = 900,
+                                height = 900,
+                            )
+                        } else {
+                            null
+                        }
+                        val isFallbackVisible = shouldShowHeroFallbackCard(
+                            isLoading = isLoading,
+                            hasGenuineBackdrop = hasGenuineBackdrop,
+                            enrichmentPhase = uiState?.enrichmentPhase,
+                        ) && fallbackArtwork != null
+
+                        Box(contentAlignment = Alignment.BottomEnd) {
+                            AnimatedVisibility(
+                                visible = isFallbackVisible,
+                                enter = fadeIn(tween(durationMillis = 300)) +
+                                    scaleIn(initialScale = 0.96f, animationSpec = tween(durationMillis = 300)),
+                                exit = fadeOut(tween(durationMillis = 200)) +
+                                    scaleOut(targetScale = 0.96f, animationSpec = tween(durationMillis = 200)),
+                            ) {
+                                fallbackArtwork?.let { art ->
+                                    DetailsHeroFallbackCard(
+                                        artwork = art,
+                                        title = data.name,
+                                        isCompactHeight = isCompactHeight,
+                                        isMediumHeight = isMediumHeight,
+                                        statsOverlayAlpha = rightColumnAlpha,
+                                    )
+                                }
+                            }
+
+                            DetailsSidebarStats(
+                                provider = provider,
+                                data = data,
+                                uiState = uiState,
+                                isNarrow = isNarrow,
+                                isRightColumnPinned = isRightColumnPinned,
+                                rightColumnAlpha = rightColumnAlpha,
+                                isRightColumnHovered = isRightColumnHovered,
+                                onHoverChange = { isRightColumnHovered = it },
+                                onTogglePin = { onEvent(DetailsUiEvent.OnTogglePinRightColumn) },
+                                modifier = if (isFallbackVisible) Modifier.padding(16.dp) else Modifier,
+                            )
+                        }
                     }
                 },
             )

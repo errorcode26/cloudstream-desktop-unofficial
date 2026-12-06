@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Warning
@@ -131,6 +132,19 @@ internal fun DesktopShellOfflineBanner(
                         Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(13.dp))
                         Spacer(Modifier.width(4.dp))
                         Text(if (showOffline) "Retry" else "Check", fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                    }
+                }
+                if (showSlow && !showOffline) {
+                    com.lagradost.cloudstream3.desktop.ui.components.DesktopIconButton(
+                        onClick = { NetworkHealthMonitor.dismissSlowWarning() },
+                        modifier = Modifier.size(28.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Close,
+                            contentDescription = "Dismiss slow network warning",
+                            tint = Color.White.copy(alpha = 0.72f),
+                            modifier = Modifier.size(15.dp),
+                        )
                     }
                 }
             }

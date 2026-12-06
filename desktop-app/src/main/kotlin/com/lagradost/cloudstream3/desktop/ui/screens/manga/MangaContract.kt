@@ -176,7 +176,7 @@ data class MangaReaderUiState(
     val errorMessage: String? = null,
 ) : UiState {
     val currentChapterPos: Int
-        get() = chaptersAscending.indexOfFirst { it.url == currentChapter.url }
+        get() = MangaReaderViewModel.findChapterIndex(chaptersAscending, currentChapter)
 
     val hasPreviousChapter: Boolean
         get() = currentChapterPos > 0
@@ -190,6 +190,24 @@ data class MangaReaderUiState(
     val nextChapterDto: MihonChapterDto?
         get() = chaptersAscending.getOrNull(currentChapterPos + 1)
 
+    val canStepPageForward: Boolean
+        get() {
+            if (isLoadingPages || pages.isEmpty()) return false
+            if (!readingMode.isDoublePage) return currentPageIndex < pages.lastIndex
+            val spreads = MangaReaderViewModel.buildSpreadRanges(pages)
+            val spreadPos = spreads.indexOfFirst { currentPageIndex in it }
+            return spreadPos in 0 until spreads.lastIndex
+        }
+
+    val canStepPageBackward: Boolean
+        get() {
+            if (isLoadingPages || pages.isEmpty()) return false
+            if (!readingMode.isDoublePage) return currentPageIndex > 0
+            val spreads = MangaReaderViewModel.buildSpreadRanges(pages)
+            val spreadPos = spreads.indexOfFirst { currentPageIndex in it }
+            return spreadPos > 0
+        }
+
     val canRefreshChapterList: Boolean
         get() = errorMessage?.contains("chapter", ignoreCase = true) == true ||
             errorMessage?.contains("refresh", ignoreCase = true) == true ||
@@ -197,7 +215,7 @@ data class MangaReaderUiState(
 }
 
 sealed interface MangaReaderUiEvent : UiEvent {
-    data class OnOpenChapter(val chapter: MihonChapterDto, val initialPageIndex: Int = 0) : MangaReaderUiEvent
+    data class OnOpenChapter(val chapter: MihonChapterDto, val initialPageIndex: Int? = null) : MangaReaderUiEvent
     data object OnPreviousChapter : MangaReaderUiEvent
     data object OnNextChapter : MangaReaderUiEvent
     data class OnPageChanged(val pageIndex: Int) : MangaReaderUiEvent

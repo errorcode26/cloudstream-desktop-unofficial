@@ -3,16 +3,15 @@ package com.lagradost.cloudstream3.desktop.ui.screens.extensions
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.lazy.grid.GridCells
-import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Clear
-import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.Update
 import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.DeleteOutline
+import androidx.compose.material.icons.outlined.FolderOpen
 import androidx.compose.material.icons.outlined.Schedule
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -27,7 +26,6 @@ import androidx.compose.ui.unit.sp
 import coil3.compose.AsyncImage
 import com.lagradost.cloudstream3.desktop.repo.DesktopRepositoryManager
 import com.lagradost.cloudstream3.desktop.ui.components.DesktopFilledTonalButton
-import com.lagradost.cloudstream3.desktop.ui.components.DesktopIconButton
 import com.lagradost.cloudstream3.desktop.ui.components.PluginPlaceholderAvatar
 import com.lagradost.cloudstream3.desktop.ui.screens.extensions.contract.ExtensionsUiEvent
 import com.lagradost.cloudstream3.desktop.ui.theme.AppearanceConfig
@@ -35,7 +33,10 @@ import java.text.SimpleDateFormat
 import java.util.*
 
 @Composable
-fun UpdateHistoryTab(viewModel: ExtensionsViewModel) {
+fun UpdateHistoryTab(
+    viewModel: ExtensionsViewModel,
+    onBack: (() -> Unit)? = null,
+) {
     val uiState by viewModel.uiState.collectAsState()
     val updatesHistory = uiState.updatesHistory
 
@@ -57,105 +58,69 @@ fun UpdateHistoryTab(viewModel: ExtensionsViewModel) {
 
     Column(
         modifier = Modifier.fillMaxSize().padding(horizontal = 4.dp),
-        verticalArrangement = Arrangement.spacedBy(16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        // Top Control Bar: Search and Clear History
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-            OutlinedTextField(
-                value = searchQuery,
-                onValueChange = { searchQuery = it },
-                modifier = Modifier.weight(1f),
-                placeholder = { Text("Search update history...") },
-                leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
-                trailingIcon = {
-                    if (searchQuery.isNotEmpty()) {
-                        DesktopIconButton(onClick = { searchQuery = "" }) {
-                            Icon(Icons.Default.Clear, contentDescription = "Clear")
-                        }
-                    }
-                },
-                singleLine = true,
-                shape = RoundedCornerShape(12.dp),
-            )
-
-            if (updatesHistory.isNotEmpty()) {
-                DesktopFilledTonalButton(
-                    onClick = {
-                        viewModel.onEvent(ExtensionsUiEvent.OnClearUpdateHistory)
-                    },
-                    colors = ButtonDefaults.filledTonalButtonColors(
-                        containerColor = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.8f),
-                        contentColor = MaterialTheme.colorScheme.onErrorContainer,
-                    ),
-                ) {
-                    Icon(Icons.Outlined.DeleteOutline, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.width(8.dp))
-                    Text("Clear Logs")
-                }
-            }
-        }
-
-        if (updatesHistory.isEmpty()) {
-            Box(
-                modifier = Modifier.fillMaxSize(),
-                contentAlignment = Alignment.Center,
-            ) {
-                Column(
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(12.dp),
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .size(72.dp)
-                            .clip(CircleShape)
-                            .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.12f))
-                            .border(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.25f), CircleShape),
-                        contentAlignment = Alignment.Center,
+        ExtensionSectionHeader(
+            title = "Extension Update History",
+            count = updatesHistory.size,
+            subtitle = "Recent repository sync updates and version changes",
+            leadingIcon = Icons.Default.Update,
+            actions = {
+                if (onBack != null) {
+                    DesktopFilledTonalButton(
+                        onClick = onBack,
+                        modifier = Modifier.height(38.dp),
                     ) {
-                        Icon(
-                            Icons.Outlined.CheckCircle,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(36.dp),
-                        )
+                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Back to Extensions", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
                     }
-                    Text(
-                        text = "All plugins up to date",
-                        style = MaterialTheme.typography.titleMedium,
-                        color = MaterialTheme.colorScheme.onSurface,
-                        fontWeight = FontWeight.SemiBold,
-                    )
-                    Text(
-                        text = "When repositories sync and install newer versions, logs will appear here.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
                 }
-            }
-        } else if (filteredUpdates.isEmpty()) {
-            Box(
-                modifier = Modifier.fillMaxSize(),
-                contentAlignment = Alignment.Center,
-            ) {
-                Text(
-                    text = "No update logs match \"$searchQuery\"",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+            },
+        )
+        ExtensionSearchToolbar(
+            query = searchQuery,
+            onQueryChange = { searchQuery = it },
+            placeholder = "Search update history...",
+            matchCount = filteredUpdates.size,
+            trailingControls = {
+                if (updatesHistory.isNotEmpty()) {
+                    DesktopFilledTonalButton(
+                        onClick = { viewModel.onEvent(ExtensionsUiEvent.OnClearUpdateHistory) },
+                        modifier = Modifier.height(44.dp),
+                        colors = ButtonDefaults.filledTonalButtonColors(
+                            containerColor = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.8f),
+                            contentColor = MaterialTheme.colorScheme.onErrorContainer,
+                        ),
+                    ) {
+                        Icon(Icons.Outlined.DeleteOutline, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Text("Clear Logs", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                    }
+                }
+            },
+        )
+
+        when {
+            updatesHistory.isEmpty() -> {
+                ExtensionEmptyStateCard(
+                    icon = Icons.Outlined.CheckCircle,
+                    title = "All plugins up to date",
+                    description = "When repositories sync and install newer versions, update logs will appear here.",
                 )
             }
-        } else {
-            LazyVerticalGrid(
-                columns = GridCells.Adaptive(minSize = unifiedGridMinSize),
-                modifier = Modifier.fillMaxSize(),
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp),
-                contentPadding = PaddingValues(bottom = 16.dp),
-            ) {
-                items(filteredUpdates, key = { "${it.pluginName}_${it.version}_${it.timestamp}" }) { update ->
+            filteredUpdates.isEmpty() -> {
+                ExtensionEmptyStateCard(
+                    icon = Icons.Outlined.FolderOpen,
+                    title = "No update logs match \"$searchQuery\"",
+                    description = "Try searching with a different plugin name or version.",
+                    actionLabel = "Clear Search",
+                    onAction = { searchQuery = "" },
+                )
+            }
+            else -> {
+                ExtensionAdaptiveGrid(minColumnWidth = unifiedGridMinSize) {
+                    items(filteredUpdates, key = { "${it.pluginName}_${it.version}_${it.timestamp}" }) { update ->
                     val date = remember(update.timestamp) { Date(update.timestamp) }
                     val timeString = remember(date) {
                         SimpleDateFormat("MMM dd, yyyy • HH:mm", Locale.getDefault()).format(date)
@@ -321,6 +286,7 @@ fun UpdateHistoryTab(viewModel: ExtensionsViewModel) {
                     }
                 }
             }
+        }
         }
     }
 }

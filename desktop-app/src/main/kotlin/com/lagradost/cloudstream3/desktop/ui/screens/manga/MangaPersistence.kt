@@ -28,6 +28,16 @@ data class MangaBookmarkEntry(
 
 @Immutable
 @Serializable
+data class MangaChapterProgress(
+    val chapterUrl: String,
+    val chapterName: String = "",
+    val pageIndex: Int = 0,
+    val totalPages: Int = 0,
+    val updatedAt: Long = System.currentTimeMillis(),
+)
+
+@Immutable
+@Serializable
 data class MangaReadingProgress(
     val sourceId: Long,
     val mangaUrl: String,
@@ -40,8 +50,29 @@ data class MangaReadingProgress(
     val mangaTitle: String = "",
     val thumbnailUrl: String? = null,
     val readChapterUrls: Set<String> = emptySet(),
+    val chapterProgressMap: Map<String, MangaChapterProgress> = emptyMap(),
 ) {
     val compositeKey: String get() = "$sourceId|$mangaUrl"
+
+    fun progressForChapter(targetChapterUrl: String): MangaChapterProgress? =
+        chapterProgressMap[targetChapterUrl]
+            ?: if (chapterUrl == targetChapterUrl && (pageIndex > 0 || totalPages > 0)) {
+                MangaChapterProgress(
+                    chapterUrl = chapterUrl,
+                    chapterName = chapterName,
+                    pageIndex = pageIndex,
+                    totalPages = totalPages,
+                    updatedAt = updatedAt,
+                )
+            } else {
+                null
+            }
+
+    fun isChapterCompleted(targetChapterUrl: String): Boolean {
+        if (targetChapterUrl in readChapterUrls) return true
+        val cp = progressForChapter(targetChapterUrl) ?: return false
+        return cp.totalPages > 1 && cp.pageIndex >= cp.totalPages - 1
+    }
 }
 
 @Immutable
@@ -197,17 +228,68 @@ object MangaLibraryStore {
         }
     }
 
-    suspend fun saveProgress(progress: MangaReadingProgress) = withContext(Dispatchers.IO) {
+    fun getProgressForChapter(
+        sourceId: Long,
+        mangaUrl: String,
+        chapterUrl: String,
+    ): MangaChapterProgress? {
+        val profileId = DesktopDataStore.activeProfileId
+        if (loadedProfileId != profileId) {
+            refreshForActiveProfile()
+        }
+        return _progressMap.value[compositeKey(sourceId, mangaUrl)]?.progressForChapter(chapterUrl)
+    }
+
+    suspend fun saveProgress(
+        progress: MangaReadingProgress,
+        markCompleted: Boolean = false,
+    ) = withContext(Dispatchers.IO) {
         mutex.withLock {
             val profileId = DesktopDataStore.activeProfileId
             val current = readProgressLocked(profileId).toMutableList()
             val key = progress.compositeKey
             val existing = current.firstOrNull { it.compositeKey == key }
             val mergedReadSet = (existing?.readChapterUrls.orEmpty() + progress.readChapterUrls).toMutableSet()
-            if (progress.totalPages > 0 && progress.pageIndex >= progress.totalPages - 1) {
+            if (markCompleted || (progress.totalPages > 1 && progress.pageIndex >= progress.totalPages - 1)) {
                 mergedReadSet.add(progress.chapterUrl)
             }
-            val updatedProgress = progress.copy(readChapterUrls = mergedReadSet)
+
+            val mergedChapterMap = LinkedHashMap<String, MangaChapterProgress>()
+            if (existing != null) {
+                mergedChapterMap.putAll(existing.chapterProgressMap)
+                if (existing.totalPages > 0 && existing.chapterUrl !in mergedChapterMap) {
+                    mergedChapterMap[existing.chapterUrl] = MangaChapterProgress(
+                        chapterUrl = existing.chapterUrl,
+                        chapterName = existing.chapterName,
+                        pageIndex = existing.pageIndex,
+                        totalPages = existing.totalPages,
+                        updatedAt = existing.updatedAt,
+                    )
+                }
+            }
+            mergedChapterMap.putAll(progress.chapterProgressMap)
+            if (progress.totalPages > 0) {
+                mergedChapterMap[progress.chapterUrl] = MangaChapterProgress(
+                    chapterUrl = progress.chapterUrl,
+                    chapterName = progress.chapterName,
+                    pageIndex = progress.pageIndex,
+                    totalPages = progress.totalPages,
+                    updatedAt = progress.updatedAt,
+                )
+            }
+            val boundedChapterMap = if (mergedChapterMap.size > 1000) {
+                mergedChapterMap.values
+                    .sortedByDescending { it.updatedAt }
+                    .take(1000)
+                    .associateBy { it.chapterUrl }
+            } else {
+                mergedChapterMap
+            }
+
+            val updatedProgress = progress.copy(
+                readChapterUrls = mergedReadSet,
+                chapterProgressMap = boundedChapterMap,
+            )
             current.removeAll { it.compositeKey == key }
             current.add(0, updatedProgress)
             val trimmed = if (current.size > 500) current.take(500) else current
@@ -235,9 +317,16 @@ object MangaLibraryStore {
             } else {
                 existing?.readChapterUrls.orEmpty() - targetUrls
             }
+            val updatedChapterMap = if (read || existing == null) {
+                existing?.chapterProgressMap.orEmpty()
+            } else {
+                existing.chapterProgressMap.filterKeys { it !in targetUrls }
+            }
             val latestChapter = chapters.last()
             val nextEntry = existing?.copy(
+                pageIndex = if (!read && existing.chapterUrl in targetUrls) 0 else existing.pageIndex,
                 readChapterUrls = updatedReadSet,
+                chapterProgressMap = updatedChapterMap,
                 updatedAt = System.currentTimeMillis(),
             ) ?: MangaReadingProgress(
                 sourceId = sourceId,
@@ -250,6 +339,7 @@ object MangaLibraryStore {
                 mangaTitle = manga.title,
                 thumbnailUrl = manga.thumbnailUrl,
                 readChapterUrls = updatedReadSet,
+                chapterProgressMap = updatedChapterMap,
             )
             current.removeAll { it.compositeKey == key }
             current.add(0, nextEntry)

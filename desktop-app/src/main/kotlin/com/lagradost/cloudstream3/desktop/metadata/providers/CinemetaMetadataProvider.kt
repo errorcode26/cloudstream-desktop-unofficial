@@ -191,6 +191,38 @@ object CinemetaMetadataProvider : MetadataProvider {
         )
     }
 
+    /**
+     * Supplies Cinemeta banner/logo fallback for anime titles when TMDB returned no matching asset,
+     * keeping all anime metadata, scores, and episodes untouched.
+     */
+    suspend fun enrichAnimeArtworkFallback(
+        loaded: LoadResponse,
+        directImdbId: String?,
+        callbacks: MetadataEnrichmentCallbacks,
+    ) {
+        val imdbId = directImdbId?.takeIf { it.startsWith("tt") && it != "tt0000000" }
+            ?: loaded.syncData["imdb"]?.takeIf { it.startsWith("tt") && it != "tt0000000" }
+            ?: return
+        val stringType = if (loaded.type == TvType.AnimeMovie || loaded.type == TvType.Movie) "movie" else "series"
+        val meta = try {
+            withContext(Dispatchers.IO) {
+                StremioAddonClient.getMeta(imdbId, stringType)
+            }
+        } catch (e: Exception) {
+            AppLogger.d(TAG, "Anime Cinemeta artwork lookup failed for $imdbId: ${e.message}")
+            null
+        } ?: return
+
+        val backdrop = meta.background?.replace("t/p/original//", "t/p/original/")
+        val logo = meta.logo
+        if (!backdrop.isNullOrBlank()) {
+            callbacks.onBackdropLoaded(backdrop)
+        }
+        if (!logo.isNullOrBlank()) {
+            callbacks.onLogoLoaded(logo)
+        }
+    }
+
     override suspend fun enrich(
         loaded: LoadResponse,
         match: MetadataMatch?,
@@ -220,6 +252,9 @@ object CinemetaMetadataProvider : MetadataProvider {
         val genres = cinemetaData?.genres ?: match?.genres
         val matchedTitle = cinemetaData?.name ?: match?.matchedTitle
 
+        val isTmdbBackdropActive = loaded.backgroundPosterUrl?.contains("image.tmdb.org", ignoreCase = true) == true
+        val isTmdbLogoActive = loaded.logoUrl?.contains("image.tmdb.org", ignoreCase = true) == true
+
         withContext(Dispatchers.Main.immediate) {
             if (loaded.name.isBlank() && !matchedTitle.isNullOrBlank()) {
                 loaded.name = matchedTitle
@@ -227,19 +262,21 @@ object CinemetaMetadataProvider : MetadataProvider {
             if (poster != null && loaded.posterUrl.isNullOrBlank()) {
                 loaded.posterUrl = poster
             }
-            if (backdrop != null && loaded.backgroundPosterUrl.isNullOrBlank()) {
+            if (backdrop != null && (loaded.backgroundPosterUrl.isNullOrBlank() || (!isTmdbBackdropActive && !backdrop.contains("metahub.space/background/small", ignoreCase = true)))) {
                 loaded.backgroundPosterUrl = backdrop
             }
             if (loaded.plot.isNullOrBlank() && description != null) {
                 loaded.plot = description
             }
-            if (logo != null) {
+            if (logo != null && (loaded.logoUrl.isNullOrBlank() || !isTmdbLogoActive)) {
                 when (loaded) {
-                    is com.lagradost.cloudstream3.MovieLoadResponse -> if (loaded.logoUrl.isNullOrBlank()) loaded.logoUrl = logo
-                    is com.lagradost.cloudstream3.TvSeriesLoadResponse -> if (loaded.logoUrl.isNullOrBlank()) loaded.logoUrl = logo
-                    is com.lagradost.cloudstream3.AnimeLoadResponse -> if (loaded.logoUrl.isNullOrBlank()) loaded.logoUrl = logo
+                    is com.lagradost.cloudstream3.MovieLoadResponse -> if (loaded.logoUrl.isNullOrBlank() || !isTmdbLogoActive) loaded.logoUrl = logo
+                    is com.lagradost.cloudstream3.TvSeriesLoadResponse -> if (loaded.logoUrl.isNullOrBlank() || !isTmdbLogoActive) loaded.logoUrl = logo
+                    is com.lagradost.cloudstream3.AnimeLoadResponse -> if (loaded.logoUrl.isNullOrBlank() || !isTmdbLogoActive) loaded.logoUrl = logo
                     else -> {}
                 }
+            }
+            if (logo != null) {
                 callbacks.onLogoLoaded(logo)
             }
             if (backdrop != null) {

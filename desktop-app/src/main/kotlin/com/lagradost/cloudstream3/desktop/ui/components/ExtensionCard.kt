@@ -288,6 +288,30 @@ fun ExtensionCard(
                                 )
                             }
                         }
+                        val isFailedStatus = installStatus.startsWith("Failed", ignoreCase = true)
+                        val isDisabledStatus = installStatus.equals("Disabled", ignoreCase = true)
+                        if (isInstalled && (isFailedStatus || isDisabledStatus)) {
+                            DesktopFilledTonalButton(
+                                onClick = onInstallClick,
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
+                                modifier = Modifier.height(32.dp),
+                                colors = if (isFailedStatus) {
+                                    ButtonDefaults.filledTonalButtonColors(
+                                        containerColor = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.78f),
+                                        contentColor = MaterialTheme.colorScheme.onErrorContainer,
+                                    )
+                                } else {
+                                    ButtonDefaults.filledTonalButtonColors()
+                                },
+                                shape = com.lagradost.cloudstream3.desktop.ui.theme.LocalDesktopButtonShapes.current.compact,
+                            ) {
+                                Text(
+                                    text = if (isFailedStatus) "Retry" else "Enable",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.Bold,
+                                )
+                            }
+                        }
                         if (onUninstallClick != null && isInstalled) {
                             DesktopOutlinedButton(
                                 onClick = { showConfirmDialog = true },

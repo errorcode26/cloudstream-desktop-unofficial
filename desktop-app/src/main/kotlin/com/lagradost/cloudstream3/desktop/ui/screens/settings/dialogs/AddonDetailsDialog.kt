@@ -26,7 +26,9 @@ import com.lagradost.cloudstream3.desktop.stremio.ManagedStremioAddon
 import com.lagradost.cloudstream3.desktop.ui.components.CloudstreamCustomDialog
 import com.lagradost.cloudstream3.desktop.ui.components.DesktopButton
 import com.lagradost.cloudstream3.desktop.ui.components.DesktopOutlinedButton
+import com.lagradost.cloudstream3.desktop.ui.components.DesktopSwitch
 import com.lagradost.cloudstream3.desktop.ui.components.DesktopTextButton
+import com.lagradost.cloudstream3.desktop.ui.components.DesktopVerticalScrollbar
 
 @Composable
 fun AddonDetailsDialog(
@@ -40,18 +42,21 @@ fun AddonDetailsDialog(
     val uriHandler = LocalUriHandler.current
     var copiedToast by remember { mutableStateOf(false) }
 
+    val scrollState = rememberScrollState()
+
     CloudstreamCustomDialog(
         show = true,
         onDismissRequest = onDismiss,
         modifier = Modifier
-            .fillMaxWidth(0.75f)
-            .fillMaxHeight(0.80f),
+            .fillMaxWidth(0.85f)
+            .fillMaxHeight(0.85f),
     ) {
+        Box(modifier = Modifier.fillMaxSize()) {
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(24.dp)
-                .verticalScroll(rememberScrollState()),
+                .padding(start = 24.dp, top = 24.dp, bottom = 24.dp, end = 34.dp)
+                .verticalScroll(scrollState),
             verticalArrangement = Arrangement.spacedBy(20.dp),
         ) {
             // Header: Big Logo, Name, Version, Enabled Toggle
@@ -123,7 +128,7 @@ fun AddonDetailsDialog(
                     )
                 }
 
-                Switch(
+                DesktopSwitch(
                     checked = addon.enabled,
                     onCheckedChange = onToggleEnabled,
                 )
@@ -339,6 +344,11 @@ fun AddonDetailsDialog(
                     }
                 }
             }
+        }
+        DesktopVerticalScrollbar(
+            scrollState = scrollState,
+            modifier = Modifier.align(Alignment.CenterEnd).fillMaxHeight().padding(vertical = 12.dp, horizontal = 4.dp),
+        )
         }
     }
 }

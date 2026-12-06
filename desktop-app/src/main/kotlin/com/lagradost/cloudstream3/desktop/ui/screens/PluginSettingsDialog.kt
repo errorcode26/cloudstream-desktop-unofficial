@@ -4,6 +4,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
@@ -20,6 +21,7 @@ import com.lagradost.cloudstream3.desktop.ui.components.CloudstreamCustomDialog
 import com.lagradost.cloudstream3.desktop.ui.components.DesktopButton
 import com.lagradost.cloudstream3.desktop.ui.components.DesktopIconButton
 import com.lagradost.cloudstream3.desktop.ui.components.DesktopOutlinedButton
+import com.lagradost.cloudstream3.desktop.ui.components.DesktopVerticalScrollbar
 import com.lagradost.cloudstream3.desktop.ui.screens.settings.PluginSettingsUiEffect
 import com.lagradost.cloudstream3.desktop.ui.screens.settings.PluginSettingsUiEvent
 import com.lagradost.cloudstream3.desktop.ui.screens.settings.PluginSettingsViewModel
@@ -69,7 +71,7 @@ fun PluginSettingsDialog(
         show = true,
         onDismissRequest = { if (!isApplying) onDismiss() },
         modifier = Modifier
-            .width(750.dp)
+            .fillMaxWidth(0.85f)
             .fillMaxHeight(0.85f),
     ) {
         Column(modifier = Modifier.fillMaxSize()) {
@@ -142,8 +144,10 @@ fun PluginSettingsDialog(
                         }
                     }
                 } else {
+                    val listState = rememberLazyListState()
                     LazyColumn(
-                        modifier = Modifier.fillMaxSize().padding(horizontal = 24.dp),
+                        state = listState,
+                        modifier = Modifier.fillMaxSize().padding(start = 24.dp, end = 34.dp),
                         contentPadding = PaddingValues(vertical = 20.dp),
                         verticalArrangement = Arrangement.spacedBy(16.dp),
                     ) {
@@ -225,6 +229,10 @@ fun PluginSettingsDialog(
                             }
                         }
                     }
+                    DesktopVerticalScrollbar(
+                        listState = listState,
+                        modifier = Modifier.align(Alignment.CenterEnd).fillMaxHeight().padding(vertical = 8.dp, horizontal = 4.dp),
+                    )
                 }
             }
 

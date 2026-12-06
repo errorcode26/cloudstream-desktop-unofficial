@@ -11,11 +11,14 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.TooltipArea
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.hoverable
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -23,6 +26,7 @@ import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -53,21 +57,24 @@ import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material.icons.filled.ZoomIn
 import androidx.compose.material.icons.filled.ZoomOut
 import androidx.compose.material3.DropdownMenuItem
-import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
@@ -76,11 +83,13 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.PointerIcon
 import androidx.compose.ui.input.pointer.pointerHoverIcon
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.input.pointer.positionChanged
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
-import androidx.compose.ui.unit.LayoutDirection
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.lagradost.cloudstream3.desktop.ui.DesktopDimens
@@ -424,11 +433,60 @@ internal fun MangaReaderBottomHud(
             .padding(horizontal = 24.dp)
             .padding(bottom = DesktopDimens.WatermarkBottomInset),
     ) {
-        ReaderGlassContainer(
-            shape = RoundedCornerShape(22.dp),
-            hazeState = hazeState,
+        Column(
             modifier = Modifier.widthIn(min = 440.dp, max = 720.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
+            if (state.pages.size > 1) {
+                val draggedPage = previewPage
+                AnimatedVisibility(
+                    visible = draggedPage != null,
+                    enter = fadeIn(),
+                    exit = fadeOut(),
+                ) {
+                    val pageIdx = (draggedPage ?: state.currentPageIndex).coerceIn(0, state.pages.lastIndex)
+                    val density = LocalDensity.current
+                    BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+                        var badgeWidthPx by remember { mutableIntStateOf(0) }
+                        val barWidthPx = with(density) { maxWidth.toPx() }.coerceAtLeast(1f)
+                        val sideInsetPx = with(density) { 42.dp.toPx() }
+                        val targetCenterX = resolveScrubberThumbCenterX(
+                            currentPage = pageIdx,
+                            pageCount = state.pages.size,
+                            trackWidthPx = barWidthPx,
+                            thumbInsetPx = sideInsetPx,
+                            isRtl = state.readingMode.isRtl,
+                        )
+                        val badgeX = (targetCenterX - badgeWidthPx / 2f).roundToInt()
+                            .coerceIn(0, (barWidthPx - badgeWidthPx).coerceAtLeast(0f).roundToInt())
+
+                        Surface(
+                            shape = RoundedCornerShape(8.dp),
+                            color = theme.SurfaceElevated.copy(alpha = 0.96f),
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)),
+                            shadowElevation = 8.dp,
+                            modifier = Modifier
+                                .onSizeChanged { badgeWidthPx = it.width }
+                                .offset { IntOffset(x = badgeX, y = 0) },
+                        ) {
+                            Text(
+                                text = "Page ${pageIdx + 1}",
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = theme.TextPrimary,
+                                modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
+                            )
+                        }
+                    }
+                }
+            }
+
+            ReaderGlassContainer(
+                shape = RoundedCornerShape(22.dp),
+                hazeState = hazeState,
+                modifier = Modifier.fillMaxWidth(),
+            ) {
             Column(
                 modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -509,8 +567,8 @@ internal fun MangaReaderBottomHud(
                         ReaderHudIconButton(
                             icon = Icons.AutoMirrored.Filled.NavigateBefore,
                             contentDescription = "Previous page",
-                            tooltip = if (state.readingMode.isRtl) "Next / Previous" else "Previous page",
-                            enabled = state.currentPageIndex > 0 || state.hasPreviousChapter,
+                            tooltip = "Previous page",
+                            enabled = state.canStepPageBackward || state.hasPreviousChapter,
                             size = 28.dp,
                             iconSize = 17.dp,
                             onClick = onPreviousPage,
@@ -532,8 +590,8 @@ internal fun MangaReaderBottomHud(
                         ReaderHudIconButton(
                             icon = Icons.AutoMirrored.Filled.NavigateNext,
                             contentDescription = "Next page",
-                            tooltip = if (state.readingMode.isRtl) "Next / Previous" else "Next page",
-                            enabled = state.currentPageIndex < state.pages.lastIndex || state.hasNextChapter,
+                            tooltip = "Next page",
+                            enabled = state.canStepPageForward || state.hasNextChapter,
                             size = 28.dp,
                             iconSize = 17.dp,
                             onClick = onNextPage,
@@ -605,6 +663,7 @@ internal fun MangaReaderBottomHud(
                 }
             }
         }
+        }
     }
 }
 
@@ -656,13 +715,42 @@ internal fun ReaderCornerProgressPill(
     }
 }
 
+internal fun resolveScrubberThumbCenterX(
+    currentPage: Int,
+    pageCount: Int,
+    trackWidthPx: Float,
+    thumbInsetPx: Float,
+    isRtl: Boolean,
+): Float {
+    val maxIdx = (pageCount - 1).coerceAtLeast(1)
+    val rawFraction = (currentPage.toFloat() / maxIdx.toFloat()).coerceIn(0f, 1f)
+    val visualFraction = if (isRtl) 1f - rawFraction else rawFraction
+    val safeInset = thumbInsetPx.coerceIn(0f, trackWidthPx / 2f)
+    val travelPx = (trackWidthPx - 2f * safeInset).coerceAtLeast(0f)
+    return safeInset + visualFraction * travelPx
+}
+
+internal fun resolveScrubPageIndex(
+    pointerXPx: Float,
+    pageCount: Int,
+    trackWidthPx: Float,
+    thumbInsetPx: Float,
+    isRtl: Boolean,
+): Int {
+    if (pageCount <= 1) return 0
+    val safeInset = thumbInsetPx.coerceIn(0f, trackWidthPx / 2f)
+    val travelPx = (trackWidthPx - 2f * safeInset).coerceAtLeast(1f)
+    val visualRatio = ((pointerXPx - safeInset) / travelPx).coerceIn(0f, 1f)
+    val logicalFraction = if (isRtl) 1f - visualRatio else visualRatio
+    return (logicalFraction * (pageCount - 1)).roundToInt().coerceIn(0, pageCount - 1)
+}
+
 /**
- * Custom thin page scrubber styled after the video player's [TimelineScrubber], with animated
- * hover/drag track height and live page preview badge.
+ * Custom Canvas-drawn page scrubber whose fill bar and thumb center share identical geometry,
+ * avoiding Material3 Slider's internal 48dp minimum target and track-inset misalignment.
  */
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun ReaderPageScrubber(
+internal fun ReaderPageScrubber(
     currentPage: Int,
     pageCount: Int,
     isDragging: Boolean,
@@ -672,6 +760,7 @@ private fun ReaderPageScrubber(
     modifier: Modifier = Modifier,
 ) {
     val theme = LocalDesktopTheme.current
+    val density = LocalDensity.current
     val interactionSource = remember { MutableInteractionSource() }
     val isHovered by interactionSource.collectIsHoveredAsState()
 
@@ -679,91 +768,116 @@ private fun ReaderPageScrubber(
         targetValue = if (isHovered || isDragging) 6.dp else 4.dp,
         label = "readerTrackHeight",
     )
-    val thumbSize by animateDpAsState(
-        targetValue = if (isHovered || isDragging) 14.dp else 8.dp,
-        label = "readerThumbSize",
+    val thumbDiameter by animateDpAsState(
+        targetValue = if (isHovered || isDragging) 14.dp else 9.dp,
+        label = "readerThumbDiameter",
     )
 
-    val maxIdx = (pageCount - 1).coerceAtLeast(1)
-    val fraction = (currentPage.toFloat() / maxIdx.toFloat()).coerceIn(0f, 1f)
-    val layoutDir = if (isRtl) LayoutDirection.Rtl else LayoutDirection.Ltr
+    val currentOnValueChange by rememberUpdatedState(onValueChange)
+    val currentOnValueChangeFinished by rememberUpdatedState(onValueChangeFinished)
+    val maxThumbInsetPx = with(density) { 7.dp.toPx() }
+    val borderThicknessPx = with(density) { 1.75.dp.toPx() }
+    val activeTrackColor = MaterialTheme.colorScheme.primary
+    val inactiveTrackColor = if (theme.isLightMode) {
+        Color.Black.copy(alpha = 0.14f)
+    } else {
+        Color.White.copy(alpha = 0.18f)
+    }
 
-    Box(
-        modifier = modifier.height(22.dp),
+    BoxWithConstraints(
+        modifier = modifier
+            .height(22.dp)
+            .hoverable(interactionSource)
+            .pointerHoverIcon(PointerIcon.Hand),
         contentAlignment = Alignment.Center,
     ) {
-        CompositionLocalProvider(LocalLayoutDirection provides layoutDir) {
-            Slider(
-                value = currentPage.toFloat(),
-                onValueChange = { raw -> onValueChange(raw.roundToInt().coerceIn(0, pageCount - 1)) },
-                onValueChangeFinished = onValueChangeFinished,
-                valueRange = 0f..(pageCount - 1).toFloat(),
-                interactionSource = interactionSource,
-                modifier = Modifier.fillMaxWidth(),
-                thumb = {
-                    Box(
-                        modifier = Modifier
-                            .size(thumbSize)
-                            .clip(CircleShape)
-                            .background(Color.White)
-                            .border(1.5.dp, MaterialTheme.colorScheme.primary, CircleShape),
-                    )
-                },
-                track = {
-                    val activeFraction = (currentPage.toFloat() / maxIdx.toFloat()).coerceIn(0f, 1f)
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(trackHeight)
-                            .clip(RoundedCornerShape(4.dp))
-                            .background(
-                                if (theme.isLightMode) {
-                                    Color.Black.copy(alpha = 0.14f)
-                                } else {
-                                    Color.White.copy(alpha = 0.18f)
-                                },
-                            ),
-                        contentAlignment = Alignment.CenterStart,
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth(fraction = activeFraction)
-                                .height(trackHeight)
-                                .clip(RoundedCornerShape(4.dp))
-                                .background(MaterialTheme.colorScheme.primary),
-                        )
-                    }
-                },
-            )
-        }
+        val totalWidthPx = with(density) { maxWidth.toPx() }.coerceAtLeast(1f)
+        val dotCenterXPx = resolveScrubberThumbCenterX(
+            currentPage = currentPage,
+            pageCount = pageCount,
+            trackWidthPx = totalWidthPx,
+            thumbInsetPx = maxThumbInsetPx,
+            isRtl = isRtl,
+        )
 
-        if (isDragging) {
-            val badgeBiasFraction = if (isRtl) (1f - fraction) else fraction
-            Box(
-                modifier = Modifier.fillMaxWidth(),
-                contentAlignment = Alignment.TopStart,
-            ) {
-                Box(
-                    modifier = Modifier.fillMaxWidth(badgeBiasFraction.coerceAtLeast(0.06f)),
-                    contentAlignment = Alignment.TopEnd,
-                ) {
-                    Surface(
-                        shape = RoundedCornerShape(6.dp),
-                        color = theme.SurfaceElevated.copy(alpha = 0.96f),
-                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)),
-                        shadowElevation = 6.dp,
-                        modifier = Modifier.offset(y = (-34).dp, x = 14.dp),
-                    ) {
-                        Text(
-                            text = "Page ${currentPage + 1}",
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            color = theme.TextPrimary,
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+        Canvas(
+            modifier = Modifier
+                .fillMaxSize()
+                .pointerInput(pageCount, isRtl, totalWidthPx, maxThumbInsetPx) {
+                    awaitEachGesture {
+                        val down = awaitFirstDown(requireUnconsumed = false)
+                        down.consume()
+                        currentOnValueChange(
+                            resolveScrubPageIndex(
+                                pointerXPx = down.position.x,
+                                pageCount = pageCount,
+                                trackWidthPx = totalWidthPx,
+                                thumbInsetPx = maxThumbInsetPx,
+                                isRtl = isRtl,
+                            ),
                         )
+                        try {
+                            while (true) {
+                                val event = awaitPointerEvent()
+                                val change = event.changes.firstOrNull() ?: break
+                                if (change.pressed) {
+                                    if (change.positionChanged()) {
+                                        change.consume()
+                                    }
+                                    currentOnValueChange(
+                                        resolveScrubPageIndex(
+                                            pointerXPx = change.position.x,
+                                            pageCount = pageCount,
+                                            trackWidthPx = totalWidthPx,
+                                            thumbInsetPx = maxThumbInsetPx,
+                                            isRtl = isRtl,
+                                        ),
+                                    )
+                                } else {
+                                    change.consume()
+                                    break
+                                }
+                            }
+                        } finally {
+                            currentOnValueChangeFinished()
+                        }
                     }
-                }
+                },
+        ) {
+            val centerY = size.height / 2f
+            val trackHeightPx = trackHeight.toPx()
+            val trackTop = centerY - trackHeightPx / 2f
+            val trackRadius = trackHeightPx / 2f
+
+            drawRoundRect(
+                color = inactiveTrackColor,
+                topLeft = Offset(0f, trackTop),
+                size = Size(size.width, trackHeightPx),
+                cornerRadius = CornerRadius(trackRadius, trackRadius),
+            )
+
+            val fillStartX = if (isRtl) dotCenterXPx else 0f
+            val fillWidthPx = if (isRtl) (size.width - dotCenterXPx).coerceAtLeast(0f) else dotCenterXPx
+            if (fillWidthPx > 0f) {
+                drawRoundRect(
+                    color = activeTrackColor,
+                    topLeft = Offset(fillStartX, trackTop),
+                    size = Size(fillWidthPx, trackHeightPx),
+                    cornerRadius = CornerRadius(trackRadius, trackRadius),
+                )
             }
+
+            val thumbRadiusPx = thumbDiameter.toPx() / 2f
+            drawCircle(
+                color = activeTrackColor,
+                radius = thumbRadiusPx,
+                center = Offset(dotCenterXPx, centerY),
+            )
+            drawCircle(
+                color = Color.White,
+                radius = (thumbRadiusPx - borderThicknessPx).coerceAtLeast(1f),
+                center = Offset(dotCenterXPx, centerY),
+            )
         }
     }
 }

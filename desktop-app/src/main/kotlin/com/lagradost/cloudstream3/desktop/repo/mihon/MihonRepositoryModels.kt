@@ -10,6 +10,7 @@ data class MihonSavedRepoEntry(
     val badgeLabel: String = "",
     val signingKey: String = "",
     val website: String = "",
+    val iconUrl: String? = null,
     val addedAt: Long = System.currentTimeMillis(),
 )
 

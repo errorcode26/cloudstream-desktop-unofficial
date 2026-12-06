@@ -40,6 +40,7 @@ import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
+import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -79,9 +80,11 @@ internal fun HeroLogoOrTitle(
     val performanceModeEnabled by AppearanceConfig.performanceModeEnabled.collectAsState()
     val displayTitle = meta?.title ?: HeroRepository.cleanHeroTitle(item.name)
 
-    if (!meta?.logoUrl.isNullOrBlank()) {
-        var isValidLogo by remember(meta.logoUrl) {
-            mutableStateOf(ImageUtils.isClearLogoCached(meta.logoUrl) ?: true)
+    val displayLogoUrl = remember(meta?.logoUrl) { ImageUtils.enhanceLogoUrl(meta?.logoUrl) }
+
+    if (!displayLogoUrl.isNullOrBlank()) {
+        var isValidLogo by remember(displayLogoUrl) {
+            mutableStateOf(ImageUtils.isClearLogoCached(displayLogoUrl) ?: true)
         }
         if (isValidLogo) {
             Box(
@@ -90,25 +93,25 @@ internal fun HeroLogoOrTitle(
                     .heightIn(max = logoMaxHeight),
                 contentAlignment = alignment,
             ) {
-                var isDarkLogo by remember(meta.logoUrl) {
-                    mutableStateOf(ImageUtils.isDarkLogoCached(meta.logoUrl) ?: false)
+                var isDarkLogo by remember(displayLogoUrl) {
+                    mutableStateOf(ImageUtils.isDarkLogoCached(displayLogoUrl) ?: false)
                 }
                 val platformContext = LocalPlatformContext.current
 
-                val logoRequest = remember(meta.logoUrl, platformContext) {
+                val logoRequest = remember(displayLogoUrl, platformContext) {
                     ImageRequest.Builder(platformContext)
-                        .data(meta.logoUrl)
+                        .data(displayLogoUrl)
                         .size(1600, 800)
                         .crossfade(true)
                         .listener(
                             onSuccess = { _, result ->
                                 val isClear = ImageUtils.isClearLogo(result.image)
-                                ImageUtils.cacheClearLogo(meta.logoUrl, isClear)
+                                ImageUtils.cacheClearLogo(displayLogoUrl, isClear)
                                 isValidLogo = isClear
 
                                 if (isClear) {
                                     val dark = ImageUtils.isDarkImage(result.image)
-                                    ImageUtils.cacheDarkLogo(meta.logoUrl, dark)
+                                    ImageUtils.cacheDarkLogo(displayLogoUrl, dark)
                                     isDarkLogo = dark
                                 }
                             },
@@ -130,6 +133,7 @@ internal fun HeroLogoOrTitle(
                                 edgeTreatment = BlurredEdgeTreatment.Unbounded,
                             ),
                         contentScale = ContentScale.Fit,
+                        filterQuality = FilterQuality.High,
                         alignment = alignment,
                         colorFilter = DesktopDimens.LogoShadowFilter,
                     )
@@ -139,6 +143,7 @@ internal fun HeroLogoOrTitle(
                     contentDescription = "Logo",
                     modifier = Modifier.fillMaxSize(),
                     contentScale = ContentScale.Fit,
+                    filterQuality = FilterQuality.High,
                     alignment = alignment,
                     colorFilter = if (isDarkLogo) ColorFilter.colorMatrix(ImageUtils.InvertColorMatrix) else null,
                     error = {

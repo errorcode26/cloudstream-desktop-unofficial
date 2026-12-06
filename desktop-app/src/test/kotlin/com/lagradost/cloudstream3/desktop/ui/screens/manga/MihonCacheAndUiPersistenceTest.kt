@@ -253,4 +253,82 @@ class MihonCacheAndUiPersistenceTest {
         assertEquals(3, stored.pageIndex)
         assertTrue(ch1.url in stored.readChapterUrls)
     }
+
+    @Test
+    fun `per-chapter progress survives chapter switches, 1-page chapters require explicit completion, and unmark resets cleanly`() = runBlocking {
+        val manga = MihonMangaDto(url = "/m/multi", title = "Multi-Chapter Series", sourceId = 88L)
+        val ch1 = MihonChapterDto(url = "/m/multi/1", name = "Chapter 1", chapterNumber = 1f)
+        val ch2 = MihonChapterDto(url = "/m/multi/2", name = "Chapter 2", chapterNumber = 2f)
+        val chOnePage = MihonChapterDto(url = "/m/multi/oneshot", name = "Chapter 3", chapterNumber = 3f)
+
+        // Read Chapter 1 partially (page 5 / 12)
+        MangaLibraryStore.saveProgress(
+            MangaReadingProgress(
+                sourceId = 88L,
+                mangaUrl = manga.url,
+                chapterUrl = ch1.url,
+                chapterName = ch1.name,
+                pageIndex = 4,
+                totalPages = 12,
+                mangaTitle = manga.title,
+            ),
+        )
+        // Switch to Chapter 2 partially (page 2 / 15) -> must NOT erase Chapter 1's page 5/12 progress
+        MangaLibraryStore.saveProgress(
+            MangaReadingProgress(
+                sourceId = 88L,
+                mangaUrl = manga.url,
+                chapterUrl = ch2.url,
+                chapterName = ch2.name,
+                pageIndex = 1,
+                totalPages = 15,
+                mangaTitle = manga.title,
+            ),
+        )
+        // Open 1-page chapter initially (markCompleted = false) -> must NOT auto-mark complete on open
+        MangaLibraryStore.saveProgress(
+            MangaReadingProgress(
+                sourceId = 88L,
+                mangaUrl = manga.url,
+                chapterUrl = chOnePage.url,
+                chapterName = chOnePage.name,
+                pageIndex = 0,
+                totalPages = 1,
+                mangaTitle = manga.title,
+            ),
+            markCompleted = false,
+        )
+
+        MangaLibraryStore.refreshForActiveProfile()
+        val stored = MangaLibraryStore.progressMap.value[MangaLibraryStore.compositeKey(88L, manga.url)]!!
+        assertEquals(4, stored.progressForChapter(ch1.url)?.pageIndex)
+        assertEquals(12, stored.progressForChapter(ch1.url)?.totalPages)
+        assertEquals(1, stored.progressForChapter(ch2.url)?.pageIndex)
+        assertEquals(15, stored.progressForChapter(ch2.url)?.totalPages)
+        assertFalse(stored.isChapterCompleted(ch1.url))
+        assertFalse(stored.isChapterCompleted(chOnePage.url))
+
+        // Completing 1-page chapter explicitly marks it read
+        MangaLibraryStore.saveProgress(
+            MangaReadingProgress(
+                sourceId = 88L,
+                mangaUrl = manga.url,
+                chapterUrl = chOnePage.url,
+                chapterName = chOnePage.name,
+                pageIndex = 0,
+                totalPages = 1,
+                mangaTitle = manga.title,
+            ),
+            markCompleted = true,
+        )
+        assertTrue(
+            MangaLibraryStore.progressMap.value[MangaLibraryStore.compositeKey(88L, manga.url)]!!.isChapterCompleted(chOnePage.url),
+        )
+
+        // Marking chapter unread clears its read/completed state cleanly
+        MangaLibraryStore.markChaptersRead(88L, "Source", manga, listOf(chOnePage), read = false)
+        assertFalse(
+            MangaLibraryStore.progressMap.value[MangaLibraryStore.compositeKey(88L, manga.url)]!!.isChapterCompleted(chOnePage.url),
+        )
+    }
 }

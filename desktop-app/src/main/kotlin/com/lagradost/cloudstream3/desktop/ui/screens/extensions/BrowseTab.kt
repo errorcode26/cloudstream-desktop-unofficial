@@ -1,33 +1,21 @@
 package com.lagradost.cloudstream3.desktop.ui.screens.extensions
 
-import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.lazy.LazyRow
-import androidx.compose.foundation.lazy.grid.GridCells
-import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowForward
 import androidx.compose.material.icons.filled.ArrowDropDown
-import androidx.compose.material.icons.filled.Clear
 import androidx.compose.material.icons.filled.Refresh
-import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.outlined.Extension
 import androidx.compose.material.icons.outlined.FolderOpen
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.SolidColor
-import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -35,10 +23,8 @@ import androidx.compose.ui.unit.sp
 import com.lagradost.cloudstream3.desktop.ui.components.AppDropdownMenu
 import com.lagradost.cloudstream3.desktop.ui.components.DesktopButton
 import com.lagradost.cloudstream3.desktop.ui.components.DesktopFilledTonalButton
-import com.lagradost.cloudstream3.desktop.ui.components.DesktopTextButton
 import com.lagradost.cloudstream3.desktop.ui.components.ExtensionCard
 import com.lagradost.cloudstream3.desktop.ui.components.FlagImage
-import com.lagradost.cloudstream3.desktop.ui.components.LocalDesktopTheme
 import com.lagradost.cloudstream3.desktop.ui.screens.extensions.contract.ExtensionsUiEvent
 import com.lagradost.cloudstream3.desktop.ui.theme.AppearanceConfig
 
@@ -59,8 +45,6 @@ fun BrowseTab(
     val statusText = uiState.statusText
     val pluginRequiringBypass = uiState.pluginRequiringBypass
     val pluginRequiringPermission = uiState.pluginRequiringPermission
-
-    val isLightMode = LocalDesktopTheme.current.isLightMode
 
     val languages = remember(plugins) {
         listOf("All") + plugins.mapNotNull { it.second.language?.takeIf { l -> l.isNotBlank() } }.distinct().sorted()
@@ -96,190 +80,117 @@ fun BrowseTab(
     val extMinSize = (posterWidthDp * 2.2f).coerceAtLeast(320f).dp
 
     Column(modifier = Modifier.fillMaxSize()) {
-        // Search toolbar
-        Row(
-            modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            Surface(
-                shape = RoundedCornerShape(12.dp),
-                color = if (isLightMode) Color(0xFFF0F2F6) else Color.White.copy(alpha = 0.05f),
-                border = androidx.compose.foundation.BorderStroke(
-                    1.dp,
-                    if (isLightMode) Color.Black.copy(alpha = 0.08f) else Color.White.copy(alpha = 0.10f),
-                ),
-                modifier = Modifier
-                    .weight(1f)
-                    .height(44.dp),
-            ) {
-                Row(
-                    modifier = Modifier.fillMaxSize().padding(horizontal = 12.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.Search,
-                        contentDescription = "Search",
-                        tint = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.size(20.dp),
-                    )
-
-                    Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
-                        if (searchQuery.isEmpty()) {
-                            Text(
-                                text = "Search ${plugins.size} plugins by name, language, or provider...",
-                                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.65f),
-                                fontSize = 13.sp,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
+        ExtensionSearchToolbar(
+            query = searchQuery,
+            onQueryChange = { searchQuery = it },
+            placeholder = "Search ${plugins.size} plugins by name, language, or provider...",
+            matchCount = filteredPlugins.size,
+            modifier = Modifier.padding(bottom = 8.dp),
+            trailingControls = {
+                // Language Filter — multi-select
+                Box {
+                    DesktopFilledTonalButton(
+                        onClick = { showLangDropdown = true },
+                        modifier = Modifier.height(44.dp),
+                        contentPadding = PaddingValues(horizontal = 12.dp),
+                    ) {
+                        when {
+                            selectedLanguages.isEmpty() -> Text("Lang: All", fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                            selectedLanguages.size == 1 -> Row(verticalAlignment = Alignment.CenterVertically) {
+                                FlagImage(selectedLanguages.first(), modifier = Modifier.padding(end = 4.dp).size(14.dp))
+                                Text(selectedLanguages.first().uppercase(), fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                            }
+                            else -> Text("${selectedLanguages.size} Languages", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                        }
+                        Spacer(Modifier.width(4.dp))
+                        Icon(Icons.Default.ArrowDropDown, contentDescription = null, modifier = Modifier.size(16.dp))
+                    }
+                    AppDropdownMenu(expanded = showLangDropdown, onDismissRequest = { showLangDropdown = false }) {
+                        if (selectedLanguages.isNotEmpty()) {
+                            DropdownMenuItem(
+                                text = { Text("Clear", fontSize = 12.sp, color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.SemiBold) },
+                                onClick = { selectedLanguages = emptySet() },
+                            )
+                            HorizontalDivider()
+                        }
+                        languages.drop(1).forEach { lang ->
+                            val isSelected = lang in selectedLanguages
+                            DropdownMenuItem(
+                                text = {
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        Checkbox(checked = isSelected, onCheckedChange = null, modifier = Modifier.size(20.dp))
+                                        Spacer(Modifier.width(8.dp))
+                                        FlagImage(lang, modifier = Modifier.padding(end = 6.dp).size(14.dp))
+                                        Text(lang.uppercase(), fontSize = 12.sp)
+                                    }
+                                },
+                                onClick = {
+                                    selectedLanguages = if (isSelected) selectedLanguages - lang else selectedLanguages + lang
+                                },
                             )
                         }
-
-                        BasicTextField(
-                            value = searchQuery,
-                            onValueChange = { searchQuery = it },
-                            singleLine = true,
-                            textStyle = TextStyle(
-                                color = MaterialTheme.colorScheme.onSurface,
-                                fontSize = 13.sp,
-                                fontWeight = FontWeight.Medium,
-                            ),
-                            cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
-                            modifier = Modifier.fillMaxWidth(),
-                        )
                     }
+                }
 
-                    if (searchQuery.isNotEmpty()) {
-                        Surface(
-                            shape = RoundedCornerShape(6.dp),
-                            color = MaterialTheme.colorScheme.primary.copy(alpha = 0.15f),
-                        ) {
-                            Text(
-                                text = "${filteredPlugins.size} matches",
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                color = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                // Repository Filter — multi-select
+                Box {
+                    DesktopFilledTonalButton(
+                        onClick = { showRepoDropdown = true },
+                        modifier = Modifier.height(44.dp),
+                        contentPadding = PaddingValues(horizontal = 12.dp),
+                    ) {
+                        val repoLabel = when {
+                            selectedRepos.isEmpty() -> "Repo: All"
+                            selectedRepos.size == 1 -> selectedRepos.first().take(14) + if (selectedRepos.first().length > 14) "…" else ""
+                            else -> "${selectedRepos.size} Repos"
+                        }
+                        Text(repoLabel, fontSize = 12.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Spacer(Modifier.width(4.dp))
+                        Icon(Icons.Default.ArrowDropDown, contentDescription = null, modifier = Modifier.size(16.dp))
+                    }
+                    AppDropdownMenu(expanded = showRepoDropdown, onDismissRequest = { showRepoDropdown = false }) {
+                        if (selectedRepos.isNotEmpty()) {
+                            DropdownMenuItem(
+                                text = { Text("Clear", fontSize = 12.sp, color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.SemiBold) },
+                                onClick = { selectedRepos = emptySet() },
+                            )
+                            HorizontalDivider()
+                        }
+                        reposList.drop(1).forEach { r ->
+                            val isSelected = r in selectedRepos
+                            DropdownMenuItem(
+                                text = {
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        Checkbox(checked = isSelected, onCheckedChange = null, modifier = Modifier.size(20.dp))
+                                        Spacer(Modifier.width(8.dp))
+                                        Text(r, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    }
+                                },
+                                onClick = {
+                                    selectedRepos = if (isSelected) selectedRepos - r else selectedRepos + r
+                                },
                             )
                         }
-
-                        Icon(
-                            imageVector = Icons.Default.Clear,
-                            contentDescription = "Clear",
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier
-                                .size(18.dp)
-                                .clip(CircleShape)
-                                .clickable { searchQuery = "" },
-                        )
                     }
                 }
-            }
 
-            // Language Filter — multi-select
-            Box {
+                // Fetch Repos Action
                 DesktopFilledTonalButton(
-                    onClick = { showLangDropdown = true },
+                    onClick = { viewModel.onEvent(ExtensionsUiEvent.OnFetchPlugins) },
+                    enabled = !isFetching,
                     modifier = Modifier.height(44.dp),
-                    contentPadding = PaddingValues(horizontal = 12.dp),
+                    contentPadding = PaddingValues(horizontal = 14.dp),
                 ) {
-                    when {
-                        selectedLanguages.isEmpty() -> Text("Lang: All", fontSize = 12.sp, fontWeight = FontWeight.Medium)
-                        selectedLanguages.size == 1 -> Row(verticalAlignment = Alignment.CenterVertically) {
-                            FlagImage(selectedLanguages.first(), modifier = Modifier.padding(end = 4.dp).size(14.dp))
-                            Text(selectedLanguages.first().uppercase(), fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
-                        }
-                        else -> Text("${selectedLanguages.size} Languages", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
-                    }
-                    Spacer(Modifier.width(4.dp))
-                    Icon(Icons.Default.ArrowDropDown, contentDescription = null, modifier = Modifier.size(16.dp))
-                }
-                AppDropdownMenu(expanded = showLangDropdown, onDismissRequest = { showLangDropdown = false }) {
-                    if (selectedLanguages.isNotEmpty()) {
-                        DropdownMenuItem(
-                            text = { Text("Clear", fontSize = 12.sp, color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.SemiBold) },
-                            onClick = { selectedLanguages = emptySet() },
-                        )
-                        HorizontalDivider()
-                    }
-                    languages.drop(1).forEach { lang ->
-                        val isSelected = lang in selectedLanguages
-                        DropdownMenuItem(
-                            text = {
-                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                    Checkbox(checked = isSelected, onCheckedChange = null, modifier = Modifier.size(20.dp))
-                                    Spacer(Modifier.width(8.dp))
-                                    FlagImage(lang, modifier = Modifier.padding(end = 6.dp).size(14.dp))
-                                    Text(lang.uppercase(), fontSize = 12.sp)
-                                }
-                            },
-                            onClick = {
-                                selectedLanguages = if (isSelected) selectedLanguages - lang else selectedLanguages + lang
-                            },
-                        )
+                    if (isFetching) {
+                        CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                    } else {
+                        Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("Fetch", fontSize = 12.sp, fontWeight = FontWeight.Bold)
                     }
                 }
-            }
-
-            // Repository Filter — multi-select
-            Box {
-                DesktopFilledTonalButton(
-                    onClick = { showRepoDropdown = true },
-                    modifier = Modifier.height(44.dp),
-                    contentPadding = PaddingValues(horizontal = 12.dp),
-                ) {
-                    val repoLabel = when {
-                        selectedRepos.isEmpty() -> "Repo: All"
-                        selectedRepos.size == 1 -> selectedRepos.first().take(14) + if (selectedRepos.first().length > 14) "…" else ""
-                        else -> "${selectedRepos.size} Repos"
-                    }
-                    Text(repoLabel, fontSize = 12.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    Spacer(Modifier.width(4.dp))
-                    Icon(Icons.Default.ArrowDropDown, contentDescription = null, modifier = Modifier.size(16.dp))
-                }
-                AppDropdownMenu(expanded = showRepoDropdown, onDismissRequest = { showRepoDropdown = false }) {
-                    if (selectedRepos.isNotEmpty()) {
-                        DropdownMenuItem(
-                            text = { Text("Clear", fontSize = 12.sp, color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.SemiBold) },
-                            onClick = { selectedRepos = emptySet() },
-                        )
-                        HorizontalDivider()
-                    }
-                    reposList.drop(1).forEach { r ->
-                        val isSelected = r in selectedRepos
-                        DropdownMenuItem(
-                            text = {
-                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                    Checkbox(checked = isSelected, onCheckedChange = null, modifier = Modifier.size(20.dp))
-                                    Spacer(Modifier.width(8.dp))
-                                    Text(r, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                }
-                            },
-                            onClick = {
-                                selectedRepos = if (isSelected) selectedRepos - r else selectedRepos + r
-                            },
-                        )
-                    }
-                }
-            }
-
-            // Fetch Repos Action
-            DesktopFilledTonalButton(
-                onClick = { viewModel.onEvent(ExtensionsUiEvent.OnFetchPlugins) },
-                enabled = !isFetching,
-                modifier = Modifier.height(44.dp),
-                contentPadding = PaddingValues(horizontal = 14.dp),
-            ) {
-                if (isFetching) {
-                    CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
-                } else {
-                    Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text("Fetch", fontSize = 12.sp, fontWeight = FontWeight.Bold)
-                }
-            }
-        }
+            },
+        )
 
         // Category filter chips
         if (categories.isNotEmpty()) {
@@ -474,32 +385,18 @@ fun BrowseTab(
 
             // Filters returned nothing
             filteredPlugins.isEmpty() -> {
-                Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    Column(
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(10.dp),
-                    ) {
-                        Icon(
-                            Icons.Outlined.FolderOpen,
-                            contentDescription = null,
-                            modifier = Modifier.size(40.dp),
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f),
-                        )
-                        Text(
-                            "No extensions match your filters",
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            fontWeight = FontWeight.Medium,
-                        )
-                        DesktopTextButton(onClick = {
-                            selectedLanguages = emptySet()
-                            selectedCategories = emptySet()
-                            selectedRepos = emptySet()
-                            searchQuery = ""
-                        }) {
-                            Text("Clear all filters")
-                        }
-                    }
-                }
+                ExtensionEmptyStateCard(
+                    icon = Icons.Outlined.FolderOpen,
+                    title = "No extensions match your filters",
+                    description = "Try clearing or adjusting your search query, language, repository, or category filter.",
+                    actionLabel = "Clear all filters",
+                    onAction = {
+                        selectedLanguages = emptySet()
+                        selectedCategories = emptySet()
+                        selectedRepos = emptySet()
+                        searchQuery = ""
+                    },
+                )
             }
 
             // Normal populated grid
@@ -516,13 +413,7 @@ fun BrowseTab(
                     set
                 }
 
-                LazyVerticalGrid(
-                    columns = GridCells.Adaptive(minSize = extMinSize),
-                    modifier = Modifier.fillMaxSize(),
-                    contentPadding = PaddingValues(bottom = 16.dp),
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp),
-                ) {
+                ExtensionAdaptiveGrid(minColumnWidth = extMinSize) {
                     items(filteredPlugins, key = { "${it.first}-${it.second.internalName}" }) { (repoName, plugin) ->
                         val iconUrl = plugin.iconUrl
                             ?: uiState.remotePluginIcons[plugin.internalName]

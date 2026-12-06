@@ -92,6 +92,8 @@ object GetEnrichedDetailsUseCase {
         trySend(EnrichmentUpdate.RawData(rawData))
 
         val enrichJob = launch {
+            var logoEmitted = false
+            var backdropEmitted = false
             MetadataPipeline.enrich(
                 loaded = rawData,
                 url = url,
@@ -99,9 +101,11 @@ object GetEnrichedDetailsUseCase {
                 canonicalSeed = canonicalSeed,
                 callbacks = MetadataEnrichmentCallbacks(
                     onLogoLoaded = { logo ->
+                        logoEmitted = true
                         trySend(EnrichmentUpdate.LogoLoaded(logo))
                     },
                     onBackdropLoaded = { backdrop ->
+                        backdropEmitted = true
                         trySend(EnrichmentUpdate.BackdropLoaded(backdrop))
                     },
                     onScreenshotsLoaded = { screenshots ->
@@ -138,11 +142,15 @@ object GetEnrichedDetailsUseCase {
                         )
                     },
                     onEnrichmentComplete = {
-                        rawData.backgroundPosterUrl?.let {
-                            trySend(EnrichmentUpdate.BackdropLoaded(it))
+                        if (!backdropEmitted) {
+                            rawData.backgroundPosterUrl?.let {
+                                trySend(EnrichmentUpdate.BackdropLoaded(it))
+                            }
                         }
-                        rawData.logoUrl?.let {
-                            trySend(EnrichmentUpdate.LogoLoaded(it))
+                        if (!logoEmitted) {
+                            rawData.logoUrl?.let {
+                                trySend(EnrichmentUpdate.LogoLoaded(it))
+                            }
                         }
                         trySend(EnrichmentUpdate.FullyEnriched)
                         close()

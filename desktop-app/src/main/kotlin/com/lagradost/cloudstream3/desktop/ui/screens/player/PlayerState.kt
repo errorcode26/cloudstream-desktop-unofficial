@@ -1,8 +1,11 @@
 package com.lagradost.cloudstream3.desktop.ui.screens.player
 
 import com.lagradost.cloudstream3.desktop.player.DesktopMpvEngine
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 
@@ -37,6 +40,9 @@ class PlayerState {
         com.lagradost.cloudstream3.desktop.player.PlayerConfig.isAmbientModeEnabled(),
     )
     val isAmbientModeEnabled: StateFlow<Boolean> = _isAmbientModeEnabled.asStateFlow()
+
+    internal val _engineReloadRequested = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
+    val engineReloadRequested: SharedFlow<Unit> = _engineReloadRequested.asSharedFlow()
 
     internal val _isSeekable = MutableStateFlow(true)
     val isSeekable: StateFlow<Boolean> = _isSeekable.asStateFlow()
@@ -506,19 +512,22 @@ class PlayerState {
             com.lagradost.cloudstream3.desktop.player.PlayerConfig.PREF_AMBIENT_MODE,
             enabled,
         )
-        val activeVo = engine?.getPropertyString("current-vo")?.trim()
+        val eng = engine ?: return
+        val activeVo = eng.getPropertyString("current-vo")?.trim()
         if (activeVo == "gpu-next") {
             if (enabled) {
-                engine?.setPropertyString("border-background", "blur")
-                engine?.setPropertyString(
+                eng.setPropertyString("border-background", "blur")
+                eng.setPropertyString(
                     "background-blur-radius",
                     com.lagradost.cloudstream3.desktop.player.PlayerConfig.resolveAmbientBlurRadius(),
                 )
             } else {
-                engine?.setPropertyString("border-background", "color")
+                eng.setPropertyString("border-background", "color")
             }
-        } else if (enabled && activeVo != null) {
-            showToast("Ambient Mode saved — reopen player to switch video driver to gpu-next")
+        } else if (enabled && eng.isHandleValid()) {
+            // MPV cannot change `vo` dynamically on a live handle; trigger an in-place engine reinit.
+            showToast("Switching video driver to gpu-next for Ambient Mode...")
+            _engineReloadRequested.tryEmit(Unit)
         }
     }
 

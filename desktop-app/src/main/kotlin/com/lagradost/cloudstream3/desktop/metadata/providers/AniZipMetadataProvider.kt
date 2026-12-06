@@ -85,6 +85,27 @@ object AniZipMetadataProvider : MetadataProvider {
         }
     }
 
+    internal fun extractClearLogoUrl(imagesNode: JsonNode?): String? {
+        if (imagesNode == null || !imagesNode.isArray) return null
+        val candidates = imagesNode.mapNotNull { img ->
+            val kind = (img.get("coverType")?.asText() ?: img.get("type")?.asText())?.trim().orEmpty()
+            if (!kind.equals("clearlogo", ignoreCase = true)) return@mapNotNull null
+            val rawUrl = img.get("url")?.asText()?.trim()?.takeIf {
+                it.isNotBlank() && it != "null" && (it.startsWith("http://") || it.startsWith("https://") || it.startsWith("//"))
+            } ?: return@mapNotNull null
+            val lang = img.get("language")?.asText()?.trim()?.lowercase()
+            val url = com.lagradost.cloudstream3.desktop.utils.ImageUtils.enhanceLogoUrl(rawUrl) ?: return@mapNotNull null
+            val priority = when (lang) {
+                "en", "en-us" -> 0
+                null, "" -> 1
+                "ja", "jp" -> 2
+                else -> 3
+            }
+            priority to url
+        }
+        return candidates.minByOrNull { it.first }?.second
+    }
+
     internal data class ParsedAniZipEpisode(
         val key: String,
         val episodeNumber: Int?,
@@ -107,11 +128,19 @@ object AniZipMetadataProvider : MetadataProvider {
         existingUiSources: Map<Pair<Int, Int>, RatingSource> = emptyMap(),
     ) {
         val mappingsNode = rootNode.get("mappings")
+        val resolvedTmdb = mappingsNode?.get("themoviedb_id")?.asInt()?.takeIf { it > 0 }
+        val resolvedImdb = mappingsNode?.get("imdb_id")?.asText()?.takeIf { it.startsWith("tt") && it != "tt0000000" }
         val resolvedAnilist = mappingsNode?.get("anilist_id")?.asInt()?.takeIf { it > 0 }
         val resolvedMal = mappingsNode?.get("mal_id")?.asInt()?.takeIf { it > 0 }
 
-        if (resolvedAnilist != null || resolvedMal != null) {
+        if (resolvedTmdb != null || resolvedImdb != null || resolvedAnilist != null || resolvedMal != null) {
             withContext(Dispatchers.Main.immediate) {
+                if (resolvedTmdb != null && loaded.syncData["tmdb"].isNullOrBlank()) {
+                    loaded.syncData["tmdb"] = resolvedTmdb.toString()
+                }
+                if (resolvedImdb != null && loaded.syncData["imdb"].isNullOrBlank()) {
+                    loaded.syncData["imdb"] = resolvedImdb
+                }
                 if (resolvedAnilist != null && loaded.syncData["anilist"].isNullOrBlank()) {
                     loaded.syncData["anilist"] = resolvedAnilist.toString()
                 }
@@ -119,7 +148,34 @@ object AniZipMetadataProvider : MetadataProvider {
                     loaded.syncData["mal"] = resolvedMal.toString()
                 }
             }
-            callbacks.onIdentityResolved(null, null, resolvedAnilist, resolvedMal)
+            if (resolvedAnilist != null || resolvedMal != null) {
+                callbacks.onIdentityResolved(null, null, resolvedAnilist, resolvedMal)
+            }
+        }
+
+        val resolvedLogoUrl = extractClearLogoUrl(rootNode.get("images"))
+        if (!resolvedLogoUrl.isNullOrBlank()) {
+            var appliedLogo = false
+            withContext(Dispatchers.Main.immediate) {
+                when (loaded) {
+                    is com.lagradost.cloudstream3.MovieLoadResponse -> if (overwrite || loaded.logoUrl.isNullOrBlank()) {
+                        loaded.logoUrl = resolvedLogoUrl
+                        appliedLogo = true
+                    }
+                    is TvSeriesLoadResponse -> if (overwrite || loaded.logoUrl.isNullOrBlank()) {
+                        loaded.logoUrl = resolvedLogoUrl
+                        appliedLogo = true
+                    }
+                    is AnimeLoadResponse -> if (overwrite || loaded.logoUrl.isNullOrBlank()) {
+                        loaded.logoUrl = resolvedLogoUrl
+                        appliedLogo = true
+                    }
+                    else -> {}
+                }
+            }
+            if (appliedLogo) {
+                callbacks.onLogoLoaded(resolvedLogoUrl)
+            }
         }
 
         val episodesNode = rootNode.get("episodes") ?: return

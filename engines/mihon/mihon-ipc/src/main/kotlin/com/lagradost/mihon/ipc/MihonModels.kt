@@ -146,5 +146,6 @@ data class MihonRepoCatalogDto(
     val badgeLabel: String = "",
     val signingKey: String = "",
     val website: String = "",
+    val iconUrl: String? = null,
     val extensions: List<MihonRepoExtensionDto> = emptyList(),
 )

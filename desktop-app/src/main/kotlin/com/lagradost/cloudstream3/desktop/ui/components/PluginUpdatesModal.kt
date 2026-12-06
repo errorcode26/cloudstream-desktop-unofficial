@@ -7,6 +7,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -61,7 +62,7 @@ fun PluginUpdatesModal(
         show = show,
         onDismissRequest = onDismissRequest,
         modifier = Modifier
-            .fillMaxWidth(0.82f)
+            .fillMaxWidth(0.85f)
             .fillMaxHeight(0.85f)
             .clip(RoundedCornerShape(22.dp))
             .background(
@@ -329,14 +330,20 @@ fun PluginUpdatesModal(
                     )
                 }
             } else {
-                LazyVerticalGrid(
-                    columns = GridCells.Fixed(2),
+                val updatesGridState = rememberLazyGridState()
+                Box(
                     modifier = Modifier
                         .fillMaxWidth()
                         .weight(1f),
-                    horizontalArrangement = Arrangement.spacedBy(14.dp),
-                    verticalArrangement = Arrangement.spacedBy(14.dp),
                 ) {
+                    LazyVerticalGrid(
+                        state = updatesGridState,
+                        columns = GridCells.Fixed(2),
+                        modifier = Modifier.fillMaxSize(),
+                        contentPadding = PaddingValues(end = 14.dp, bottom = 8.dp),
+                        horizontalArrangement = Arrangement.spacedBy(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(14.dp),
+                    ) {
                     items(filteredUpdates, key = { "${it.pluginName}_${it.version}_${it.timestamp}" }) { update ->
                         val date = remember(update.timestamp) { Date(update.timestamp) }
                         val timeString = remember(date) {
@@ -480,6 +487,11 @@ fun PluginUpdatesModal(
                         }
                     }
                 }
+                DesktopVerticalScrollbar(
+                    gridState = updatesGridState,
+                    modifier = Modifier.align(Alignment.CenterEnd).fillMaxHeight(),
+                )
+            }
             }
         }
     }

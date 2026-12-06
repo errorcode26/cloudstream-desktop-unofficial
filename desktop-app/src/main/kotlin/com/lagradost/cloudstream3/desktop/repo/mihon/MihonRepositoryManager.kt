@@ -377,13 +377,67 @@ object MihonRepositoryManager {
         }
     }
 
+    internal fun normalizeRepoUrl(rawUrl: String): String = rawUrl.trim().trimEnd('/')
+
+    private fun findReusableCatalogForRepo(
+        normalizedUrl: String,
+    ): Pair<MihonSavedRepoEntry?, List<MihonRepoExtensionDto>>? {
+        val targetNorm = normalizeRepoUrl(normalizedUrl)
+        val cachedEntry = _catalogByRepo.value.entries.firstOrNull { (key, extensions) ->
+            extensions.isNotEmpty() && normalizeRepoUrl(key).equals(targetNorm, ignoreCase = true)
+        } ?: return null
+
+        val existingMeta = allProfileIdsProvider()
+            .asSequence()
+            .flatMap { getProfileRepos(it).asSequence() }
+            .firstOrNull { normalizeRepoUrl(it.repoUrl).equals(targetNorm, ignoreCase = true) }
+
+        return existingMeta to cachedEntry.value
+    }
+
     suspend fun addRepository(rawRepoUrl: String): MihonRepoCatalogDto = withContext(Dispatchers.IO) {
-        val normalizedUrl = rawRepoUrl.trim()
+        val normalizedUrl = normalizeRepoUrl(rawRepoUrl)
         require(!urlBlockedCheck(normalizedUrl)) {
             "Blocked or invalid Mihon repository URL: $normalizedUrl"
         }
-        val catalog = workerFetchRepoHook(normalizedUrl)
         val profileId = DesktopDataStore.activeProfileId
+        val cachedHit = findReusableCatalogForRepo(normalizedUrl)
+        if (cachedHit != null) {
+            val (existingMeta, cachedExtensions) = cachedHit
+            val reusedCatalog = MihonRepoCatalogDto(
+                repoUrl = normalizedUrl,
+                name = existingMeta?.name?.ifBlank { normalizedUrl } ?: normalizedUrl,
+                badgeLabel = existingMeta?.badgeLabel.orEmpty(),
+                signingKey = existingMeta?.signingKey.orEmpty(),
+                website = existingMeta?.website.orEmpty(),
+                iconUrl = existingMeta?.iconUrl,
+                extensions = cachedExtensions,
+            )
+            mutex.withLock {
+                val repos = getProfileRepos(profileId).toMutableList()
+                val entry = MihonSavedRepoEntry(
+                    repoUrl = normalizedUrl,
+                    name = reusedCatalog.name,
+                    badgeLabel = reusedCatalog.badgeLabel,
+                    signingKey = reusedCatalog.signingKey,
+                    website = reusedCatalog.website,
+                    iconUrl = reusedCatalog.iconUrl,
+                )
+                repos.removeAll { normalizeRepoUrl(it.repoUrl).equals(normalizedUrl, ignoreCase = true) }
+                repos.add(entry)
+                saveProfileRepos(repos, profileId)
+
+                val updatedCatalog = _catalogByRepo.value.toMutableMap()
+                if (!updatedCatalog.containsKey(normalizedUrl)) {
+                    updatedCatalog[normalizedUrl] = cachedExtensions
+                    _catalogByRepo.value = updatedCatalog
+                    saveCatalogCacheToDisk(updatedCatalog)
+                }
+            }
+            return@withContext reusedCatalog
+        }
+
+        val catalog = workerFetchRepoHook(normalizedUrl)
         mutex.withLock {
             val repos = getProfileRepos(profileId).toMutableList()
             val entry = MihonSavedRepoEntry(
@@ -392,8 +446,9 @@ object MihonRepositoryManager {
                 badgeLabel = catalog.badgeLabel,
                 signingKey = catalog.signingKey,
                 website = catalog.website,
+                iconUrl = catalog.iconUrl,
             )
-            repos.removeAll { it.repoUrl.equals(normalizedUrl, ignoreCase = true) }
+            repos.removeAll { normalizeRepoUrl(it.repoUrl).equals(normalizedUrl, ignoreCase = true) }
             repos.add(entry)
             saveProfileRepos(repos, profileId)
 
@@ -413,6 +468,26 @@ object MihonRepositoryManager {
             try {
                 val catalog = workerFetchRepoHook(repo.repoUrl)
                 mutex.withLock {
+                    val existingRepos = getProfileRepos(profileId)
+                    var metadataUpdated = false
+                    val refreshedRepos = existingRepos.map { saved ->
+                        if (saved.repoUrl.equals(repo.repoUrl, ignoreCase = true)) {
+                            val next = saved.copy(
+                                name = catalog.name.ifBlank { saved.name },
+                                badgeLabel = catalog.badgeLabel.ifBlank { saved.badgeLabel },
+                                signingKey = catalog.signingKey.ifBlank { saved.signingKey },
+                                website = catalog.website.ifBlank { saved.website },
+                                iconUrl = catalog.iconUrl ?: saved.iconUrl,
+                            )
+                            if (next != saved) metadataUpdated = true
+                            next
+                        } else {
+                            saved
+                        }
+                    }
+                    if (metadataUpdated) {
+                        saveProfileRepos(refreshedRepos, profileId)
+                    }
                     val updated = _catalogByRepo.value.toMutableMap()
                     updated[repo.repoUrl] = catalog.extensions
                     _catalogByRepo.value = updated

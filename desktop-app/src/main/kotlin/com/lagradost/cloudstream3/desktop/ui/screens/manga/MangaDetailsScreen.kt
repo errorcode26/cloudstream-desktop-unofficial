@@ -144,7 +144,16 @@ fun MangaDetailsScreen(
         }
     }
 
-    val readChapterUrls = state.readingProgress?.readChapterUrls.orEmpty()
+    val readChapterUrls = remember(state.chapters, state.readingProgress) {
+        val progress = state.readingProgress
+        if (progress == null) {
+            emptySet()
+        } else {
+            state.chapters.mapNotNull { ch ->
+                ch.url.takeIf { progress.isChapterCompleted(it) }
+            }.toSet() + progress.readChapterUrls
+        }
+    }
     val readCount = remember(state.chapters, readChapterUrls) {
         state.chapters.count { it.url in readChapterUrls }
     }
@@ -164,21 +173,28 @@ fun MangaDetailsScreen(
             val currentIdx = asc.indexOfFirst { it.url == progress.chapterUrl }
             if (currentIdx >= 0) {
                 val current = asc[currentIdx]
-                val isCompleted = current.url in readChapterUrls ||
-                    (progress.totalPages > 0 && progress.pageIndex >= progress.totalPages - 1)
+                val isCompleted = progress.isChapterCompleted(current.url)
                 if (!isCompleted) {
-                    Triple(current, progress.pageIndex, true)
+                    val savedPage = progress.progressForChapter(current.url)?.pageIndex ?: progress.pageIndex
+                    Triple(current, savedPage, true)
                 } else {
-                    val nextUnread = asc.drop(currentIdx + 1).firstOrNull { it.url !in readChapterUrls }
+                    val nextUnread = asc.drop(currentIdx + 1).firstOrNull { !progress.isChapterCompleted(it.url) }
+                        ?: asc.firstOrNull { !progress.isChapterCompleted(it.url) }
                     if (nextUnread != null) {
-                        Triple(nextUnread, 0, true)
+                        val savedPage = progress.progressForChapter(nextUnread.url)?.pageIndex ?: 0
+                        Triple(nextUnread, savedPage, true)
                     } else {
                         Triple(current, 0, false)
                     }
                 }
             } else {
-                asc.firstOrNull { it.url !in readChapterUrls }?.let { Triple(it, 0, readChapterUrls.isNotEmpty()) }
-                    ?: asc.firstOrNull()?.let { Triple(it, 0, false) }
+                val nextUnread = asc.firstOrNull { !progress.isChapterCompleted(it.url) }
+                if (nextUnread != null) {
+                    val savedPage = progress.progressForChapter(nextUnread.url)?.pageIndex ?: 0
+                    Triple(nextUnread, savedPage, readChapterUrls.isNotEmpty() || progress.chapterProgressMap.isNotEmpty())
+                } else {
+                    asc.firstOrNull()?.let { Triple(it, 0, false) }
+                }
             }
         } else {
             asc.firstOrNull()?.let { Triple(it, 0, false) }
@@ -197,8 +213,12 @@ fun MangaDetailsScreen(
     }
 
     val openReader: (MihonChapterDto) -> Unit = { chapter ->
-        val isCurrentProgress = state.readingProgress?.chapterUrl == chapter.url
-        val initialPage = if (isCurrentProgress) state.readingProgress?.pageIndex ?: 0 else 0
+        val progress = state.readingProgress
+        val initialPage = if (progress?.isChapterCompleted(chapter.url) == true) {
+            0
+        } else {
+            progress?.progressForChapter(chapter.url)?.pageIndex ?: 0
+        }
         onNavigate(
             Config.MangaReader(
                 sourceId = state.sourceId,
@@ -916,10 +936,13 @@ fun MangaDetailsScreen(
                                     listItemsIndexed(filteredChapters, key = { idx, ch -> "${ch.url}_$idx" }) { _, chapter ->
                                         val isCurrent = state.readingProgress?.chapterUrl == chapter.url
                                         val isRead = chapter.url in readChapterUrls
+                                        val chapterProgress = state.readingProgress?.progressForChapter(chapter.url)
+                                            ?.takeIf { isCurrent || !isRead }
                                         val downloadTask = state.chapterDownloads[chapter.url]
                                         MangaChapterListRow(
                                             chapter = chapter,
-                                            readingProgress = if (isCurrent) state.readingProgress else null,
+                                            chapterProgress = chapterProgress,
+                                            isHighlighted = isCurrent,
                                             isRead = isRead,
                                             downloadTask = downloadTask,
                                             onMarkRead = { read -> viewModel.onEvent(MangaDetailsUiEvent.OnMarkChapterRead(chapter, read)) },
@@ -949,10 +972,13 @@ fun MangaDetailsScreen(
                                     gridItemsIndexed(filteredChapters, key = { idx, ch -> "${ch.url}_$idx" }) { _, chapter ->
                                         val isCurrent = state.readingProgress?.chapterUrl == chapter.url
                                         val isRead = chapter.url in readChapterUrls
+                                        val chapterProgress = state.readingProgress?.progressForChapter(chapter.url)
+                                            ?.takeIf { isCurrent || !isRead }
                                         val downloadTask = state.chapterDownloads[chapter.url]
                                         MangaChapterGridCard(
                                             chapter = chapter,
-                                            readingProgress = if (isCurrent) state.readingProgress else null,
+                                            chapterProgress = chapterProgress,
+                                            isHighlighted = isCurrent,
                                             isRead = isRead,
                                             downloadTask = downloadTask,
                                             onMarkRead = { read -> viewModel.onEvent(MangaDetailsUiEvent.OnMarkChapterRead(chapter, read)) },
@@ -1318,7 +1344,8 @@ private fun ChapterDownloadStatusControl(
 @Composable
 private fun MangaChapterGridCard(
     chapter: MihonChapterDto,
-    readingProgress: MangaReadingProgress?,
+    chapterProgress: MangaChapterProgress?,
+    isHighlighted: Boolean,
     isRead: Boolean,
     downloadTask: MangaChapterDownloadTask?,
     onMarkRead: (Boolean) -> Unit,
@@ -1333,7 +1360,6 @@ private fun MangaChapterGridCard(
     val shape = RoundedCornerShape(12.dp)
     val interactionSource = remember { MutableInteractionSource() }
     val isHovered by interactionSource.collectIsHoveredAsState()
-    val isHighlighted = readingProgress != null
     val metaLine = buildChapterMetaLine(chapter)
 
     Surface(
@@ -1442,8 +1468,8 @@ private fun MangaChapterGridCard(
                 }
                 val secondaryText = when {
                     dlSub != null && downloadTask?.status == MangaChapterDownloadStatus.DOWNLOADING -> dlSub
-                    readingProgress != null && readingProgress.totalPages > 0 ->
-                        "Page ${readingProgress.pageIndex + 1}/${readingProgress.totalPages}" + (if (dlSub != null) " • $dlSub" else "")
+                    chapterProgress != null && chapterProgress.totalPages > 0 ->
+                        "Page ${chapterProgress.pageIndex + 1}/${chapterProgress.totalPages}" + (if (dlSub != null) " • $dlSub" else "")
                     metaLine.isNotBlank() -> metaLine + (if (dlSub != null) " • $dlSub" else "")
                     isRead -> "Completed" + (if (dlSub != null) " • $dlSub" else "")
                     else -> dlSub ?: "Unread"
@@ -1451,16 +1477,20 @@ private fun MangaChapterGridCard(
                 Text(
                     text = secondaryText,
                     fontSize = 11.sp,
-                    color = if (isHighlighted) MaterialTheme.colorScheme.primary else theme.TextMuted.copy(alpha = if (isRead) 0.65f else 0.85f),
-                    fontWeight = if (isHighlighted) FontWeight.Medium else FontWeight.Normal,
+                    color = if (isHighlighted || (chapterProgress != null && !isRead)) {
+                        MaterialTheme.colorScheme.primary
+                    } else {
+                        theme.TextMuted.copy(alpha = if (isRead) 0.65f else 0.85f)
+                    },
+                    fontWeight = if (isHighlighted || (chapterProgress != null && !isRead)) FontWeight.Medium else FontWeight.Normal,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f),
                 )
             }
 
-            if (readingProgress != null && readingProgress.totalPages > 0) {
-                val fraction = ((readingProgress.pageIndex + 1).toFloat() / readingProgress.totalPages.toFloat()).coerceIn(0f, 1f)
+            if (chapterProgress != null && chapterProgress.totalPages > 0) {
+                val fraction = ((chapterProgress.pageIndex + 1).toFloat() / chapterProgress.totalPages.toFloat()).coerceIn(0f, 1f)
                 LinearProgressIndicator(
                     progress = { fraction },
                     modifier = Modifier.fillMaxWidth().height(3.dp).clip(RoundedCornerShape(2.dp)),
@@ -1569,7 +1599,8 @@ private fun MangaChapterCompactTile(
 @Composable
 private fun MangaChapterListRow(
     chapter: MihonChapterDto,
-    readingProgress: MangaReadingProgress?,
+    chapterProgress: MangaChapterProgress?,
+    isHighlighted: Boolean,
     isRead: Boolean,
     downloadTask: MangaChapterDownloadTask?,
     onMarkRead: (Boolean) -> Unit,
@@ -1584,7 +1615,6 @@ private fun MangaChapterListRow(
     val shape = RoundedCornerShape(10.dp)
     val interactionSource = remember { MutableInteractionSource() }
     val isHovered by interactionSource.collectIsHoveredAsState()
-    val isHighlighted = readingProgress != null
     val metaLine = buildChapterMetaLine(chapter)
 
     Surface(
@@ -1673,9 +1703,9 @@ private fun MangaChapterListRow(
                         fontWeight = FontWeight.Medium,
                     )
                 }
-                if (readingProgress != null && readingProgress.totalPages > 0) {
+                if (chapterProgress != null && chapterProgress.totalPages > 0) {
                     Text(
-                        text = "Page ${readingProgress.pageIndex + 1}/${readingProgress.totalPages}",
+                        text = "Page ${chapterProgress.pageIndex + 1}/${chapterProgress.totalPages}",
                         fontSize = 11.sp,
                         color = MaterialTheme.colorScheme.primary,
                         fontWeight = FontWeight.Medium,

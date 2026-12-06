@@ -314,6 +314,33 @@ class MangaDetailsViewModel(
             }.getOrDefault(fetchedMemoJson)
         }
 
+        private val CHAPTER_NAME_NUMBER_REGEX =
+            Regex("""(?i)(?:\bch(?:apter)?\.?\s*|\bep(?:isode)?\.?\s*|#)(\d+(?:\.\d+)?)|^\s*(\d+(?:\.\d+)?)\b""")
+
+        internal fun parseChapterNumberFromName(name: String): Float? {
+            val match = CHAPTER_NAME_NUMBER_REGEX.find(name) ?: return null
+            val raw = match.groupValues[1].ifBlank { match.groupValues[2] }
+            return raw.toFloatOrNull()
+        }
+
+        private fun shouldReverseToChronological(rawChapters: List<MihonChapterDto>): Boolean {
+            val validNumbers = rawChapters.mapNotNull { it.chapterNumber.takeIf { num -> num >= 0f } }
+            val distinctValid = validNumbers.distinct()
+            if (distinctValid.size > 1) {
+                return validNumbers.first() > validNumbers.last()
+            }
+            val parsedNameNumbers = rawChapters.mapNotNull { parseChapterNumberFromName(it.name) }
+            if (parsedNameNumbers.distinct().size > 1 && parsedNameNumbers.size >= rawChapters.size / 2) {
+                return parsedNameNumbers.first() > parsedNameNumbers.last()
+            }
+            val uploadDates = rawChapters.mapNotNull { it.dateUpload.takeIf { ts -> ts > 0L } }
+            if (uploadDates.distinct().size > 1) {
+                return uploadDates.first() > uploadDates.last()
+            }
+            // Mihon sources almost universally return latest chapter at index 0 when metadata gives no direction signal.
+            return true
+        }
+
         internal fun orderChaptersForDisplay(
             rawChapters: List<MihonChapterDto>,
             descending: Boolean,
@@ -321,13 +348,7 @@ class MangaDetailsViewModel(
             if (rawChapters.size <= 1) return rawChapters
             val validNumbers = rawChapters.mapNotNull { it.chapterNumber.takeIf { num -> num >= 0f } }
             val distinctValid = validNumbers.distinct()
-            val shouldReverseFirst = if (distinctValid.size <= 1) {
-                // Mihon sources almost universally return latest chapter at index 0 when numbers are unparsed/uniform
-                true
-            } else {
-                validNumbers.first() > validNumbers.last()
-            }
-            val chronological = if (shouldReverseFirst) rawChapters.reversed() else rawChapters
+            val chronological = if (shouldReverseToChronological(rawChapters)) rawChapters.reversed() else rawChapters
             val ascending = if (distinctValid.size > 1 && validNumbers.size >= rawChapters.size / 2) {
                 var anchorNumber = Float.NEGATIVE_INFINITY
                 chronological.mapIndexed { idx, chapter ->

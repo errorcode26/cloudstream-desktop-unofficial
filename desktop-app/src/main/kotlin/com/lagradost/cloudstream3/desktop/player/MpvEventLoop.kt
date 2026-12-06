@@ -178,6 +178,7 @@ internal class MpvEventLoop(
             var lastStatsPollMs = 0L
             var lastUiPositionEmit = 0L
             var diagnosticLogged = false
+            var voConfigLogged = false
             var playbackStartedAt = 0L
             var hasFiredFinished = false
             var lastStreamErrorReason: String? = null
@@ -310,6 +311,7 @@ internal class MpvEventLoop(
                                 bufferingSince = 0L
                                 playbackStartedAt = 0L
                                 diagnosticLogged = false
+                                voConfigLogged = false
                                 hasFiredFinished = false
                                 prematureEofSinceMs = 0L
                                 trackManager.reset()
@@ -369,10 +371,22 @@ internal class MpvEventLoop(
                                 val logData = event.data
                                 if (logData != null) {
                                     val logMsg = MpvLibrary.MpvEventLogMessage(logData)
+                                    val prefix = logMsg.prefix?.trim().orEmpty()
                                     val text = logMsg.text?.trimEnd('\r', '\n') ?: ""
                                     val level = logMsg.level?.lowercase()
                                     if (level in listOf("error", "fatal", "warn")) {
                                         val lower = text.lowercase()
+                                        if (level in listOf("error", "fatal")) {
+                                            AppLogger.e("DesktopMpvEngine:mpv", "[$prefix] $text")
+                                        } else if (
+                                            prefix.contains("vo") ||
+                                            prefix.contains("gpu") ||
+                                            prefix.contains("placebo") ||
+                                            lower.contains("border-background") ||
+                                            lower.contains("gpu-next")
+                                        ) {
+                                            AppLogger.w("DesktopMpvEngine:mpv", "[$prefix] $text")
+                                        }
                                         when {
                                             lower.contains("403") || lower.contains("forbidden") -> lastStreamErrorReason = "HTTP 403 Forbidden"
                                             lower.contains("404") || lower.contains("not found") -> lastStreamErrorReason = "HTTP 404 Not Found"
@@ -414,6 +428,15 @@ internal class MpvEventLoop(
                                     playerState?._durationMs?.value = (initialDur * 1000).toLong()
                                 }
                                 evaluateRuntimeLive()
+                            }
+                            18 -> { // MPV_EVENT_VIDEO_RECONFIG
+                                if (!voConfigLogged) {
+                                    voConfigLogged = true
+                                    val curVo = MpvLibrary.getPropertyString(handle, "current-vo")
+                                    val curHwdec = MpvLibrary.getPropertyString(handle, "hwdec-current")
+                                    val borderBg = MpvLibrary.getPropertyString(handle, "border-background")
+                                    AppLogger.i("DesktopMpvEngine", "Video reconfig -> vo=$curVo, hwdec=$curHwdec, border-background=$borderBg")
+                                }
                             }
                             21 -> { // MPV_EVENT_PLAYBACK_RESTART
                                 if (shouldIgnoreSampleDuringTransition(waitingForTimePosReset, hasStartedCurrentFile)) continue

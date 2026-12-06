@@ -47,6 +47,21 @@ import com.lagradost.cloudstream3.desktop.ui.screens.settings.SettingsAddons
 import com.lagradost.common.storage.DesktopDataStore
 import kotlinx.coroutines.Dispatchers
 
+internal data class ExtensionsRouteState(
+    val ecosystemIndex: Int,
+    val cloudstreamSection: ExtensionEcosystemSection = ExtensionEcosystemSection.CATALOG,
+    val showUpdateHistory: Boolean = false,
+)
+
+internal fun resolveExtensionRouteState(initialTab: Int): ExtensionsRouteState = when (initialTab) {
+    1 -> ExtensionsRouteState(ecosystemIndex = 0, cloudstreamSection = ExtensionEcosystemSection.INSTALLED)
+    2 -> ExtensionsRouteState(ecosystemIndex = 0, cloudstreamSection = ExtensionEcosystemSection.REPOSITORIES)
+    3 -> ExtensionsRouteState(ecosystemIndex = 1)
+    4 -> ExtensionsRouteState(ecosystemIndex = 2)
+    5 -> ExtensionsRouteState(ecosystemIndex = 0, showUpdateHistory = true)
+    else -> ExtensionsRouteState(ecosystemIndex = 0, cloudstreamSection = ExtensionEcosystemSection.CATALOG)
+}
+
 @Composable
 fun ComposeExtensionScreen(
     onNavigate: (Config) -> Unit,
@@ -55,13 +70,17 @@ fun ComposeExtensionScreen(
     isInsideSettings: Boolean = false,
     mihonViewModel: MihonExtensionsViewModel? = null,
 ) {
-    data class ExtensionTabItem(
+    data class ExtensionEcosystemTabItem(
         val title: String,
         val icon: androidx.compose.ui.graphics.vector.ImageVector,
         val isExternal: Boolean = false,
     )
 
-    var selectedTab by remember(initialTab) { mutableStateOf(initialTab.coerceIn(0, 5)) }
+    val initialRoute = remember(initialTab) { resolveExtensionRouteState(initialTab) }
+    var selectedEcosystem by remember(initialTab) { mutableStateOf(initialRoute.ecosystemIndex) }
+    var cloudstreamSection by remember(initialTab) { mutableStateOf(initialRoute.cloudstreamSection) }
+    var showUpdateHistory by remember(initialTab) { mutableStateOf(initialRoute.showUpdateHistory) }
+
     val ownedMihonViewModel = remember(mihonViewModel) {
         if (mihonViewModel == null) MihonExtensionsViewModel() else null
     }
@@ -71,12 +90,9 @@ fun ComposeExtensionScreen(
     val activeMihonViewModel = mihonViewModel ?: ownedMihonViewModel!!
     val tabs = remember {
         listOf(
-            ExtensionTabItem("Browse Plugins", Icons.Default.Explore),
-            ExtensionTabItem("Installed", PremiumIcons.Extensions),
-            ExtensionTabItem("Repositories", Icons.Default.Folder),
-            ExtensionTabItem("Stremio Addons", Icons.Default.Public, isExternal = true),
-            ExtensionTabItem("Manga (Mihon)", Icons.AutoMirrored.Filled.MenuBook),
-            ExtensionTabItem("Update History", Icons.Default.Update),
+            ExtensionEcosystemTabItem("CloudStream", PremiumIcons.Extensions),
+            ExtensionEcosystemTabItem("Stremio Addons", Icons.Default.Public, isExternal = true),
+            ExtensionEcosystemTabItem("Mihon Manga", Icons.AutoMirrored.Filled.MenuBook),
         )
     }
     val uiState by viewModel.uiState.collectAsState()
@@ -86,7 +102,9 @@ fun ComposeExtensionScreen(
 
     LaunchedEffect(inspectedRepoName) {
         if (!inspectedRepoName.isNullOrBlank()) {
-            selectedTab = 2
+            showUpdateHistory = false
+            selectedEcosystem = 0
+            cloudstreamSection = ExtensionEcosystemSection.REPOSITORIES
         }
     }
 
@@ -115,43 +133,60 @@ fun ComposeExtensionScreen(
         val tabVerticalPadding = if (isCompactHeight) 6.dp else 9.dp
         val dividerBottomPadding = if (isCompactHeight) 8.dp else 12.dp
         val bannerBottomPadding = if (isCompactHeight) 8.dp else 14.dp
-        val isSyncingActiveTab = if (selectedTab == 4) mihonUiState.isSyncingRepos else uiState.isSyncing
+        val isSyncingActiveTab = if (selectedEcosystem == 2) mihonUiState.isSyncingRepos else uiState.isSyncing
 
         var isRecommendationDismissed by remember { mutableStateOf(false) }
 
         val actionBarContent: @Composable RowScope.() -> Unit = {
-            if (selectedTab != 3) {
-                if (uiState.activeProfileName.isNotBlank()) {
-                    Surface(
-                        shape = RoundedCornerShape(8.dp),
-                        color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.72f),
-                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.2f)),
+            if (uiState.activeProfileName.isNotBlank() && selectedEcosystem != 1 && !showUpdateHistory) {
+                Surface(
+                    shape = RoundedCornerShape(8.dp),
+                    color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.72f),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.2f)),
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.Person,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.onSecondaryContainer,
-                                modifier = Modifier.size(14.dp),
-                            )
-                            Text(
-                                text = "Profile: ${uiState.activeProfileName}",
-                                style = MaterialTheme.typography.labelMedium,
-                                fontWeight = FontWeight.SemiBold,
-                                color = MaterialTheme.colorScheme.onSecondaryContainer,
-                            )
-                        }
+                        Icon(
+                            imageVector = Icons.Default.Person,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onSecondaryContainer,
+                            modifier = Modifier.size(14.dp),
+                        )
+                        Text(
+                            text = "Profile: ${uiState.activeProfileName}",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.onSecondaryContainer,
+                        )
                     }
                 }
+            }
 
+            DesktopFilledTonalButton(
+                onClick = { showUpdateHistory = !showUpdateHistory },
+                contentPadding = if (isCompactHeight) PaddingValues(horizontal = 10.dp, vertical = 6.dp) else PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                colors = if (showUpdateHistory) {
+                    ButtonDefaults.filledTonalButtonColors(
+                        containerColor = MaterialTheme.colorScheme.primary,
+                        contentColor = MaterialTheme.colorScheme.onPrimary,
+                    )
+                } else {
+                    ButtonDefaults.filledTonalButtonColors()
+                },
+            ) {
+                Icon(Icons.Default.Update, contentDescription = null, modifier = Modifier.size(16.dp))
+                Spacer(Modifier.width(6.dp))
+                Text("Update Logs", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+            }
+
+            if (!showUpdateHistory && selectedEcosystem != 1) {
                 DesktopFilledTonalButton(
                     onClick = {
                         if (!isSyncingActiveTab) {
-                            if (selectedTab == 4) {
+                            if (selectedEcosystem == 2) {
                                 activeMihonViewModel.onEvent(MihonExtensionsUiEvent.OnSyncAllRepositories)
                             } else {
                                 viewModel.onEvent(ExtensionsUiEvent.OnSyncAllRepos)
@@ -210,14 +245,17 @@ fun ComposeExtensionScreen(
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         tabs.forEachIndexed { index, tab ->
-                            val isSelected = selectedTab == index
+                            val isSelected = !showUpdateHistory && selectedEcosystem == index
                             val isExternalTab = tab.isExternal
                             val accentColor = if (isExternalTab) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.primary
                             val tabInteraction = remember { MutableInteractionSource() }
                             val tabShape = com.lagradost.cloudstream3.desktop.ui.theme.LocalDesktopButtonShapes.current.medium
 
                             Surface(
-                                onClick = { selectedTab = index },
+                                onClick = {
+                                    showUpdateHistory = false
+                                    selectedEcosystem = index
+                                },
                                 interactionSource = tabInteraction,
                                 shape = tabShape,
                                 color = when {
@@ -279,7 +317,7 @@ fun ComposeExtensionScreen(
                     color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f),
                 )
 
-            if (!isRecommendationDismissed && selectedTab in 0..2) {
+            if (!isRecommendationDismissed && !showUpdateHistory && (selectedEcosystem == 0 || selectedEcosystem == 2)) {
                 Surface(
                     shape = RoundedCornerShape(8.dp),
                     color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.30f),
@@ -313,46 +351,65 @@ fun ComposeExtensionScreen(
                 }
             }
 
-            // Full Width Content Area with Fluid Crossfade
+            // Full Width Content Area with Dedicated Ecosystem Views
             Box(
                 modifier = Modifier.fillMaxWidth().weight(1f),
             ) {
+                val activeViewKey = if (showUpdateHistory) -1 else selectedEcosystem
                 AnimatedContent(
-                    targetState = selectedTab,
+                    targetState = activeViewKey,
                     transitionSpec = {
                         (fadeIn(tween(180)) + slideInVertically(tween(180)) { it / 20 })
                             .togetherWith(fadeOut(tween(100)))
                     },
                     label = "ExtensionTabTransition",
                     modifier = Modifier.fillMaxSize(),
-                ) { targetTab ->
+                ) { targetView ->
                     FocusLayerBoundary(
-                        active = (targetTab == selectedTab),
+                        active = (targetView == activeViewKey),
                         restoreFocus = false,
                         modifier = Modifier.fillMaxSize(),
                     ) {
-                        when (targetTab) {
-                            0 -> BrowseTab(
+                        when (targetView) {
+                            -1 -> UpdateHistoryTab(
                                 viewModel = viewModel,
-                                syncGeneration = syncGen,
-                                onNavigateToRepos = { selectedTab = 2 },
+                                onBack = { showUpdateHistory = false },
                             )
-                            1 -> InstalledTab(
-                                viewModel = viewModel,
-                                syncGeneration = syncGen,
-                                onNavigateToBrowse = { selectedTab = 0 },
-                            )
-                            2 -> RepositoriesTab(viewModel = viewModel)
-                            3 -> SettingsAddons(
+                            0 -> ExtensionEcosystemWorkspace(
+                                activeSection = cloudstreamSection,
+                                onSelectSection = { next ->
+                                    cloudstreamSection = next
+                                    if (next != ExtensionEcosystemSection.REPOSITORIES && !inspectedRepoName.isNullOrBlank()) {
+                                        viewModel.onEvent(ExtensionsUiEvent.OnInspectRepository(""))
+                                    }
+                                },
+                                repositoriesCount = uiState.savedRepositories.size,
+                                installedCount = uiState.installedPlugins.size,
+                                catalogCount = uiState.plugins.size,
+                            ) { section ->
+                                when (section) {
+                                    ExtensionEcosystemSection.REPOSITORIES -> RepositoriesTab(viewModel = viewModel)
+                                    ExtensionEcosystemSection.INSTALLED -> InstalledTab(
+                                        viewModel = viewModel,
+                                        syncGeneration = syncGen,
+                                        onNavigateToBrowse = { cloudstreamSection = ExtensionEcosystemSection.CATALOG },
+                                    )
+                                    ExtensionEcosystemSection.CATALOG -> BrowseTab(
+                                        viewModel = viewModel,
+                                        syncGeneration = syncGen,
+                                        onNavigateToRepos = { cloudstreamSection = ExtensionEcosystemSection.REPOSITORIES },
+                                    )
+                                }
+                            }
+                            1 -> SettingsAddons(
                                 viewModel = viewModel,
                                 onNavigate = onNavigate,
                                 isInsideSettings = isInsideSettings,
                             )
-                            4 -> MihonExtensionsTab(
+                            2 -> MihonExtensionsTab(
                                 viewModel = activeMihonViewModel,
                                 onNavigate = onNavigate,
                             )
-                            5 -> UpdateHistoryTab(viewModel = viewModel)
                         }
                     }
                 }

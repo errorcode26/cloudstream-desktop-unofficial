@@ -263,6 +263,7 @@
     <div class="ep-drawer-header">
         <div class="ep-drawer-title-group">
             <div id="epDrawerHeaderTitle">Episodes</div>
+            <div id="epDrawerHeaderSubtitle" class="ep-drawer-subtitle" style="display: none;"></div>
         </div>
         <div class="ep-drawer-header-actions">
             <button class="ep-spoiler-btn" id="epSpoilerBtn" title="Reveal unwatched episodes" style="display: none;" aria-pressed="false">
@@ -280,8 +281,8 @@
         </div>
     </div>
     <div class="ep-drawer-body">
-        <!-- Left Sidebar: Vertical Seasons -->
-        <div class="ep-drawer-sidebar" id="seasonSelectWrap">
+        <!-- Horizontal Seasons Strip (hidden automatically for single-season titles) -->
+        <div class="ep-drawer-sidebar" id="seasonSelectWrap" style="display: none;">
             <!-- Legacy fallback containers preserved hidden to prevent JS null errors -->
             <div class="ep-show-identity" id="epShowIdentity" style="display: none;">
                 <img id="epDrawerLogo" class="ep-drawer-logo" alt="Show Logo" style="display: none;">
@@ -296,7 +297,15 @@
         <!-- Right Content: Episodes Stream -->
         <div class="ep-drawer-content">
             <div class="chunk-select-container" id="chunkSelectWrap" style="display: none;">
-                <div class="chunk-chips-bar" id="chunkChipsBar"></div>
+                <button type="button" class="chunk-nav-btn" id="chunkPrevBtn" aria-label="Scroll ranges left">
+                    <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><polyline points="15 18 9 12 15 6"/></svg>
+                </button>
+                <div class="chunk-chips-scroll" id="chunkChipsScroll">
+                    <div class="chunk-chips-bar" id="chunkChipsBar"></div>
+                </div>
+                <button type="button" class="chunk-nav-btn" id="chunkNextBtn" aria-label="Scroll ranges right">
+                    <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 18 15 12 9 6"/></svg>
+                </button>
             </div>
             <div class="ep-cards-stream" id="episodesList"></div>
         </div>
