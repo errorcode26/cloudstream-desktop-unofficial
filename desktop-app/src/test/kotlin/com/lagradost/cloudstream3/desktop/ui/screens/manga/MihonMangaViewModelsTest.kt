@@ -22,6 +22,7 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import org.junit.jupiter.api.Test
 import java.util.Base64
+import java.util.concurrent.CopyOnWriteArrayList
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
@@ -284,7 +285,7 @@ class MihonMangaViewModelsTest {
         val progressFlow = MutableStateFlow<Map<String, MangaReadingProgress>>(emptyMap())
         var inFlightDetails = false
         var overlapDetected = false
-        val savedViewModes = mutableListOf<MangaChapterViewMode>()
+        val savedViewModes = CopyOnWriteArrayList<MangaChapterViewMode>()
 
         val vm = MangaDetailsViewModel(
             sourceId = 9L,
@@ -361,7 +362,7 @@ class MihonMangaViewModelsTest {
         val manga = MihonMangaDto(url = "/manga/99", title = "Reader Test")
         val ch1 = MihonChapterDto(url = "/ch/1", name = "Ch. 1", chapterNumber = 1f)
         val ch2 = MihonChapterDto(url = "/ch/2", name = "Ch. 2", chapterNumber = 2f)
-        val savedProgress = mutableListOf<MangaReadingProgress>()
+        val savedProgress = CopyOnWriteArrayList<MangaReadingProgress>()
         val encodedDummy = Base64.getEncoder().encodeToString(byteArrayOf(1, 2, 3, 4))
 
         val vm = MangaReaderViewModel(
@@ -447,7 +448,7 @@ class MihonMangaViewModelsTest {
         val ch1 = MihonChapterDto(url = "/wrap/1", name = "Ch. 1", chapterNumber = 1f)
         val ch2 = MihonChapterDto(url = "/wrap/2", name = "Ch. 2", chapterNumber = 2f)
         val encodedDummy = Base64.getEncoder().encodeToString(byteArrayOf(1, 2, 3))
-        val savedSettings = mutableListOf<MangaReaderSettings>()
+        val savedSettings = CopyOnWriteArrayList<MangaReaderSettings>()
 
         val vm = MangaReaderViewModel(
             sourceId = 77L,
@@ -578,7 +579,7 @@ class MihonMangaViewModelsTest {
         val ch2 = MihonChapterDto(url = "/nr/2", name = "Chapter 2", chapterNumber = 2f)
         val ch3 = MihonChapterDto(url = "/nr/3", name = "Chapter 3", chapterNumber = 3f)
         val encodedDummy = Base64.getEncoder().encodeToString(byteArrayOf(1, 2, 3, 4))
-        val recordedWrites = java.util.Collections.synchronizedList(mutableListOf<MangaReadingProgress>())
+        val recordedWrites = CopyOnWriteArrayList<MangaReadingProgress>()
         var delayCh2LoadMs = 0L
 
         val vm = MangaReaderViewModel(
@@ -645,7 +646,7 @@ class MihonMangaViewModelsTest {
             // Wait until both Ch. 1 completion write (with 45ms simulated delay) and Ch. 2 initial open write flush
             awaitUntil { recordedWrites.count { it.chapterUrl == ch2.url } >= 1 && recordedWrites.count { it.chapterUrl == ch1.url } >= 1 }
             // FIFO queue guarantees Ch. 2 open write commits strictly AFTER Ch. 1 flush
-            assertEquals(ch2.url, recordedWrites.last().chapterUrl)
+            assertEquals(ch2.url, recordedWrites.toList().last().chapterUrl)
 
             // Turn to mid-chapter spread (2..3 of 6 pages) in Ch. 2, switch to Ch. 3, then Prev Ch -> resumes at index 2;
             // returning to completed Ch. 1 via Prev Ch restarts at 0 rather than finished last spread.
