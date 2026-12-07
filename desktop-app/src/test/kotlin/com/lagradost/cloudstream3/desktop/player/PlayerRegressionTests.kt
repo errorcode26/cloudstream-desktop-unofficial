@@ -30,6 +30,7 @@ import com.lagradost.common.storage.WatchHistory
 import com.lagradost.player.impl.proxy.HlsRewriter
 import com.lagradost.player.impl.proxy.LocalStreamProxyState
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
@@ -609,7 +610,7 @@ class PlayerRegressionTests {
         )
 
         val receivedEffects = CopyOnWriteArrayList<com.lagradost.cloudstream3.desktop.ui.screens.player.contract.PlayerUiEffect>()
-        val effectJob = launch {
+        val effectJob = launch(start = CoroutineStart.UNDISPATCHED) {
             vm.effectFlow.collect { receivedEffects.add(it) }
         }
 
@@ -638,7 +639,10 @@ class PlayerRegressionTests {
             repeat(50) {
                 val saved = fakeRepo.getByEpisode(parentId, ep1.data)
                 val queued = fakeRepo.getByEpisode(parentId, ep2.data)
-                if (saved != null && saved.position == 600L && queued != null) return@repeat
+                val hasEndedEffect = receivedEffects.any {
+                    it is com.lagradost.cloudstream3.desktop.ui.screens.player.contract.PlayerUiEffect.ShowVideoEnded
+                }
+                if (saved != null && saved.position == 600L && queued != null && hasEndedEffect) return@repeat
                 delay(25)
             }
             val savedEp1 = fakeRepo.getByEpisode(parentId, ep1.data)
@@ -717,7 +721,7 @@ class PlayerRegressionTests {
         )
 
         val receivedEffects = CopyOnWriteArrayList<com.lagradost.cloudstream3.desktop.ui.screens.player.contract.PlayerUiEffect>()
-        val effectJob = launch {
+        val effectJob = launch(start = CoroutineStart.UNDISPATCHED) {
             vm.effectFlow.collect { receivedEffects.add(it) }
         }
 
@@ -753,7 +757,10 @@ class PlayerRegressionTests {
             repeat(50) {
                 val saved = fakeRepo.getByEpisode(parentId, ep1.data)
                 val queued = fakeRepo.getByEpisode(parentId, ep2.data)
-                if (saved != null && saved.position == 3033L && queued != null) return@repeat
+                val hasEndedEffect = receivedEffects.any {
+                    it is com.lagradost.cloudstream3.desktop.ui.screens.player.contract.PlayerUiEffect.ShowVideoEnded
+                }
+                if (saved != null && saved.position == 3033L && queued != null && hasEndedEffect) return@repeat
                 delay(25)
             }
             val savedEp1 = fakeRepo.getByEpisode(parentId, ep1.data)
