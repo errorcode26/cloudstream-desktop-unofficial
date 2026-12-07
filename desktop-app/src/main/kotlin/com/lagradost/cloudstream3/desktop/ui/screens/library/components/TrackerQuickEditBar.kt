@@ -25,6 +25,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.lagradost.cloudstream3.desktop.tracking.TrackerDescriptor
 import com.lagradost.cloudstream3.desktop.tracking.UnifiedWatchStatus
+import com.lagradost.cloudstream3.desktop.ui.components.DesktopBadgePill
 import com.lagradost.cloudstream3.desktop.ui.components.DesktopButton
 import com.lagradost.cloudstream3.desktop.ui.components.DesktopIconButton
 import com.lagradost.cloudstream3.desktop.ui.components.DesktopOutlinedButton
@@ -123,29 +124,20 @@ fun TrackerQuickEditBar(
                 UnifiedWatchStatus.supportedStatusesFor(entry.providerId, entry.isMovie).forEach { statusEnum ->
                     val selected = quickEdit.status == statusEnum
                     val lockedCompleted = statusEnum == UnifiedWatchStatus.COMPLETED && !bounds.canMarkCompleted
-                    Surface(
+                    DesktopBadgePill(
+                        text = statusEnum.label,
+                        containerColor = if (selected) theme.Accent.copy(alpha = 0.16f) else theme.SurfaceElevated.copy(alpha = 0.6f),
+                        contentColor = if (lockedCompleted) theme.TextMuted.copy(alpha = 0.45f) else if (selected) theme.Accent else theme.TextPrimary,
+                        border = BorderStroke(1.dp, if (selected) theme.Accent else theme.Divider.copy(alpha = 0.45f)),
+                        shape = chipShape,
+                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 5.dp),
+                        leadingIcon = if (lockedCompleted) Icons.Default.Lock else null,
+                        leadingIconSize = 12.dp,
+                        leadingIconTint = theme.TextMuted.copy(alpha = 0.45f),
                         onClick = { if (!lockedCompleted) onEvent(LibraryUiEvent.OnEditQuickStatus(statusEnum)) },
                         enabled = !lockedCompleted && !quickEdit.isSaving,
-                        shape = chipShape,
-                        color = if (selected) theme.Accent.copy(alpha = 0.16f) else theme.SurfaceElevated.copy(alpha = 0.6f),
-                        border = BorderStroke(1.dp, if (selected) theme.Accent else theme.Divider.copy(alpha = 0.45f)),
-                    ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(4.dp),
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
-                        ) {
-                            if (lockedCompleted) {
-                                Icon(Icons.Default.Lock, contentDescription = null, tint = theme.TextMuted.copy(alpha = 0.45f), modifier = Modifier.size(12.dp))
-                            }
-                            Text(
-                                text = statusEnum.label,
-                                style = MaterialTheme.typography.labelSmall,
-                                color = if (lockedCompleted) theme.TextMuted.copy(alpha = 0.45f) else if (selected) theme.Accent else theme.TextPrimary,
-                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                            )
-                        }
-                    }
+                    )
                 }
             }
 
@@ -223,32 +215,30 @@ fun TrackerQuickEditBar(
 
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                     Icon(Icons.Default.Star, contentDescription = null, tint = Color(0xFFFBBF24), modifier = Modifier.size(15.dp))
-                    Surface(
+                    DesktopBadgePill(
+                        text = "0",
+                        containerColor = if (quickEdit.score100 == 0) theme.SurfaceElevated else theme.SurfaceCard,
+                        contentColor = theme.TextMuted,
+                        border = BorderStroke(1.dp, if (quickEdit.score100 == 0) theme.Accent else theme.Divider.copy(alpha = 0.4f)),
+                        shape = chipShape,
+                        fontWeight = FontWeight.Medium,
+                        contentPadding = PaddingValues(horizontal = 7.dp, vertical = 4.dp),
                         onClick = { onEvent(LibraryUiEvent.OnEditQuickScore(0)) },
                         enabled = !quickEdit.isSaving,
-                        shape = chipShape,
-                        color = if (quickEdit.score100 == 0) theme.SurfaceElevated else theme.SurfaceCard,
-                        border = BorderStroke(1.dp, if (quickEdit.score100 == 0) theme.Accent else theme.Divider.copy(alpha = 0.4f)),
-                    ) {
-                        Text("0", style = MaterialTheme.typography.labelSmall, color = theme.TextMuted, modifier = Modifier.padding(horizontal = 7.dp, vertical = 4.dp))
-                    }
+                    )
                     (1..10).forEach { s ->
                         val active = quickEdit.score100 == s * 10
-                        Surface(
+                        DesktopBadgePill(
+                            text = "$s",
+                            containerColor = if (active) Color(0xFFFBBF24).copy(alpha = 0.22f) else theme.SurfaceElevated.copy(alpha = 0.55f),
+                            contentColor = if (active) Color(0xFFFBBF24) else theme.TextPrimary,
+                            border = BorderStroke(1.dp, if (active) Color(0xFFFBBF24) else theme.Divider.copy(alpha = 0.35f)),
+                            shape = chipShape,
+                            fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
+                            contentPadding = PaddingValues(horizontal = 7.dp, vertical = 4.dp),
                             onClick = { onEvent(LibraryUiEvent.OnEditQuickScore(s * 10)) },
                             enabled = !quickEdit.isSaving,
-                            shape = chipShape,
-                            color = if (active) Color(0xFFFBBF24).copy(alpha = 0.22f) else theme.SurfaceElevated.copy(alpha = 0.55f),
-                            border = BorderStroke(1.dp, if (active) Color(0xFFFBBF24) else theme.Divider.copy(alpha = 0.35f)),
-                        ) {
-                            Text(
-                                "$s",
-                                style = MaterialTheme.typography.labelSmall,
-                                fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
-                                color = if (active) Color(0xFFFBBF24) else theme.TextPrimary,
-                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 4.dp),
-                            )
-                        }
+                        )
                     }
                 }
 

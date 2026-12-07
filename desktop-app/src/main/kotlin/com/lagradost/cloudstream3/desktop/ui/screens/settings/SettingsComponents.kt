@@ -32,6 +32,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.lagradost.cloudstream3.desktop.ui.DesktopDimens
 import com.lagradost.cloudstream3.desktop.ui.components.AppDropdownMenu
+import com.lagradost.cloudstream3.desktop.ui.components.DesktopBadgePill
 import com.lagradost.cloudstream3.desktop.ui.components.DesktopDropdownMenuItem
 import com.lagradost.cloudstream3.desktop.ui.components.DesktopFilledTonalButton
 import com.lagradost.cloudstream3.desktop.ui.components.DesktopSwitch
@@ -784,19 +785,15 @@ fun SettingsHubCard(
 
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 if (badge != null) {
-                    Surface(
-                        shape = RoundedCornerShape(8.dp),
-                        color = MaterialTheme.colorScheme.primary.copy(alpha = 0.15f),
+                    DesktopBadgePill(
+                        text = badge,
+                        containerColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.15f),
+                        contentColor = MaterialTheme.colorScheme.primary,
                         border = androidx.compose.foundation.BorderStroke(0.5.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.4f)),
-                    ) {
-                        Text(
-                            text = badge,
-                            style = MaterialTheme.typography.labelSmall,
-                            fontWeight = FontWeight.SemiBold,
-                            color = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
-                        )
-                    }
+                        shape = RoundedCornerShape(8.dp),
+                        fontWeight = FontWeight.SemiBold,
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                    )
                 }
 
                 Icon(

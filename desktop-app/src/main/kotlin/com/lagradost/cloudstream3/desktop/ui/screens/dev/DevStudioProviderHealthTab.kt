@@ -13,6 +13,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.lagradost.cloudstream3.desktop.ui.components.DesktopBadgePill
 import com.lagradost.cloudstream3.desktop.ui.components.DesktopButton
 import com.lagradost.cloudstream3.desktop.ui.components.DesktopOutlinedButton
 import com.lagradost.runtime.executor.PluginHealthStats
@@ -123,19 +124,25 @@ private fun ProviderHealthDetailCard(
         ) {
             Column(modifier = Modifier.weight(1f)) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text(health.providerName, color = Color.White, fontWeight = FontWeight.Bold, fontSize = 13.sp)
-                    Surface(
-                        color = statusColor.copy(alpha = 0.2f),
+                    Text(
+                        text = health.providerName,
+                        color = Color.White,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 13.sp,
+                        maxLines = 1,
+                        softWrap = false,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false),
+                    )
+                    DesktopBadgePill(
+                        text = statusLabel,
+                        containerColor = statusColor.copy(alpha = 0.2f),
+                        contentColor = statusColor,
                         shape = RoundedCornerShape(4.dp),
-                    ) {
-                        Text(
-                            text = statusLabel,
-                            color = statusColor,
-                            fontSize = 10.sp,
-                            fontWeight = FontWeight.Bold,
-                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
-                        )
-                    }
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.Bold,
+                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp),
+                    )
                 }
 
                 Spacer(Modifier.height(4.dp))

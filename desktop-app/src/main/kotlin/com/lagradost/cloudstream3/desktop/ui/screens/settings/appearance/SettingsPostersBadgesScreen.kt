@@ -14,8 +14,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.lagradost.cloudstream3.desktop.ui.badges.CardMetadataConfig
+import com.lagradost.cloudstream3.desktop.ui.components.DesktopBadgePill
 import com.lagradost.cloudstream3.desktop.ui.components.DesktopFilledTonalButton
 import com.lagradost.cloudstream3.desktop.ui.components.DesktopSwitch
+import com.lagradost.cloudstream3.desktop.ui.components.DesktopTitleBadgeRow
 import com.lagradost.cloudstream3.desktop.ui.screens.settings.SettingsDropdownItem
 import com.lagradost.cloudstream3.desktop.ui.screens.settings.SettingsGroupCard
 import com.lagradost.cloudstream3.desktop.ui.screens.settings.SettingsScrollablePage
@@ -85,28 +87,18 @@ fun SettingsPostersBadgesScreen(onNavigateToSubScreen: (SettingsSubScreen) -> Un
                 }
                 Spacer(Modifier.width(16.dp))
                 Column(modifier = Modifier.weight(1f)) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    DesktopTitleBadgeRow(
+                        title = "Cinematic Clean Mode (Master)",
+                        titleStyle = MaterialTheme.typography.titleMedium,
+                        spacing = 8.dp,
                     ) {
-                        Text(
-                            text = "Cinematic Clean Mode (Master)",
-                            style = MaterialTheme.typography.titleMedium,
+                        DesktopBadgePill(
+                            text = if (cleanModeEnabled) "Active" else "Custom",
+                            containerColor = if (cleanModeEnabled) MaterialTheme.colorScheme.primary.copy(alpha = 0.15f) else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.2f),
+                            contentColor = if (cleanModeEnabled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
                             fontWeight = FontWeight.Bold,
-                            color = MaterialTheme.colorScheme.onSurface,
+                            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp),
                         )
-                        Surface(
-                            shape = RoundedCornerShape(6.dp),
-                            color = if (cleanModeEnabled) MaterialTheme.colorScheme.primary.copy(alpha = 0.15f) else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.2f),
-                        ) {
-                            Text(
-                                text = if (cleanModeEnabled) "Active" else "Custom",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = if (cleanModeEnabled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
-                                fontWeight = FontWeight.Bold,
-                            )
-                        }
                     }
                     Spacer(Modifier.height(4.dp))
                     Text(

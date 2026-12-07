@@ -59,7 +59,7 @@ jobs:
       run: |
         # Extract version from tag (e.g., v0.1.4 -> 0.1.4)
         VERSION=${GITHUB_REF_NAME#v}
-        ./gradlew :desktop-app:createDistributable :desktop-app:verifyDistributableSmoke -PrequireMpv=true :desktop-app:packageMsi :desktop-app:packagePortableZip -PAPP_VERSION=$VERSION --no-daemon --no-build-cache
+        ./gradlew :desktop-app:createReleaseDistributable :desktop-app:verifyReleaseDistributableSmoke -PrequireMpv=true :desktop-app:packageReleaseMsi :desktop-app:packageReleasePortableZip -PAPP_VERSION=$VERSION --no-daemon --no-build-cache
 
     - name: Install Inno Setup
       run: choco install innosetup --yes
@@ -84,7 +84,7 @@ jobs:
         $filesToHash = @()
         $filesToHash += Get-ChildItem -Path "desktop-app/build/outputs" -Filter "CloudStream-Setup-*.exe" -ErrorAction SilentlyContinue
         $filesToHash += Get-ChildItem -Path "desktop-app/build/outputs" -Filter "CloudStream-Portable-*.zip" -ErrorAction SilentlyContinue
-        $filesToHash += Get-ChildItem -Path "desktop-app/build/compose/binaries/main/msi" -Filter "*.msi" -ErrorAction SilentlyContinue
+        $filesToHash += Get-ChildItem -Path "desktop-app/build/compose/binaries/main-release/msi" -Filter "*.msi" -ErrorAction SilentlyContinue
 
         $lines = @()
         foreach ($file in $filesToHash) {
@@ -102,7 +102,7 @@ jobs:
         files: |
           desktop-app/build/outputs/CloudStream-Setup-*.exe
           desktop-app/build/outputs/CloudStream-Portable-*.zip
-          desktop-app/build/compose/binaries/main/msi/*.msi
+          desktop-app/build/compose/binaries/main-release/msi/*.msi
           desktop-app/build/outputs/checksums.txt
         generate_release_notes: true
         prerelease: false

@@ -65,10 +65,13 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.lagradost.cloudstream3.desktop.ui.components.AppDropdownMenu
+import com.lagradost.cloudstream3.desktop.ui.components.DesktopBadgePill
 import com.lagradost.cloudstream3.desktop.ui.components.DesktopButton
+import com.lagradost.cloudstream3.desktop.ui.components.DesktopCountPill
 import com.lagradost.cloudstream3.desktop.ui.components.DesktopIconButton
 import com.lagradost.cloudstream3.desktop.ui.components.DesktopOutlinedButton
 import com.lagradost.cloudstream3.desktop.ui.components.DesktopTextButton
+import com.lagradost.cloudstream3.desktop.ui.components.DesktopTitleBadgeRow
 import com.lagradost.cloudstream3.desktop.ui.components.DesktopVerticalScrollbar
 import com.lagradost.cloudstream3.desktop.ui.components.LocalDesktopTheme
 import com.lagradost.cloudstream3.desktop.ui.components.desktopInteractiveFocus
@@ -272,32 +275,22 @@ fun MangaFilterDialogContent(
             }
 
             Column(modifier = Modifier.weight(1f)) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                DesktopTitleBadgeRow(
+                    title = "$sourceName — Catalog Filters",
+                    titleStyle = MaterialTheme.typography.titleLarge,
+                    titleColor = theme.TextPrimary,
+                    spacing = 10.dp,
                 ) {
-                    Text(
-                        text = "$sourceName — Catalog Filters",
-                        style = MaterialTheme.typography.titleLarge,
-                        fontWeight = FontWeight.Bold,
-                        color = theme.TextPrimary,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
                     if (activeCount > 0) {
-                        Surface(
-                            shape = CircleShape,
-                            color = MaterialTheme.colorScheme.primary.copy(alpha = 0.18f),
+                        DesktopBadgePill(
+                            text = "$activeCount active",
+                            containerColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.18f),
+                            contentColor = MaterialTheme.colorScheme.primary,
                             border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.4f)),
-                        ) {
-                            Text(
-                                text = "$activeCount active",
-                                style = MaterialTheme.typography.labelSmall,
-                                fontWeight = FontWeight.SemiBold,
-                                color = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.padding(horizontal = 9.dp, vertical = 3.dp),
-                            )
-                        }
+                            shape = CircleShape,
+                            fontWeight = FontWeight.SemiBold,
+                            contentPadding = PaddingValues(horizontal = 9.dp, vertical = 3.dp),
+                        )
                     }
                 }
                 Text(
@@ -522,18 +515,14 @@ private fun FilterNavItem(
                 modifier = Modifier.weight(1f),
             )
             if (activeBadge > 0) {
-                Surface(
+                DesktopCountPill(
+                    count = activeBadge,
+                    containerColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.22f),
+                    contentColor = MaterialTheme.colorScheme.primary,
                     shape = CircleShape,
-                    color = MaterialTheme.colorScheme.primary.copy(alpha = 0.22f),
-                ) {
-                    Text(
-                        text = activeBadge.toString(),
-                        style = MaterialTheme.typography.labelSmall,
-                        fontWeight = FontWeight.Bold,
-                        color = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
-                    )
-                }
+                    style = MaterialTheme.typography.labelSmall,
+                    contentPadding = PaddingValues(horizontal = 7.dp, vertical = 2.dp),
+                )
             }
         }
     }
@@ -958,6 +947,9 @@ private fun FilterStateBadgePill(
                 fontWeight = if (state != 0) FontWeight.SemiBold else FontWeight.Normal,
                 color = textColor,
                 textDecoration = if (state == 2) TextDecoration.LineThrough else TextDecoration.None,
+                maxLines = 1,
+                softWrap = false,
+                overflow = TextOverflow.Ellipsis,
             )
         }
     }

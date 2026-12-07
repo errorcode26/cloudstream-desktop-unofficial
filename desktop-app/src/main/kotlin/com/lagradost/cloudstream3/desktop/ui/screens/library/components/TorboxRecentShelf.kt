@@ -23,6 +23,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.lagradost.cloudstream3.desktop.debrid.torbox.TorboxTorrentData
+import com.lagradost.cloudstream3.desktop.ui.components.DesktopBadgePill
 import com.lagradost.cloudstream3.desktop.ui.components.collectIsKeyboardFocusedAsState
 import com.lagradost.cloudstream3.desktop.ui.components.desktopInteractiveFocus
 import com.lagradost.common.storage.WatchHistory
@@ -130,18 +131,14 @@ internal fun TorboxRecentCard(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Surface(
-                    color = if (isCompleted) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.secondaryContainer,
+                DesktopBadgePill(
+                    text = if (isCompleted) "Completed" else "${(ratio * 100).toInt()}% Watched",
+                    containerColor = if (isCompleted) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.secondaryContainer,
+                    contentColor = if (isCompleted) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSecondaryContainer,
                     shape = RoundedCornerShape(4.dp),
-                ) {
-                    Text(
-                        text = if (isCompleted) "Completed" else "${(ratio * 100).toInt()}% Watched",
-                        style = MaterialTheme.typography.labelSmall,
-                        fontWeight = FontWeight.SemiBold,
-                        color = if (isCompleted) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSecondaryContainer,
-                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
-                    )
-                }
+                    fontWeight = FontWeight.SemiBold,
+                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp),
+                )
 
                 com.lagradost.cloudstream3.desktop.ui.components.DesktopIconButton(
                     onClick = onRemove,
@@ -215,6 +212,8 @@ internal fun TorboxRecentCard(
                         style = MaterialTheme.typography.labelSmall,
                         fontWeight = FontWeight.SemiBold,
                         color = MaterialTheme.colorScheme.primary,
+                        maxLines = 1,
+                        softWrap = false,
                     )
                 }
             }

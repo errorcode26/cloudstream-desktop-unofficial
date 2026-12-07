@@ -29,6 +29,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -102,6 +103,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.lagradost.cloudstream3.desktop.ui.DesktopDimens
 import com.lagradost.cloudstream3.desktop.ui.components.AppDropdownMenu
+import com.lagradost.cloudstream3.desktop.ui.components.DesktopBadgePill
 import com.lagradost.cloudstream3.desktop.ui.components.DesktopKeyboardFocusState
 import com.lagradost.cloudstream3.desktop.ui.components.LocalDesktopTheme
 import com.lagradost.cloudstream3.desktop.ui.components.collectIsKeyboardFocusedAsState
@@ -493,6 +495,9 @@ internal fun MangaReaderBottomHud(
                                 fontSize = 11.sp,
                                 fontWeight = FontWeight.SemiBold,
                                 color = theme.TextPrimary,
+                                maxLines = 1,
+                                softWrap = false,
+                                overflow = TextOverflow.Ellipsis,
                                 modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
                             )
                         }
@@ -1052,24 +1057,23 @@ private fun ReaderHudSegmentButton(
                     fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
                     color = contentColor,
                     maxLines = 1,
+                    softWrap = false,
+                    overflow = TextOverflow.Ellipsis,
                 )
                 if (badgeText != null) {
-                    Surface(
-                        shape = CircleShape,
-                        color = if (active) {
+                    DesktopBadgePill(
+                        text = badgeText,
+                        containerColor = if (active) {
                             MaterialTheme.colorScheme.primary.copy(alpha = 0.24f)
                         } else {
                             Color.White.copy(alpha = 0.10f)
                         },
-                    ) {
-                        Text(
-                            text = badgeText,
-                            fontSize = 10.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            color = contentColor,
-                            modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp),
-                        )
-                    }
+                        contentColor = contentColor,
+                        shape = CircleShape,
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        contentPadding = PaddingValues(horizontal = 5.dp, vertical = 1.dp),
+                    )
                 }
                 if (trailingIcon != null) {
                     Icon(
@@ -1197,6 +1201,9 @@ private fun ReaderTooltipBubble(text: String) {
             fontSize = 11.sp,
             fontWeight = FontWeight.Medium,
             color = theme.TextPrimary,
+            maxLines = 1,
+            softWrap = false,
+            overflow = TextOverflow.Ellipsis,
             modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
         )
     }

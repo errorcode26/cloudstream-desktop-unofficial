@@ -32,6 +32,137 @@ import java.text.SimpleDateFormat
 import java.util.*
 
 @Composable
+internal fun PluginUpdateGridCard(
+    update: PluginUpdateRecord,
+    isLightMode: Boolean,
+    modifier: Modifier = Modifier,
+) {
+    val date = remember(update.timestamp) { Date(update.timestamp) }
+    val timeString = remember(date) {
+        SimpleDateFormat("MMM dd, yyyy • HH:mm", Locale.getDefault()).format(date)
+    }
+
+    Card(
+        colors = CardDefaults.cardColors(
+            containerColor = if (isLightMode) Color.White else Color.White.copy(alpha = 0.04f),
+        ),
+        shape = RoundedCornerShape(16.dp),
+        border = androidx.compose.foundation.BorderStroke(
+            1.dp,
+            if (isLightMode) Color.Black.copy(alpha = 0.08f) else Color.White.copy(alpha = 0.09f),
+        ),
+        modifier = modifier.fillMaxWidth().height(86.dp),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(16.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.weight(1f),
+            ) {
+                val resolvedIcon = com.lagradost.cloudstream3.desktop.utils.ImageUtils.enhanceIconUrl(update.iconUrl)
+                if (!resolvedIcon.isNullOrBlank()) {
+                    AsyncImage(
+                        model = resolvedIcon,
+                        contentDescription = update.pluginName,
+                        filterQuality = androidx.compose.ui.graphics.FilterQuality.High,
+                        modifier = Modifier
+                            .size(46.dp)
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(if (isLightMode) Color(0xFFEEEEEE) else Color(0xFF222430))
+                            .border(1.dp, Color.White.copy(alpha = 0.12f), RoundedCornerShape(12.dp)),
+                    )
+                } else {
+                    Box(
+                        modifier = Modifier
+                            .size(46.dp)
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.15f))
+                            .border(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f), RoundedCornerShape(12.dp)),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            text = update.pluginName.take(1).uppercase(),
+                            color = MaterialTheme.colorScheme.primary,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 20.sp,
+                        )
+                    }
+                }
+
+                Spacer(modifier = Modifier.width(14.dp))
+
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    DesktopTitleBadgeRow(
+                        title = update.pluginName,
+                        titleStyle = MaterialTheme.typography.bodyMedium.copy(fontSize = 14.sp),
+                        titleColor = MaterialTheme.colorScheme.onSurface,
+                        spacing = 8.dp,
+                    ) {
+                        DesktopBadgePill(
+                            text = "v${update.version}",
+                            containerColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.16f),
+                            contentColor = MaterialTheme.colorScheme.primary,
+                            border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)),
+                            fontSize = 11.sp,
+                            contentPadding = PaddingValues(horizontal = 7.dp, vertical = 2.dp),
+                        )
+                    }
+
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Icon(
+                            Icons.Outlined.CheckCircle,
+                            contentDescription = null,
+                            tint = Color(0xFF4CAF50),
+                            modifier = Modifier.size(13.dp),
+                        )
+                        Text(
+                            text = "Auto-Updated • $timeString",
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            fontSize = 12.sp,
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+            }
+
+            Spacer(modifier = Modifier.width(10.dp))
+
+            DesktopBadgePill(
+                text = "Installed",
+                containerColor = Color(0xFF4CAF50).copy(alpha = 0.14f),
+                contentColor = Color(0xFF4CAF50),
+                border = androidx.compose.foundation.BorderStroke(1.dp, Color(0xFF4CAF50).copy(alpha = 0.35f)),
+                shape = RoundedCornerShape(20.dp),
+                fontSize = 11.sp,
+                itemSpacing = 5.dp,
+                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 5.dp),
+                leadingContent = {
+                    Box(
+                        modifier = Modifier
+                            .size(6.dp)
+                            .clip(CircleShape)
+                            .background(Color(0xFF4CAF50)),
+                    )
+                },
+            )
+        }
+    }
+}
+
+@Composable
 fun PluginUpdatesModal(
     show: Boolean,
     hasUnreadUpdates: Boolean,
@@ -122,21 +253,21 @@ fun PluginUpdatesModal(
                                 color = MaterialTheme.colorScheme.onSurface,
                                 fontSize = 22.sp,
                                 fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                softWrap = false,
+                                overflow = TextOverflow.Ellipsis,
                             )
                             if (hasUnreadUpdates) {
-                                Surface(
-                                    shape = RoundedCornerShape(8.dp),
-                                    color = MaterialTheme.colorScheme.primary.copy(alpha = 0.20f),
+                                DesktopBadgePill(
+                                    text = "NEW",
+                                    containerColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.20f),
+                                    contentColor = MaterialTheme.colorScheme.primary,
                                     border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)),
-                                ) {
-                                    Text(
-                                        text = "NEW",
-                                        color = MaterialTheme.colorScheme.primary,
-                                        fontSize = 11.sp,
-                                        fontWeight = FontWeight.Bold,
-                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
-                                    )
-                                }
+                                    shape = RoundedCornerShape(8.dp),
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                                )
                             }
                         }
                         Text(
@@ -236,18 +367,14 @@ fun PluginUpdatesModal(
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                             modifier = Modifier.padding(end = 8.dp),
                         ) {
-                            Surface(
-                                shape = RoundedCornerShape(6.dp),
-                                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f),
-                            ) {
-                                Text(
-                                    text = "${filteredUpdates.size} of ${updatesHistory.size} updates",
-                                    fontSize = 11.sp,
-                                    fontWeight = FontWeight.Medium,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
-                                )
-                            }
+                            DesktopBadgePill(
+                                text = "${filteredUpdates.size} of ${updatesHistory.size} updates",
+                                containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f),
+                                contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Medium,
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 3.dp),
+                            )
                             if (searchQuery.isNotEmpty()) {
                                 DesktopIconButton(onClick = { searchQuery = "" }, modifier = Modifier.size(24.dp)) {
                                     Icon(Icons.Default.Clear, contentDescription = "Clear", modifier = Modifier.size(16.dp))
@@ -345,146 +472,7 @@ fun PluginUpdatesModal(
                         verticalArrangement = Arrangement.spacedBy(14.dp),
                     ) {
                     items(filteredUpdates, key = { "${it.pluginName}_${it.version}_${it.timestamp}" }) { update ->
-                        val date = remember(update.timestamp) { Date(update.timestamp) }
-                        val timeString = remember(date) {
-                            SimpleDateFormat("MMM dd, yyyy • HH:mm", Locale.getDefault()).format(date)
-                        }
-
-                        Card(
-                            colors = CardDefaults.cardColors(
-                                containerColor = if (isLightMode) Color.White else Color.White.copy(alpha = 0.04f),
-                            ),
-                            shape = RoundedCornerShape(16.dp),
-                            border = androidx.compose.foundation.BorderStroke(
-                                1.dp,
-                                if (isLightMode) Color.Black.copy(alpha = 0.08f) else Color.White.copy(alpha = 0.09f),
-                            ),
-                            modifier = Modifier.fillMaxWidth(),
-                        ) {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(16.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                            ) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    modifier = Modifier.weight(1f),
-                                ) {
-                                    // Plugin Icon
-                                    val resolvedIcon = com.lagradost.cloudstream3.desktop.utils.ImageUtils.enhanceIconUrl(update.iconUrl)
-                                    if (!resolvedIcon.isNullOrBlank()) {
-                                        AsyncImage(
-                                            model = resolvedIcon,
-                                            contentDescription = update.pluginName,
-                                            filterQuality = androidx.compose.ui.graphics.FilterQuality.High,
-                                            modifier = Modifier
-                                                .size(46.dp)
-                                                .clip(RoundedCornerShape(12.dp))
-                                                .background(if (isLightMode) Color(0xFFEEEEEE) else Color(0xFF222430))
-                                                .border(1.dp, Color.White.copy(alpha = 0.12f), RoundedCornerShape(12.dp)),
-                                        )
-                                    } else {
-                                        Box(
-                                            modifier = Modifier
-                                                .size(46.dp)
-                                                .clip(RoundedCornerShape(12.dp))
-                                                .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.15f))
-                                                .border(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f), RoundedCornerShape(12.dp)),
-                                            contentAlignment = Alignment.Center,
-                                        ) {
-                                            Text(
-                                                text = update.pluginName.take(1).uppercase(),
-                                                color = MaterialTheme.colorScheme.primary,
-                                                fontWeight = FontWeight.Bold,
-                                                fontSize = 20.sp,
-                                            )
-                                        }
-                                    }
-
-                                    Spacer(modifier = Modifier.width(14.dp))
-
-                                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                        Row(
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                        ) {
-                                            Text(
-                                                text = update.pluginName,
-                                                color = MaterialTheme.colorScheme.onSurface,
-                                                fontWeight = FontWeight.Bold,
-                                                fontSize = 14.sp,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis,
-                                            )
-
-                                            // Version Pill
-                                            Surface(
-                                                shape = RoundedCornerShape(6.dp),
-                                                color = MaterialTheme.colorScheme.primary.copy(alpha = 0.16f),
-                                                border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)),
-                                            ) {
-                                                Text(
-                                                    text = "v${update.version}",
-                                                    color = MaterialTheme.colorScheme.primary,
-                                                    fontSize = 11.sp,
-                                                    fontWeight = FontWeight.SemiBold,
-                                                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
-                                                )
-                                            }
-                                        }
-
-                                        Row(
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                        ) {
-                                            Icon(
-                                                Icons.Outlined.CheckCircle,
-                                                contentDescription = null,
-                                                tint = Color(0xFF4CAF50),
-                                                modifier = Modifier.size(13.dp),
-                                            )
-                                            Text(
-                                                text = "Auto-Updated • $timeString",
-                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                fontSize = 12.sp,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis,
-                                            )
-                                        }
-                                    }
-                                }
-
-                                Spacer(modifier = Modifier.width(10.dp))
-
-                                // Status Pill
-                                Surface(
-                                    shape = RoundedCornerShape(20.dp),
-                                    color = Color(0xFF4CAF50).copy(alpha = 0.14f),
-                                    border = androidx.compose.foundation.BorderStroke(1.dp, Color(0xFF4CAF50).copy(alpha = 0.35f)),
-                                ) {
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
-                                        horizontalArrangement = Arrangement.spacedBy(5.dp),
-                                    ) {
-                                        Box(
-                                            modifier = Modifier
-                                                .size(6.dp)
-                                                .clip(CircleShape)
-                                                .background(Color(0xFF4CAF50)),
-                                        )
-                                        Text(
-                                            text = "Installed",
-                                            color = Color(0xFF4CAF50),
-                                            fontSize = 11.sp,
-                                            fontWeight = FontWeight.SemiBold,
-                                        )
-                                    }
-                                }
-                            }
-                        }
+                        PluginUpdateGridCard(update = update, isLightMode = isLightMode)
                     }
                 }
                 DesktopVerticalScrollbar(

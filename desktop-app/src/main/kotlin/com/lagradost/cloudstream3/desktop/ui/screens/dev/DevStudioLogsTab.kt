@@ -34,6 +34,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.fasterxml.jackson.databind.JsonNode
 import com.fasterxml.jackson.module.kotlin.jacksonObjectMapper
+import com.lagradost.cloudstream3.desktop.ui.components.DesktopBadgePill
 import com.lagradost.cloudstream3.desktop.ui.components.DesktopButton
 import com.lagradost.cloudstream3.desktop.ui.components.DesktopIconButton
 import com.lagradost.cloudstream3.desktop.ui.components.DesktopOutlinedButton
@@ -149,39 +150,31 @@ private fun DevStudioLogToolbar(
                         )
                     }
 
-                    // Regex Toggle
-                    Surface(
-                        color = if (state.isRegexSearch) DevAccentCyan.copy(alpha = 0.3f) else Color.Transparent,
+                    DesktopBadgePill(
+                        text = ".*",
+                        containerColor = if (state.isRegexSearch) DevAccentCyan.copy(alpha = 0.3f) else Color.Transparent,
+                        contentColor = if (state.isRegexSearch) DevAccentCyan else Color.Gray,
                         shape = RoundedCornerShape(4.dp),
-                        modifier = Modifier.clickable { onEvent(DevStudioUiEvent.ToggleRegexSearch) },
-                    ) {
-                        Text(
-                            text = ".*",
-                            color = if (state.isRegexSearch) DevAccentCyan else Color.Gray,
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.Bold,
-                            fontFamily = FontFamily.Monospace,
-                            modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp),
-                        )
-                    }
+                        style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold,
+                        contentPadding = PaddingValues(horizontal = 5.dp, vertical = 2.dp),
+                        onClick = { onEvent(DevStudioUiEvent.ToggleRegexSearch) },
+                    )
 
                     Spacer(Modifier.width(4.dp))
 
-                    // Case Sensitivity Toggle
-                    Surface(
-                        color = if (state.isCaseSensitiveSearch) DevAccentCyan.copy(alpha = 0.3f) else Color.Transparent,
+                    DesktopBadgePill(
+                        text = "Aa",
+                        containerColor = if (state.isCaseSensitiveSearch) DevAccentCyan.copy(alpha = 0.3f) else Color.Transparent,
+                        contentColor = if (state.isCaseSensitiveSearch) DevAccentCyan else Color.Gray,
                         shape = RoundedCornerShape(4.dp),
-                        modifier = Modifier.clickable { onEvent(DevStudioUiEvent.ToggleCaseSensitiveSearch) },
-                    ) {
-                        Text(
-                            text = "Aa",
-                            color = if (state.isCaseSensitiveSearch) DevAccentCyan else Color.Gray,
-                            fontSize = 10.sp,
-                            fontWeight = FontWeight.Bold,
-                            fontFamily = FontFamily.Monospace,
-                            modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp),
-                        )
-                    }
+                        style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.Bold,
+                        contentPadding = PaddingValues(horizontal = 4.dp, vertical = 2.dp),
+                        onClick = { onEvent(DevStudioUiEvent.ToggleCaseSensitiveSearch) },
+                    )
 
                     if (state.searchQuery.isNotEmpty()) {
                         Spacer(Modifier.width(6.dp))
@@ -293,20 +286,17 @@ private fun DevStudioLogToolbar(
                     Text("Level:", color = Color.Gray, fontSize = 11.sp, fontWeight = FontWeight.Bold)
 
                     val chipShape = com.lagradost.cloudstream3.desktop.ui.theme.LocalDesktopButtonShapes.current.compact
-                    Surface(
-                        color = if (state.exceptionsOnly) DevLevelError else DevBgDark,
+                    DesktopBadgePill(
+                        text = "🔥 CRASHES ONLY",
+                        containerColor = if (state.exceptionsOnly) DevLevelError else DevBgDark,
+                        contentColor = if (state.exceptionsOnly) Color.White else DevLevelError,
                         shape = chipShape,
                         border = androidx.compose.foundation.BorderStroke(1.dp, DevLevelError.copy(alpha = if (state.exceptionsOnly) 1f else 0.5f)),
-                        modifier = Modifier.clip(chipShape).clickable { onEvent(DevStudioUiEvent.ToggleExceptionsOnly) },
-                    ) {
-                        Text(
-                            "🔥 CRASHES ONLY",
-                            color = if (state.exceptionsOnly) Color.White else DevLevelError,
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.Bold,
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
-                        )
-                    }
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold,
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                        onClick = { onEvent(DevStudioUiEvent.ToggleExceptionsOnly) },
+                    )
 
                     Spacer(Modifier.width(6.dp))
 
@@ -437,7 +427,14 @@ internal fun DevStudioLogTable(
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
                     Icon(Icons.Default.ArrowDownward, contentDescription = null, tint = DevAccentCyan, modifier = Modifier.size(14.dp))
-                    Text("Jump to Latest", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                    Text(
+                        text = "Jump to Latest",
+                        color = Color.White,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        softWrap = false,
+                    )
                 }
             }
         }
@@ -512,17 +509,15 @@ private fun DevStudioLogRow(
         }
 
         // Subsystem Chip
-        Surface(
-            color = Color(0xFF1E2130),
+        DesktopBadgePill(
+            text = entry.subsystem.displayName.substringBefore(" "),
+            containerColor = Color(0xFF1E2130),
+            contentColor = Color.LightGray,
             shape = RoundedCornerShape(3.dp),
-        ) {
-            Text(
-                text = entry.subsystem.displayName.substringBefore(" "),
-                color = Color.LightGray,
-                fontSize = 9.sp,
-                modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp),
-            )
-        }
+            fontSize = 9.sp,
+            fontWeight = FontWeight.Normal,
+            contentPadding = PaddingValues(horizontal = 4.dp, vertical = 1.dp),
+        )
 
         // Tag
         Text(
@@ -587,20 +582,19 @@ private fun DevStudioLogRow(
 
         // Exception Indicator
         if (entry.throwable != null) {
-            Surface(
-                color = DevLevelError.copy(alpha = 0.2f),
+            DesktopBadgePill(
+                text = "STACKTRACE",
+                containerColor = DevLevelError.copy(alpha = 0.2f),
+                contentColor = DevLevelError,
                 shape = RoundedCornerShape(3.dp),
                 border = androidx.compose.foundation.BorderStroke(1.dp, DevLevelError.copy(alpha = 0.5f)),
-            ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
-                ) {
-                    Icon(Icons.Default.BugReport, contentDescription = null, tint = DevLevelError, modifier = Modifier.size(12.dp))
-                    Spacer(Modifier.width(4.dp))
-                    Text("STACKTRACE", color = DevLevelError, fontSize = 9.sp, fontWeight = FontWeight.Bold)
-                }
-            }
+                fontSize = 9.sp,
+                fontWeight = FontWeight.Bold,
+                leadingIcon = Icons.Default.BugReport,
+                leadingIconSize = 12.dp,
+                itemSpacing = 4.dp,
+                contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp),
+            )
         }
     }
 }
@@ -747,20 +741,20 @@ private fun LevelFilterChip(
                 color = if (isSelected) color else Color.Gray,
                 fontSize = 10.sp,
                 fontWeight = FontWeight.Bold,
+                maxLines = 1,
+                softWrap = false,
+                overflow = TextOverflow.Ellipsis,
             )
             if (count > 0) {
-                Surface(
-                    color = color.copy(alpha = 0.3f),
+                DesktopBadgePill(
+                    text = count.toString(),
+                    containerColor = color.copy(alpha = 0.3f),
+                    contentColor = color,
                     shape = RoundedCornerShape(6.dp),
-                ) {
-                    Text(
-                        text = count.toString(),
-                        color = color,
-                        fontSize = 9.sp,
-                        fontWeight = FontWeight.Bold,
-                        modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp),
-                    )
-                }
+                    fontSize = 9.sp,
+                    fontWeight = FontWeight.Bold,
+                    contentPadding = PaddingValues(horizontal = 4.dp, vertical = 1.dp),
+                )
             }
         }
     }

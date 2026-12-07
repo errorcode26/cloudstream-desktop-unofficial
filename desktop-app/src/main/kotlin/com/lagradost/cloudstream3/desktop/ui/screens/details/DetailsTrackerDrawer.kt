@@ -111,6 +111,7 @@ import com.lagradost.cloudstream3.desktop.tracking.UnifiedWatchStatus
 import com.lagradost.cloudstream3.desktop.ui.LocalHazeState
 import com.lagradost.cloudstream3.desktop.ui.badges.DesktopBadgeComponents
 import com.lagradost.cloudstream3.desktop.ui.components.CloudstreamAlertDialog
+import com.lagradost.cloudstream3.desktop.ui.components.DesktopBadgePill
 import com.lagradost.cloudstream3.desktop.ui.components.DesktopButton
 import com.lagradost.cloudstream3.desktop.ui.components.DesktopOutlinedButton
 import com.lagradost.cloudstream3.desktop.ui.components.DesktopTextButton
@@ -559,6 +560,10 @@ private fun DrawerHeader(
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.Bold,
                         color = theme.TextPrimary,
+                        maxLines = 1,
+                        softWrap = false,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false),
                     )
                     if (availableCount == 1 && entry != null) {
                         val badgeLabel = formatTrackerProgressLabel(entry, activeIsMovie)
@@ -577,19 +582,16 @@ private fun DrawerHeader(
                             entry.searchResults.isNotEmpty() -> StatusSky
                             else -> brandAccent
                         }
-                        Surface(
+                        DesktopBadgePill(
+                            text = "${trackerShortLabel(entry.descriptor.id)} • $badgeLabel$boundScoreLabel",
+                            containerColor = badgeColor.copy(alpha = 0.14f),
+                            contentColor = badgeColor,
                             shape = chipShape,
-                            color = badgeColor.copy(alpha = 0.14f),
                             border = BorderStroke(0.8.dp, badgeColor.copy(alpha = 0.36f)),
-                        ) {
-                            Text(
-                                text = "${trackerShortLabel(entry.descriptor.id)} • $badgeLabel$boundScoreLabel",
-                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp),
-                                fontWeight = FontWeight.SemiBold,
-                                color = badgeColor,
-                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
-                            )
-                        }
+                            fontSize = 10.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            contentPadding = PaddingValues(horizontal = 7.dp, vertical = 2.dp),
+                        )
                     }
                 }
                 Text(
@@ -829,32 +831,27 @@ private fun TrackerMatchSummaryCard(
                         verticalAlignment = Alignment.CenterVertically,
                         modifier = Modifier.weight(1f).horizontalScroll(rememberScrollState()),
                     ) {
-                        Surface(
+                        DesktopBadgePill(
+                            text = if (isInLibrary) "In List" else "Not Listed",
+                            containerColor = if (isInLibrary) StatusGreen.copy(alpha = 0.14f) else Color.White.copy(alpha = 0.06f),
+                            contentColor = if (isInLibrary) StatusGreen else theme.TextMuted,
                             shape = chipShape,
-                            color = if (isInLibrary) StatusGreen.copy(alpha = 0.14f) else Color.White.copy(alpha = 0.06f),
                             border = BorderStroke(
                                 0.8.dp,
                                 if (isInLibrary) StatusGreen.copy(alpha = 0.42f) else theme.Divider.copy(alpha = 0.45f),
                             ),
-                        ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(5.dp),
-                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp),
-                            ) {
+                            fontSize = 10.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            itemSpacing = 5.dp,
+                            contentPadding = PaddingValues(horizontal = 7.dp, vertical = 3.dp),
+                            leadingContent = {
                                 Box(
                                     modifier = Modifier
                                         .size(5.dp)
                                         .background(if (isInLibrary) StatusGreen else theme.TextMuted, CircleShape),
                                 )
-                                Text(
-                                    text = if (isInLibrary) "In List" else "Not Listed",
-                                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp),
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = if (isInLibrary) StatusGreen else theme.TextMuted,
-                                )
-                            }
-                        }
+                            },
+                        )
 
                         val modeLabel = if (bound.bindMode == BindMode.USER_PINNED) "Pinned" else "Auto-Matched"
                         TooltipArea(
@@ -868,24 +865,23 @@ private fun TrackerMatchSummaryCard(
                                         text = "${entry.descriptor.shortTag} #${bound.remoteMediaId} • S${entry.mappedSeason}",
                                         style = MaterialTheme.typography.labelSmall,
                                         color = theme.TextPrimary,
+                                        maxLines = 1,
+                                        softWrap = false,
                                         modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
                                     )
                                 }
                             },
                         ) {
-                            Surface(
+                            DesktopBadgePill(
+                                text = modeLabel,
+                                containerColor = brandColor.copy(alpha = 0.13f),
+                                contentColor = brandColor,
                                 shape = chipShape,
-                                color = brandColor.copy(alpha = 0.13f),
                                 border = BorderStroke(0.8.dp, brandColor.copy(alpha = 0.36f)),
-                            ) {
-                                Text(
-                                    text = modeLabel,
-                                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp),
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = brandColor,
-                                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp),
-                                )
-                            }
+                                fontSize = 10.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                contentPadding = PaddingValues(horizontal = 7.dp, vertical = 3.dp),
+                            )
                         }
                     }
 
@@ -912,6 +908,9 @@ private fun TrackerMatchSummaryCard(
                                 style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
                                 fontWeight = FontWeight.SemiBold,
                                 color = theme.TextPrimary,
+                                maxLines = 1,
+                                softWrap = false,
+                                overflow = TextOverflow.Ellipsis,
                             )
                         }
                     }
@@ -1027,18 +1026,13 @@ private fun TrackerProgressSection(
         if (isMovieEntry) {
             val isMovieWatched = entry.editProgress >= 1
             DrawerSectionHeader(title = "Movie Progress") {
-                Surface(
-                    shape = RoundedCornerShape(6.dp),
-                    color = if (isMovieWatched) brandColor.copy(alpha = 0.16f) else Color.White.copy(alpha = 0.06f),
-                ) {
-                    Text(
-                        text = if (isMovieWatched) "Watched" else "Unwatched",
-                        style = MaterialTheme.typography.labelSmall,
-                        fontWeight = FontWeight.Bold,
-                        color = if (isMovieWatched) brandColor else theme.TextMuted,
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
-                    )
-                }
+                DesktopBadgePill(
+                    text = if (isMovieWatched) "Watched" else "Unwatched",
+                    containerColor = if (isMovieWatched) brandColor.copy(alpha = 0.16f) else Color.White.copy(alpha = 0.06f),
+                    contentColor = if (isMovieWatched) brandColor else theme.TextMuted,
+                    fontWeight = FontWeight.Bold,
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 3.dp),
+                )
             }
 
             DesktopOutlinedButton(
@@ -1083,19 +1077,14 @@ private fun TrackerProgressSection(
             val totalLabel = bounds.totalEpisodes?.let { " / $it" } ?: ""
 
             DrawerSectionHeader(title = "Episode Progress") {
-                Surface(
-                    shape = RoundedCornerShape(6.dp),
-                    color = brandColor.copy(alpha = 0.14f),
+                DesktopBadgePill(
+                    text = "Ep ${entry.editProgress}$totalLabel",
+                    containerColor = brandColor.copy(alpha = 0.14f),
+                    contentColor = brandColor,
                     border = BorderStroke(0.8.dp, brandColor.copy(alpha = 0.30f)),
-                ) {
-                    Text(
-                        text = "Ep ${entry.editProgress}$totalLabel",
-                        style = MaterialTheme.typography.labelSmall,
-                        fontWeight = FontWeight.Bold,
-                        color = brandColor,
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
-                    )
-                }
+                    fontWeight = FontWeight.Bold,
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 3.dp),
+                )
             }
 
             Box(
@@ -1198,24 +1187,19 @@ private fun TrackerRatingSection(
                     fontWeight = FontWeight.SemiBold,
                     color = theme.TextMuted,
                 )
-                Surface(
-                    shape = RoundedCornerShape(6.dp),
-                    color = if (entry.editScore > 0) StatusGold.copy(alpha = 0.16f) else Color.White.copy(alpha = 0.06f),
-                ) {
-                    val scoreLabel = when {
-                        providerId == TrackerIds.SIMKL && entry.remoteStatus == null && entry.isLoadingStatus -> "Checking…"
-                        providerId == TrackerIds.SIMKL && entry.remoteStatus == null -> "Unavailable"
-                        entry.editScore > 0 -> String.format(Locale.US, "%.1f / 10", entry.editScore / 10.0)
-                        else -> "Unrated"
-                    }
-                    Text(
-                        text = scoreLabel,
-                        style = MaterialTheme.typography.labelSmall,
-                        fontWeight = FontWeight.Bold,
-                        color = if (entry.editScore > 0) StatusGold else theme.TextMuted,
-                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
-                    )
+                val scoreLabel = when {
+                    providerId == TrackerIds.SIMKL && entry.remoteStatus == null && entry.isLoadingStatus -> "Checking…"
+                    providerId == TrackerIds.SIMKL && entry.remoteStatus == null -> "Unavailable"
+                    entry.editScore > 0 -> String.format(Locale.US, "%.1f / 10", entry.editScore / 10.0)
+                    else -> "Unrated"
                 }
+                DesktopBadgePill(
+                    text = scoreLabel,
+                    containerColor = if (entry.editScore > 0) StatusGold.copy(alpha = 0.16f) else Color.White.copy(alpha = 0.06f),
+                    contentColor = if (entry.editScore > 0) StatusGold else theme.TextMuted,
+                    fontWeight = FontWeight.Bold,
+                    contentPadding = PaddingValues(horizontal = 7.dp, vertical = 2.dp),
+                )
             }
 
             Row(
@@ -1488,19 +1472,16 @@ private fun TrackerAdvancedDrawerSection(
                     color = theme.TextPrimary,
                 )
                 if (entry.descriptor.supportsEpisodeOffset && entry.editOffset != 0) {
-                    Surface(
+                    val prefix = if (entry.editOffset > 0) "+" else ""
+                    DesktopBadgePill(
+                        text = "Offset $prefix${entry.editOffset}",
+                        containerColor = StatusAmber.copy(alpha = 0.16f),
+                        contentColor = StatusAmber,
                         shape = RoundedCornerShape(5.dp),
-                        color = StatusAmber.copy(alpha = 0.16f),
-                    ) {
-                        val prefix = if (entry.editOffset > 0) "+" else ""
-                        Text(
-                            text = "Offset $prefix${entry.editOffset}",
-                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
-                            fontWeight = FontWeight.Bold,
-                            color = StatusAmber,
-                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.5.dp),
-                        )
-                    }
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.Bold,
+                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 1.5.dp),
+                    )
                 }
             }
             Icon(
@@ -1871,20 +1852,15 @@ private fun TrackerSearchDrawerSection(
                             overflow = TextOverflow.Ellipsis,
                         )
                     }
-                    Surface(
-                        onClick = { onEvent(DetailsUiEvent.OnPinTrackerCandidate(providerId, topCand)) },
+                    DesktopBadgePill(
+                        text = "Quick Link",
+                        containerColor = StatusSky,
+                        contentColor = Color(0xFF0A0E17),
                         shape = chipShape,
-                        color = StatusSky,
-                        modifier = Modifier.pointerHoverIcon(PointerIcon.Hand),
-                    ) {
-                        Text(
-                            text = "Quick Link",
-                            style = MaterialTheme.typography.labelSmall,
-                            fontWeight = FontWeight.Bold,
-                            color = Color(0xFF0A0E17),
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                        )
-                    }
+                        fontWeight = FontWeight.Bold,
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                        onClick = { onEvent(DetailsUiEvent.OnPinTrackerCandidate(providerId, topCand)) },
+                    )
                 }
             }
         } else {
@@ -2053,34 +2029,27 @@ private fun DrawerCandidateRow(
                     overflow = TextOverflow.Ellipsis,
                 )
                 if (pct != null && pct >= 75) {
-                    Surface(
+                    DesktopBadgePill(
+                        text = "$pct% Match",
+                        containerColor = StatusGreen.copy(alpha = 0.14f),
+                        contentColor = StatusGreen,
                         shape = RoundedCornerShape(5.dp),
-                        color = StatusGreen.copy(alpha = 0.14f),
                         border = BorderStroke(0.6.dp, StatusGreen.copy(alpha = 0.35f)),
-                    ) {
-                        Text(
-                            text = "$pct% Match",
-                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
-                            fontWeight = FontWeight.SemiBold,
-                            color = StatusGreen,
-                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.5.dp),
-                        )
-                    }
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 1.5.dp),
+                    )
                 }
             }
-            Surface(
+            DesktopBadgePill(
+                text = if (isSelected) "Pinned" else "Pin Match",
+                containerColor = if (isSelected) brandColor else brandColor.copy(alpha = 0.14f),
+                contentColor = if (isSelected) Color.White else brandColor,
                 shape = chipShape,
-                color = if (isSelected) brandColor else brandColor.copy(alpha = 0.14f),
                 border = BorderStroke(1.dp, brandColor.copy(alpha = 0.45f)),
-            ) {
-                Text(
-                    text = if (isSelected) "Pinned" else "Pin Match",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = if (isSelected) Color.White else brandColor,
-                    fontWeight = FontWeight.Bold,
-                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
-                )
-            }
+                fontWeight = FontWeight.Bold,
+                contentPadding = PaddingValues(horizontal = 9.dp, vertical = 5.dp),
+            )
         }
     }
 }

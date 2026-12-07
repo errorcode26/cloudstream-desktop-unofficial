@@ -43,6 +43,7 @@ import com.lagradost.cloudstream3.desktop.downloader.MangaChapterDownloadStatus
 import com.lagradost.cloudstream3.desktop.downloader.MangaChapterDownloadTask
 import com.lagradost.cloudstream3.desktop.ui.DesktopDimens
 import com.lagradost.cloudstream3.desktop.ui.components.CloudstreamAlertDialog
+import com.lagradost.cloudstream3.desktop.ui.components.DesktopBadgePill
 import com.lagradost.cloudstream3.desktop.ui.components.DesktopTabHeader
 import com.lagradost.cloudstream3.desktop.ui.components.DesktopTabScaffold
 import com.lagradost.cloudstream3.desktop.ui.components.DesktopVerticalScrollbar
@@ -101,29 +102,24 @@ fun DownloadsScreen(
                 title = "Downloads",
                 titleBadge = if (uiState.totalActiveSpeed > 0L) {
                     {
-                        Surface(
-                            shape = RoundedCornerShape(16.dp),
-                            color = Color(0xFF10B981).copy(alpha = 0.15f),
+                        DesktopBadgePill(
+                            text = "↓ ${formatSpeed(uiState.totalActiveSpeed)}",
+                            containerColor = Color(0xFF10B981).copy(alpha = 0.15f),
+                            contentColor = Color(0xFF10B981),
                             border = androidx.compose.foundation.BorderStroke(1.dp, Color(0xFF10B981)),
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            ) {
+                            shape = RoundedCornerShape(16.dp),
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.Bold,
+                            itemSpacing = 6.dp,
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                            leadingContent = {
                                 Box(
                                     modifier = Modifier
                                         .size(8.dp)
                                         .background(Color(0xFF10B981), CircleShape),
                                 )
-                                Text(
-                                    text = "↓ ${formatSpeed(uiState.totalActiveSpeed)}",
-                                    style = MaterialTheme.typography.labelMedium,
-                                    fontWeight = FontWeight.Bold,
-                                    color = Color(0xFF10B981),
-                                )
-                            }
-                        }
+                            },
+                        )
                     }
                 } else {
                     null
@@ -239,19 +235,16 @@ fun DownloadsScreen(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                             ) {
-                                Text(tab.title)
+                                Text(tab.title, maxLines = 1, softWrap = false)
                                 if (badgeCount != null && badgeCount > 0) {
-                                    Surface(
+                                    DesktopBadgePill(
+                                        text = badgeCount.toString(),
+                                        containerColor = if (selected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.primary,
+                                        contentColor = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onPrimary,
                                         shape = CircleShape,
-                                        color = if (selected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.primary,
-                                    ) {
-                                        Text(
-                                            text = badgeCount.toString(),
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onPrimary,
-                                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
-                                        )
-                                    }
+                                        fontWeight = FontWeight.Bold,
+                                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp),
+                                    )
                                 }
                             }
                         },
@@ -742,20 +735,14 @@ private fun DownloadedItemCard(
                         ),
                 )
 
-                // Quality Badge
-                Surface(
-                    shape = RoundedCornerShape(6.dp),
-                    color = Color.Black.copy(alpha = 0.7f),
+                DesktopBadgePill(
+                    text = "${task.quality}p",
+                    containerColor = Color.Black.copy(alpha = 0.7f),
+                    contentColor = Color.White,
+                    fontWeight = FontWeight.Bold,
+                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp),
                     modifier = Modifier.padding(8.dp).align(Alignment.TopStart),
-                ) {
-                    Text(
-                        text = "${task.quality}p",
-                        style = MaterialTheme.typography.labelSmall,
-                        fontWeight = FontWeight.Bold,
-                        color = Color.White,
-                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
-                    )
-                }
+                )
 
                 // Play Button
                 com.lagradost.cloudstream3.desktop.ui.components.DesktopIconButton(
@@ -776,6 +763,8 @@ private fun DownloadedItemCard(
                     text = formatBytes(task.downloadedBytes),
                     style = MaterialTheme.typography.labelSmall,
                     color = Color.White.copy(alpha = 0.9f),
+                    maxLines = 1,
+                    softWrap = false,
                     modifier = Modifier.padding(8.dp).align(Alignment.BottomStart),
                 )
 

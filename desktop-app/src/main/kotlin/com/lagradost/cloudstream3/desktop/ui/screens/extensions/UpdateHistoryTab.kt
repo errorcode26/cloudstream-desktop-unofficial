@@ -25,7 +25,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil3.compose.AsyncImage
 import com.lagradost.cloudstream3.desktop.repo.DesktopRepositoryManager
+import com.lagradost.cloudstream3.desktop.ui.components.DesktopBadgePill
 import com.lagradost.cloudstream3.desktop.ui.components.DesktopFilledTonalButton
+import com.lagradost.cloudstream3.desktop.ui.components.DesktopTitleBadgeRow
 import com.lagradost.cloudstream3.desktop.ui.components.PluginPlaceholderAvatar
 import com.lagradost.cloudstream3.desktop.ui.screens.extensions.contract.ExtensionsUiEvent
 import com.lagradost.cloudstream3.desktop.ui.theme.AppearanceConfig
@@ -167,35 +169,22 @@ fun UpdateHistoryTab(
                                     modifier = Modifier.weight(1f),
                                     verticalArrangement = Arrangement.spacedBy(4.dp),
                                 ) {
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    DesktopTitleBadgeRow(
+                                        title = update.pluginName,
+                                        titleStyle = MaterialTheme.typography.titleMedium,
+                                        spacing = 6.dp,
                                     ) {
-                                        Text(
-                                            text = update.pluginName,
-                                            style = MaterialTheme.typography.titleMedium,
-                                            fontWeight = FontWeight.Bold,
-                                            color = MaterialTheme.colorScheme.onSurface,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                        )
-
-                                        Surface(
-                                            shape = RoundedCornerShape(6.dp),
-                                            color = MaterialTheme.colorScheme.primary.copy(alpha = 0.16f),
+                                        DesktopBadgePill(
+                                            text = "v${update.version}",
+                                            containerColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.16f),
+                                            contentColor = MaterialTheme.colorScheme.primary,
                                             border = androidx.compose.foundation.BorderStroke(
                                                 1.dp,
                                                 MaterialTheme.colorScheme.primary.copy(alpha = 0.35f),
                                             ),
-                                        ) {
-                                            Text(
-                                                text = "v${update.version}",
-                                                color = MaterialTheme.colorScheme.primary,
-                                                fontSize = 11.sp,
-                                                fontWeight = FontWeight.SemiBold,
-                                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
-                                            )
-                                        }
+                                            fontSize = 11.sp,
+                                            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp),
+                                        )
                                     }
 
                                     if (update.isSuccess) {
@@ -254,33 +243,27 @@ fun UpdateHistoryTab(
                                 val badgeColor = if (isSuccess) Color(0xFF4CAF50) else MaterialTheme.colorScheme.error
                                 val badgeText = if (isSuccess) "Updated" else "Failed"
 
-                                Surface(
-                                    shape = RoundedCornerShape(12.dp),
-                                    color = badgeBg,
+                                DesktopBadgePill(
+                                    text = badgeText,
+                                    containerColor = badgeBg,
+                                    contentColor = badgeColor,
                                     border = androidx.compose.foundation.BorderStroke(
                                         1.dp,
                                         badgeBorder,
                                     ),
-                                ) {
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
-                                        horizontalArrangement = Arrangement.spacedBy(4.dp),
-                                    ) {
+                                    shape = RoundedCornerShape(12.dp),
+                                    fontSize = 11.sp,
+                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 3.dp),
+                                    itemSpacing = 4.dp,
+                                    leadingContent = {
                                         Box(
                                             modifier = Modifier
                                                 .size(5.dp)
                                                 .clip(CircleShape)
                                                 .background(badgeColor),
                                         )
-                                        Text(
-                                            text = badgeText,
-                                            color = badgeColor,
-                                            fontSize = 11.sp,
-                                            fontWeight = FontWeight.SemiBold,
-                                        )
-                                    }
-                                }
+                                    },
+                                )
                             }
                         }
                     }

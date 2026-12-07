@@ -26,12 +26,14 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
 import com.lagradost.cloudstream3.desktop.explore.models.ManifestCatalogDescriptor
 import com.lagradost.cloudstream3.desktop.explore.settings.ExploreCatalogSettingsManager
 import com.lagradost.cloudstream3.desktop.ui.components.CloudstreamAlertDialog
+import com.lagradost.cloudstream3.desktop.ui.components.DesktopBadgePill
 import com.lagradost.cloudstream3.desktop.ui.components.DesktopButton
 import com.lagradost.cloudstream3.desktop.ui.components.DesktopIconButton
 import com.lagradost.cloudstream3.desktop.ui.components.DesktopTextButton
@@ -232,25 +234,20 @@ fun SettingsExploreCatalogsScreen(onNavigate: (Config) -> Unit = {}) {
             ) {
                 listOf("All", "Movies", "Series", "Anime").forEach { filterType ->
                     val isSelected = selectedTypeFilter.equals(filterType, ignoreCase = true)
-                    Surface(
-                        shape = RoundedCornerShape(8.dp),
-                        color = if (isSelected) MaterialTheme.colorScheme.primary else Color.White.copy(alpha = 0.05f),
+                    DesktopBadgePill(
+                        text = filterType,
+                        containerColor = if (isSelected) MaterialTheme.colorScheme.primary else Color.White.copy(alpha = 0.05f),
+                        contentColor = if (isSelected) Color.Black else theme.TextMuted,
                         border = BorderStroke(
                             1.dp,
                             if (isSelected) MaterialTheme.colorScheme.primary else Color.White.copy(alpha = 0.12f),
                         ),
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(8.dp))
-                            .clickable { selectedTypeFilter = filterType },
-                    ) {
-                        Text(
-                            text = filterType,
-                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp),
-                            style = MaterialTheme.typography.labelMedium,
-                            fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
-                            color = if (isSelected) Color.Black else theme.TextMuted,
-                        )
-                    }
+                        shape = RoundedCornerShape(8.dp),
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
+                        onClick = { selectedTypeFilter = filterType },
+                    )
                 }
             }
 
@@ -400,33 +397,23 @@ fun SettingsExploreCatalogsScreen(onNavigate: (Config) -> Unit = {}) {
                                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                                     verticalAlignment = Alignment.CenterVertically,
                                 ) {
-                                    Surface(
-                                        shape = RoundedCornerShape(6.dp),
-                                        color = MaterialTheme.colorScheme.primary.copy(alpha = 0.15f),
+                                    DesktopBadgePill(
+                                        text = descriptor.addonName,
+                                        containerColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.15f),
+                                        contentColor = MaterialTheme.colorScheme.primary,
                                         border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.3f)),
-                                    ) {
-                                        Text(
-                                            text = descriptor.addonName,
-                                            style = MaterialTheme.typography.labelSmall,
-                                            fontWeight = FontWeight.SemiBold,
-                                            color = MaterialTheme.colorScheme.primary,
-                                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
-                                        )
-                                    }
+                                        fontWeight = FontWeight.SemiBold,
+                                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp),
+                                    )
 
-                                    Surface(
-                                        shape = RoundedCornerShape(6.dp),
-                                        color = Color.White.copy(alpha = 0.06f),
+                                    DesktopBadgePill(
+                                        text = descriptor.type.uppercase(Locale.US),
+                                        containerColor = Color.White.copy(alpha = 0.06f),
+                                        contentColor = theme.TextMuted,
                                         border = BorderStroke(0.5.dp, Color.White.copy(alpha = 0.1f)),
-                                    ) {
-                                        Text(
-                                            text = descriptor.type.uppercase(Locale.US),
-                                            style = MaterialTheme.typography.labelSmall,
-                                            fontWeight = FontWeight.Medium,
-                                            color = theme.TextMuted,
-                                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
-                                        )
-                                    }
+                                        fontWeight = FontWeight.Medium,
+                                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp),
+                                    )
                                 }
 
                                 Spacer(modifier = Modifier.width(14.dp))
@@ -442,6 +429,10 @@ fun SettingsExploreCatalogsScreen(onNavigate: (Config) -> Unit = {}) {
                                             style = MaterialTheme.typography.bodyMedium,
                                             fontWeight = FontWeight.SemiBold,
                                             color = if (isEnabled) theme.TextPrimary else theme.TextMuted,
+                                            maxLines = 1,
+                                            softWrap = false,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.weight(1f, fill = false),
                                         )
 
                                         if (customTitle.isNotBlank()) {
@@ -450,6 +441,8 @@ fun SettingsExploreCatalogsScreen(onNavigate: (Config) -> Unit = {}) {
                                                 fontSize = 11.sp,
                                                 fontWeight = FontWeight.Medium,
                                                 color = MaterialTheme.colorScheme.primary,
+                                                maxLines = 1,
+                                                softWrap = false,
                                             )
                                         }
                                     }
@@ -463,6 +456,9 @@ fun SettingsExploreCatalogsScreen(onNavigate: (Config) -> Unit = {}) {
                                         text = subtitleText,
                                         style = MaterialTheme.typography.labelSmall,
                                         color = theme.TextMuted.copy(alpha = 0.7f),
+                                        maxLines = 1,
+                                        softWrap = false,
+                                        overflow = TextOverflow.Ellipsis,
                                     )
                                 }
 

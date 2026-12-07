@@ -34,6 +34,7 @@ import com.lagradost.cloudstream3.desktop.debrid.torbox.TorboxApiClient
 import com.lagradost.cloudstream3.desktop.debrid.torbox.TorboxFile
 import com.lagradost.cloudstream3.desktop.debrid.torbox.TorboxTorrentData
 import com.lagradost.cloudstream3.desktop.ui.components.CloudstreamCustomDialog
+import com.lagradost.cloudstream3.desktop.ui.components.DesktopBadgePill
 import com.lagradost.common.logging.AppLogger
 import com.lagradost.common.storage.DesktopDataStore
 import com.lagradost.player.impl.PlayerLinkHandler
@@ -215,18 +216,14 @@ internal fun TorboxFileBrowserDialog(
                                 }
 
                                 if (ext.isNotBlank()) {
-                                    Surface(
-                                        color = if (isVideo) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant,
+                                    DesktopBadgePill(
+                                        text = ext,
+                                        containerColor = if (isVideo) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant,
+                                        contentColor = if (isVideo) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurfaceVariant,
                                         shape = RoundedCornerShape(4.dp),
-                                    ) {
-                                        Text(
-                                            text = ext,
-                                            style = MaterialTheme.typography.labelSmall,
-                                            fontWeight = FontWeight.Bold,
-                                            color = if (isVideo) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurfaceVariant,
-                                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
-                                        )
-                                    }
+                                        fontWeight = FontWeight.Bold,
+                                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp),
+                                    )
                                 }
 
                                 Column(modifier = Modifier.weight(1f)) {
@@ -243,29 +240,16 @@ internal fun TorboxFileBrowserDialog(
                                             modifier = Modifier.weight(1f, fill = false),
                                         )
                                         if (isEpCompleted) {
-                                            Surface(
-                                                color = MaterialTheme.colorScheme.primaryContainer,
+                                            DesktopBadgePill(
+                                                text = "Watched",
+                                                containerColor = MaterialTheme.colorScheme.primaryContainer,
+                                                contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
                                                 shape = RoundedCornerShape(4.dp),
-                                            ) {
-                                                Row(
-                                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
-                                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
-                                                    verticalAlignment = Alignment.CenterVertically,
-                                                ) {
-                                                    Icon(
-                                                        Icons.Default.CheckCircle,
-                                                        contentDescription = null,
-                                                        modifier = Modifier.size(11.dp),
-                                                        tint = MaterialTheme.colorScheme.onPrimaryContainer,
-                                                    )
-                                                    Text(
-                                                        text = "Watched",
-                                                        style = MaterialTheme.typography.labelSmall,
-                                                        fontWeight = FontWeight.Bold,
-                                                        color = MaterialTheme.colorScheme.onPrimaryContainer,
-                                                    )
-                                                }
-                                            }
+                                                fontWeight = FontWeight.Bold,
+                                                leadingIcon = Icons.Default.CheckCircle,
+                                                leadingIconSize = 11.dp,
+                                                contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp),
+                                            )
                                         }
                                     }
                                     if (fileRatio > 0f && !isEpCompleted) {

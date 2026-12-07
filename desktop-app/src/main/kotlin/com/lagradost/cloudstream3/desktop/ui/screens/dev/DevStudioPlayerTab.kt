@@ -12,8 +12,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.lagradost.cloudstream3.desktop.ui.components.DesktopBadgePill
 import com.lagradost.cloudstream3.desktop.ui.components.DesktopOutlinedButton
 
 // -------------------------------------------------------------------------------------------------
@@ -38,20 +40,30 @@ internal fun PlayerDiagnosticsTabContent(
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("Live MPV Player & Stream Diagnostics", color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.Bold)
-                Surface(
-                    color = if (diag.isAttached) DevLevelDebug.copy(alpha = 0.2f) else DevLevelWarn.copy(alpha = 0.2f),
+            Row(
+                modifier = Modifier.weight(1f, fill = false),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Text(
+                    text = "Live MPV Player & Stream Diagnostics",
+                    color = Color.White,
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    softWrap = false,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false),
+                )
+                DesktopBadgePill(
+                    text = if (diag.isAttached) "PLAYER ATTACHED" else "PLAYER IDLE",
+                    containerColor = if (diag.isAttached) DevLevelDebug.copy(alpha = 0.2f) else DevLevelWarn.copy(alpha = 0.2f),
+                    contentColor = if (diag.isAttached) DevLevelDebug else DevLevelWarn,
                     shape = RoundedCornerShape(4.dp),
-                ) {
-                    Text(
-                        text = if (diag.isAttached) "PLAYER ATTACHED" else "PLAYER IDLE",
-                        color = if (diag.isAttached) DevLevelDebug else DevLevelWarn,
-                        fontSize = 10.sp,
-                        fontWeight = FontWeight.Bold,
-                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
-                    )
-                }
+                    fontSize = 10.sp,
+                    fontWeight = FontWeight.Bold,
+                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp),
+                )
             }
 
             DesktopOutlinedButton(

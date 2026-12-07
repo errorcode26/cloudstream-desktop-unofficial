@@ -9,6 +9,7 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -41,6 +42,7 @@ import androidx.compose.ui.unit.sp
 import coil3.compose.AsyncImage
 import com.lagradost.cloudstream3.desktop.repo.DesktopRepositoryManager
 import com.lagradost.cloudstream3.desktop.stremio.StremioAddonManager
+import com.lagradost.cloudstream3.desktop.ui.components.DesktopBadgePill
 import com.lagradost.cloudstream3.desktop.ui.components.DesktopUi
 import com.lagradost.cloudstream3.desktop.ui.components.desktopDragScroll
 import com.lagradost.cloudstream3.desktop.ui.screens.StreamFormatFilter
@@ -122,23 +124,19 @@ fun DesktopFilterPill(
                     fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
                 ),
                 color = textColor,
+                maxLines = 1,
+                softWrap = false,
             )
 
             if (count != null) {
-                Surface(
-                    shape = RoundedCornerShape(6.dp),
-                    color = if (selected) accentColor.copy(alpha = 0.35f) else Color.White.copy(alpha = 0.08f),
-                ) {
-                    Text(
-                        text = count.toString(),
-                        style = MaterialTheme.typography.labelSmall.copy(
-                            fontSize = 10.5.sp,
-                            fontWeight = FontWeight.Bold,
-                        ),
-                        color = if (selected) Color.White else Color.White.copy(alpha = 0.70f),
-                        modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.5.dp),
-                    )
-                }
+                DesktopBadgePill(
+                    text = count.toString(),
+                    containerColor = if (selected) accentColor.copy(alpha = 0.35f) else Color.White.copy(alpha = 0.08f),
+                    contentColor = if (selected) Color.White else Color.White.copy(alpha = 0.70f),
+                    fontSize = 10.5.sp,
+                    fontWeight = FontWeight.Bold,
+                    contentPadding = PaddingValues(horizontal = 5.dp, vertical = 1.5.dp),
+                )
             }
         }
     }
@@ -174,21 +172,15 @@ fun LinksSourceFilterRow(
             ) {
                 listOf("mpv" to "MPV", "vlc" to "VLC").forEach { (id, label) ->
                     val isSel = selectedPlayer == id
-                    Surface(
+                    DesktopBadgePill(
+                        text = label,
+                        containerColor = if (isSel) MaterialTheme.colorScheme.primary else Color.Transparent,
+                        contentColor = if (isSel) MaterialTheme.colorScheme.onPrimary else DesktopUi.TextMuted,
                         shape = switcherShapes.compact,
-                        color = if (isSel) MaterialTheme.colorScheme.primary else Color.Transparent,
-                        modifier = Modifier
-                            .clip(switcherShapes.compact)
-                            .clickable { onPlayerSelected(id) },
-                    ) {
-                        Text(
-                            text = label,
-                            style = MaterialTheme.typography.labelSmall,
-                            fontWeight = if (isSel) FontWeight.Bold else FontWeight.Medium,
-                            color = if (isSel) MaterialTheme.colorScheme.onPrimary else DesktopUi.TextMuted,
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-                        )
-                    }
+                        fontWeight = if (isSel) FontWeight.Bold else FontWeight.Medium,
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                        onClick = { onPlayerSelected(id) },
+                    )
                 }
             }
         }

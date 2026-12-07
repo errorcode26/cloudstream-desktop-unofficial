@@ -359,19 +359,16 @@ fun DockItem(
                             modifier = Modifier.padding(start = 12.dp),
                         ) {
                             if (badge != null) {
-                                Surface(
-                                    shape = RoundedCornerShape(10.dp),
-                                    color = MaterialTheme.colorScheme.error.copy(alpha = 0.2f),
+                                DesktopBadgePill(
+                                    text = badge,
+                                    containerColor = MaterialTheme.colorScheme.error.copy(alpha = 0.2f),
+                                    contentColor = MaterialTheme.colorScheme.error,
                                     border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.5f)),
-                                ) {
-                                    Text(
-                                        text = badge,
-                                        fontSize = 10.sp,
-                                        fontWeight = FontWeight.Bold,
-                                        color = MaterialTheme.colorScheme.error,
-                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp),
-                                    )
-                                }
+                                    shape = RoundedCornerShape(10.dp),
+                                    fontSize = 10.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 1.dp),
+                                )
                                 Spacer(Modifier.width(8.dp))
                             }
                             Text(
@@ -474,19 +471,16 @@ fun DockItem(
                             )
                             if (badge != null) {
                                 Spacer(Modifier.width(8.dp))
-                                Surface(
-                                    shape = RoundedCornerShape(10.dp),
-                                    color = MaterialTheme.colorScheme.error.copy(alpha = 0.2f),
+                                DesktopBadgePill(
+                                    text = badge,
+                                    containerColor = MaterialTheme.colorScheme.error.copy(alpha = 0.2f),
+                                    contentColor = MaterialTheme.colorScheme.error,
                                     border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.5f)),
-                                ) {
-                                    Text(
-                                        text = badge,
-                                        fontSize = 10.sp,
-                                        fontWeight = FontWeight.Bold,
-                                        color = MaterialTheme.colorScheme.error,
-                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp),
-                                    )
-                                }
+                                    shape = RoundedCornerShape(10.dp),
+                                    fontSize = 10.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 1.dp),
+                                )
                             }
                         }
                     }

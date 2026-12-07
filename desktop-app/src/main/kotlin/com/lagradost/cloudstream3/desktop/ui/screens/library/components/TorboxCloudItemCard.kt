@@ -29,6 +29,7 @@ import androidx.compose.ui.unit.DpOffset
 import androidx.compose.ui.unit.dp
 import com.lagradost.cloudstream3.desktop.debrid.torbox.TorboxApiClient
 import com.lagradost.cloudstream3.desktop.debrid.torbox.TorboxTorrentData
+import com.lagradost.cloudstream3.desktop.ui.components.DesktopBadgePill
 import com.lagradost.cloudstream3.desktop.ui.components.collectIsKeyboardFocusedAsState
 import com.lagradost.cloudstream3.desktop.ui.components.desktopFocusableCard
 import com.lagradost.common.logging.AppLogger
@@ -221,19 +222,21 @@ internal fun TorboxCloudItemCard(
                     else -> "Queued"
                 }
 
-                Surface(
-                    color = if (item.isCompleted || item.downloadState == "cached") {
+                DesktopBadgePill(
+                    text = statusLabel,
+                    containerColor = if (item.isCompleted || item.downloadState == "cached") {
                         MaterialTheme.colorScheme.primaryContainer
                     } else {
                         MaterialTheme.colorScheme.secondaryContainer
                     },
-                    shape = RoundedCornerShape(6.dp),
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp),
-                    ) {
+                    contentColor = if (item.isCompleted || item.downloadState == "cached") {
+                        MaterialTheme.colorScheme.onPrimaryContainer
+                    } else {
+                        MaterialTheme.colorScheme.onSecondaryContainer
+                    },
+                    fontWeight = FontWeight.SemiBold,
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                    leadingContent = {
                         if (item.isCompleted || item.downloadState == "cached") {
                             Icon(
                                 Icons.Default.CheckCircle,
@@ -256,32 +259,17 @@ internal fun TorboxCloudItemCard(
                                 tint = MaterialTheme.colorScheme.onSecondaryContainer,
                             )
                         }
-                        Text(
-                            text = statusLabel,
-                            style = MaterialTheme.typography.labelSmall,
-                            fontWeight = FontWeight.SemiBold,
-                            color = if (item.isCompleted || item.downloadState == "cached") {
-                                MaterialTheme.colorScheme.onPrimaryContainer
-                            } else {
-                                MaterialTheme.colorScheme.onSecondaryContainer
-                            },
-                        )
-                    }
-                }
+                    },
+                )
 
                 if (item.formattedSize.isNotBlank()) {
-                    Surface(
-                        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.6f),
-                        shape = RoundedCornerShape(6.dp),
-                    ) {
-                        Text(
-                            text = item.formattedSize,
-                            style = MaterialTheme.typography.labelSmall,
-                            fontWeight = FontWeight.Medium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 3.dp),
-                        )
-                    }
+                    DesktopBadgePill(
+                        text = item.formattedSize,
+                        containerColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.6f),
+                        contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                        fontWeight = FontWeight.Medium,
+                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 3.dp),
+                    )
                 }
             }
 
@@ -418,30 +406,17 @@ internal fun TorboxCloudItemCard(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 if (videoFiles.size > 1) {
-                    Surface(
-                        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.5f),
-                        shape = RoundedCornerShape(6.dp),
-                        modifier = Modifier.clickable(onClick = onBrowseFilesClick),
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(4.dp),
-                        ) {
-                            Icon(
-                                Icons.Default.Folder,
-                                contentDescription = null,
-                                modifier = Modifier.size(14.dp),
-                                tint = MaterialTheme.colorScheme.primary,
-                            )
-                            Text(
-                                text = "${videoFiles.size} Sources",
-                                style = MaterialTheme.typography.labelSmall,
-                                fontWeight = FontWeight.Medium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                        }
-                    }
+                    DesktopBadgePill(
+                        text = "${videoFiles.size} Sources",
+                        containerColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.5f),
+                        contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                        leadingIcon = Icons.Default.Folder,
+                        leadingIconSize = 14.dp,
+                        leadingIconTint = MaterialTheme.colorScheme.primary,
+                        fontWeight = FontWeight.Medium,
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                        onClick = onBrowseFilesClick,
+                    )
                 } else {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,

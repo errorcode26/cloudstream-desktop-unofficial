@@ -29,6 +29,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil3.compose.AsyncImage
 import com.lagradost.cloudstream3.TvType
+import com.lagradost.cloudstream3.desktop.ui.components.DesktopBadgePill
+import com.lagradost.cloudstream3.desktop.ui.components.DesktopCountPill
 import com.lagradost.cloudstream3.desktop.ui.components.DesktopDrilldownScaffold
 import com.lagradost.cloudstream3.desktop.ui.components.LocalDesktopTheme
 import com.lagradost.cloudstream3.desktop.ui.components.collectIsKeyboardFocusedAsState
@@ -517,18 +519,17 @@ private fun CategoryTabPill(
                 text = title,
                 style = MaterialTheme.typography.labelLarge.copy(fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium),
                 color = textColor,
+                maxLines = 1,
+                softWrap = false,
             )
-            Surface(
+            DesktopCountPill(
+                count = count,
+                containerColor = if (isSelected) Color.White.copy(alpha = 0.25f) else Color.White.copy(alpha = 0.08f),
+                contentColor = if (isSelected) Color.White else theme.TextMuted,
                 shape = CircleShape,
-                color = if (isSelected) Color.White.copy(alpha = 0.25f) else Color.White.copy(alpha = 0.08f),
-            ) {
-                Text(
-                    text = count.toString(),
-                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                    color = if (isSelected) Color.White else theme.TextMuted,
-                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
-                )
-            }
+                style = MaterialTheme.typography.labelSmall,
+                contentPadding = PaddingValues(horizontal = 7.dp, vertical = 2.dp),
+            )
         }
     }
 }
@@ -591,49 +592,34 @@ private fun StudioMediaCard(
 
                 // Top Media Type / Year Badge
                 if (!item.releaseYear.isNullOrBlank()) {
-                    Surface(
-                        shape = RoundedCornerShape(6.dp),
-                        color = Color.Black.copy(alpha = 0.75f),
+                    DesktopBadgePill(
+                        text = item.releaseYear,
+                        containerColor = Color.Black.copy(alpha = 0.75f),
+                        contentColor = Color.White,
+                        fontWeight = FontWeight.Bold,
+                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp),
                         modifier = Modifier
                             .align(Alignment.TopStart)
                             .padding(8.dp),
-                    ) {
-                        Text(
-                            text = item.releaseYear,
-                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                            color = Color.White,
-                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
-                        )
-                    }
+                    )
                 }
 
                 // Rating Badge
                 if (item.voteAverage != null && item.voteAverage > 0) {
-                    Surface(
-                        shape = RoundedCornerShape(6.dp),
-                        color = Color.Black.copy(alpha = 0.75f),
+                    DesktopBadgePill(
+                        text = String.format(java.util.Locale.US, "%.1f", item.voteAverage),
+                        containerColor = Color.Black.copy(alpha = 0.75f),
+                        contentColor = Color.White,
+                        fontWeight = FontWeight.Bold,
+                        leadingIcon = Icons.Default.Star,
+                        leadingIconSize = 12.dp,
+                        leadingIconTint = Color(0xFFFFC107),
+                        itemSpacing = 3.dp,
+                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp),
                         modifier = Modifier
                             .align(Alignment.TopEnd)
                             .padding(8.dp),
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(3.dp),
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.Star,
-                                contentDescription = null,
-                                tint = Color(0xFFFFC107),
-                                modifier = Modifier.size(12.dp),
-                            )
-                            Text(
-                                text = String.format(java.util.Locale.US, "%.1f", item.voteAverage),
-                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                                color = Color.White,
-                            )
-                        }
-                    }
+                    )
                 }
             }
         }

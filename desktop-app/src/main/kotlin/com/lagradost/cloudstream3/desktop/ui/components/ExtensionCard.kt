@@ -129,6 +129,7 @@ fun ExtensionCard(
                             text = name,
                             fontWeight = FontWeight.Bold,
                             maxLines = 1,
+                            softWrap = false,
                             overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
                             style = MaterialTheme.typography.titleMedium,
                             modifier = Modifier.weight(1f, fill = false),
@@ -151,30 +152,26 @@ fun ExtensionCard(
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.primary,
                             fontWeight = FontWeight.Medium,
+                            maxLines = 1,
+                            softWrap = false,
                         )
                         if (onRepoClick != null) {
-                            Surface(
+                            DesktopBadgePill(
+                                text = "$repoName ↗",
                                 onClick = onRepoClick,
-                                shape = RoundedCornerShape(6.dp),
-                                color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.7f),
+                                containerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.7f),
+                                contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                                fontWeight = FontWeight.SemiBold,
+                                contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp),
                                 modifier = Modifier.weight(1f, fill = false),
-                            ) {
-                                Text(
-                                    text = "$repoName ↗",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onPrimaryContainer,
-                                    fontWeight = FontWeight.SemiBold,
-                                    maxLines = 1,
-                                    overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
-                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
-                                )
-                            }
+                            )
                         } else {
                             Text(
                                 text = "• $repoName",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 maxLines = 1,
+                                softWrap = false,
                                 overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
                                 modifier = Modifier.weight(1f, fill = false),
                             )
@@ -223,43 +220,37 @@ fun ExtensionCard(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
-                // Category Chips
-                Row(
+                // Category Chips wrap cleanly to avoid squeezing the trailing badge vertically.
+                DesktopChipFlowRow(
                     modifier = Modifier.weight(1f),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalSpacing = 6.dp,
+                    verticalSpacing = 4.dp,
+                    maxLines = 2,
                 ) {
                     if (!tvTypes.isNullOrEmpty()) {
                         tvTypes.take(3).forEach { type ->
                             val isTorrent = type.contains("Torrent", ignoreCase = true)
                             val isAdult = type.equals("18+", ignoreCase = true) || type.equals("NSFW", ignoreCase = true)
-                            Surface(
-                                shape = RoundedCornerShape(6.dp),
-                                color = when {
+                            DesktopBadgePill(
+                                text = if (isTorrent) "⚡ $type" else type,
+                                containerColor = when {
                                     isTorrent -> Color(0xFFF59E0B).copy(alpha = 0.18f)
                                     isAdult -> MaterialTheme.colorScheme.error.copy(alpha = 0.16f)
                                     else -> MaterialTheme.colorScheme.surface.copy(alpha = 0.8f)
+                                },
+                                contentColor = when {
+                                    isTorrent -> Color(0xFFF59E0B)
+                                    isAdult -> MaterialTheme.colorScheme.error
+                                    else -> MaterialTheme.colorScheme.onSurfaceVariant
                                 },
                                 border = when {
                                     isTorrent -> androidx.compose.foundation.BorderStroke(1.dp, Color(0xFFF59E0B).copy(alpha = 0.4f))
                                     isAdult -> androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.4f))
                                     else -> null
                                 },
-                            ) {
-                                Text(
-                                    text = if (isTorrent) "⚡ $type" else type,
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = when {
-                                        isTorrent -> Color(0xFFF59E0B)
-                                        isAdult -> MaterialTheme.colorScheme.error
-                                        else -> MaterialTheme.colorScheme.onSurfaceVariant
-                                    },
-                                    fontWeight = if (isTorrent || isAdult) FontWeight.SemiBold else FontWeight.Normal,
-                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 3.dp),
-                                    maxLines = 1,
-                                    overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
-                                )
-                            }
+                                fontWeight = if (isTorrent || isAdult) FontWeight.SemiBold else FontWeight.Normal,
+                                contentPadding = PaddingValues(horizontal = 6.dp, vertical = 3.dp),
+                            )
                         }
                     }
                 }
@@ -324,18 +315,15 @@ fun ExtensionCard(
                                 Text("Uninstall", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
                             }
                         } else if (isInstalled || installStatus == "Installed") {
-                            Surface(
+                            DesktopBadgePill(
+                                text = "Installed ✓",
+                                containerColor = Color(0xFF1B4D2E).copy(alpha = 0.6f),
+                                contentColor = Color(0xFF81C784),
                                 shape = RoundedCornerShape(8.dp),
-                                color = androidx.compose.ui.graphics.Color(0xFF1B4D2E).copy(alpha = 0.6f),
-                            ) {
-                                Text(
-                                    text = "Installed ✓",
-                                    color = androidx.compose.ui.graphics.Color(0xFF81C784),
-                                    style = MaterialTheme.typography.labelMedium,
-                                    fontWeight = FontWeight.Bold,
-                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                                )
-                            }
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.Bold,
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                            )
                         } else {
                             DesktopFilledTonalButton(
                                 onClick = onInstallClick,

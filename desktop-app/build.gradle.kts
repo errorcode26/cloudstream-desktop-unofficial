@@ -1,5 +1,10 @@
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
 import java.util.Properties
 import java.util.concurrent.TimeUnit
+import java.util.zip.ZipEntry
+import java.util.zip.ZipFile
+import java.util.zip.ZipOutputStream
 
 plugins {
     kotlin("jvm")
@@ -122,6 +127,8 @@ val msiSemver = when (semverParts.size) {
 val numericVersion4Part = (semverParts + listOf("0", "0", "0", "0")).take(4).joinToString(".")
 project.version = msiSemver
 
+val mihonWorkerLibsDir = project(":mihon-worker").layout.buildDirectory.dir("mihon-worker-libs")
+
 // Compose Desktop application configuration
 compose.desktop {
     application {
@@ -144,7 +151,11 @@ compose.desktop {
                 "-Dfile.encoding=UTF-8",
             )
         buildTypes.release.proguard {
-            isEnabled.set(false)
+            version.set("7.10.0")
+            isEnabled.set(true)
+            obfuscate.set(false)
+            optimize.set(false)
+            configurationFiles.from(project.file("proguard-rules.pro"))
         }
 
         nativeDistributions {
@@ -194,8 +205,6 @@ compose.desktop {
         }
     }
 }
-
-val mihonWorkerLibsDir = project(":mihon-worker").layout.buildDirectory.dir("mihon-worker-libs")
 
 tasks.matching { it.name == "run" }.configureEach {
     dependsOn(":mihon-worker:syncWorkerLibs")
@@ -290,8 +299,12 @@ sourceSets {
     }
 }
 
-tasks.named("processResources") {
+tasks.named<org.gradle.language.jvm.tasks.ProcessResources>("processResources") {
     dependsOn(generateInstallerVersion, generateVersionProperties, generateTrackerProperties)
+    exclude { details ->
+        val rel = details.relativePath.pathString.replace('\\', '/')
+        rel.startsWith("badges/Badges-") && !rel.startsWith("badges/Badges-Black-White/")
+    }
 }
 
 fun injectWorkerExecutables(runtimeBinDir: File) {
@@ -329,34 +342,200 @@ fun syncPackagedMihonWorkerLibs(appResourcesDir: File) {
     srcDir.copyRecursively(targetDir, overwrite = true)
 }
 
-tasks.matching { it.name == "createDistributable" }.configureEach {
-    dependsOn(":mihon-worker:syncWorkerLibs")
-    doLast {
-        val runtimeBin = project.file("build/compose/binaries/main/app/CloudStream-Desktop/runtime/bin")
-        injectWorkerExecutables(runtimeBin)
-        val appResourcesDir = project.file("build/compose/binaries/main/app/CloudStream-Desktop/app/resources")
-        syncPackagedMihonWorkerLibs(appResourcesDir)
+data class WindowsJarNativeRule(
+    val jarPattern: Regex,
+    val nativeRootPrefix: String,
+    val requiredEntry: String,
+)
+
+fun pruneNonWindowsNativesFromPackagedJars(distRoot: File) {
+    if (!System.getProperty("os.name").lowercase().contains("win")) return
+
+    val rules = listOf(
+        WindowsJarNativeRule(
+            jarPattern = Regex("""^sqlite-jdbc-\d.*\.jar$"""),
+            nativeRootPrefix = "org/sqlite/native/",
+            requiredEntry = "org/sqlite/native/Windows/x86_64/sqlitejdbc.dll",
+        ),
+        WindowsJarNativeRule(
+            jarPattern = Regex("""^webp-imageio-\d.*\.jar$"""),
+            nativeRootPrefix = "native/",
+            requiredEntry = "native/Windows/x86_64/webp-imageio.dll",
+        ),
+        WindowsJarNativeRule(
+            jarPattern = Regex("""^jna-\d.*\.jar$"""),
+            nativeRootPrefix = "com/sun/jna/",
+            requiredEntry = "com/sun/jna/win32-x86-64/jnidispatch.dll",
+        ),
+        WindowsJarNativeRule(
+            jarPattern = Regex("""^zstd-kmp-jvm-\d.*\.jar$"""),
+            nativeRootPrefix = "jni/",
+            requiredEntry = "jni/amd64/zstd-kmp.dll",
+        ),
+        WindowsJarNativeRule(
+            jarPattern = Regex("""^jansi-\d.*\.jar$"""),
+            nativeRootPrefix = "org/fusesource/jansi/internal/native/",
+            requiredEntry = "org/fusesource/jansi/internal/native/Windows/x86_64/jansi.dll",
+        ),
+    )
+
+    val nativeExtensions = listOf(".so", ".dylib", ".jnilib", ".dll", ".a")
+    val scanDirs = listOf(
+        File(distRoot, "app"),
+        File(distRoot, "app/resources/mihon-worker-libs"),
+    ).filter { it.isDirectory }
+
+    var totalBytesSaved = 0L
+    for (dir in scanDirs) {
+        val jars = dir.listFiles { f -> f.isFile && f.extension.equals("jar", ignoreCase = true) }.orEmpty()
+        for (jarFile in jars) {
+            val rule = rules.firstOrNull { it.jarPattern.matches(jarFile.name) } ?: continue
+            var foundRequired = false
+            val entriesToDrop = HashSet<String>()
+
+            ZipFile(jarFile).use { zip ->
+                val sigRegex = Regex("""^META-INF/.*\.(SF|RSA|DSA|EC)$""", RegexOption.IGNORE_CASE)
+                val entries = zip.entries()
+                while (entries.hasMoreElements()) {
+                    val entry = entries.nextElement()
+                    if (sigRegex.matches(entry.name)) {
+                        throw GradleException("Refusing to strip signed JAR ${jarFile.name} (found ${entry.name})")
+                    }
+                    if (entry.name == rule.requiredEntry) {
+                        foundRequired = true
+                    } else if (entry.name.startsWith(rule.nativeRootPrefix) && !entry.isDirectory) {
+                        // Restrict pruning to binary files so Java packages sharing the prefix (e.g. com/sun/jna/*.class) stay intact.
+                        val lower = entry.name.lowercase()
+                        if (nativeExtensions.any { lower.endsWith(it) }) {
+                            entriesToDrop += entry.name
+                        }
+                    }
+                }
+            }
+
+            if (!foundRequired) {
+                throw GradleException("Expected Windows x64 native '${rule.requiredEntry}' missing from ${jarFile.absolutePath}")
+            }
+            if (entriesToDrop.isEmpty()) continue
+
+            val beforeSize = jarFile.length()
+            val tmpFile = File(jarFile.parentFile, "${jarFile.name}.pruning.tmp")
+            ZipFile(jarFile).use { zip ->
+                ZipOutputStream(tmpFile.outputStream().buffered()).use { zos ->
+                    val entries = zip.entries()
+                    while (entries.hasMoreElements()) {
+                        val src = entries.nextElement()
+                        if (src.name in entriesToDrop) continue
+                        val dst = ZipEntry(src.name).apply {
+                            time = src.time
+                            comment = src.comment
+                            extra = src.extra
+                            method = src.method
+                            if (src.method == ZipEntry.STORED) {
+                                size = src.size
+                                compressedSize = src.compressedSize
+                                crc = src.crc
+                            }
+                        }
+                        zos.putNextEntry(dst)
+                        if (!src.isDirectory) {
+                            zip.getInputStream(src).use { input -> input.copyTo(zos) }
+                        }
+                        zos.closeEntry()
+                    }
+                }
+            }
+
+            Files.move(tmpFile.toPath(), jarFile.toPath(), StandardCopyOption.REPLACE_EXISTING)
+            val saved = beforeSize - jarFile.length()
+            totalBytesSaved += saved
+            logger.lifecycle(
+                "Pruned ${entriesToDrop.size} non-Win/x64 natives from ${jarFile.name}: saved ${saved / 1024} KB",
+            )
+        }
+    }
+    if (totalBytesSaved > 0L) {
+        logger.lifecycle("Total compressed JAR bytes removed by Windows native pruning: ${"%.2f".format(totalBytesSaved / (1024.0 * 1024.0))} MB")
     }
 }
 
-tasks.matching { it.name.startsWith("package") && !it.name.contains("Portable") }.configureEach {
-    dependsOn(":mihon-worker:syncWorkerLibs")
-    doFirst {
-        val composeDir = project.file("build/compose")
-        if (composeDir.exists()) {
-            composeDir.walkTopDown()
-                .filter { it.isDirectory && it.name == "bin" && (File(it, "java.dll").exists() || File(it.parentFile, "lib").exists()) }
-                .forEach { binDir ->
-                    injectWorkerExecutables(binDir)
-                }
-            composeDir.walkTopDown()
-                .filter { it.isDirectory && it.name == "resources" && File(it.parentFile, "CloudStream-Desktop.cfg").exists() }
-                .forEach { resDir ->
-                    syncPackagedMihonWorkerLibs(resDir)
-                }
+fun configureDistributablePostProcess(taskName: String, distSubdir: String) {
+    tasks.matching { it.name == taskName }.configureEach {
+        dependsOn(":mihon-worker:syncWorkerLibs")
+        doLast {
+            val distRoot = project.file("build/compose/binaries/$distSubdir/app/CloudStream-Desktop")
+            val runtimeBin = File(distRoot, "runtime/bin")
+            injectWorkerExecutables(runtimeBin)
+            val appResourcesDir = File(distRoot, "app/resources")
+            syncPackagedMihonWorkerLibs(appResourcesDir)
+            pruneNonWindowsNativesFromPackagedJars(distRoot)
         }
     }
 }
+
+configureDistributablePostProcess("createDistributable", "main")
+configureDistributablePostProcess("createReleaseDistributable", "main-release")
+
+fun configureVerifiedMsiTask(taskName: String, distTaskName: String, distSubdir: String) {
+    tasks.matching { it.name == taskName }.configureEach {
+        dependsOn(distTaskName, ":unzipWix")
+        actions.clear()
+        doLast {
+            val distDir = project.file("build/compose/binaries/$distSubdir/app/CloudStream-Desktop")
+            val msiDestDir = project.file("build/compose/binaries/$distSubdir/msi")
+            if (msiDestDir.exists()) {
+                msiDestDir.listFiles { f -> f.isFile && f.extension.equals("msi", ignoreCase = true) }?.forEach { it.delete() }
+            } else {
+                msiDestDir.mkdirs()
+            }
+            val expectedMsi = File(msiDestDir, "CloudStream-Desktop-$msiSemver.msi")
+            val jpackageExe = File(org.gradle.internal.jvm.Jvm.current().javaHome, "bin/jpackage.exe")
+            val wixTaskOutputs = rootProject.tasks.findByPath(":unzipWix")?.outputs?.files?.files.orEmpty()
+            val wixDirs = wixTaskOutputs.flatMap { outDir ->
+                if (outDir.isDirectory) listOf(outDir, File(outDir, "bin")).filter { it.isDirectory } else emptyList()
+            } + listOfNotNull(
+                rootProject.layout.buildDirectory.dir("wix").get().asFile.takeIf { it.isDirectory },
+                project.file("build/wix").takeIf { it.isDirectory },
+            )
+
+            val cmd = listOf(
+                jpackageExe.absolutePath,
+                "--type", "msi",
+                "--app-image", distDir.absolutePath,
+                "--dest", msiDestDir.absolutePath,
+                "--name", "CloudStream-Desktop",
+                "--app-version", msiSemver,
+                "--vendor", "CloudStream",
+                "--copyright", "Copyright (C) CloudStream",
+                "--description", "CloudStream Desktop Client",
+                "--license-file", project.file("../installer/LICENSE.rtf").absolutePath,
+                "--icon", project.file("src/main/resources/app_icon.ico").absolutePath,
+                "--win-menu",
+                "--win-menu-group", "CloudStream Desktop",
+                "--win-shortcut",
+                "--win-upgrade-uuid", "d7e9b04f-723a-4467-84df-fcf470c1ae02",
+            )
+            val pb = ProcessBuilder(cmd).redirectErrorStream(true)
+            if (wixDirs.isNotEmpty()) {
+                val env = pb.environment()
+                val curPath = env["PATH"] ?: env["Path"] ?: ""
+                val newPath = wixDirs.joinToString(File.pathSeparator) { it.absolutePath } + File.pathSeparator + curPath
+                env["PATH"] = newPath
+                env["Path"] = newPath
+            }
+            val proc = pb.start()
+            val output = proc.inputStream.bufferedReader().readText()
+            val code = proc.waitFor()
+            if (code != 0 || !expectedMsi.isFile) {
+                throw GradleException("jpackage --type msi failed ($code):\n$output")
+            }
+            logger.lifecycle("Packaged verified MSI from distributable image: ${expectedMsi.absolutePath} (${expectedMsi.length()} bytes)")
+        }
+    }
+}
+
+configureVerifiedMsiTask("packageMsi", "createDistributable", "main")
+configureVerifiedMsiTask("packageReleaseMsi", "createReleaseDistributable", "main-release")
 
 fun configureDesktopTestEnvironment(testTask: Test) {
     testTask.dependsOn(":mihon-worker:syncWorkerLibs")
@@ -401,107 +580,132 @@ val nativeTest by tasks.registering(Test::class) {
     }
 }
 
-val verifyDistributableSmoke by tasks.registering {
-    group = "verification"
-    description = "Verifies packaged jpackage distributable layout and runs a real CloudStream-Desktop.exe --smoke-test boot."
-    dependsOn("createDistributable")
+fun registerDistributableSmokeTask(taskName: String, distTaskName: String, distSubdir: String) =
+    tasks.register(taskName) {
+        group = "verification"
+        description = "Verifies packaged jpackage distributable ($distSubdir) layout and runs CloudStream-Desktop.exe --smoke-test."
+        dependsOn(distTaskName)
 
-    doLast {
-        val distRoot = project.file("build/compose/binaries/main/app/CloudStream-Desktop")
-        val exeFile = File(distRoot, "CloudStream-Desktop.exe")
-        if (!exeFile.isFile) {
-            throw GradleException("Packaged launcher missing at ${exeFile.absolutePath}")
-        }
-        val requiredFiles = listOf(
-            "runtime/bin/CloudStream-Worker.exe",
-            "runtime/bin/java.exe",
-            "app/resources/jni/player_bridge.dll",
-            "app/resources/jni/WebView2Loader.dll",
-        )
-        for (rel in requiredFiles) {
-            val f = File(distRoot, rel)
-            if (!f.exists()) {
-                throw GradleException("Missing required packaged runtime file: ${f.absolutePath}")
+        doLast {
+            val distRoot = project.file("build/compose/binaries/$distSubdir/app/CloudStream-Desktop")
+            val exeFile = File(distRoot, "CloudStream-Desktop.exe")
+            if (!exeFile.isFile) {
+                throw GradleException("Packaged launcher missing at ${exeFile.absolutePath}")
             }
-        }
-        val workerLibsDir = File(distRoot, "app/resources/mihon-worker-libs")
-        val workerJars = workerLibsDir.listFiles { f -> f.isFile && f.extension.equals("jar", ignoreCase = true) }
-        if (workerJars == null || workerJars.isEmpty()) {
-            throw GradleException("Missing packaged mihon-worker-libs JARs under ${workerLibsDir.absolutePath}")
-        }
-
-        val mpvDll = File(distRoot, "app/resources/mpv/libmpv-2.dll")
-        val requireMpv = project.findProperty("requireMpv")?.toString()?.equals("true", ignoreCase = true) == true
-        if (requireMpv && !mpvDll.isFile) {
-            throw GradleException("libmpv-2.dll missing from packaged distributable at ${mpvDll.absolutePath}")
-        }
-
-        val smokeDataDir = project.layout.buildDirectory.dir("tmp/distributable-smoke-data").get().asFile
-        smokeDataDir.deleteRecursively()
-        smokeDataDir.mkdirs()
-        try {
-            val cmd = mutableListOf(
-                exeFile.absolutePath,
-                "--smoke-test",
-                "--smoke-data-dir=${smokeDataDir.absolutePath}",
-                "--smoke-timeout-ms=35000",
+            val requiredFiles = listOf(
+                "runtime/bin/CloudStream-Worker.exe",
+                "runtime/bin/java.exe",
+                "app/resources/jni/player_bridge.dll",
+                "app/resources/jni/WebView2Loader.dll",
             )
-            if (requireMpv) {
-                cmd += "--require-mpv"
+            for (rel in requiredFiles) {
+                val f = File(distRoot, rel)
+                if (!f.exists()) {
+                    throw GradleException("Missing required packaged runtime file: ${f.absolutePath}")
+                }
             }
-            val proc = ProcessBuilder(cmd)
-                .directory(distRoot)
-                .redirectErrorStream(true)
-                .start()
-            val output = proc.inputStream.bufferedReader().readText()
-            val exited = proc.waitFor(45, TimeUnit.SECONDS)
-            if (!exited) {
-                proc.destroyForcibly()
-                throw GradleException("Packaged smoke test timed out after 45s.\nOutput:\n$output")
+            val workerLibsDir = File(distRoot, "app/resources/mihon-worker-libs")
+            val workerJars = workerLibsDir.listFiles { f -> f.isFile && f.extension.equals("jar", ignoreCase = true) }
+            if (workerJars == null || workerJars.isEmpty()) {
+                throw GradleException("Missing packaged mihon-worker-libs JARs under ${workerLibsDir.absolutePath}")
             }
-            if (proc.exitValue() != 0) {
-                throw GradleException("Packaged smoke test failed with exit code ${proc.exitValue()}.\nOutput:\n$output")
+
+            val mpvDll = File(distRoot, "app/resources/mpv/libmpv-2.dll")
+            val requireMpv = project.findProperty("requireMpv")?.toString()?.equals("true", ignoreCase = true) == true
+            if (requireMpv && !mpvDll.isFile) {
+                throw GradleException("libmpv-2.dll missing from packaged distributable at ${mpvDll.absolutePath}")
             }
-            logger.lifecycle("verifyDistributableSmoke passed:\n$output")
-        } finally {
+
+            val smokeDataDir = project.layout.buildDirectory.dir("tmp/distributable-smoke-data-$distSubdir").get().asFile
             smokeDataDir.deleteRecursively()
+            smokeDataDir.mkdirs()
+            try {
+                val cmd = mutableListOf(
+                    exeFile.absolutePath,
+                    "--smoke-test",
+                    "--smoke-data-dir=${smokeDataDir.absolutePath}",
+                    "--smoke-timeout-ms=35000",
+                )
+                if (requireMpv) {
+                    cmd += "--require-mpv"
+                }
+                val proc = ProcessBuilder(cmd)
+                    .directory(distRoot)
+                    .redirectErrorStream(true)
+                    .start()
+                val output = proc.inputStream.bufferedReader().readText()
+                val exited = proc.waitFor(45, TimeUnit.SECONDS)
+                if (!exited) {
+                    proc.destroyForcibly()
+                    throw GradleException("Packaged smoke test timed out after 45s.\nOutput:\n$output")
+                }
+                if (proc.exitValue() != 0) {
+                    throw GradleException("Packaged smoke test failed with exit code ${proc.exitValue()}.\nOutput:\n$output")
+                }
+                logger.lifecycle("$taskName passed:\n$output")
+            } finally {
+                smokeDataDir.deleteRecursively()
+            }
         }
     }
-}
 
-val packagePortableZip by tasks.registering(Zip::class) {
-    group = "distribution"
-    description = "Packages the standalone application into a fully portable zip archive with local data storage."
-    dependsOn("createDistributable")
+val verifyDistributableSmoke = registerDistributableSmokeTask(
+    taskName = "verifyDistributableSmoke",
+    distTaskName = "createDistributable",
+    distSubdir = "main",
+)
+val verifyReleaseDistributableSmoke = registerDistributableSmokeTask(
+    taskName = "verifyReleaseDistributableSmoke",
+    distTaskName = "createReleaseDistributable",
+    distSubdir = "main-release",
+)
 
-    val appDistDir = project.file("build/compose/binaries/main/app/CloudStream-Desktop")
-    val outputsDir = project.file("build/outputs")
-    val appVer = resolvedAppVersion
+fun registerPortableZipTask(taskName: String, distTaskName: String, distSubdir: String) =
+    tasks.register(taskName, Zip::class) {
+        group = "distribution"
+        description = "Packages the standalone application ($distSubdir) into a portable zip archive with local data storage."
+        dependsOn(distTaskName)
 
-    destinationDirectory.set(outputsDir)
-    archiveBaseName.set("CloudStream-Portable")
-    archiveVersion.set(appVer)
-    archiveClassifier.set("windows-x64")
+        val appDistDir = project.file("build/compose/binaries/$distSubdir/app/CloudStream-Desktop")
+        val outputsDir = project.file("build/outputs")
+        val appVer = resolvedAppVersion
 
-    from(appDistDir) {
-        into("CloudStream-Portable")
+        destinationDirectory.set(outputsDir)
+        archiveBaseName.set("CloudStream-Portable")
+        archiveVersion.set(appVer)
+        archiveClassifier.set("windows-x64")
+
+        from(appDistDir) {
+            into("CloudStream-Portable")
+        }
+
+        val markerFile = project.layout.buildDirectory.file("tmp/portable-$distSubdir.txt")
+        doFirst {
+            val f = markerFile.get().asFile
+            f.parentFile.mkdirs()
+            f.writeText(
+                "# CloudStream Desktop Portable Configuration\n" +
+                "# When this file is present, all user data, plugins, watch history, and caches\n" +
+                "# are stored locally in 'CloudStreamData/' right next to the executable.\n"
+            )
+        }
+
+        from(markerFile) {
+            rename { "portable.txt" }
+            into("CloudStream-Portable")
+        }
     }
 
-    val markerFile = project.layout.buildDirectory.file("tmp/portable.txt")
-    doFirst {
-        val f = markerFile.get().asFile
-        f.parentFile.mkdirs()
-        f.writeText(
-            "# CloudStream Desktop Portable Configuration\n" +
-            "# When this file is present, all user data, plugins, watch history, and caches\n" +
-            "# are stored locally in 'CloudStreamData/' right next to the executable.\n"
-        )
-    }
-
-    from(markerFile) {
-        into("CloudStream-Portable")
-    }
-}
+val packagePortableZip = registerPortableZipTask(
+    taskName = "packagePortableZip",
+    distTaskName = "createDistributable",
+    distSubdir = "main",
+)
+val packageReleasePortableZip = registerPortableZipTask(
+    taskName = "packageReleasePortableZip",
+    distTaskName = "createReleaseDistributable",
+    distSubdir = "main-release",
+)
 
 val verifyTrackedAssetsAndPrivacy by tasks.registering {
     group = "verification"

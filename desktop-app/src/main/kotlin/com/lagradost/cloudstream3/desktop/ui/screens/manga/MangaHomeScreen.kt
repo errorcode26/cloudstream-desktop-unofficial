@@ -113,6 +113,7 @@ import com.lagradost.cloudstream3.desktop.ui.LocalSafeArea
 import com.lagradost.cloudstream3.desktop.ui.components.AppDropdownMenu
 import com.lagradost.cloudstream3.desktop.ui.components.AppToastManager
 import com.lagradost.cloudstream3.desktop.ui.components.CategoryRowWithHeader
+import com.lagradost.cloudstream3.desktop.ui.components.DesktopBadgePill
 import com.lagradost.cloudstream3.desktop.ui.components.CloudstreamAlertDialog
 import com.lagradost.cloudstream3.desktop.ui.components.CloudstreamCustomDialog
 import com.lagradost.cloudstream3.desktop.ui.components.DesktopButton
@@ -1033,18 +1034,14 @@ private fun SearchResultsSummaryBanner(
                         modifier = Modifier.weight(1f, fill = false),
                     )
 
-                    Surface(
-                        shape = RoundedCornerShape(6.dp),
-                        color = theme.SurfaceElevated.copy(alpha = 0.65f),
-                    ) {
-                        Text(
-                            text = "$resultCount${if (hasNextPage) "+" else ""} titles",
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.Medium,
-                            color = theme.TextMuted,
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
-                        )
-                    }
+                    DesktopBadgePill(
+                        text = "$resultCount${if (hasNextPage) "+" else ""} titles",
+                        containerColor = theme.SurfaceElevated.copy(alpha = 0.65f),
+                        contentColor = theme.TextMuted,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Medium,
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 3.dp),
+                    )
                 }
 
                 if (hasSourceFilters) {
@@ -1080,13 +1077,14 @@ private fun SearchResultsSummaryBanner(
                 ) {
                     activeFilterSummary.forEach { summary ->
                         val isExcluded = summary.startsWith("-") || summary.startsWith("Exclude:")
-                        Surface(
-                            shape = RoundedCornerShape(6.dp),
-                            color = if (isExcluded) {
+                        DesktopBadgePill(
+                            text = summary,
+                            containerColor = if (isExcluded) {
                                 MaterialTheme.colorScheme.error.copy(alpha = 0.14f)
                             } else {
                                 MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
                             },
+                            contentColor = if (isExcluded) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
                             border = BorderStroke(
                                 1.dp,
                                 if (isExcluded) {
@@ -1095,17 +1093,10 @@ private fun SearchResultsSummaryBanner(
                                     MaterialTheme.colorScheme.primary.copy(alpha = 0.32f)
                                 },
                             ),
-                        ) {
-                            Text(
-                                text = summary,
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.Medium,
-                                color = if (isExcluded) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
-                            )
-                        }
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Medium,
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 3.dp),
+                        )
                     }
                 }
             }

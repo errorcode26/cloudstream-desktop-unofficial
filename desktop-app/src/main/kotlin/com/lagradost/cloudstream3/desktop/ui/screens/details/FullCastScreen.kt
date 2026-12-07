@@ -191,6 +191,8 @@ fun FullCastScreen(
                                         text = category.label,
                                         style = MaterialTheme.typography.labelMedium.copy(fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium),
                                         color = chipTextColor,
+                                        maxLines = 1,
+                                        softWrap = false,
                                     )
                                     Text(
                                         text = count.toString(),
@@ -199,6 +201,8 @@ fun FullCastScreen(
                                             fontWeight = FontWeight.SemiBold,
                                         ),
                                         color = if (isSelected) MaterialTheme.colorScheme.onPrimary.copy(alpha = 0.85f) else MaterialTheme.colorScheme.primary,
+                                        maxLines = 1,
+                                        softWrap = false,
                                     )
                                 }
                             }
@@ -465,6 +469,9 @@ private fun FullCastCard(
                                 fontWeight = FontWeight.Bold,
                                 letterSpacing = 0.5.sp,
                             ),
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis,
                             color = when (roleStr) {
                                 "MAIN" -> MaterialTheme.colorScheme.primary
                                 "SUPPORTING" -> Color(0xFF4DD0E1)

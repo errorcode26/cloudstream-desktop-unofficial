@@ -20,7 +20,9 @@ import androidx.compose.ui.unit.sp
 import com.lagradost.cloudstream3.desktop.metadata.MetadataConfig
 import com.lagradost.cloudstream3.desktop.stremio.StremioAddonManager
 import com.lagradost.cloudstream3.desktop.ui.components.AppToastManager
+import com.lagradost.cloudstream3.desktop.ui.components.DesktopBadgePill
 import com.lagradost.cloudstream3.desktop.ui.components.DesktopButton
+import com.lagradost.cloudstream3.desktop.ui.components.DesktopChipFlowRow
 import com.lagradost.cloudstream3.desktop.ui.components.DesktopFilledTonalButton
 import com.lagradost.cloudstream3.desktop.ui.components.DesktopSwitch
 import com.lagradost.cloudstream3.desktop.ui.components.LocalDesktopTheme
@@ -577,27 +579,27 @@ private fun IntegrationHubCard(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                DesktopChipFlowRow(
+                    horizontalSpacing = 8.dp,
+                    verticalSpacing = 6.dp,
+                    modifier = Modifier.weight(1f, fill = false).padding(end = 12.dp),
+                ) {
                     badges.forEach { badge ->
-                        Surface(
-                            shape = RoundedCornerShape(6.dp),
-                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f),
+                        DesktopBadgePill(
+                            text = badge,
+                            containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f),
+                            contentColor = MaterialTheme.colorScheme.primary,
                             border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.3f)),
-                        ) {
-                            Text(
-                                text = badge,
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-                            )
-                        }
+                            fontWeight = FontWeight.Medium,
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                        )
                     }
                 }
 
                 DesktopButton(
                     onClick = onConfigureClick,
                 ) {
-                    Text(buttonLabel, fontSize = 13.sp)
+                    Text(buttonLabel, fontSize = 13.sp, maxLines = 1, softWrap = false)
                     Spacer(Modifier.width(6.dp))
                     Icon(Icons.Default.ChevronRight, contentDescription = null, modifier = Modifier.size(16.dp))
                 }

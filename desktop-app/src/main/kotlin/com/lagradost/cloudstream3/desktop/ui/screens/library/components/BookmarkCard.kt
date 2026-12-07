@@ -47,6 +47,7 @@ import coil3.compose.AsyncImage
 import com.lagradost.cloudstream3.desktop.tracking.TrackerDescriptor
 import com.lagradost.cloudstream3.desktop.tracking.UnifiedLibraryEntry
 import com.lagradost.cloudstream3.desktop.tracking.UnifiedWatchStatus
+import com.lagradost.cloudstream3.desktop.ui.components.DesktopBadgePill
 import com.lagradost.cloudstream3.desktop.ui.components.DesktopUi
 import com.lagradost.cloudstream3.desktop.ui.components.collectIsKeyboardFocusedAsState
 import com.lagradost.cloudstream3.desktop.ui.components.desktopFocusableCard
@@ -256,19 +257,14 @@ fun LocalBookmarkCard(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Surface(
-                    shape = RoundedCornerShape(6.dp),
-                    color = Color.Black.copy(alpha = 0.78f),
+                DesktopBadgePill(
+                    text = "LOCAL",
+                    containerColor = Color.Black.copy(alpha = 0.78f),
+                    contentColor = Color(0xFFE2E8F0),
                     border = BorderStroke(0.5.dp, Color.White.copy(alpha = 0.22f)),
-                ) {
-                    Text(
-                        text = "LOCAL",
-                        style = MaterialTheme.typography.labelSmall,
-                        fontWeight = FontWeight.Bold,
-                        color = Color(0xFFE2E8F0),
-                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 3.dp),
-                    )
-                }
+                    fontWeight = FontWeight.Bold,
+                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 3.dp),
+                )
 
                 Row(
                     horizontalArrangement = Arrangement.spacedBy(4.dp),
@@ -281,32 +277,23 @@ fun LocalBookmarkCard(
                             val epSuffix = link.progress?.let { p ->
                                 link.totalEpisodes?.takeIf { it > 0 }?.let { " $p/$it" } ?: " $p"
                             } ?: ""
-                            Surface(
-                                shape = RoundedCornerShape(6.dp),
-                                color = Color(0xFF0A141E).copy(alpha = 0.88f),
+                            DesktopBadgePill(
+                                text = "${link.descriptor.shortTag}$epSuffix",
+                                containerColor = Color(0xFF0A141E).copy(alpha = 0.88f),
+                                contentColor = syncedColor,
                                 border = BorderStroke(0.5.dp, brandColor.copy(alpha = 0.7f)),
-                            ) {
-                                Text(
-                                    text = "${link.descriptor.shortTag}$epSuffix",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    fontWeight = FontWeight.Bold,
-                                    color = syncedColor,
-                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 3.dp),
-                                )
-                            }
-                        }
-                    } else if (hasConnectedTrackers) {
-                        Surface(
-                            shape = RoundedCornerShape(6.dp),
-                            color = Color.Black.copy(alpha = 0.72f),
-                        ) {
-                            Text(
-                                text = "Not Synced",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = Color.White.copy(alpha = 0.72f),
-                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 3.dp),
+                                fontWeight = FontWeight.Bold,
+                                contentPadding = PaddingValues(horizontal = 6.dp, vertical = 3.dp),
                             )
                         }
+                    } else if (hasConnectedTrackers) {
+                        DesktopBadgePill(
+                            text = "Not Synced",
+                            containerColor = Color.Black.copy(alpha = 0.72f),
+                            contentColor = Color.White.copy(alpha = 0.72f),
+                            fontWeight = FontWeight.Normal,
+                            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 3.dp),
+                        )
                     }
                 }
             }
@@ -324,12 +311,16 @@ fun LocalBookmarkCard(
                             style = MaterialTheme.typography.labelSmall,
                             fontWeight = FontWeight.Bold,
                             color = Color(0xFF93C5FD),
+                            maxLines = 1,
+                            softWrap = false,
                         )
                         if (localProgress.isCompleted) {
                             Text(
                                 text = "Completed",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = Color(0xFF4ADE80),
+                                maxLines = 1,
+                                softWrap = false,
                             )
                         }
                     }
@@ -512,6 +503,8 @@ fun TrackerLibraryCard(
                                         fontSize = 10.sp,
                                         fontWeight = FontWeight.Bold,
                                         color = Color.White,
+                                        maxLines = 1,
+                                        softWrap = false,
                                     )
                                 }
                             }
@@ -567,6 +560,7 @@ fun TrackerLibraryCard(
                             style = MaterialTheme.typography.labelSmall,
                             color = Color.White.copy(alpha = 0.72f),
                             maxLines = 1,
+                            softWrap = false,
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.weight(1f, fill = false),
                         )
@@ -588,6 +582,8 @@ fun TrackerLibraryCard(
                                 style = MaterialTheme.typography.labelSmall,
                                 fontWeight = FontWeight.SemiBold,
                                 color = Color(0xFFFBBF24),
+                                maxLines = 1,
+                                softWrap = false,
                             )
                         }
                     }

@@ -16,6 +16,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.lagradost.cloudstream3.desktop.ui.components.CloudstreamCustomDialog
+import com.lagradost.cloudstream3.desktop.ui.components.DesktopBadgePill
 import com.lagradost.cloudstream3.desktop.utils.NativeFileDialog
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -141,19 +142,17 @@ fun DownloadSettingsDialog(
                             text = "Maximum Concurrent Downloads",
                             style = MaterialTheme.typography.titleMedium,
                             fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier.weight(1f, fill = false),
                         )
-                        Surface(
+                        DesktopBadgePill(
+                            text = "${localMaxConcurrent.toInt()} simultaneous tasks",
+                            containerColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.15f),
+                            contentColor = MaterialTheme.colorScheme.primary,
                             shape = RoundedCornerShape(8.dp),
-                            color = MaterialTheme.colorScheme.primary.copy(alpha = 0.15f),
-                        ) {
-                            Text(
-                                text = "${localMaxConcurrent.toInt()} simultaneous tasks",
-                                style = MaterialTheme.typography.labelMedium,
-                                fontWeight = FontWeight.Bold,
-                                color = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-                            )
-                        }
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.Bold,
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                        )
                     }
                     Text(
                         text = "Controls how many queued items download in parallel to prevent rate limits.",
@@ -187,19 +186,17 @@ fun DownloadSettingsDialog(
                             text = "Download Connections (Threads)",
                             style = MaterialTheme.typography.titleMedium,
                             fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier.weight(1f, fill = false),
                         )
-                        Surface(
+                        DesktopBadgePill(
+                            text = "${localDownloadThreads.toInt()} connections",
+                            containerColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.15f),
+                            contentColor = MaterialTheme.colorScheme.primary,
                             shape = RoundedCornerShape(8.dp),
-                            color = MaterialTheme.colorScheme.primary.copy(alpha = 0.15f),
-                        ) {
-                            Text(
-                                text = "${localDownloadThreads.toInt()} connections",
-                                style = MaterialTheme.typography.labelMedium,
-                                fontWeight = FontWeight.Bold,
-                                color = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-                            )
-                        }
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.Bold,
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                        )
                     }
                     Text(
                         text = "Number of parallel connections per download for faster download speeds.",

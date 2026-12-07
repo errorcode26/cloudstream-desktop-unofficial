@@ -55,6 +55,7 @@ import com.lagradost.cloudstream3.desktop.downloader.DownloadedMangaSeriesSummar
 import com.lagradost.cloudstream3.desktop.downloader.MangaChapterDownloadStatus
 import com.lagradost.cloudstream3.desktop.downloader.MangaChapterDownloadTask
 import com.lagradost.cloudstream3.desktop.ui.components.CloudstreamCustomDialog
+import com.lagradost.cloudstream3.desktop.ui.components.DesktopBadgePill
 import com.lagradost.cloudstream3.desktop.ui.components.DesktopButton
 import com.lagradost.cloudstream3.desktop.ui.components.DesktopIconButton
 import com.lagradost.cloudstream3.desktop.ui.components.DesktopOutlinedButton
@@ -134,6 +135,9 @@ internal fun MangaActiveQueueCardList(
                                 Text(
                                     text = statusLabel,
                                     style = MaterialTheme.typography.labelSmall,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                    overflow = TextOverflow.Ellipsis,
                                     color = if (task.status == MangaChapterDownloadStatus.FAILED) {
                                         MaterialTheme.colorScheme.error
                                     } else {
@@ -233,19 +237,14 @@ internal fun DownloadedMangaSeriesCard(
                         ),
                 )
 
-                Surface(
-                    shape = RoundedCornerShape(6.dp),
-                    color = MaterialTheme.colorScheme.primary.copy(alpha = 0.88f),
+                DesktopBadgePill(
+                    text = "${summary.chapters.size} Ch",
+                    containerColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.88f),
+                    contentColor = MaterialTheme.colorScheme.onPrimary,
+                    fontWeight = FontWeight.Bold,
+                    contentPadding = PaddingValues(horizontal = 7.dp, vertical = 2.dp),
                     modifier = Modifier.padding(8.dp).align(Alignment.TopStart),
-                ) {
-                    Text(
-                        text = "${summary.chapters.size} Ch",
-                        style = MaterialTheme.typography.labelSmall,
-                        fontWeight = FontWeight.Bold,
-                        color = MaterialTheme.colorScheme.onPrimary,
-                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
-                    )
-                }
+                )
 
                 DesktopIconButton(
                     onClick = onOpenChapters,
@@ -264,6 +263,8 @@ internal fun DownloadedMangaSeriesCard(
                     text = formatBytes(summary.totalBytes),
                     style = MaterialTheme.typography.labelSmall,
                     color = Color.White.copy(alpha = 0.92f),
+                    maxLines = 1,
+                    softWrap = false,
                     modifier = Modifier.padding(8.dp).align(Alignment.BottomStart),
                 )
 

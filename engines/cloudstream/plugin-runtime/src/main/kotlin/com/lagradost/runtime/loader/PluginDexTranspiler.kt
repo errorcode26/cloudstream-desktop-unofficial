@@ -228,8 +228,8 @@ object PluginDexTranspiler {
                             var translationSucceeded = false
                             AppLogger.i("[PluginLoader] Transpiling Dalvik DEX -> JVM JAR for ${jarFile.name}...")
                             try {
-                                AppLogger.i("[PluginLoader] Starting high-efficiency DEX translation (bitset liveness)...")
-                                val result = DexConverter.convert(jarFile, convertedJar)
+                                AppLogger.i("[PluginLoader] Starting single-pass DEX translation (worklist bitset liveness)...")
+                                val result = DexConverter.convert(jarFile, convertedJar, PluginBytecodeTransformer.createDexOutputPipeline())
                                 if (result.errors.isNotEmpty()) {
                                     AppLogger.w("[PluginLoader] DEX translation warnings for ${jarFile.name}: ${result.errors.joinToString("; ")}")
                                 }
@@ -270,7 +270,7 @@ object PluginDexTranspiler {
                                 }
                                 if (cacheDirectory == PlatformPaths.pluginCacheDir) failedDexCache.add(failureKey)
                                 throw IllegalStateException("DEX translation finished but no valid JAR was produced at ${convertedJar.absolutePath}")
-                            } else if (translationSucceeded) {
+                            } else if (translationSucceeded && !checkJarHasTransformerVersion(convertedJar)) {
                                 PluginBytecodeTransformer.transform(convertedJar)
                             }
                         }

@@ -1,6 +1,7 @@
 package com.lagradost.runtime.loader
 
 import com.lagradost.common.logging.AppLogger
+import com.lagradost.runtime.dex.DexConverter
 import org.objectweb.asm.*
 import java.io.File
 import java.io.FileInputStream
@@ -12,9 +13,54 @@ import java.util.zip.ZipOutputStream
 object PluginBytecodeTransformer {
     const val CACHE_VERSION = "3"
 
+    private class TransformSession(private val effectiveLoader: ClassLoader) {
+        val resolveCache = HashMap<String, Boolean>(64)
+        val writerTypeCache = HashMap<String, Any>(128)
+        val commonSuperCache = HashMap<String, String>(128)
+
+        fun newClassWriter(): ClassWriter = SafeComputeClassWriter(
+            reader = null,
+            flags = ClassWriter.COMPUTE_FRAMES or ClassWriter.COMPUTE_MAXS,
+            classLoader = effectiveLoader,
+            typeCache = writerTypeCache,
+            commonSuperCache = commonSuperCache,
+        )
+
+        fun createClassVisitor(downstream: ClassVisitor): ClassVisitor =
+            buildSecurityClassVisitor(downstream, effectiveLoader, resolveCache)
+    }
+
+    /**
+     * Builds a single-pass bytecode pipeline for [DexConverter] so translated DEX classes are
+     * verified, rewritten, and stamped without a second ZIP round-trip or ASM re-parse.
+     */
+    fun createDexOutputPipeline(classLoader: ClassLoader? = null): DexConverter.OutputPipeline {
+        val effectiveLoader = classLoader ?: PluginBytecodeTransformer::class.java.classLoader
+        val session = TransformSession(effectiveLoader)
+        val versionBytes = CACHE_VERSION.toByteArray(Charsets.UTF_8)
+        return object : DexConverter.OutputPipeline {
+            override fun createClassWriter(): ClassWriter = session.newClassWriter()
+
+            override fun wrapClassVisitor(writer: ClassWriter): ClassVisitor =
+                session.createClassVisitor(writer)
+
+            override fun wrapTransformError(className: String, error: Throwable): RuntimeException {
+                AppLogger.e("Plugin Security: Failed to verify and transform bytecode for $className.class: ${error.message}", error)
+                return SecurityException(
+                    "Plugin Security: Failed to parse and verify bytecode for $className.class. Unverified or obfuscated bytecode cannot be loaded.",
+                    error,
+                )
+            }
+
+            override fun extraOutputEntries(): Map<String, ByteArray> =
+                mapOf("META-INF/shadowui.version" to versionBytes)
+        }
+    }
+
     fun transform(jarFile: File, classLoader: ClassLoader? = null) {
         val tempFile = File(jarFile.absolutePath + ".tmp")
         val effectiveLoader = classLoader ?: PluginBytecodeTransformer::class.java.classLoader
+        val session = TransformSession(effectiveLoader)
 
         try {
             ZipInputStream(FileInputStream(jarFile)).use { zis ->
@@ -28,17 +74,50 @@ object PluginBytecodeTransformer {
                         val newEntry = ZipEntry(entry.name)
                         zos.putNextEntry(newEntry)
 
-                        val bytes = zis.readBytes()
                         if (entry.name.endsWith(".class")) {
+                            val bytes = zis.readBytes()
                             try {
-                            val reader = ClassReader(bytes)
-                            val writer = SafeComputeClassWriter(
-                                reader = null,
-                                flags = ClassWriter.COMPUTE_FRAMES or ClassWriter.COMPUTE_MAXS,
-                                classLoader = effectiveLoader,
-                            )
+                                val reader = ClassReader(bytes)
+                                val writer = session.newClassWriter()
+                                val visitor = session.createClassVisitor(writer)
+                                reader.accept(visitor, ClassReader.SKIP_FRAMES)
+                                zos.write(writer.toByteArray())
+                            } catch (t: Throwable) {
+                                AppLogger.e("Plugin Security: Failed to verify and transform bytecode for ${entry.name}: ${t.message}", t)
+                                throw SecurityException("Plugin Security: Failed to parse and verify bytecode for ${entry.name}. Unverified or obfuscated bytecode cannot be loaded.", t)
+                            }
+                        } else {
+                            zis.copyTo(zos)
+                        }
 
-                            val visitor = object : ClassVisitor(Opcodes.ASM9, writer) {
+                        zos.closeEntry()
+                        entry = zis.nextEntry
+                    }
+
+                    val versionEntry = ZipEntry("META-INF/shadowui.version")
+                    zos.putNextEntry(versionEntry)
+                    zos.write(CACHE_VERSION.toByteArray(Charsets.UTF_8))
+                    zos.closeEntry()
+                }
+            }
+            java.nio.file.Files.move(
+                tempFile.toPath(),
+                jarFile.toPath(),
+                java.nio.file.StandardCopyOption.REPLACE_EXISTING,
+            )
+        } catch (t: Throwable) {
+            // Streams must be closed before deleting tempFile because Windows holds locks on open handles.
+            tempFile.delete()
+            throw t
+        }
+    }
+
+    private fun buildSecurityClassVisitor(
+        downstream: ClassVisitor,
+        effectiveLoader: ClassLoader,
+        resolveCache: MutableMap<String, Boolean>,
+    ): ClassVisitor {
+        return object : ClassVisitor(Opcodes.ASM9, downstream) {
                                 private var currentSuperName: String? = null
 
                                 override fun visit(
@@ -111,7 +190,7 @@ object PluginBytecodeTransformer {
                                             descriptor: String,
                                             isInterface: Boolean,
                                         ) {
-                                            if (methodName != "<init>" && isAndroidFrameworkClass(owner) && methodName != "getSharedPreferences" && !memberResolves(effectiveLoader, owner, methodName, descriptor, wantMethod = true)) {
+                                            if (methodName != "<init>" && isAndroidFrameworkClass(owner) && methodName != "getSharedPreferences" && !memberResolves(effectiveLoader, owner, methodName, descriptor, wantMethod = true, resolveCache)) {
                                                 val argTypes = Type.getArgumentTypes(descriptor)
                                                 val retType = Type.getReturnType(descriptor)
 
@@ -346,7 +425,7 @@ object PluginBytecodeTransformer {
                                         }
 
                                         override fun visitFieldInsn(opcode: Int, owner: String, name: String, descriptor: String) {
-                                            if (isAndroidFrameworkClass(owner) && !memberResolves(effectiveLoader, owner, name, descriptor, wantMethod = false)) {
+                                            if (isAndroidFrameworkClass(owner) && !memberResolves(effectiveLoader, owner, name, descriptor, wantMethod = false, resolveCache)) {
                                                 val type = Type.getType(descriptor)
                                                 when (opcode) {
                                                     Opcodes.GETSTATIC -> {
@@ -372,37 +451,6 @@ object PluginBytecodeTransformer {
                                 }
                             }
 
-                            reader.accept(visitor, ClassReader.SKIP_FRAMES)
-                            zos.write(writer.toByteArray())
-                        } catch (t: Throwable) {
-                            AppLogger.e("Plugin Security: Failed to verify and transform bytecode for ${entry.name}: ${t.message}", t)
-                            throw SecurityException("Plugin Security: Failed to parse and verify bytecode for ${entry.name}. Unverified or obfuscated bytecode cannot be loaded.", t)
-                        }
-                    } else if (entry.name != "META-INF/shadowui.version") {
-                        zos.write(bytes)
-                    }
-
-                    zos.closeEntry()
-                    entry = zis.nextEntry
-                }
-
-                // Write ShadowUi transformer marker for automatic cache invalidation
-                val versionEntry = ZipEntry("META-INF/shadowui.version")
-                zos.putNextEntry(versionEntry)
-                zos.write(CACHE_VERSION.toByteArray(Charsets.UTF_8))
-                zos.closeEntry()
-            }
-        }
-            java.nio.file.Files.move(
-                tempFile.toPath(),
-                jarFile.toPath(),
-                java.nio.file.StandardCopyOption.REPLACE_EXISTING,
-            )
-        } catch (t: Throwable) {
-            // Streams must be closed before deleting tempFile because Windows holds locks on open handles.
-            tempFile.delete()
-            throw t
-        }
     }
 
     private fun fixMethodName(name: String): String {
@@ -418,17 +466,16 @@ object PluginBytecodeTransformer {
         }
     }
 
-    private val resolveCache = java.util.concurrent.ConcurrentHashMap<String, Boolean>()
-
     private fun memberResolves(
         loader: ClassLoader,
         owner: String,
         name: String,
         descriptor: String,
         wantMethod: Boolean,
+        resolveCache: MutableMap<String, Boolean>,
     ): Boolean {
         val cacheKey = "$owner#$name#$descriptor#$wantMethod"
-        return resolveCache.computeIfAbsent(cacheKey) {
+        return resolveCache.getOrPut(cacheKey) {
             try {
                 val jvmClassName = owner.replace('/', '.')
                 val clazz = Class.forName(jvmClassName, false, loader)

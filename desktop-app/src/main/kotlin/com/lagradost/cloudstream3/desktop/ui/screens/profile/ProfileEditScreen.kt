@@ -97,6 +97,7 @@ import com.lagradost.cloudstream3.desktop.profile.ProfilePalette
 import com.lagradost.cloudstream3.desktop.ui.DesktopDimens
 import com.lagradost.cloudstream3.desktop.ui.components.CloudstreamAlertDialog
 import com.lagradost.cloudstream3.desktop.ui.components.DesktopBackButton
+import com.lagradost.cloudstream3.desktop.ui.components.DesktopBadgePill
 import com.lagradost.cloudstream3.desktop.ui.components.DesktopButton
 import com.lagradost.cloudstream3.desktop.ui.components.DesktopFilledTonalButton
 import com.lagradost.cloudstream3.desktop.ui.components.DesktopIconButton
@@ -657,19 +658,15 @@ private fun ProfileIdentityAndAccessPanel(
 
 @Composable
 private fun StatusChip(label: String, tint: Color) {
-    Surface(
-        shape = RoundedCornerShape(6.dp),
-        color = tint.copy(alpha = 0.16f),
+    DesktopBadgePill(
+        text = label,
+        containerColor = tint.copy(alpha = 0.16f),
+        contentColor = tint,
         border = BorderStroke(0.5.dp, tint.copy(alpha = 0.45f)),
-    ) {
-        Text(
-            text = label,
-            fontSize = 10.sp,
-            fontWeight = FontWeight.Bold,
-            color = tint,
-            modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
-        )
-    }
+        fontSize = 10.sp,
+        fontWeight = FontWeight.Bold,
+        contentPadding = PaddingValues(horizontal = 7.dp, vertical = 2.dp),
+    )
 }
 
 @Composable

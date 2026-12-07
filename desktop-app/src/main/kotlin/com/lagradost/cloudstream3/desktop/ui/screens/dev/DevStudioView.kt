@@ -18,8 +18,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.lagradost.cloudstream3.desktop.ui.components.DesktopBadgePill
 import com.lagradost.cloudstream3.desktop.ui.components.DesktopButton
 import com.lagradost.cloudstream3.desktop.ui.components.DesktopFilledTonalButton
 import com.lagradost.cloudstream3.desktop.ui.components.DesktopIconButton
@@ -207,20 +209,20 @@ private fun DevStudioTopBar(
                                         color = if (isSelected) DevAccentCyan else Color.Gray,
                                         fontSize = 11.sp,
                                         fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal,
+                                        maxLines = 1,
+                                        softWrap = false,
+                                        overflow = TextOverflow.Ellipsis,
                                     )
                                     if (errorBadge > 0) {
-                                        Surface(
-                                            color = DevLevelError.copy(alpha = 0.3f),
+                                        DesktopBadgePill(
+                                            text = errorBadge.toString(),
+                                            containerColor = DevLevelError.copy(alpha = 0.3f),
+                                            contentColor = DevLevelError,
                                             shape = RoundedCornerShape(4.dp),
-                                        ) {
-                                            Text(
-                                                text = errorBadge.toString(),
-                                                color = DevLevelError,
-                                                fontSize = 9.sp,
-                                                fontWeight = FontWeight.Bold,
-                                                modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp),
-                                            )
-                                        }
+                                            fontSize = 9.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            contentPadding = PaddingValues(horizontal = 4.dp, vertical = 1.dp),
+                                        )
                                     }
                                 }
                             }
@@ -370,34 +372,27 @@ private fun DevStudioSimpleTopBar(
                     fontWeight = FontWeight.Bold,
                     fontSize = 14.sp,
                 )
-                // Total Count badge
-                Surface(
-                    color = DevBgDark,
+                DesktopBadgePill(
+                    text = "${state.totalCount} events",
+                    containerColor = DevBgDark,
+                    contentColor = Color.LightGray,
                     shape = RoundedCornerShape(6.dp),
                     border = androidx.compose.foundation.BorderStroke(1.dp, DevBorderDark),
-                ) {
-                    Text(
-                        text = "${state.totalCount} events",
-                        color = Color.LightGray,
-                        fontSize = 11.sp,
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
-                    )
-                }
-                // Error badge if > 0
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Normal,
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                )
                 if (state.errorCount > 0) {
-                    Surface(
-                        color = DevLevelError.copy(alpha = 0.2f),
+                    DesktopBadgePill(
+                        text = "${state.errorCount} errors",
+                        containerColor = DevLevelError.copy(alpha = 0.2f),
+                        contentColor = DevLevelError,
                         shape = RoundedCornerShape(6.dp),
                         border = androidx.compose.foundation.BorderStroke(1.dp, DevLevelError.copy(alpha = 0.4f)),
-                    ) {
-                        Text(
-                            text = "${state.errorCount} errors",
-                            color = DevLevelError,
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
-                        )
-                    }
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                    )
                 }
             }
 

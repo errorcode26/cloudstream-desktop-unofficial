@@ -26,6 +26,7 @@ import coil3.compose.AsyncImage
 import com.lagradost.cloudstream3.MainAPI
 import com.lagradost.cloudstream3.SearchResponse
 import com.lagradost.cloudstream3.desktop.ui.components.CloudstreamCustomDialog
+import com.lagradost.cloudstream3.desktop.ui.components.DesktopBadgePill
 import com.lagradost.cloudstream3.desktop.ui.components.DesktopUi
 import com.lagradost.common.storage.DesktopBookmark
 
@@ -169,18 +170,14 @@ fun LibraryRecoveryDialog(
                                             color = MaterialTheme.colorScheme.onSurface,
                                         )
                                         Spacer(Modifier.height(4.dp))
-                                        Surface(
+                                        DesktopBadgePill(
+                                            text = prov.name,
+                                            containerColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.15f),
+                                            contentColor = MaterialTheme.colorScheme.primary,
                                             shape = RoundedCornerShape(4.dp),
-                                            color = MaterialTheme.colorScheme.primary.copy(alpha = 0.15f),
-                                        ) {
-                                            Text(
-                                                text = prov.name,
-                                                style = MaterialTheme.typography.labelSmall,
-                                                fontWeight = FontWeight.SemiBold,
-                                                color = MaterialTheme.colorScheme.primary,
-                                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
-                                            )
-                                        }
+                                            fontWeight = FontWeight.SemiBold,
+                                            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp),
+                                        )
                                     }
                                 }
                             }

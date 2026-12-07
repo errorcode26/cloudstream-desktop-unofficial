@@ -38,7 +38,7 @@ public class LowMemRegAssignTransformer implements Transformer {
     private static final class Reg {
         final int index;
         BitSet excludes;
-        Set<Reg> prefers = new HashSet<>(3);
+        Set<Reg> prefers;
         int reg = -1;
         char type;
         int excludeCount;
@@ -47,6 +47,14 @@ public class LowMemRegAssignTransformer implements Transformer {
 
         Reg(int index) {
             this.index = index;
+        }
+
+        void addPrefers(Reg other) {
+            if (other == this) return;
+            if (prefers == null) {
+                prefers = new HashSet<>(3);
+            }
+            prefers.add(other);
         }
     }
 
@@ -68,7 +76,9 @@ public class LowMemRegAssignTransformer implements Transformer {
     }
 
     private static final Comparator<Reg> ORDER_REG_ASSIGN_BY_PREFERRED_SIZE_DESC = (o1, o2) -> {
-        int x = o2.prefers.size() - o1.prefers.size();
+        int p1 = o1.prefers == null ? 0 : o1.prefers.size();
+        int p2 = o2.prefers == null ? 0 : o2.prefers.size();
+        int x = p2 - p1;
         if (x == 0) {
             x = o2.excludeCount - o1.excludeCount;
         }
@@ -96,7 +106,7 @@ public class LowMemRegAssignTransformer implements Transformer {
                 type = 'L';
             }
             reg.type = type;
-            reg.excludes = new BitSet(localCount);
+            reg.excludes = new BitSet(0);
             regs[local.lsIndex] = reg;
         }
 
@@ -176,9 +186,11 @@ public class LowMemRegAssignTransformer implements Transformer {
                     excludeColor.or(globalExcludes);
 
                     suggestColor.clear();
-                    for (Reg p : as.prefers) {
-                        if (p.reg >= 0) {
-                            suggestColor.set(p.reg);
+                    if (as.prefers != null) {
+                        for (Reg p : as.prefers) {
+                            if (p.reg >= 0) {
+                                suggestColor.set(p.reg);
+                            }
                         }
                     }
                     for (int i = suggestColor.nextSetBit(0); i >= 0; i = suggestColor.nextSetBit(i + 1)) {
@@ -234,7 +246,7 @@ public class LowMemRegAssignTransformer implements Transformer {
     private Reg[] genGraph(IrMethod method, final Reg[] regs, LowMemLiveness live) {
         Reg[] args = method.isStatic ? new Reg[method.args.length] : new Reg[method.args.length + 1];
         Set<Stmt> tos = new HashSet<>();
-        BitSet edges = new BitSet(regs.length);
+        BitSet edges = new BitSet(0);
         for (Stmt stmt : method.stmts) {
             if ((stmt.st == ST.ASSIGN || stmt.st == ST.IDENTITY) && stmt.getOp1().vt == VT.LOCAL) {
                 Local left = (Local) stmt.getOp1();
@@ -262,8 +274,8 @@ public class LowMemRegAssignTransformer implements Transformer {
 
                 if (op2.vt == VT.LOCAL) {
                     Reg rightReg = regs[((Local) op2).lsIndex];
-                    leftReg.prefers.add(rightReg);
-                    rightReg.prefers.add(leftReg);
+                    leftReg.addPrefers(rightReg);
+                    rightReg.addPrefers(leftReg);
                 }
 
                 if (op2.vt == VT.THIS_REF) {
@@ -280,7 +292,9 @@ public class LowMemRegAssignTransformer implements Transformer {
         }
         for (Reg reg : regs) {
             reg.excludes.clear(reg.index);
-            reg.prefers.remove(reg);
+            if (reg.prefers != null) {
+                reg.prefers.remove(reg);
+            }
         }
         return args;
     }
@@ -384,7 +398,7 @@ public class LowMemRegAssignTransformer implements Transformer {
                     }
                 }
                 r.excludeCount = r.excludes.cardinality();
-                r.prefers.clear(); // whatever is still copied to/from this group interferes with it
+                r.prefers = null; // whatever is still copied to/from this group interferes with it
             }
         }
     }
@@ -417,7 +431,9 @@ public class LowMemRegAssignTransformer implements Transformer {
         for (Reg reg : regs) {
             reg.excludes.and(masks.get(reg.type));
             reg.excludeCount = reg.excludes.cardinality();
-            reg.prefers.removeIf(ex -> ex.type != reg.type);
+            if (reg.prefers != null) {
+                reg.prefers.removeIf(ex -> ex.type != reg.type);
+            }
         }
         return groups;
     }

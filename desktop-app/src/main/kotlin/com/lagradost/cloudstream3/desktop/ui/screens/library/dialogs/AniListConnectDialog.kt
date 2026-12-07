@@ -40,9 +40,11 @@ import com.lagradost.cloudstream3.desktop.ui.DesktopDimens
 import com.lagradost.cloudstream3.desktop.ui.badges.DesktopBadgeComponents
 import com.lagradost.cloudstream3.desktop.ui.components.AppToastManager
 import com.lagradost.cloudstream3.desktop.ui.components.CloudstreamAlertDialog
+import com.lagradost.cloudstream3.desktop.ui.components.DesktopBadgePill
 import com.lagradost.cloudstream3.desktop.ui.components.DesktopButton
 import com.lagradost.cloudstream3.desktop.ui.components.DesktopOutlinedButton
 import com.lagradost.cloudstream3.desktop.ui.components.DesktopTextButton
+import com.lagradost.cloudstream3.desktop.ui.components.DesktopTitleBadgeRow
 import com.lagradost.cloudstream3.desktop.ui.components.DesktopVerticalScrollbar
 import com.lagradost.cloudstream3.desktop.ui.components.LocalDesktopTheme
 import com.lagradost.cloudstream3.desktop.ui.screens.library.LibraryTrackerViewModel
@@ -110,30 +112,22 @@ fun SettingsTrackerAccountScreen(
                     }
                 }
                 Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    val badgeColor = if (uiState.isAnilistConnected) connectedColor else theme.TextMuted
+                    DesktopTitleBadgeRow(
+                        title = "${uiState.trackerDisplayName} Account & Sync Log",
+                        titleStyle = MaterialTheme.typography.titleMedium,
+                        titleColor = theme.TextPrimary,
+                        spacing = 8.dp,
                     ) {
-                        Text(
-                            text = "${uiState.trackerDisplayName} Account & Sync Log",
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.Bold,
-                            color = theme.TextPrimary,
-                        )
-                        val badgeColor = if (uiState.isAnilistConnected) connectedColor else theme.TextMuted
-                        Surface(
-                            shape = chipShape,
-                            color = badgeColor.copy(alpha = 0.14f),
+                        DesktopBadgePill(
+                            text = if (uiState.isAnilistConnected) "Connected" else "Disconnected",
+                            containerColor = badgeColor.copy(alpha = 0.14f),
+                            contentColor = badgeColor,
                             border = BorderStroke(1.dp, badgeColor.copy(alpha = 0.45f)),
-                        ) {
-                            Text(
-                                text = if (uiState.isAnilistConnected) "Connected" else "Disconnected",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = badgeColor,
-                                fontWeight = FontWeight.SemiBold,
-                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
-                            )
-                        }
+                            shape = chipShape,
+                            fontWeight = FontWeight.SemiBold,
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 3.dp),
+                        )
                     }
                     val syncSummary = if (uiState.autoSyncEnabled) {
                         "Auto-Track (${uiState.autoSyncThresholdPercent}% watched)"
@@ -313,20 +307,16 @@ private fun TrackerAutomationSettingsCard(
                 ) {
                     listOf(80, 85, 90).forEach { pct ->
                         val active = uiState.autoSyncThresholdPercent == pct
-                        Surface(
-                            onClick = { onEvent(LibraryTrackerUiEvent.OnSetAutoSyncThreshold(pct)) },
-                            shape = chipShape,
-                            color = if (active) brandColor.copy(alpha = 0.18f) else theme.SurfaceElevated.copy(alpha = 0.5f),
+                        DesktopBadgePill(
+                            text = "$pct%",
+                            containerColor = if (active) brandColor.copy(alpha = 0.18f) else theme.SurfaceElevated.copy(alpha = 0.5f),
+                            contentColor = if (active) brandColor else theme.TextPrimary,
                             border = BorderStroke(1.dp, if (active) brandColor else theme.Divider.copy(alpha = 0.4f)),
-                        ) {
-                            Text(
-                                text = "$pct%",
-                                style = MaterialTheme.typography.labelSmall,
-                                fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
-                                color = if (active) brandColor else theme.TextPrimary,
-                                modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
-                            )
-                        }
+                            shape = chipShape,
+                            fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
+                            contentPadding = PaddingValues(horizontal = 9.dp, vertical = 5.dp),
+                            onClick = { onEvent(LibraryTrackerUiEvent.OnSetAutoSyncThreshold(pct)) },
+                        )
                     }
                     Switch(
                         checked = uiState.confirmBeforeSync,

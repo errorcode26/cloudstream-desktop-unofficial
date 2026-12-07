@@ -28,6 +28,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.lagradost.cloudstream3.desktop.ui.components.CloudstreamAlertDialog
+import com.lagradost.cloudstream3.desktop.ui.components.DesktopBadgePill
 import com.lagradost.cloudstream3.desktop.ui.components.DesktopButton
 import com.lagradost.cloudstream3.desktop.ui.components.DesktopIconButton
 import com.lagradost.cloudstream3.desktop.ui.components.DesktopOutlinedButton
@@ -1037,18 +1038,15 @@ private fun CustomColorPickerDialog(
                         modifier = Modifier.fillMaxSize().padding(horizontal = 14.dp),
                         contentAlignment = Alignment.CenterStart,
                     ) {
-                        Surface(
+                        DesktopBadgePill(
+                            text = hexText.uppercase(),
+                            containerColor = Color.Black.copy(alpha = 0.45f),
+                            contentColor = Color.White,
                             shape = RoundedCornerShape(6.dp),
-                            color = Color.Black.copy(alpha = 0.45f),
-                        ) {
-                            Text(
-                                text = hexText.uppercase(),
-                                color = Color.White,
-                                style = MaterialTheme.typography.labelMedium,
-                                fontWeight = FontWeight.Bold,
-                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-                            )
-                        }
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.Bold,
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                        )
                     }
                 }
 

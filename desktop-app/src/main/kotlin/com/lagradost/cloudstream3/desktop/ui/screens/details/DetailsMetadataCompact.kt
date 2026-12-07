@@ -26,6 +26,7 @@ import androidx.compose.ui.input.pointer.pointerHoverIcon
 import com.lagradost.cloudstream3.*
 import com.lagradost.cloudstream3.desktop.ui.badges.RatingBadgeUrlResolver
 import com.lagradost.cloudstream3.desktop.ui.components.CloudstreamAlertDialog
+import com.lagradost.cloudstream3.desktop.ui.components.DesktopBadgePill
 import com.lagradost.cloudstream3.desktop.ui.components.LocalDesktopTheme
 import com.lagradost.cloudstream3.desktop.ui.screens.details.contract.DetailsUiEvent
 import com.lagradost.cloudstream3.desktop.ui.screens.details.contract.DetailsUiState
@@ -174,20 +175,17 @@ internal fun DetailsMetadataCompact(
             onOpenUrl = ExternalLinkHandler::launchSystemBrowser,
         ) { _ ->
             genres.take(2).forEach { genre ->
-                Surface(
-                    shape = RoundedCornerShape(4.dp),
-                    color = Color.White.copy(alpha = 0.08f),
+                DesktopBadgePill(
+                    text = genre,
+                    containerColor = Color.White.copy(alpha = 0.08f),
+                    contentColor = Color.White.copy(alpha = 0.85f),
                     border = BorderStroke(1.dp, Color.White.copy(alpha = 0.15f)),
+                    shape = RoundedCornerShape(4.dp),
+                    fontSize = 10.5.sp,
+                    fontWeight = FontWeight.Medium,
+                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp),
                     modifier = Modifier.padding(horizontal = 1.dp),
-                ) {
-                    Text(
-                        text = genre,
-                        color = Color.White.copy(alpha = 0.85f),
-                        fontSize = 10.5.sp,
-                        fontWeight = FontWeight.Medium,
-                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
-                    )
-                }
+                )
             }
         }
 

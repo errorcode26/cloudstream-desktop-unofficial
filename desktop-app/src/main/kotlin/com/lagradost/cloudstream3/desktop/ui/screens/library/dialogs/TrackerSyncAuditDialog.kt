@@ -22,6 +22,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.lagradost.cloudstream3.desktop.tracking.SyncState
 import com.lagradost.cloudstream3.desktop.tracking.TrackerSyncAuditEntry
+import com.lagradost.cloudstream3.desktop.ui.components.DesktopBadgePill
 import com.lagradost.cloudstream3.desktop.ui.components.DesktopOutlinedButton
 import com.lagradost.cloudstream3.desktop.ui.components.DesktopVerticalScrollbar
 import com.lagradost.cloudstream3.desktop.ui.components.LocalDesktopTheme
@@ -148,19 +149,14 @@ private fun AuditEntryRow(entry: TrackerSyncAuditEntry) {
             horizontalArrangement = Arrangement.spacedBy(14.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Surface(
-                shape = RoundedCornerShape(6.dp),
-                color = badgeColor.copy(alpha = 0.16f),
+            DesktopBadgePill(
+                text = badgeLabel,
+                containerColor = badgeColor.copy(alpha = 0.16f),
+                contentColor = badgeColor,
                 border = BorderStroke(1.dp, badgeColor.copy(alpha = 0.45f)),
-            ) {
-                Text(
-                    text = badgeLabel,
-                    style = MaterialTheme.typography.labelSmall,
-                    fontWeight = FontWeight.Bold,
-                    color = badgeColor,
-                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-                )
-            }
+                fontWeight = FontWeight.Bold,
+                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+            )
 
             Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                 Text(
@@ -201,6 +197,8 @@ private fun AuditEntryRow(entry: TrackerSyncAuditEntry) {
                 text = formattedTime,
                 style = MaterialTheme.typography.labelSmall,
                 color = theme.TextMuted,
+                maxLines = 1,
+                softWrap = false,
             )
         }
     }

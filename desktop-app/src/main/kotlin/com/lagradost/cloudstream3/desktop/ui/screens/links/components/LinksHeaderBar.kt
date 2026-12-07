@@ -33,6 +33,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.lagradost.cloudstream3.LoadResponse
 import com.lagradost.cloudstream3.TvSeriesLoadResponse
+import com.lagradost.cloudstream3.desktop.ui.components.DesktopBadgePill
 import com.lagradost.cloudstream3.desktop.ui.components.DesktopUi
 import com.lagradost.common.storage.WatchHistory
 
@@ -85,22 +86,18 @@ fun LinksHeaderBar(
                 )
             }
 
-            Surface(
-                shape = RoundedCornerShape(8.dp),
-                color = MaterialTheme.colorScheme.primary.copy(alpha = 0.15f),
+            DesktopBadgePill(
+                text = "$streamCount Streams",
+                containerColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.15f),
+                contentColor = MaterialTheme.colorScheme.primary,
                 border = BorderStroke(
                     1.dp,
                     MaterialTheme.colorScheme.primary.copy(alpha = 0.3f),
                 ),
-            ) {
-                Text(
-                    text = "$streamCount Streams",
-                    style = MaterialTheme.typography.labelSmall,
-                    fontWeight = FontWeight.Bold,
-                    color = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
-                )
-            }
+                shape = RoundedCornerShape(8.dp),
+                fontWeight = FontWeight.Bold,
+                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+            )
 
             Spacer(modifier = Modifier.width(6.dp))
 
@@ -182,6 +179,8 @@ fun LinksScrapingProgress(
                         color = MaterialTheme.colorScheme.error,
                         style = MaterialTheme.typography.labelSmall,
                         fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        softWrap = false,
                     )
                 }
             }

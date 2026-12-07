@@ -28,6 +28,7 @@ import com.lagradost.cloudstream3.Episode
 import com.lagradost.cloudstream3.LoadResponse
 import com.lagradost.cloudstream3.MainAPI
 import com.lagradost.cloudstream3.TvSeriesLoadResponse
+import com.lagradost.cloudstream3.desktop.ui.components.DesktopBadgePill
 import com.lagradost.cloudstream3.desktop.ui.components.nonFocusableTap
 import com.lagradost.cloudstream3.desktop.ui.screens.details.contract.DetailsUiState
 import com.lagradost.cloudstream3.desktop.utils.TitleUtils
@@ -123,22 +124,16 @@ fun FloatingEpisodeCard(
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                Surface(
-                    shape = RoundedCornerShape(6.dp),
-                    color = Color.White.copy(alpha = 0.12f),
+                DesktopBadgePill(
+                    text = if (isSeries) "SEASON $sNum • EPISODE $epNum" else "SPECIAL",
+                    containerColor = Color.White.copy(alpha = 0.12f),
+                    contentColor = Color.White.copy(alpha = 0.90f),
                     border = BorderStroke(1.dp, Color.White.copy(alpha = 0.20f)),
-                ) {
-                    Text(
-                        text = if (isSeries) "SEASON $sNum • EPISODE $epNum" else "SPECIAL",
-                        style = MaterialTheme.typography.labelSmall.copy(
-                            fontSize = 11.5.sp,
-                            letterSpacing = 1.sp,
-                            fontWeight = FontWeight.Bold,
-                        ),
-                        color = Color.White.copy(alpha = 0.90f),
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
-                    )
-                }
+                    fontSize = 11.5.sp,
+                    fontWeight = FontWeight.Bold,
+                    letterSpacing = 1.sp,
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                )
 
                 Text(
                     text = epTitle,
@@ -199,18 +194,15 @@ fun FloatingEpisodeCard(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 response.year?.let { y ->
-                    Surface(
-                        shape = RoundedCornerShape(6.dp),
-                        color = Color.White.copy(alpha = 0.12f),
+                    DesktopBadgePill(
+                        text = y.toString(),
+                        containerColor = Color.White.copy(alpha = 0.12f),
+                        contentColor = Color.White.copy(alpha = 0.90f),
                         border = BorderStroke(1.dp, Color.White.copy(alpha = 0.20f)),
-                    ) {
-                        Text(
-                            text = y.toString(),
-                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.5.sp, fontWeight = FontWeight.Bold),
-                            color = Color.White.copy(alpha = 0.90f),
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
-                        )
-                    }
+                        fontSize = 11.5.sp,
+                        fontWeight = FontWeight.Bold,
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                    )
                 }
                 if (durationText != null) {
                     Spacer(modifier = Modifier.width(8.dp))

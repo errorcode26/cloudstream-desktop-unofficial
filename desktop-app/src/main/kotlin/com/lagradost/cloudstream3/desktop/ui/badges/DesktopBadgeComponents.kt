@@ -253,6 +253,8 @@ object DesktopBadgeComponents {
                 fontSize = 8.5.sp,
                 fontWeight = FontWeight.Bold,
                 letterSpacing = 0.3.sp,
+                maxLines = 1,
+                softWrap = false,
             )
         }
     }
@@ -709,6 +711,8 @@ object DesktopBadgeComponents {
                 fontSize = 8.5.sp,
                 fontWeight = FontWeight.Bold,
                 letterSpacing = 0.3.sp,
+                maxLines = 1,
+                softWrap = false,
             )
         }
     }
@@ -934,6 +938,8 @@ object DesktopBadgeComponents {
                         letterSpacing = 0.2.sp,
                     ),
                     color = if (visual is EpisodeBadgeVisual.GenericStar) GoldText else Color.White,
+                    maxLines = 1,
+                    softWrap = false,
                 )
             }
         }

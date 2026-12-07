@@ -17,6 +17,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextDecoration
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.lagradost.cloudstream3.desktop.AppConfig
@@ -26,12 +27,14 @@ import com.lagradost.cloudstream3.desktop.download.TaskStatus
 import com.lagradost.cloudstream3.desktop.player.ytdl.DesktopYtDlpBinary
 import com.lagradost.cloudstream3.desktop.torrent.DesktopTorrServerBinary
 import com.lagradost.cloudstream3.desktop.ui.components.AboutVersionDialog
-import com.lagradost.cloudstream3.desktop.ui.components.DesktopVerticalScrollbar
 import com.lagradost.cloudstream3.desktop.ui.components.AppToastManager
 import com.lagradost.cloudstream3.desktop.ui.components.CloudstreamAlertDialog
+import com.lagradost.cloudstream3.desktop.ui.components.DesktopBadgePill
 import com.lagradost.cloudstream3.desktop.ui.components.DesktopButton
 import com.lagradost.cloudstream3.desktop.ui.components.DesktopFilledTonalButton
 import com.lagradost.cloudstream3.desktop.ui.components.DesktopOutlinedButton
+import com.lagradost.cloudstream3.desktop.ui.components.DesktopTitleBadgeRow
+import com.lagradost.cloudstream3.desktop.ui.components.DesktopVerticalScrollbar
 import com.lagradost.cloudstream3.desktop.ui.components.ReleaseHistoryDialog
 import com.lagradost.cloudstream3.desktop.ui.screens.settings.contract.SettingsUiEvent
 import com.lagradost.cloudstream3.desktop.updates.UnifiedUpdateManager
@@ -95,25 +98,26 @@ fun SettingsUpdates(viewModel: SettingsViewModel) {
                     horizontalArrangement = Arrangement.SpaceBetween,
                 ) {
                     Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        val channel = remember { AppConfig.releaseChannel() }
+                        val isDev = channel == com.lagradost.cloudstream3.desktop.ReleaseChannel.DEV
+                        val isStable = channel == com.lagradost.cloudstream3.desktop.ReleaseChannel.STABLE
+                        DesktopTitleBadgeRow(
+                            title = "CS3 Desktop Client",
+                            titleStyle = MaterialTheme.typography.bodyLarge,
+                            titleFontWeight = FontWeight.Medium,
+                            spacing = 8.dp,
                         ) {
-                            Text(
-                                text = "CS3 Desktop Client",
-                                style = MaterialTheme.typography.bodyLarge,
-                                color = MaterialTheme.colorScheme.onSurface,
-                                fontWeight = FontWeight.Medium,
-                            )
-                            val channel = remember { AppConfig.releaseChannel() }
-                            val isDev = channel == com.lagradost.cloudstream3.desktop.ReleaseChannel.DEV
-                            val isStable = channel == com.lagradost.cloudstream3.desktop.ReleaseChannel.STABLE
-                            Surface(
-                                shape = RoundedCornerShape(6.dp),
-                                color = when {
+                            DesktopBadgePill(
+                                text = channel.badgeText,
+                                containerColor = when {
                                     isDev -> MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.85f)
                                     isStable -> MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.85f)
                                     else -> MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.85f)
+                                },
+                                contentColor = when {
+                                    isDev -> MaterialTheme.colorScheme.onTertiaryContainer
+                                    isStable -> MaterialTheme.colorScheme.onPrimaryContainer
+                                    else -> MaterialTheme.colorScheme.onErrorContainer
                                 },
                                 border = BorderStroke(
                                     1.dp,
@@ -123,19 +127,9 @@ fun SettingsUpdates(viewModel: SettingsViewModel) {
                                         else -> MaterialTheme.colorScheme.error.copy(alpha = 0.5f)
                                     },
                                 ),
-                            ) {
-                                Text(
-                                    text = channel.badgeText,
-                                    style = MaterialTheme.typography.labelSmall,
-                                    fontWeight = FontWeight.Bold,
-                                    color = when {
-                                        isDev -> MaterialTheme.colorScheme.onTertiaryContainer
-                                        isStable -> MaterialTheme.colorScheme.onPrimaryContainer
-                                        else -> MaterialTheme.colorScheme.onErrorContainer
-                                    },
-                                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
-                                )
-                            }
+                                fontWeight = FontWeight.Bold,
+                                contentPadding = PaddingValues(horizontal = 7.dp, vertical = 2.dp),
+                            )
                         }
                         Text(
                             text = "Installed: v${AppConfig.APP_VERSION}",
@@ -517,6 +511,8 @@ private fun BinaryPackageItem(
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.8f),
                     maxLines = 1,
+                    softWrap = false,
+                    overflow = TextOverflow.Ellipsis,
                     fontSize = 11.sp,
                 )
 
@@ -529,6 +525,9 @@ private fun BinaryPackageItem(
                         style = MaterialTheme.typography.labelSmall,
                         color = Color(0xFF4CAF50),
                         fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        softWrap = false,
+                        overflow = TextOverflow.Ellipsis,
                     )
                 } else {
                     Text(
@@ -536,6 +535,9 @@ private fun BinaryPackageItem(
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         fontWeight = FontWeight.Medium,
+                        maxLines = 1,
+                        softWrap = false,
+                        overflow = TextOverflow.Ellipsis,
                     )
                 }
             }

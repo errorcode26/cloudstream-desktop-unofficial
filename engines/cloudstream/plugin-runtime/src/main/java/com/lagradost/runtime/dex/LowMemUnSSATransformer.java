@@ -19,7 +19,6 @@ import com.lagradost.runtime.dex.LowMemLiveness.Node;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.BitSet;
-import java.util.HashMap;
 import java.util.HashSet;
 import java.util.IdentityHashMap;
 import java.util.List;
@@ -44,6 +43,7 @@ public class LowMemUnSSATransformer implements Transformer {
     private List<Stmt>[] defs;
     /** local index -> label of the phi defining it */
     private LabelStmt[] phiDef;
+    private final Set<Stmt> scratchTos = new HashSet<>();
 
     @Override
     public void transform(IrMethod method) {
@@ -166,6 +166,7 @@ public class LowMemUnSSATransformer implements Transformer {
         up = null;
         defs = null;
         phiDef = null;
+        scratchTos.clear();
     }
 
     private static void insertAssignPath(StmtList stmts, Stmt from, LabelStmt labelStmt, List<AssignStmt> buff) {
@@ -203,7 +204,7 @@ public class LowMemUnSSATransformer implements Transformer {
 
     private void buildTree(IrMethod method) {
         List<Node> nodes = new ArrayList<>();
-        Node root = null;
+        List<Node> roots = new ArrayList<>(1);
         for (Stmt s = method.stmts.getFirst(); s != null; s = s.getNext()) {
             Node n = LowMemLiveness.node(s);
             if (n == null) {
@@ -211,7 +212,7 @@ public class LowMemUnSSATransformer implements Transformer {
             }
             nodes.add(n);
             if (n.parent == null) {
-                root = n;
+                roots.add(n);
             } else {
                 if (n.parent.children == null) {
                     n.parent.children = new ArrayList<>(2);
@@ -223,24 +224,24 @@ public class LowMemUnSSATransformer implements Transformer {
         // iterative pre/post order numbering
         int counter = 0;
         ArrayDeque<Object[]> stack = new ArrayDeque<>();
-        if (root != null) {
+        for (Node root : roots) {
             root.pre = counter;
             byPre[counter++] = root;
             stack.push(new Object[]{root, 0});
-        }
-        while (!stack.isEmpty()) {
-            Object[] top = stack.peek();
-            Node n = (Node) top[0];
-            int ci = (Integer) top[1];
-            if (n.children != null && ci < n.children.size()) {
-                top[1] = ci + 1;
-                Node c = n.children.get(ci);
-                c.pre = counter;
-                byPre[counter++] = c;
-                stack.push(new Object[]{c, 0});
-            } else {
-                n.post = counter - 1; // last pre index in the subtree
-                stack.pop();
+            while (!stack.isEmpty()) {
+                Object[] top = stack.peek();
+                Node n = (Node) top[0];
+                int ci = (Integer) top[1];
+                if (n.children != null && ci < n.children.size()) {
+                    top[1] = ci + 1;
+                    Node c = n.children.get(ci);
+                    c.pre = counter;
+                    byPre[counter++] = c;
+                    stack.push(new Object[]{c, 0});
+                } else {
+                    n.post = counter - 1; // last pre index in the subtree
+                    stack.pop();
+                }
             }
         }
         int size = counter;
@@ -383,11 +384,10 @@ public class LowMemUnSSATransformer implements Transformer {
         if (ds == null) {
             return false;
         }
-        Set<Stmt> tos = new HashSet<>();
         for (Stmt s : ds) {
-            tos.clear();
-            Cfg.collectTos(s, tos);
-            for (Stmt t : tos) {
+            scratchTos.clear();
+            Cfg.collectTos(s, scratchTos);
+            for (Stmt t : scratchTos) {
                 BitSet in = live.liveIn(t);
                 if (in == null) {
                     continue;
@@ -414,7 +414,4 @@ public class LowMemUnSSATransformer implements Transformer {
         }
         return false;
     }
-
-    @SuppressWarnings("unused")
-    private static final Map<String, String> UNUSED = new HashMap<>();
 }

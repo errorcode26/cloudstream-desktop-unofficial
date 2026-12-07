@@ -17,6 +17,7 @@ import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -92,10 +93,13 @@ import coil3.request.ImageRequest
 import coil3.request.crossfade
 import com.lagradost.cloudstream3.desktop.repo.DesktopRepositoryManager
 import com.lagradost.cloudstream3.desktop.ui.PremiumIcons
+import com.lagradost.cloudstream3.desktop.ui.components.DesktopBadgePill
 import com.lagradost.cloudstream3.desktop.ui.components.DesktopButton
+import com.lagradost.cloudstream3.desktop.ui.components.DesktopCountPill
 import com.lagradost.cloudstream3.desktop.ui.components.DesktopFilledTonalButton
 import com.lagradost.cloudstream3.desktop.ui.components.DesktopIconButton
 import com.lagradost.cloudstream3.desktop.ui.components.DesktopOutlinedButton
+import com.lagradost.cloudstream3.desktop.ui.components.DesktopTitleBadgeRow
 import com.lagradost.cloudstream3.desktop.ui.components.DesktopVerticalScrollbar
 import com.lagradost.cloudstream3.desktop.ui.components.FocusLayerBoundary
 import com.lagradost.cloudstream3.desktop.ui.components.LocalDesktopTheme
@@ -141,31 +145,13 @@ internal fun ExtensionSectionHeader(
             }
 
             Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                DesktopTitleBadgeRow(
+                    title = title,
+                    titleStyle = MaterialTheme.typography.titleMedium,
+                    spacing = 8.dp,
                 ) {
-                    Text(
-                        text = title,
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.Bold,
-                        color = MaterialTheme.colorScheme.onSurface,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
                     if (count != null) {
-                        Surface(
-                            shape = RoundedCornerShape(8.dp),
-                            color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.85f),
-                        ) {
-                            Text(
-                                text = count.toString(),
-                                style = MaterialTheme.typography.labelMedium,
-                                fontWeight = FontWeight.Bold,
-                                color = MaterialTheme.colorScheme.onPrimaryContainer,
-                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
-                            )
-                        }
+                        DesktopCountPill(count = count)
                     }
                 }
                 if (!subtitle.isNullOrBlank()) {
@@ -174,6 +160,7 @@ internal fun ExtensionSectionHeader(
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.82f),
                         maxLines = 1,
+                        softWrap = false,
                         overflow = TextOverflow.Ellipsis,
                     )
                 }
@@ -199,11 +186,7 @@ internal fun ExtensionSearchToolbar(
     trailingControls: @Composable RowScope.() -> Unit = {},
 ) {
     val isLightMode = LocalDesktopTheme.current.isLightMode
-    Row(
-        modifier = modifier.fillMaxWidth(),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
+    val searchField: @Composable (Modifier) -> Unit = { fieldModifier ->
         Surface(
             shape = RoundedCornerShape(12.dp),
             color = if (isLightMode) Color(0xFFF0F2F6) else Color.White.copy(alpha = 0.05f),
@@ -211,9 +194,7 @@ internal fun ExtensionSearchToolbar(
                 1.dp,
                 if (isLightMode) Color.Black.copy(alpha = 0.08f) else Color.White.copy(alpha = 0.10f),
             ),
-            modifier = Modifier
-                .weight(1f)
-                .height(44.dp),
+            modifier = fieldModifier.height(44.dp),
         ) {
             Row(
                 modifier = Modifier.fillMaxSize().padding(horizontal = 12.dp),
@@ -254,18 +235,14 @@ internal fun ExtensionSearchToolbar(
 
                 if (query.isNotEmpty()) {
                     if (matchCount != null) {
-                        Surface(
-                            shape = RoundedCornerShape(6.dp),
-                            color = MaterialTheme.colorScheme.primary.copy(alpha = 0.15f),
-                        ) {
-                            Text(
-                                text = "$matchCount matches",
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                color = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
-                            )
-                        }
+                        DesktopBadgePill(
+                            text = "$matchCount matches",
+                            containerColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.15f),
+                            contentColor = MaterialTheme.colorScheme.primary,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp),
+                        )
                     }
 
                     Icon(
@@ -281,8 +258,32 @@ internal fun ExtensionSearchToolbar(
                 }
             }
         }
+    }
 
-        trailingControls()
+    BoxWithConstraints(modifier = modifier.fillMaxWidth()) {
+        if (maxWidth < 720.dp) {
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                searchField(Modifier.fillMaxWidth())
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    content = trailingControls,
+                )
+            }
+        } else {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                searchField(Modifier.weight(1f))
+                trailingControls()
+            }
+        }
     }
 }
 
@@ -517,10 +518,11 @@ internal fun ExtensionAdaptiveGrid(
     contentPadding: PaddingValues = PaddingValues(end = 14.dp, bottom = 16.dp),
     content: LazyGridScope.() -> Unit,
 ) {
+    val effectiveMinColumnWidth = minColumnWidth.coerceAtLeast(300.dp)
     Box(modifier = modifier.fillMaxSize()) {
         LazyVerticalGrid(
             state = gridState,
-            columns = GridCells.Adaptive(minSize = minColumnWidth),
+            columns = GridCells.Adaptive(minSize = effectiveMinColumnWidth),
             modifier = Modifier.fillMaxSize(),
             contentPadding = contentPadding,
             horizontalArrangement = Arrangement.spacedBy(horizontalSpacing),
@@ -575,7 +577,13 @@ internal fun ExtensionRepoDetailScaffold(
                 ) {
                     Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back", modifier = Modifier.size(16.dp))
                     Spacer(Modifier.width(6.dp))
-                    Text("All Repositories", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                    Text(
+                        "All Repositories",
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        softWrap = false,
+                    )
                 }
 
                 avatarContent()
@@ -584,29 +592,21 @@ internal fun ExtensionRepoDetailScaffold(
                     modifier = Modifier.weight(1f, fill = false),
                     verticalArrangement = Arrangement.spacedBy(2.dp),
                 ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    DesktopTitleBadgeRow(
+                        title = repoName,
+                        titleStyle = MaterialTheme.typography.titleLarge,
+                        titleFontWeight = FontWeight.ExtraBold,
+                        spacing = 8.dp,
                     ) {
-                        Text(
-                            text = repoName,
-                            style = MaterialTheme.typography.titleLarge,
-                            fontWeight = FontWeight.ExtraBold,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                        Surface(
+                        DesktopBadgePill(
+                            text = "$itemCount $itemCountLabel",
+                            containerColor = MaterialTheme.colorScheme.primaryContainer,
+                            contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
                             shape = RoundedCornerShape(8.dp),
-                            color = MaterialTheme.colorScheme.primaryContainer,
-                        ) {
-                            Text(
-                                text = "$itemCount $itemCountLabel",
-                                style = MaterialTheme.typography.labelMedium,
-                                color = MaterialTheme.colorScheme.onPrimaryContainer,
-                                fontWeight = FontWeight.Bold,
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 3.dp),
-                            )
-                        }
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.Bold,
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 3.dp),
+                        )
                     }
                     Text(
                         text = repoUrl,
@@ -648,6 +648,8 @@ internal fun ExtensionRepoDetailScaffold(
                             style = MaterialTheme.typography.labelMedium,
                             fontWeight = FontWeight.Bold,
                             color = if (copied) Color(0xFF81C784) else MaterialTheme.colorScheme.onSecondaryContainer,
+                            maxLines = 1,
+                            softWrap = false,
                         )
                     }
                 }
@@ -660,7 +662,7 @@ internal fun ExtensionRepoDetailScaffold(
                 ) {
                     Icon(Icons.Default.Delete, contentDescription = null, modifier = Modifier.size(14.dp))
                     Spacer(Modifier.width(6.dp))
-                    Text("Remove", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                    Text("Remove", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, softWrap = false)
                 }
             }
         }
@@ -704,87 +706,109 @@ internal fun ExtensionEcosystemWorkspace(
         modifier = modifier.fillMaxSize(),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Surface(
-                shape = switcherShapes.medium,
-                color = if (isLightMode) theme.SurfaceElevated.copy(alpha = 0.65f) else Color.White.copy(alpha = 0.05f),
-                border = BorderStroke(
-                    0.5.dp,
-                    if (isLightMode) theme.Divider.copy(alpha = 0.5f) else Color.White.copy(alpha = 0.12f),
-                ),
-            ) {
-                Row(
-                    modifier = Modifier.padding(3.dp),
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
-                    verticalAlignment = Alignment.CenterVertically,
+        BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+            val switcherStrip: @Composable () -> Unit = {
+                Surface(
+                    shape = switcherShapes.medium,
+                    color = if (isLightMode) theme.SurfaceElevated.copy(alpha = 0.65f) else Color.White.copy(alpha = 0.05f),
+                    border = BorderStroke(
+                        0.5.dp,
+                        if (isLightMode) theme.Divider.copy(alpha = 0.5f) else Color.White.copy(alpha = 0.12f),
+                    ),
                 ) {
-                    val orderedSections = listOf(
-                        ExtensionEcosystemSection.REPOSITORIES to repositoriesCount,
-                        ExtensionEcosystemSection.INSTALLED to installedCount,
-                        ExtensionEcosystemSection.CATALOG to catalogCount,
-                    )
-                    orderedSections.forEach { (section, count) ->
-                        val isSelected = activeSection == section
-                        val interaction = remember { MutableInteractionSource() }
-                        val isHovered by interaction.collectIsHoveredAsState()
-                        val isFocused by interaction.collectIsKeyboardFocusedAsState()
-                        val isHighlighted = isHovered || isFocused
+                    Row(
+                        modifier = Modifier.padding(3.dp),
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        val orderedSections = listOf(
+                            ExtensionEcosystemSection.REPOSITORIES to repositoriesCount,
+                            ExtensionEcosystemSection.INSTALLED to installedCount,
+                            ExtensionEcosystemSection.CATALOG to catalogCount,
+                        )
+                        orderedSections.forEach { (section, count) ->
+                            val isSelected = activeSection == section
+                            val interaction = remember { MutableInteractionSource() }
+                            val isHovered by interaction.collectIsHoveredAsState()
+                            val isFocused by interaction.collectIsKeyboardFocusedAsState()
+                            val isHighlighted = isHovered || isFocused
 
-                        Box(
-                            modifier = Modifier
-                                .height(36.dp)
-                                .clip(switcherShapes.compact)
-                                .background(
-                                    when {
-                                        isSelected -> MaterialTheme.colorScheme.primary
-                                        isHighlighted -> if (isLightMode) Color.Black.copy(alpha = 0.07f) else Color.White.copy(alpha = 0.08f)
-                                        else -> Color.Transparent
-                                    },
-                                )
-                                .hoverable(interaction)
-                                .pointerHoverIcon(PointerIcon.Hand)
-                                .desktopInteractiveFocus(interactionSource = interaction, shape = switcherShapes.compact)
-                                .clickable(interactionSource = interaction, indication = null) {
-                                    onSelectSection(section)
-                                }
-                                .padding(horizontal = 14.dp),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(7.dp),
+                            Box(
+                                modifier = Modifier
+                                    .height(36.dp)
+                                    .clip(switcherShapes.compact)
+                                    .background(
+                                        when {
+                                            isSelected -> MaterialTheme.colorScheme.primary
+                                            isHighlighted -> if (isLightMode) Color.Black.copy(alpha = 0.07f) else Color.White.copy(alpha = 0.08f)
+                                            else -> Color.Transparent
+                                        },
+                                    )
+                                    .hoverable(interaction)
+                                    .pointerHoverIcon(PointerIcon.Hand)
+                                    .desktopInteractiveFocus(interactionSource = interaction, shape = switcherShapes.compact)
+                                    .clickable(interactionSource = interaction, indication = null) {
+                                        onSelectSection(section)
+                                    }
+                                    .padding(horizontal = 14.dp),
+                                contentAlignment = Alignment.Center,
                             ) {
-                                Icon(
-                                    imageVector = section.icon,
-                                    contentDescription = null,
-                                    tint = if (isSelected) MaterialTheme.colorScheme.onPrimary else theme.TextMuted,
-                                    modifier = Modifier.size(15.dp),
-                                )
-                                Text(
-                                    text = "${section.label} ($count)",
-                                    fontSize = 12.sp,
-                                    fontWeight = if (isSelected) FontWeight.Bold else FontWeight.SemiBold,
-                                    color = when {
-                                        isSelected -> MaterialTheme.colorScheme.onPrimary
-                                        isHighlighted -> theme.TextPrimary
-                                        else -> theme.TextMuted
-                                    },
-                                )
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(7.dp),
+                                ) {
+                                    Icon(
+                                        imageVector = section.icon,
+                                        contentDescription = null,
+                                        tint = if (isSelected) MaterialTheme.colorScheme.onPrimary else theme.TextMuted,
+                                        modifier = Modifier.size(15.dp),
+                                    )
+                                    Text(
+                                        text = "${section.label} ($count)",
+                                        fontSize = 12.sp,
+                                        fontWeight = if (isSelected) FontWeight.Bold else FontWeight.SemiBold,
+                                        maxLines = 1,
+                                        softWrap = false,
+                                        color = when {
+                                            isSelected -> MaterialTheme.colorScheme.onPrimary
+                                            isHighlighted -> theme.TextPrimary
+                                            else -> theme.TextMuted
+                                        },
+                                    )
+                                }
                             }
                         }
                     }
                 }
             }
 
-            Row(
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                content = trailingAction,
-            )
+            if (maxWidth < 760.dp) {
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    switcherStrip()
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.End,
+                        verticalAlignment = Alignment.CenterVertically,
+                        content = trailingAction,
+                    )
+                }
+            } else {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    switcherStrip()
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        content = trailingAction,
+                    )
+                }
+            }
         }
 
         AnimatedContent(
@@ -924,7 +948,7 @@ internal fun RepoDirectoryCard(
         interactionSource = repoInteraction,
         modifier = modifier
             .fillMaxWidth()
-            .heightIn(min = minHeight)
+            .height(minHeight)
             .pointerHoverIcon(PointerIcon.Hand)
             .desktopInteractiveFocus(
                 interactionSource = repoInteraction,
@@ -972,22 +996,20 @@ internal fun RepoDirectoryCard(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        Surface(
-                            shape = RoundedCornerShape(6.dp),
-                            color = MaterialTheme.colorScheme.primary.copy(alpha = 0.14f),
-                        ) {
-                            Text(
-                                text = "$itemCount $itemCountUnit",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.primary,
-                                fontWeight = FontWeight.Bold,
-                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
-                            )
-                        }
+                        DesktopBadgePill(
+                            text = "$itemCount $itemCountUnit",
+                            containerColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.14f),
+                            contentColor = MaterialTheme.colorScheme.primary,
+                            fontWeight = FontWeight.Bold,
+                            contentPadding = PaddingValues(horizontal = 7.dp, vertical = 2.dp),
+                        )
                         Text(
                             text = "Inspect catalog",
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.72f),
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis,
                         )
                     }
                 }

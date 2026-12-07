@@ -57,6 +57,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.lagradost.cloudstream3.desktop.ui.components.DesktopBadgePill
+import com.lagradost.cloudstream3.desktop.ui.components.DesktopCountPill
 import com.lagradost.cloudstream3.desktop.ui.components.desktopDragScroll
 import com.lagradost.cloudstream3.desktop.ui.screens.details.contract.TrailerData
 import kotlinx.coroutines.launch
@@ -137,18 +139,13 @@ fun DetailsTrailersSection(
                     fontWeight = FontWeight.Bold,
                     color = MaterialTheme.colorScheme.onSurface,
                 )
-                Surface(
+                DesktopCountPill(
+                    count = cleanTrailers.size,
+                    containerColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.18f),
+                    contentColor = MaterialTheme.colorScheme.primary,
                     shape = RoundedCornerShape(20.dp),
-                    color = MaterialTheme.colorScheme.primary.copy(alpha = 0.18f),
-                ) {
-                    Text(
-                        text = "${cleanTrailers.size}",
-                        style = MaterialTheme.typography.labelMedium,
-                        fontWeight = FontWeight.Bold,
-                        color = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 3.dp),
-                    )
-                }
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 3.dp),
+                )
                 Icon(
                     imageVector = Icons.Default.ArrowDropDown,
                     contentDescription = if (trailersExpanded) "Collapse" else "Expand",
@@ -239,19 +236,16 @@ private fun CategoryFilterChip(
     onClick: () -> Unit,
 ) {
     val chipShape = com.lagradost.cloudstream3.desktop.ui.theme.LocalDesktopButtonShapes.current.compact
-    Surface(
-        onClick = onClick,
-        shape = chipShape,
-        color = if (isSelected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
+    DesktopBadgePill(
+        text = label,
+        containerColor = if (isSelected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
         contentColor = if (isSelected) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurfaceVariant,
-    ) {
-        Text(
-            text = label,
-            style = MaterialTheme.typography.labelMedium,
-            fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
-        )
-    }
+        shape = chipShape,
+        style = MaterialTheme.typography.labelMedium,
+        fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+        onClick = onClick,
+    )
 }
 
 @Composable
@@ -331,39 +325,26 @@ private fun TrailerCard(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 if (trailer.isOfficial) {
-                    Surface(
-                        shape = RoundedCornerShape(6.dp),
-                        color = MaterialTheme.colorScheme.primary,
-                        shadowElevation = 2.dp,
-                    ) {
-                        Text(
-                            text = "OFFICIAL",
-                            style = MaterialTheme.typography.labelSmall.copy(
-                                fontWeight = FontWeight.ExtraBold,
-                                letterSpacing = 0.8.sp,
-                            ),
-                            color = MaterialTheme.colorScheme.onPrimary,
-                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp),
-                        )
-                    }
+                    DesktopBadgePill(
+                        text = "OFFICIAL",
+                        containerColor = MaterialTheme.colorScheme.primary,
+                        contentColor = MaterialTheme.colorScheme.onPrimary,
+                        fontWeight = FontWeight.ExtraBold,
+                        letterSpacing = 0.8.sp,
+                        contentPadding = PaddingValues(horizontal = 7.dp, vertical = 3.dp),
+                    )
                 } else {
                     Spacer(modifier = Modifier.size(1.dp))
                 }
 
-                Surface(
-                    shape = RoundedCornerShape(6.dp),
-                    color = Color.Black.copy(alpha = 0.7f),
-                ) {
-                    Text(
-                        text = trailer.type.uppercase(),
-                        style = MaterialTheme.typography.labelSmall.copy(
-                            fontWeight = FontWeight.Bold,
-                            letterSpacing = 0.6.sp,
-                        ),
-                        color = Color.White.copy(alpha = 0.9f),
-                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp),
-                    )
-                }
+                DesktopBadgePill(
+                    text = trailer.type.uppercase(),
+                    containerColor = Color.Black.copy(alpha = 0.7f),
+                    contentColor = Color.White.copy(alpha = 0.9f),
+                    fontWeight = FontWeight.Bold,
+                    letterSpacing = 0.6.sp,
+                    contentPadding = PaddingValues(horizontal = 7.dp, vertical = 3.dp),
+                )
             }
 
             // Center Play Button with Hover Animation

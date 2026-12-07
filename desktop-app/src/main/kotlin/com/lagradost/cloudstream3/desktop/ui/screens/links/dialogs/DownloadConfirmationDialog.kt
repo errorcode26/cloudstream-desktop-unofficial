@@ -26,6 +26,7 @@ import com.lagradost.cloudstream3.LoadResponse
 import com.lagradost.cloudstream3.desktop.downloader.DesktopDownloadManager
 import com.lagradost.cloudstream3.desktop.player.QualityDataHelper
 import com.lagradost.cloudstream3.desktop.ui.components.CloudstreamCustomDialog
+import com.lagradost.cloudstream3.desktop.ui.components.DesktopBadgePill
 import com.lagradost.cloudstream3.desktop.ui.screens.links.extractCleanServer
 import com.lagradost.cloudstream3.desktop.ui.screens.links.extractCleanSize
 import com.lagradost.cloudstream3.utils.ExtractorLink
@@ -218,32 +219,22 @@ fun DownloadConfirmationDialog(
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            Surface(
-                                shape = RoundedCornerShape(6.dp),
-                                color = qualityContainerColor,
-                            ) {
-                                Text(
-                                    text = formattedQuality,
-                                    style = MaterialTheme.typography.labelSmall,
-                                    fontWeight = FontWeight.Bold,
-                                    color = qualityTextColor,
-                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
-                                )
-                            }
+                            DesktopBadgePill(
+                                text = formattedQuality,
+                                containerColor = qualityContainerColor,
+                                contentColor = qualityTextColor,
+                                fontWeight = FontWeight.Bold,
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 3.dp),
+                            )
 
                             if (cleanSize != null) {
-                                Surface(
-                                    shape = RoundedCornerShape(6.dp),
-                                    color = Color(0xFF10B981).copy(alpha = 0.15f),
-                                ) {
-                                    Text(
-                                        text = cleanSize,
-                                        style = MaterialTheme.typography.labelSmall,
-                                        fontWeight = FontWeight.Bold,
-                                        color = Color(0xFF10B981),
-                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
-                                    )
-                                }
+                                DesktopBadgePill(
+                                    text = cleanSize,
+                                    containerColor = Color(0xFF10B981).copy(alpha = 0.15f),
+                                    contentColor = Color(0xFF10B981),
+                                    fontWeight = FontWeight.Bold,
+                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 3.dp),
+                                )
                             }
                         }
                     }

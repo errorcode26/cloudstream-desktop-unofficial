@@ -20,6 +20,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.lagradost.cloudstream3.desktop.debrid.torbox.TorboxApiClient
@@ -28,11 +29,13 @@ import com.lagradost.cloudstream3.desktop.debrid.torbox.TorboxUserData
 import com.lagradost.cloudstream3.desktop.domain.tracking.repository.TrackingRepository
 import com.lagradost.cloudstream3.desktop.ui.badges.DesktopBadgeComponents
 import com.lagradost.cloudstream3.desktop.ui.components.CloudstreamCustomDialog
+import com.lagradost.cloudstream3.desktop.ui.components.DesktopBadgePill
 import com.lagradost.cloudstream3.desktop.ui.components.DesktopButton
 import com.lagradost.cloudstream3.desktop.ui.components.DesktopIconButton
 import com.lagradost.cloudstream3.desktop.ui.components.DesktopOutlinedButton
 import com.lagradost.cloudstream3.desktop.ui.components.DesktopSwitch
 import com.lagradost.cloudstream3.desktop.ui.components.DesktopTextButton
+import com.lagradost.cloudstream3.desktop.ui.components.DesktopTitleBadgeRow
 import com.lagradost.cloudstream3.desktop.ui.components.desktopTextInputFocus
 import com.lagradost.cloudstream3.desktop.ui.dialogs.TorboxAuthDialog
 import com.lagradost.cloudstream3.desktop.ui.navigation.Config
@@ -92,25 +95,21 @@ fun SettingsAccounts(
                                 )
 
                                 Column {
-                                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                        Text(
-                                            text = profile.name,
-                                            style = MaterialTheme.typography.titleMedium,
-                                            fontWeight = if (profile.id == activeProfile.id) FontWeight.Bold else FontWeight.Medium,
-                                            color = MaterialTheme.colorScheme.onSurface,
-                                        )
+                                    DesktopTitleBadgeRow(
+                                        title = profile.name,
+                                        titleStyle = MaterialTheme.typography.titleMedium,
+                                        titleFontWeight = if (profile.id == activeProfile.id) FontWeight.Bold else FontWeight.Medium,
+                                        spacing = 6.dp,
+                                    ) {
                                         if (profile.id == activeProfile.id) {
-                                            Surface(
-                                                shape = androidx.compose.foundation.shape.RoundedCornerShape(4.dp),
-                                                color = MaterialTheme.colorScheme.primary.copy(alpha = 0.2f),
-                                            ) {
-                                                Text(
-                                                    "Active",
-                                                    style = MaterialTheme.typography.labelSmall,
-                                                    color = MaterialTheme.colorScheme.primary,
-                                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
-                                                )
-                                            }
+                                            DesktopBadgePill(
+                                                text = "Active",
+                                                containerColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.2f),
+                                                contentColor = MaterialTheme.colorScheme.primary,
+                                                shape = RoundedCornerShape(4.dp),
+                                                fontWeight = FontWeight.Medium,
+                                                contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp),
+                                            )
                                         }
                                     }
                                     val details = buildList {
@@ -374,23 +373,22 @@ fun SettingsAccounts(
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                                 ) {
-                                    Surface(
-                                        shape = RoundedCornerShape(6.dp),
-                                        color = plannedColor.copy(alpha = 0.14f),
-                                    ) {
-                                        Text(
-                                            text = planned.shortTag,
-                                            style = MaterialTheme.typography.labelSmall,
-                                            fontWeight = FontWeight.Bold,
-                                            color = plannedColor,
-                                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
-                                        )
-                                    }
+                                    DesktopBadgePill(
+                                        text = planned.shortTag,
+                                        containerColor = plannedColor.copy(alpha = 0.14f),
+                                        contentColor = plannedColor,
+                                        fontWeight = FontWeight.Bold,
+                                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp),
+                                    )
                                     Text(
                                         text = planned.displayName,
                                         style = MaterialTheme.typography.titleSmall,
                                         fontWeight = FontWeight.Medium,
                                         color = MaterialTheme.colorScheme.onSurface,
+                                        maxLines = 1,
+                                        softWrap = false,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f, fill = false),
                                     )
                                 }
                                 Text(
@@ -399,17 +397,13 @@ fun SettingsAccounts(
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
                             }
-                            Surface(
-                                shape = RoundedCornerShape(6.dp),
-                                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
-                            ) {
-                                Text(
-                                    text = "Queued",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-                                )
-                            }
+                            DesktopBadgePill(
+                                text = "Queued",
+                                containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+                                contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                                fontWeight = FontWeight.Medium,
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                            )
                         }
                         if (index < plannedTrackers.lastIndex) {
                             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.2f))
@@ -469,38 +463,30 @@ fun SettingsAccounts(
                         horizontalArrangement = Arrangement.SpaceBetween,
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
-                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                Text(
-                                    text = "Torbox Cloud Engine",
-                                    style = MaterialTheme.typography.titleMedium,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = MaterialTheme.colorScheme.onSurface,
-                                )
+                            DesktopTitleBadgeRow(
+                                title = "Torbox Cloud Engine",
+                                titleStyle = MaterialTheme.typography.titleMedium,
+                                titleFontWeight = FontWeight.SemiBold,
+                                spacing = 8.dp,
+                            ) {
                                 if (torboxApiKey.isNotBlank()) {
-                                    Surface(
+                                    DesktopBadgePill(
+                                        text = "Connected • ${torboxState.user?.planName ?: "Active"}",
+                                        containerColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.2f),
+                                        contentColor = MaterialTheme.colorScheme.primary,
                                         shape = RoundedCornerShape(4.dp),
-                                        color = MaterialTheme.colorScheme.primary.copy(alpha = 0.2f),
-                                    ) {
-                                        Text(
-                                            text = "Connected • ${torboxState.user?.planName ?: "Active"}",
-                                            style = MaterialTheme.typography.labelSmall,
-                                            fontWeight = FontWeight.Bold,
-                                            color = MaterialTheme.colorScheme.primary,
-                                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
-                                        )
-                                    }
+                                        fontWeight = FontWeight.Bold,
+                                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp),
+                                    )
                                 } else {
-                                    Surface(
+                                    DesktopBadgePill(
+                                        text = "Not Connected",
+                                        containerColor = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.1f),
+                                        contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
                                         shape = RoundedCornerShape(4.dp),
-                                        color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.1f),
-                                    ) {
-                                        Text(
-                                            text = "Not Connected",
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
-                                        )
-                                    }
+                                        fontWeight = FontWeight.Medium,
+                                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp),
+                                    )
                                 }
                             }
 

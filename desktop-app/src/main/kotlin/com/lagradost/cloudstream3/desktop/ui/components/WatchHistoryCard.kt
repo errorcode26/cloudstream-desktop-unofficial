@@ -279,22 +279,19 @@ fun WatchHistoryCard(
 
             // Top-left provider branding (if enabled in appearance settings)
             if (onReLink != null) {
-                Surface(
-                    shape = RoundedCornerShape(4.dp),
-                    color = Color(0xFFE65100).copy(alpha = 0.9f),
+                DesktopBadgePill(
+                    text = "Source missing",
+                    containerColor = Color(0xFFE65100).copy(alpha = 0.9f),
+                    contentColor = Color.White,
                     border = BorderStroke(1.dp, Color(0xFFFFA726).copy(alpha = 0.6f)),
+                    shape = RoundedCornerShape(4.dp),
+                    fontSize = 10.sp,
+                    fontWeight = FontWeight.Bold,
+                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp),
                     modifier = Modifier
                         .align(Alignment.TopStart)
                         .padding(12.dp),
-                ) {
-                    Text(
-                        text = "Source missing",
-                        color = Color.White,
-                        fontSize = 10.sp,
-                        fontWeight = FontWeight.Bold,
-                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
-                    )
-                }
+                )
             } else if (provider != null && !effectiveCleanMode && effectiveBadgeMode != ProviderBadgeDisplayMode.HIDDEN) {
                 Box(
                     modifier = Modifier
@@ -345,6 +342,9 @@ fun WatchHistoryCard(
                                     fontSize = 9.sp,
                                     fontWeight = FontWeight.Bold,
                                     letterSpacing = 0.5.sp,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                    overflow = TextOverflow.Ellipsis,
                                 )
                             }
                         }
@@ -370,6 +370,8 @@ fun WatchHistoryCard(
                         fontSize = 9.sp,
                         fontWeight = FontWeight.ExtraBold,
                         letterSpacing = 0.6.sp,
+                        maxLines = 1,
+                        softWrap = false,
                         modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.5.dp),
                     )
                 }
@@ -725,6 +727,8 @@ fun WatchHistoryCardDetailed(
                             fontSize = 8.5.sp,
                             fontWeight = FontWeight.ExtraBold,
                             letterSpacing = 0.6.sp,
+                            maxLines = 1,
+                            softWrap = false,
                             modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp),
                         )
                     }

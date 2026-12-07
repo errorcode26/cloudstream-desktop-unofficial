@@ -11,7 +11,6 @@ dependencies {
     implementation(libs.kotlinx.serialization.json)
     implementation("org.slf4j:slf4j-api:2.0.16")
     implementation("ch.qos.logback:logback-classic:1.5.12")
-    implementation("org.bouncycastle:bcprov-jdk18on:1.80")
 
     testImplementation(kotlin("test"))
     testImplementation(libs.kotlinx.coroutines.test)

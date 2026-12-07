@@ -11,12 +11,35 @@ open class SafeComputeClassWriter(
     reader: ClassReader? = null,
     flags: Int = COMPUTE_FRAMES or COMPUTE_MAXS,
     private val classLoader: ClassLoader = SafeComputeClassWriter::class.java.classLoader,
+    private val typeCache: MutableMap<String, Any>? = null,
+    private val commonSuperCache: MutableMap<String, String>? = null,
 ) : ClassWriter(reader, flags) {
+
+    private companion object {
+        val MISSING_CLASS = Any()
+    }
 
     public override fun getCommonSuperClass(type1: String, type2: String): String {
         if (type1 == type2) return type1
         if (type1 == "java/lang/Object" || type2 == "java/lang/Object") return "java/lang/Object"
 
+        val pairKey = if (commonSuperCache != null) {
+            if (type1 <= type2) "$type1|$type2" else "$type2|$type1"
+        } else {
+            null
+        }
+        if (pairKey != null) {
+            commonSuperCache?.get(pairKey)?.let { return it }
+        }
+
+        val resolved = resolveCommonSuperClass(type1, type2)
+        if (pairKey != null) {
+            commonSuperCache?.put(pairKey, resolved)
+        }
+        return resolved
+    }
+
+    private fun resolveCommonSuperClass(type1: String, type2: String): String {
         val class1 = tryLoadClass(type1)
         val class2 = tryLoadClass(type2)
 
@@ -51,8 +74,11 @@ open class SafeComputeClassWriter(
     }
 
     private fun tryLoadClass(internalName: String): Class<*>? {
+        typeCache?.get(internalName)?.let { cached ->
+            return cached as? Class<*>
+        }
         val fqcn = internalName.replace('/', '.')
-        return try {
+        val loaded = try {
             Class.forName(fqcn, false, classLoader)
         } catch (_: Throwable) {
             try {
@@ -61,5 +87,7 @@ open class SafeComputeClassWriter(
                 null
             }
         }
+        typeCache?.put(internalName, loaded ?: MISSING_CLASS)
+        return loaded
     }
 }

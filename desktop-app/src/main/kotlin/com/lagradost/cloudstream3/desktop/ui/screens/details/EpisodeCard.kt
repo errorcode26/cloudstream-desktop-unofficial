@@ -450,6 +450,8 @@ fun EpisodeCard(
                                     fontWeight = FontWeight.Bold,
                                     letterSpacing = 0.3.sp,
                                 ),
+                                maxLines = 1,
+                                softWrap = false,
                             )
                         }
                     }
@@ -525,6 +527,8 @@ fun EpisodeCard(
                                         fontWeight = FontWeight.Bold,
                                     ),
                                     color = Color(0xFFFFB74D),
+                                    maxLines = 1,
+                                    softWrap = false,
                                 )
                             }
                         }
@@ -609,6 +613,8 @@ fun EpisodeCard(
                                 fontWeight = FontWeight.Medium,
                             ),
                             color = Color.White.copy(alpha = 0.65f),
+                            maxLines = 1,
+                            softWrap = false,
                         )
                     } else {
                         Spacer(modifier = Modifier.width(1.dp))
@@ -622,6 +628,8 @@ fun EpisodeCard(
                                 fontWeight = FontWeight.Medium,
                             ),
                             color = Color.White.copy(alpha = 0.55f),
+                            maxLines = 1,
+                            softWrap = false,
                         )
                     }
                 }

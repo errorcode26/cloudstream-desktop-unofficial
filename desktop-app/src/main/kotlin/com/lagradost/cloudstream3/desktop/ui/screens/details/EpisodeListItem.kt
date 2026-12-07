@@ -31,6 +31,7 @@ import androidx.compose.ui.unit.sp
 import coil3.compose.AsyncImage
 import coil3.request.crossfade
 import com.lagradost.cloudstream3.*
+import com.lagradost.cloudstream3.desktop.ui.components.DesktopBadgePill
 import com.lagradost.cloudstream3.desktop.ui.components.collectIsKeyboardFocusedAsState
 import com.lagradost.cloudstream3.desktop.ui.components.desktopFocusableCard
 import com.lagradost.cloudstream3.desktop.ui.components.shimmerBackground
@@ -320,6 +321,8 @@ fun EpisodeListItem(
                                         fontSize = 11.5.sp,
                                         fontWeight = FontWeight.Bold,
                                     ),
+                                    maxLines = 1,
+                                    softWrap = false,
                                 )
                             }
                         }
@@ -388,18 +391,16 @@ fun EpisodeListItem(
                         itemVerticalAlignment = Alignment.CenterVertically,
                     ) {
                         if (epLabel != null) {
-                            Surface(
-                                shape = RoundedCornerShape(6.dp),
-                                color = heroColor.copy(alpha = 0.14f),
+                            DesktopBadgePill(
+                                text = epLabel,
+                                containerColor = heroColor.copy(alpha = 0.14f),
+                                contentColor = heroColor,
                                 border = BorderStroke(0.75.dp, heroColor.copy(alpha = 0.35f)),
-                            ) {
-                                Text(
-                                    text = epLabel,
-                                    style = MaterialTheme.typography.labelMedium.copy(fontSize = 12.5.sp, fontWeight = FontWeight.Bold),
-                                    color = heroColor,
-                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
-                                )
-                            }
+                                style = MaterialTheme.typography.labelMedium,
+                                fontSize = 12.5.sp,
+                                fontWeight = FontWeight.Bold,
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                            )
                         }
                         if (runTimeStr != null) {
                             if (epLabel != null) {

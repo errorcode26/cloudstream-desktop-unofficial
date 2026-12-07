@@ -96,7 +96,9 @@ import com.lagradost.cloudstream3.desktop.ui.DesktopDimens
 import com.lagradost.cloudstream3.desktop.ui.components.AppDropdownMenu
 import com.lagradost.cloudstream3.desktop.ui.components.AppToastManager
 import com.lagradost.cloudstream3.desktop.ui.components.CloudstreamAlertDialog
+import com.lagradost.cloudstream3.desktop.ui.components.DesktopBadgePill
 import com.lagradost.cloudstream3.desktop.ui.components.DesktopButton
+import com.lagradost.cloudstream3.desktop.ui.components.DesktopChipFlowRow
 import com.lagradost.cloudstream3.desktop.ui.components.DesktopDrilldownScaffold
 import com.lagradost.cloudstream3.desktop.ui.components.DesktopOutlinedButton
 import com.lagradost.cloudstream3.desktop.ui.components.DesktopTextButton
@@ -346,25 +348,20 @@ fun MangaDetailsScreen(
                                     overflow = TextOverflow.Ellipsis,
                                 )
 
-                                Row(
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
+                                DesktopChipFlowRow(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalSpacing = 6.dp,
+                                    verticalSpacing = 6.dp,
                                 ) {
-                                    Surface(
-                                        shape = RoundedCornerShape(6.dp),
-                                        color = MaterialTheme.colorScheme.primary.copy(alpha = 0.14f),
+                                    DesktopBadgePill(
+                                        text = state.sourceName,
+                                        containerColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.14f),
+                                        contentColor = MaterialTheme.colorScheme.primary,
                                         border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.30f)),
-                                    ) {
-                                        Text(
-                                            text = state.sourceName,
-                                            fontSize = 11.sp,
-                                            color = MaterialTheme.colorScheme.primary,
-                                            fontWeight = FontWeight.SemiBold,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
-                                        )
-                                    }
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 3.dp),
+                                    )
 
                                     StatusBadge(status = state.manga.status)
                                 }
@@ -516,18 +513,15 @@ fun MangaDetailsScreen(
                                 verticalArrangement = Arrangement.spacedBy(6.dp),
                             ) {
                                 genres.forEach { tag ->
-                                    Surface(
-                                        shape = RoundedCornerShape(6.dp),
-                                        color = theme.SurfaceElevated.copy(alpha = 0.80f),
+                                    DesktopBadgePill(
+                                        text = tag,
+                                        containerColor = theme.SurfaceElevated.copy(alpha = 0.80f),
+                                        contentColor = theme.TextPrimary,
                                         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.22f)),
-                                    ) {
-                                        Text(
-                                            text = tag,
-                                            fontSize = 11.sp,
-                                            color = theme.TextPrimary,
-                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-                                        )
-                                    }
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.Normal,
+                                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                                    )
                                 }
                             }
                         }
@@ -557,19 +551,15 @@ fun MangaDetailsScreen(
                                     verticalArrangement = Arrangement.spacedBy(6.dp),
                                 ) {
                                     parsedDescription.trackers.forEach { trackerName ->
-                                        Surface(
-                                            shape = RoundedCornerShape(6.dp),
-                                            color = MaterialTheme.colorScheme.secondary.copy(alpha = 0.12f),
+                                        DesktopBadgePill(
+                                            text = trackerName,
+                                            containerColor = MaterialTheme.colorScheme.secondary.copy(alpha = 0.12f),
+                                            contentColor = MaterialTheme.colorScheme.secondary,
                                             border = BorderStroke(1.dp, MaterialTheme.colorScheme.secondary.copy(alpha = 0.28f)),
-                                        ) {
-                                            Text(
-                                                text = trackerName,
-                                                fontSize = 10.sp,
-                                                color = MaterialTheme.colorScheme.secondary,
-                                                fontWeight = FontWeight.Medium,
-                                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
-                                            )
-                                        }
+                                            fontSize = 10.sp,
+                                            fontWeight = FontWeight.Medium,
+                                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 3.dp),
+                                        )
                                     }
                                 }
                             }
@@ -613,35 +603,29 @@ fun MangaDetailsScreen(
                             )
 
                             if (readCount > 0) {
-                                Surface(
+                                DesktopBadgePill(
+                                    text = "$readCount read",
+                                    containerColor = theme.SurfaceElevated.copy(alpha = 0.72f),
+                                    contentColor = theme.TextMuted,
                                     shape = RoundedCornerShape(8.dp),
-                                    color = theme.SurfaceElevated.copy(alpha = 0.72f),
                                     border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.24f)),
-                                ) {
-                                    Text(
-                                        text = "$readCount read",
-                                        fontSize = 11.sp,
-                                        color = theme.TextMuted,
-                                        fontWeight = FontWeight.Medium,
-                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
-                                    )
-                                }
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 3.dp),
+                                )
                             }
 
                             if (downloadedCount > 0 || state.isOfflineFallback) {
-                                Surface(
+                                DesktopBadgePill(
+                                    text = if (state.isOfflineFallback) "Offline Mode • $downloadedCount ch" else "$downloadedCount offline",
+                                    containerColor = Color(0xFF10B981).copy(alpha = 0.14f),
+                                    contentColor = Color(0xFF10B981),
                                     shape = RoundedCornerShape(8.dp),
-                                    color = Color(0xFF10B981).copy(alpha = 0.14f),
                                     border = BorderStroke(1.dp, Color(0xFF10B981).copy(alpha = 0.35f)),
-                                ) {
-                                    Text(
-                                        text = if (state.isOfflineFallback) "Offline Mode • $downloadedCount ch" else "$downloadedCount offline",
-                                        fontSize = 11.sp,
-                                        color = Color(0xFF10B981),
-                                        fontWeight = FontWeight.SemiBold,
-                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
-                                    )
-                                }
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 3.dp),
+                                )
                             }
 
                             val lastReadIndex = remember(filteredChapters, state.readingProgress) {
@@ -649,42 +633,28 @@ fun MangaDetailsScreen(
                                 filteredChapters.indexOfFirst { it.url == targetUrl }
                             }
                             if (lastReadIndex >= 0) {
-                                Surface(
+                                DesktopBadgePill(
+                                    text = "Jump to Current",
+                                    containerColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.14f),
+                                    contentColor = MaterialTheme.colorScheme.primary,
                                     shape = RoundedCornerShape(8.dp),
-                                    color = MaterialTheme.colorScheme.primary.copy(alpha = 0.14f),
                                     border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)),
-                                    modifier = Modifier
-                                        .clip(RoundedCornerShape(8.dp))
-                                        .pointerHoverIcon(PointerIcon.Hand)
-                                        .clickable {
-                                            coroutineScope.launch {
-                                                when (state.chapterViewMode) {
-                                                    MangaChapterViewMode.LIST -> chapterListState.animateScrollToItem(lastReadIndex)
-                                                    MangaChapterViewMode.CARDS, MangaChapterViewMode.COMPACT ->
-                                                        chapterGridState.animateScrollToItem(lastReadIndex)
-                                                }
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    leadingIcon = Icons.Default.MyLocation,
+                                    leadingIconSize = 13.dp,
+                                    itemSpacing = 4.dp,
+                                    contentPadding = PaddingValues(horizontal = 9.dp, vertical = 4.dp),
+                                    onClick = {
+                                        coroutineScope.launch {
+                                            when (state.chapterViewMode) {
+                                                MangaChapterViewMode.LIST -> chapterListState.animateScrollToItem(lastReadIndex)
+                                                MangaChapterViewMode.CARDS, MangaChapterViewMode.COMPACT ->
+                                                    chapterGridState.animateScrollToItem(lastReadIndex)
                                             }
-                                        },
-                                ) {
-                                    Row(
-                                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
-                                        horizontalArrangement = Arrangement.spacedBy(4.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                    ) {
-                                        Icon(
-                                            Icons.Default.MyLocation,
-                                            contentDescription = null,
-                                            tint = MaterialTheme.colorScheme.primary,
-                                            modifier = Modifier.size(13.dp),
-                                        )
-                                        Text(
-                                            "Jump to Current",
-                                            fontSize = 11.sp,
-                                            fontWeight = FontWeight.SemiBold,
-                                            color = MaterialTheme.colorScheme.primary,
-                                        )
-                                    }
-                                }
+                                        }
+                                    },
+                                )
                             }
                         }
 
@@ -1043,29 +1013,24 @@ private fun StatusBadge(status: Int) {
         6 -> "On Hiatus" to Color(0xFFF59E0B)
         else -> "Unknown" to theme.TextMuted
     }
-    Surface(
-        shape = RoundedCornerShape(6.dp),
-        color = theme.SurfaceElevated.copy(alpha = 0.85f),
+    DesktopBadgePill(
+        text = label,
+        containerColor = theme.SurfaceElevated.copy(alpha = 0.85f),
+        contentColor = theme.TextPrimary,
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.22f)),
-    ) {
-        Row(
-            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
-            horizontalArrangement = Arrangement.spacedBy(5.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
+        fontSize = 11.sp,
+        fontWeight = FontWeight.Medium,
+        itemSpacing = 5.dp,
+        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 3.dp),
+        leadingContent = {
             Box(
                 modifier = Modifier
                     .size(6.dp)
                     .clip(CircleShape)
                     .background(dotColor),
             )
-            Text(
-                text = label,
-                fontSize = 11.sp,
-                fontWeight = FontWeight.Medium,
-            )
-        }
-    }
+        },
+    )
 }
 
 @Composable

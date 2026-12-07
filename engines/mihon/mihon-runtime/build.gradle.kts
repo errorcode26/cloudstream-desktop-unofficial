@@ -43,7 +43,6 @@ dependencies {
     implementation("de.femtopedia.dex2jar:dex-translator:2.4.39")
     implementation("de.femtopedia.dex2jar:dex-tools:2.4.39")
     implementation("net.dongliu:apk-parser:2.6.10")
-    implementation("org.bouncycastle:bcprov-jdk18on:1.80")
 
     testImplementation(kotlin("test"))
     testImplementation(libs.kotlinx.coroutines.test)

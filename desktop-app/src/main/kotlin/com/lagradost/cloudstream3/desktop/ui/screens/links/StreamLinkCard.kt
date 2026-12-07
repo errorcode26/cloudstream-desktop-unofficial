@@ -37,6 +37,8 @@ import com.lagradost.cloudstream3.desktop.ui.badges.BadgeManager
 import com.lagradost.cloudstream3.desktop.ui.badges.StreamTechTagExtractor
 import com.lagradost.cloudstream3.desktop.ui.badges.TechTag
 import com.lagradost.cloudstream3.desktop.ui.badges.TechTagType
+import com.lagradost.cloudstream3.desktop.ui.components.DesktopBadgePill
+import com.lagradost.cloudstream3.desktop.ui.components.DesktopChipFlowRow
 import com.lagradost.cloudstream3.desktop.ui.components.DesktopUi
 import com.lagradost.cloudstream3.desktop.ui.components.collectIsKeyboardFocusedAsState
 import com.lagradost.cloudstream3.desktop.ui.components.desktopInteractiveFocus
@@ -132,6 +134,8 @@ private fun StreamActionIconButton(
                     style = MaterialTheme.typography.labelSmall,
                     color = Color.White,
                     fontWeight = FontWeight.Medium,
+                    maxLines = 1,
+                    softWrap = false,
                 )
             }
         },
@@ -373,41 +377,33 @@ fun StreamLinkCard(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(7.dp),
+                DesktopChipFlowRow(
+                    horizontalSpacing = 7.dp,
+                    verticalSpacing = 4.dp,
                     modifier = Modifier.weight(1f, fill = false),
                 ) {
-                    // Quality Badge
-                    Surface(
-                        shape = RoundedCornerShape(6.dp),
-                        color = qualityContainerColor,
+                    DesktopBadgePill(
+                        text = qualityBadgeText,
+                        containerColor = qualityContainerColor,
+                        contentColor = qualityTextColor,
                         border = BorderStroke(1.dp, qualityBorderColor),
-                    ) {
-                        Text(
-                            text = qualityBadgeText,
-                            color = qualityTextColor,
-                            style = MaterialTheme.typography.labelSmall.copy(
-                                fontSize = 11.5.sp,
-                                fontWeight = FontWeight.Bold,
-                                letterSpacing = 0.5.sp,
-                            ),
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.5.dp),
-                        )
-                    }
+                        fontSize = 11.5.sp,
+                        fontWeight = FontWeight.Bold,
+                        letterSpacing = 0.5.sp,
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 3.5.dp),
+                    )
 
-                    // Addon / Source Badge
                     val effectiveSource = addonSource ?: providerName
                     if (effectiveSource != null) {
-                        Surface(
-                            shape = RoundedCornerShape(6.dp),
-                            color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.45f),
+                        DesktopBadgePill(
+                            text = effectiveSource,
+                            containerColor = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.45f),
+                            contentColor = MaterialTheme.colorScheme.secondary,
                             border = BorderStroke(1.dp, MaterialTheme.colorScheme.secondary.copy(alpha = 0.35f)),
-                        ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp),
-                            ) {
+                            fontWeight = FontWeight.Bold,
+                            itemSpacing = 5.dp,
+                            contentPadding = PaddingValues(horizontal = 7.dp, vertical = 3.dp),
+                            leadingContent = {
                                 if (sourceLogoUrl != null) {
                                     AsyncImage(
                                         model = sourceLogoUrl,
@@ -425,81 +421,46 @@ fun StreamLinkCard(
                                         modifier = Modifier.size(12.dp),
                                     )
                                 }
-                                Spacer(modifier = Modifier.width(5.dp))
-                                Text(
-                                    text = effectiveSource,
-                                    color = MaterialTheme.colorScheme.secondary,
-                                    style = MaterialTheme.typography.labelSmall,
-                                    fontWeight = FontWeight.Bold,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                            }
-                        }
-                    }
-
-                    // Format Badge
-                    val isTorrentBadge = formatTag == "TORRENT"
-                    val isP2pOff = isTorrentBadge && !isP2pEnabled
-                    Surface(
-                        shape = RoundedCornerShape(6.dp),
-                        color = if (isP2pOff) Color(0xFFF59E0B).copy(alpha = 0.2f) else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
-                        border = BorderStroke(1.dp, if (isP2pOff) Color(0xFFF59E0B).copy(alpha = 0.4f) else DesktopUi.Divider.copy(alpha = 0.3f)),
-                    ) {
-                        Text(
-                            text = if (isP2pOff) "TORRENT • P2P OFF" else formatTag,
-                            color = if (isP2pOff) Color(0xFFF59E0B) else MaterialTheme.colorScheme.onSurfaceVariant,
-                            style = MaterialTheme.typography.labelSmall,
-                            fontWeight = if (isP2pOff) FontWeight.Bold else FontWeight.SemiBold,
-                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp),
+                            },
                         )
                     }
 
-                    // Host / Server Tag (if different from addon source)
+                    val isTorrentBadge = formatTag == "TORRENT"
+                    val isP2pOff = isTorrentBadge && !isP2pEnabled
+                    DesktopBadgePill(
+                        text = if (isP2pOff) "TORRENT • P2P OFF" else formatTag,
+                        containerColor = if (isP2pOff) Color(0xFFF59E0B).copy(alpha = 0.2f) else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
+                        contentColor = if (isP2pOff) Color(0xFFF59E0B) else MaterialTheme.colorScheme.onSurfaceVariant,
+                        border = BorderStroke(1.dp, if (isP2pOff) Color(0xFFF59E0B).copy(alpha = 0.4f) else DesktopUi.Divider.copy(alpha = 0.3f)),
+                        fontWeight = if (isP2pOff) FontWeight.Bold else FontWeight.SemiBold,
+                        contentPadding = PaddingValues(horizontal = 7.dp, vertical = 3.dp),
+                    )
+
                     if (hostSource.isNotBlank() && !hostSource.equals(addonSource, ignoreCase = true)) {
-                        Surface(
-                            shape = RoundedCornerShape(6.dp),
-                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f),
-                        ) {
-                            Text(
-                                text = hostSource,
-                                color = DesktopUi.TextMuted,
-                                style = MaterialTheme.typography.labelSmall,
-                                fontWeight = FontWeight.Medium,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp),
-                            )
-                        }
+                        DesktopBadgePill(
+                            text = hostSource,
+                            containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f),
+                            contentColor = DesktopUi.TextMuted,
+                            fontWeight = FontWeight.Medium,
+                            contentPadding = PaddingValues(horizontal = 7.dp, vertical = 3.dp),
+                        )
                     }
                 }
 
-                // If currently playing, show animated/styled PLAYING indicator
                 if (isPlaying) {
-                    Surface(
-                        shape = RoundedCornerShape(6.dp),
-                        color = MaterialTheme.colorScheme.primary.copy(alpha = 0.25f),
+                    Spacer(modifier = Modifier.width(8.dp))
+                    DesktopBadgePill(
+                        text = "PLAYING",
+                        containerColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.25f),
+                        contentColor = MaterialTheme.colorScheme.primary,
                         border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.55f)),
-                    ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
-                        ) {
-                            Icon(
-                                Icons.Default.PlayArrow,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.size(13.dp),
-                            )
-                            Spacer(modifier = Modifier.width(3.dp))
-                            Text(
-                                text = "PLAYING",
-                                color = MaterialTheme.colorScheme.primary,
-                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
-                                fontWeight = FontWeight.Bold,
-                            )
-                        }
-                    }
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.Bold,
+                        leadingIcon = Icons.Default.PlayArrow,
+                        leadingIconSize = 13.dp,
+                        itemSpacing = 3.dp,
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 3.dp),
+                    )
                 }
             }
 
@@ -534,9 +495,9 @@ fun StreamLinkCard(
                 }
             }
             if (structuredTags.isNotEmpty()) {
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
+                DesktopChipFlowRow(
+                    horizontalSpacing = 6.dp,
+                    verticalSpacing = 4.dp,
                     modifier = Modifier.fillMaxWidth(),
                 ) {
                     structuredTags.take(6).forEach { tag ->
@@ -558,22 +519,17 @@ fun StreamLinkCard(
                                 TechTagType.HDR -> Triple(Color(0xFF332614).copy(alpha = 0.85f), Color(0xFFB47D1E).copy(alpha = 0.50f), Color(0xFFFBBF24))
                                 TechTagType.AUDIO -> Triple(Color(0xFF142E35).copy(alpha = 0.85f), Color(0xFF1E7582).copy(alpha = 0.50f), Color(0xFF22D3EE))
                             }
-                            Surface(
-                                shape = RoundedCornerShape(5.dp),
-                                color = bgColor,
+                            DesktopBadgePill(
+                                text = tag.text,
+                                containerColor = bgColor,
+                                contentColor = textColor,
                                 border = BorderStroke(1.dp, borderColor),
-                            ) {
-                                Text(
-                                    text = tag.text,
-                                    color = textColor,
-                                    style = MaterialTheme.typography.labelSmall.copy(
-                                        fontSize = 11.sp,
-                                        fontWeight = FontWeight.SemiBold,
-                                        letterSpacing = 0.3.sp,
-                                    ),
-                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
-                                )
-                            }
+                                shape = RoundedCornerShape(5.dp),
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                letterSpacing = 0.3.sp,
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 3.dp),
+                            )
                         }
                     }
                 }
@@ -587,22 +543,16 @@ fun StreamLinkCard(
             ) {
                 // Size Badge (only shown if not already present in details line)
                 if (cleanSize != null && !hasSizeInDetails) {
-                    Surface(
-                        shape = RoundedCornerShape(6.dp),
-                        color = Color(0xFF1E1E1E),
+                    DesktopBadgePill(
+                        text = "SIZE $cleanSize",
+                        containerColor = Color(0xFF1E1E1E),
+                        contentColor = Color.White,
                         border = BorderStroke(1.dp, Color.White.copy(alpha = 0.15f)),
-                    ) {
-                        Text(
-                            text = "SIZE $cleanSize",
-                            color = Color.White,
-                            style = MaterialTheme.typography.labelSmall.copy(
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.Bold,
-                                letterSpacing = 0.5.sp,
-                            ),
-                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
-                        )
-                    }
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold,
+                        letterSpacing = 0.5.sp,
+                        contentPadding = PaddingValues(horizontal = 9.dp, vertical = 4.dp),
+                    )
                 } else {
                     Spacer(modifier = Modifier.width(1.dp))
                 }

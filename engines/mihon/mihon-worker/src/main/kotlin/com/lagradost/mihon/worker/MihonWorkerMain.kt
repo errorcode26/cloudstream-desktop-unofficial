@@ -28,7 +28,6 @@ import java.io.OutputStream
 import java.io.OutputStreamWriter
 import java.net.URLConnection
 import java.nio.charset.StandardCharsets
-import java.security.Security
 
 /**
  * Headless entrypoint executing exclusively inside an isolated Windows AppContainer and Job Object.
@@ -43,7 +42,6 @@ object MihonWorkerMain {
         System.setProperty("mihon.sandbox.worker", "true")
         System.setProperty("java.util.prefs.PreferencesFactory", NoOpPreferencesFactory::class.java.name)
         runCatching { URLConnection.setDefaultUseCaches("jar", false) }
-        runCatching { Security.addProvider(org.bouncycastle.jce.provider.BouncyCastleProvider()) }
 
         val rawStdout = System.out
         System.setOut(System.err)

@@ -32,6 +32,7 @@ import com.lagradost.cloudstream3.MainAPI
 import com.lagradost.cloudstream3.TvType
 import com.lagradost.cloudstream3.desktop.repo.ActiveProviderRepository
 import com.lagradost.cloudstream3.desktop.torrent.DesktopTorrentEngine
+import com.lagradost.cloudstream3.desktop.ui.components.DesktopBadgePill
 import com.lagradost.cloudstream3.desktop.ui.components.desktopInteractiveFocus
 
 @Composable
@@ -260,6 +261,7 @@ internal fun HomeAdvancedFeedView(
                                         style = MaterialTheme.typography.bodyLarge,
                                         fontWeight = FontWeight.Medium,
                                         maxLines = 1,
+                                        softWrap = false,
                                         overflow = TextOverflow.Ellipsis,
                                         modifier = Modifier.weight(1f, fill = false),
                                     )
@@ -270,29 +272,25 @@ internal fun HomeAdvancedFeedView(
                                             style = MaterialTheme.typography.labelSmall,
                                             color = MaterialTheme.colorScheme.primary,
                                             maxLines = 1,
+                                            softWrap = false,
                                             overflow = TextOverflow.Ellipsis,
-                                            modifier = Modifier.weight(1f, fill = false),
                                         )
                                     }
                                 }
                                 Row(verticalAlignment = Alignment.CenterVertically) {
-                                    Text("${provider.mainPage.size} catalogs available", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    Text("${provider.mainPage.size} catalogs available", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                     if (DesktopTorrentEngine.isTorrentProvider(provider)) {
                                         val isHybrid = DesktopTorrentEngine.isHybridTorrentProvider(provider)
                                         Spacer(modifier = Modifier.width(6.dp))
-                                        Surface(
+                                        DesktopBadgePill(
+                                            text = if (isHybrid) "⚡ Hybrid" else "⚡ Torrent",
+                                            containerColor = (if (isHybrid) Color(0xFF2563EB) else Color(0xFFF59E0B)).copy(alpha = 0.2f),
+                                            contentColor = if (isHybrid) Color(0xFF60A5FA) else Color(0xFFF59E0B),
                                             shape = RoundedCornerShape(4.dp),
-                                            color = (if (isHybrid) Color(0xFF2563EB) else Color(0xFFF59E0B)).copy(alpha = 0.2f),
-                                        ) {
-                                            Text(
-                                                text = if (isHybrid) "⚡ Hybrid" else "⚡ Torrent",
-                                                style = MaterialTheme.typography.labelSmall,
-                                                color = if (isHybrid) Color(0xFF60A5FA) else Color(0xFFF59E0B),
-                                                fontWeight = FontWeight.Bold,
-                                                modifier = Modifier.padding(horizontal = 4.dp, vertical = 0.dp),
-                                                fontSize = 10.sp,
-                                            )
-                                        }
+                                            fontSize = 10.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            contentPadding = PaddingValues(horizontal = 4.dp, vertical = 0.dp),
+                                        )
                                     }
                                 }
                             }

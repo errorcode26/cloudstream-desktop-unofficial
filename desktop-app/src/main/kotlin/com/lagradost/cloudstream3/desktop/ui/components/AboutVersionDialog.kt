@@ -17,6 +17,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.lagradost.cloudstream3.desktop.AppConfig
+import com.lagradost.cloudstream3.desktop.ui.components.DesktopBadgePill
+import com.lagradost.cloudstream3.desktop.ui.components.DesktopTitleBadgeRow
 import com.lagradost.cloudstream3.desktop.updates.UnifiedUpdateManager
 import com.lagradost.common.logging.AppLogger
 import com.lagradost.common.platform.PlatformPaths
@@ -85,24 +87,24 @@ fun AboutVersionDialog(
                     }
 
                     Column {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        val isDev = channel == com.lagradost.cloudstream3.desktop.ReleaseChannel.DEV
+                        val isStable = channel == com.lagradost.cloudstream3.desktop.ReleaseChannel.STABLE
+                        DesktopTitleBadgeRow(
+                            title = "CS3 Desktop Client",
+                            titleStyle = MaterialTheme.typography.titleLarge,
+                            spacing = 8.dp,
                         ) {
-                            Text(
-                                text = "CS3 Desktop Client",
-                                style = MaterialTheme.typography.titleLarge,
-                                fontWeight = FontWeight.Bold,
-                                color = MaterialTheme.colorScheme.onSurface,
-                            )
-                            val isDev = channel == com.lagradost.cloudstream3.desktop.ReleaseChannel.DEV
-                            val isStable = channel == com.lagradost.cloudstream3.desktop.ReleaseChannel.STABLE
-                            Surface(
-                                shape = RoundedCornerShape(6.dp),
-                                color = when {
+                            DesktopBadgePill(
+                                text = channel.badgeText,
+                                containerColor = when {
                                     isDev -> MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.85f)
                                     isStable -> MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.85f)
                                     else -> MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.85f)
+                                },
+                                contentColor = when {
+                                    isDev -> MaterialTheme.colorScheme.onTertiaryContainer
+                                    isStable -> MaterialTheme.colorScheme.onPrimaryContainer
+                                    else -> MaterialTheme.colorScheme.onErrorContainer
                                 },
                                 border = BorderStroke(
                                     1.dp,
@@ -112,19 +114,9 @@ fun AboutVersionDialog(
                                         else -> MaterialTheme.colorScheme.error.copy(alpha = 0.5f)
                                     },
                                 ),
-                            ) {
-                                Text(
-                                    text = channel.badgeText,
-                                    style = MaterialTheme.typography.labelSmall,
-                                    fontWeight = FontWeight.Bold,
-                                    color = when {
-                                        isDev -> MaterialTheme.colorScheme.onTertiaryContainer
-                                        isStable -> MaterialTheme.colorScheme.onPrimaryContainer
-                                        else -> MaterialTheme.colorScheme.onErrorContainer
-                                    },
-                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
-                                )
-                            }
+                                fontWeight = FontWeight.Bold,
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                            )
                         }
                         Text(
                             text = "Installed: v${AppConfig.APP_VERSION}",

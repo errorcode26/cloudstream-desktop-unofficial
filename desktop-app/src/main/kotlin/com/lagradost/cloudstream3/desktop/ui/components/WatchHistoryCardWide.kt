@@ -281,6 +281,8 @@ fun WatchHistoryCardWide(
                                 fontSize = 8.5.sp,
                                 fontWeight = FontWeight.ExtraBold,
                                 letterSpacing = 0.6.sp,
+                                maxLines = 1,
+                                softWrap = false,
                                 modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp),
                             )
                         }
@@ -340,19 +342,16 @@ fun WatchHistoryCardWide(
                                     modifier = Modifier.fillMaxWidth(),
                                     verticalAlignment = Alignment.CenterVertically,
                                 ) {
-                                    Surface(
-                                        shape = RoundedCornerShape(4.dp),
-                                        color = Color(0xFFE65100).copy(alpha = 0.85f),
-                                        border = BorderStroke(1.dp, Color(0xFFFFA726).copy(alpha = 0.5f)),
-                                    ) {
-                                        Text(
+                                        DesktopBadgePill(
                                             text = "Source missing",
+                                            containerColor = Color(0xFFE65100).copy(alpha = 0.85f),
+                                            contentColor = Color.White,
+                                            border = BorderStroke(1.dp, Color(0xFFFFA726).copy(alpha = 0.5f)),
+                                            shape = RoundedCornerShape(4.dp),
                                             fontSize = 9.sp,
                                             fontWeight = FontWeight.Bold,
-                                            color = Color.White,
-                                            modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.5.dp),
+                                            contentPadding = PaddingValues(horizontal = 5.dp, vertical = 1.5.dp),
                                         )
-                                    }
                                 }
                             } else if (provider != null && !effectiveCleanMode && effectiveBadgeMode != ProviderBadgeDisplayMode.HIDDEN) {
                                 Row(
@@ -385,6 +384,9 @@ fun WatchHistoryCardWide(
                                                     fontSize = 9.sp,
                                                     fontWeight = FontWeight.Bold,
                                                     color = Color.White,
+                                                    maxLines = 1,
+                                                    softWrap = false,
+                                                    overflow = TextOverflow.Ellipsis,
                                                 )
                                             }
                                         }

@@ -68,6 +68,7 @@ import com.lagradost.cloudstream3.desktop.AppConfig
 import com.lagradost.cloudstream3.desktop.ui.components.AppToastManager
 import com.lagradost.cloudstream3.desktop.ui.components.BrandIcons
 import com.lagradost.cloudstream3.desktop.ui.components.DISCORD_INVITE_URL
+import com.lagradost.cloudstream3.desktop.ui.components.DesktopBadgePill
 import com.lagradost.cloudstream3.desktop.ui.components.DesktopButton
 import com.lagradost.cloudstream3.desktop.ui.components.DesktopOutlinedButton
 import com.lagradost.cloudstream3.desktop.ui.components.LocalDesktopTheme
@@ -954,22 +955,16 @@ private fun AboutBadgePill(
     borderColor: Color,
     modifier: Modifier = Modifier,
 ) {
-    Surface(
-        shape = RoundedCornerShape(6.dp),
-        color = containerColor,
+    DesktopBadgePill(
+        text = text,
+        containerColor = containerColor,
+        contentColor = contentColor,
         border = BorderStroke(1.dp, borderColor),
+        fontWeight = FontWeight.Bold,
+        letterSpacing = 0.45.sp,
+        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 3.dp),
         modifier = modifier,
-    ) {
-        Text(
-            text = text,
-            style = MaterialTheme.typography.labelSmall,
-            fontWeight = FontWeight.Bold,
-            letterSpacing = 0.45.sp,
-            color = contentColor,
-            maxLines = 1,
-            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
-        )
-    }
+    )
 }
 
 @Composable
@@ -977,20 +972,16 @@ private fun AboutRuntimeChip(
     text: String,
     modifier: Modifier = Modifier,
 ) {
-    Surface(
-        shape = RoundedCornerShape(8.dp),
-        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f),
+    DesktopBadgePill(
+        text = text,
+        containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f),
+        contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)),
+        shape = RoundedCornerShape(8.dp),
+        fontWeight = FontWeight.Medium,
+        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
         modifier = modifier,
-    ) {
-        Text(
-            text = text,
-            style = MaterialTheme.typography.labelSmall,
-            fontWeight = FontWeight.Medium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
-        )
-    }
+    )
 }
 
 @Composable
@@ -1423,20 +1414,15 @@ private fun AboutAttributionCard(
                 )
             }
 
-            Surface(
-                shape = RoundedCornerShape(6.dp),
-                color = MaterialTheme.colorScheme.surface.copy(alpha = 0.55f),
+            DesktopBadgePill(
+                text = entry.license,
+                containerColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.55f),
+                contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
                 border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)),
-            ) {
-                Text(
-                    text = entry.license,
-                    style = MaterialTheme.typography.labelSmall,
-                    fontFamily = FontFamily.Monospace,
-                    fontWeight = FontWeight.Medium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp),
-                )
-            }
+                style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
+                fontWeight = FontWeight.Medium,
+                contentPadding = PaddingValues(horizontal = 7.dp, vertical = 3.dp),
+            )
         }
     }
 }

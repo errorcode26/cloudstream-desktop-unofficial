@@ -20,6 +20,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.lagradost.cloudstream3.desktop.AppConfig
+import com.lagradost.cloudstream3.desktop.ui.components.DesktopBadgePill
+import com.lagradost.cloudstream3.desktop.ui.components.DesktopTitleBadgeRow
 import com.lagradost.cloudstream3.desktop.updates.GitHubApiRelease
 import com.lagradost.cloudstream3.desktop.updates.UnifiedUpdateManager
 import com.lagradost.common.logging.AppLogger
@@ -229,64 +231,40 @@ fun ReleaseHistoryDialog(
                                     horizontalArrangement = Arrangement.SpaceBetween,
                                 ) {
                                     Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
-                                        Row(
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        DesktopTitleBadgeRow(
+                                            title = release.name.orEmpty().ifBlank { release.tag_name },
+                                            titleStyle = MaterialTheme.typography.titleMedium,
+                                            spacing = 8.dp,
                                         ) {
-                                            Text(
-                                                text = release.name.orEmpty().ifBlank { release.tag_name },
-                                                style = MaterialTheme.typography.titleMedium,
-                                                fontWeight = FontWeight.Bold,
-                                                color = MaterialTheme.colorScheme.onSurface,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis,
-                                            )
-
-                                            // Badge
                                             when {
                                                 isCurrent -> {
-                                                    Surface(
-                                                        shape = RoundedCornerShape(6.dp),
-                                                        color = Color(0xFF2E7D32).copy(alpha = 0.15f),
+                                                    DesktopBadgePill(
+                                                        text = "INSTALLED",
+                                                        containerColor = Color(0xFF2E7D32).copy(alpha = 0.15f),
+                                                        contentColor = Color(0xFF2E7D32),
                                                         border = BorderStroke(1.dp, Color(0xFF2E7D32).copy(alpha = 0.5f)),
-                                                    ) {
-                                                        Text(
-                                                            text = "INSTALLED",
-                                                            style = MaterialTheme.typography.labelSmall,
-                                                            fontWeight = FontWeight.Bold,
-                                                            color = Color(0xFF2E7D32),
-                                                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
-                                                        )
-                                                    }
+                                                        fontWeight = FontWeight.Bold,
+                                                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp),
+                                                    )
                                                 }
                                                 isNewer -> {
-                                                    Surface(
-                                                        shape = RoundedCornerShape(6.dp),
-                                                        color = MaterialTheme.colorScheme.primary.copy(alpha = 0.15f),
+                                                    DesktopBadgePill(
+                                                        text = "NEWER",
+                                                        containerColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.15f),
+                                                        contentColor = MaterialTheme.colorScheme.primary,
                                                         border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.4f)),
-                                                    ) {
-                                                        Text(
-                                                            text = "NEWER",
-                                                            style = MaterialTheme.typography.labelSmall,
-                                                            fontWeight = FontWeight.Bold,
-                                                            color = MaterialTheme.colorScheme.primary,
-                                                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
-                                                        )
-                                                    }
+                                                        fontWeight = FontWeight.Bold,
+                                                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp),
+                                                    )
                                                 }
                                                 isOlder -> {
-                                                    Surface(
-                                                        shape = RoundedCornerShape(6.dp),
-                                                        color = MaterialTheme.colorScheme.outline.copy(alpha = 0.15f),
-                                                    ) {
-                                                        Text(
-                                                            text = "PREVIOUS",
-                                                            style = MaterialTheme.typography.labelSmall,
-                                                            fontWeight = FontWeight.Medium,
-                                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
-                                                        )
-                                                    }
+                                                    DesktopBadgePill(
+                                                        text = "PREVIOUS",
+                                                        containerColor = MaterialTheme.colorScheme.outline.copy(alpha = 0.15f),
+                                                        contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                        fontWeight = FontWeight.Medium,
+                                                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp),
+                                                    )
                                                 }
                                             }
                                         }

@@ -18,11 +18,14 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.lagradost.cloudstream3.desktop.ui.components.CloudstreamAlertDialog
 import com.lagradost.cloudstream3.desktop.ui.components.CloudstreamCustomDialog
+import com.lagradost.cloudstream3.desktop.ui.components.DesktopBadgePill
 import com.lagradost.cloudstream3.desktop.ui.components.DesktopButton
+import com.lagradost.cloudstream3.desktop.ui.components.DesktopChipFlowRow
 import com.lagradost.cloudstream3.desktop.ui.components.DesktopFilledTonalButton
 import com.lagradost.cloudstream3.desktop.ui.components.DesktopIconButton
 import com.lagradost.cloudstream3.desktop.ui.components.DesktopOutlinedButton
 import com.lagradost.cloudstream3.desktop.ui.components.DesktopTextButton
+import com.lagradost.cloudstream3.desktop.ui.components.DesktopTitleBadgeRow
 import com.lagradost.cloudstream3.desktop.ui.components.LocalDesktopTheme
 import com.lagradost.cloudstream3.desktop.ui.screens.settings.SettingsViewModel
 import com.lagradost.cloudstream3.desktop.ui.screens.settings.contract.SettingsUiEvent
@@ -195,30 +198,22 @@ fun ManageCookiesDialog(
                                                 horizontalArrangement = Arrangement.SpaceBetween,
                                                 verticalAlignment = Alignment.CenterVertically,
                                             ) {
-                                                Row(
-                                                    verticalAlignment = Alignment.CenterVertically,
-                                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                                DesktopTitleBadgeRow(
+                                                    title = domain,
+                                                    titleStyle = MaterialTheme.typography.titleMedium,
+                                                    titleColor = desktopColors.TextPrimary,
+                                                    spacing = 8.dp,
+                                                    modifier = Modifier.weight(1f),
                                                 ) {
-                                                    Text(
-                                                        text = domain,
-                                                        style = MaterialTheme.typography.titleMedium,
-                                                        fontWeight = FontWeight.Bold,
-                                                        color = desktopColors.TextPrimary,
-                                                    )
-
                                                     if (hasClearance) {
-                                                        Surface(
-                                                            color = Color(0xFF1B5E20).copy(alpha = 0.25f),
-                                                            shape = RoundedCornerShape(6.dp),
+                                                        DesktopBadgePill(
+                                                            text = "Clearance Active",
+                                                            containerColor = Color(0xFF1B5E20).copy(alpha = 0.25f),
+                                                            contentColor = Color(0xFF81C784),
                                                             border = BorderStroke(1.dp, Color(0xFF4CAF50).copy(alpha = 0.5f)),
-                                                        ) {
-                                                            Text(
-                                                                text = "Clearance Active",
-                                                                style = MaterialTheme.typography.labelSmall,
-                                                                color = Color(0xFF81C784),
-                                                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
-                                                            )
-                                                        }
+                                                            fontWeight = FontWeight.Normal,
+                                                            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp),
+                                                        )
                                                     }
                                                 }
 
@@ -237,9 +232,10 @@ fun ManageCookiesDialog(
 
                                             Spacer(modifier = Modifier.height(8.dp))
 
-                                            Row(
+                                            DesktopChipFlowRow(
                                                 modifier = Modifier.fillMaxWidth(),
-                                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                                horizontalSpacing = 6.dp,
+                                                verticalSpacing = 6.dp,
                                             ) {
                                                 cookies.forEach { cookie ->
                                                     val isCf = cookie.name.equals("cf_clearance", ignoreCase = true)
@@ -247,21 +243,17 @@ fun ManageCookiesDialog(
                                                     val hoursLeft = ((cookie.expiresAt - now) / (1000 * 60 * 60)).coerceAtLeast(0)
                                                     val expiryLabel = if (cookie.expiresAt > now && hoursLeft < 10000) "${hoursLeft}h left" else "session"
 
-                                                    Surface(
-                                                        color = if (isCf) MaterialTheme.colorScheme.primary.copy(alpha = 0.15f) else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f),
-                                                        shape = RoundedCornerShape(6.dp),
+                                                    DesktopBadgePill(
+                                                        text = "${cookie.name} ($expiryLabel)",
+                                                        containerColor = if (isCf) MaterialTheme.colorScheme.primary.copy(alpha = 0.15f) else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f),
+                                                        contentColor = if (isCf) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
                                                         border = BorderStroke(
                                                             1.dp,
                                                             if (isCf) MaterialTheme.colorScheme.primary.copy(alpha = 0.4f) else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f),
                                                         ),
-                                                    ) {
-                                                        Text(
-                                                            text = "${cookie.name} ($expiryLabel)",
-                                                            style = MaterialTheme.typography.labelSmall,
-                                                            color = if (isCf) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                                                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 3.dp),
-                                                        )
-                                                    }
+                                                        fontWeight = FontWeight.Normal,
+                                                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 3.dp),
+                                                    )
                                                 }
                                             }
                                         }

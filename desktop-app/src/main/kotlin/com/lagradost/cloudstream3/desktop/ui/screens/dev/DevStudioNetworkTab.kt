@@ -25,6 +25,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.lagradost.cloudstream3.desktop.ui.components.DesktopBadgePill
 import com.lagradost.cloudstream3.desktop.ui.components.DesktopButton
 import com.lagradost.cloudstream3.desktop.ui.components.DesktopIconButton
 import com.lagradost.cloudstream3.desktop.ui.components.DesktopOutlinedButton
@@ -144,38 +145,32 @@ internal fun NetworkInspectorTabContent(
                     methods.forEach { m ->
                         val isSelected = state.networkMethodFilter == m
                         val label = m ?: "ALL"
-                        Surface(
-                            color = if (isSelected) DevAccentCyan.copy(alpha = 0.25f) else DevBgDark,
+                        DesktopBadgePill(
+                            text = label,
+                            containerColor = if (isSelected) DevAccentCyan.copy(alpha = 0.25f) else DevBgDark,
+                            contentColor = if (isSelected) DevAccentCyan else Color.LightGray,
                             shape = chipShape,
                             border = androidx.compose.foundation.BorderStroke(1.dp, if (isSelected) DevAccentCyan else DevBorderDark),
-                            modifier = Modifier.clickable { onEvent(DevStudioUiEvent.SelectNetworkMethodFilter(m)) },
-                        ) {
-                            Text(
-                                text = label,
-                                color = if (isSelected) DevAccentCyan else Color.LightGray,
-                                fontSize = 10.sp,
-                                fontWeight = FontWeight.Bold,
-                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
-                            )
-                        }
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.Bold,
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 3.dp),
+                            onClick = { onEvent(DevStudioUiEvent.SelectNetworkMethodFilter(m)) },
+                        )
                     }
 
                     Spacer(Modifier.width(8.dp))
 
-                    Surface(
-                        color = if (state.networkErrorsOnly) DevLevelError else DevBgDark,
+                    DesktopBadgePill(
+                        text = "ERRORS ONLY (${state.networkErrorCount})",
+                        containerColor = if (state.networkErrorsOnly) DevLevelError else DevBgDark,
+                        contentColor = if (state.networkErrorsOnly) Color.White else DevLevelError,
                         shape = chipShape,
                         border = androidx.compose.foundation.BorderStroke(1.dp, DevLevelError.copy(alpha = if (state.networkErrorsOnly) 1f else 0.5f)),
-                        modifier = Modifier.clickable { onEvent(DevStudioUiEvent.ToggleNetworkErrorsOnly) },
-                    ) {
-                        Text(
-                            "ERRORS ONLY (${state.networkErrorCount})",
-                            color = if (state.networkErrorsOnly) Color.White else DevLevelError,
-                            fontSize = 10.sp,
-                            fontWeight = FontWeight.Bold,
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
-                        )
-                    }
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.Bold,
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 3.dp),
+                        onClick = { onEvent(DevStudioUiEvent.ToggleNetworkErrorsOnly) },
+                    )
                 }
             }
         }
@@ -451,6 +446,9 @@ private fun NetworkRequestInspector(
                             color = if (isSel) DevAccentCyan else Color.Gray,
                             fontSize = 11.sp,
                             fontWeight = if (isSel) FontWeight.Bold else FontWeight.Normal,
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis,
                         )
                     }
                 }

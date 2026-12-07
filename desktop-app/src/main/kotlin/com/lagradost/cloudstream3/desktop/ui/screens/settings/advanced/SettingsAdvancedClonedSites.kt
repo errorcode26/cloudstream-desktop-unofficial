@@ -12,6 +12,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.fasterxml.jackson.core.type.TypeReference
 import com.fasterxml.jackson.module.kotlin.jacksonObjectMapper
@@ -21,6 +22,7 @@ import com.lagradost.cloudstream3.desktop.core.preference.PreferenceKeys
 import com.lagradost.cloudstream3.desktop.models.CustomSite
 import com.lagradost.cloudstream3.desktop.ui.components.AppToastManager
 import com.lagradost.cloudstream3.desktop.ui.components.CloudstreamCustomDialog
+import com.lagradost.cloudstream3.desktop.ui.components.DesktopBadgePill
 import com.lagradost.cloudstream3.desktop.ui.components.DesktopButton
 import com.lagradost.cloudstream3.desktop.ui.components.DesktopIconButton
 import com.lagradost.cloudstream3.desktop.ui.components.DesktopTextButton
@@ -145,19 +147,23 @@ fun SettingsAdvancedClonedSites(
                                     shape = MaterialTheme.shapes.medium,
                                 ) {
                                     Row(modifier = Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
-                                        Text(provider.name, modifier = Modifier.weight(1f), fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal)
+                                        Text(
+                                            provider.name,
+                                            modifier = Modifier.weight(1f),
+                                            fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
                                         if (clonesCount > 0) {
-                                            Surface(
-                                                color = MaterialTheme.colorScheme.secondary,
+                                            Spacer(Modifier.width(6.dp))
+                                            DesktopBadgePill(
+                                                text = "$clonesCount",
+                                                containerColor = MaterialTheme.colorScheme.secondary,
+                                                contentColor = MaterialTheme.colorScheme.onSecondary,
                                                 shape = MaterialTheme.shapes.small,
-                                            ) {
-                                                Text(
-                                                    "$clonesCount",
-                                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
-                                                    color = MaterialTheme.colorScheme.onSecondary,
-                                                    style = MaterialTheme.typography.labelSmall,
-                                                )
-                                            }
+                                                fontWeight = FontWeight.Medium,
+                                                contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp),
+                                            )
                                         }
                                     }
                                 }
