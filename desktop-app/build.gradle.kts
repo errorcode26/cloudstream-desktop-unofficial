@@ -151,11 +151,8 @@ compose.desktop {
                 "-Dfile.encoding=UTF-8",
             )
         buildTypes.release.proguard {
-            version.set("7.10.0")
-            isEnabled.set(true)
-            obfuscate.set(false)
-            optimize.set(false)
-            configurationFiles.from(project.file("proguard-rules.pro"))
+            // Dynamically loaded plugins invoke stdlib, coroutines, and library APIs omitted from static app call graphs.
+            isEnabled.set(false)
         }
 
         nativeDistributions {
