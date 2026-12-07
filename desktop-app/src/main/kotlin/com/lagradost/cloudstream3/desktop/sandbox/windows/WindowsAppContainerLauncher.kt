@@ -131,7 +131,9 @@ object WindowsAppContainerLauncher {
         capabilities: List<String> = listOf(
             WindowsAppContainerApi.CAPABILITY_INTERNET_CLIENT
         ),
-        jobObject: WindowsJobObject? = null
+        jobObject: WindowsJobObject? = null,
+        sandboxHomeDir: File? = null,
+        tempDir: File? = null,
     ): SandboxedProcess {
         val sidString = WindowsAppContainerApi.getOrCreateAppContainer(
             containerName = containerName,
@@ -268,8 +270,15 @@ object WindowsAppContainerLauncher {
         val windir = System.getenv("windir") ?: "C:\\Windows"
         val path = System.getenv("PATH") ?: "$sysRoot\\System32;$sysRoot"
         val pathext = System.getenv("PATHEXT") ?: ".COM;.EXE;.BAT;.CMD"
-        val sandboxTmpDir = File(com.lagradost.common.platform.PlatformPaths.sandboxDir, "tmp").apply { if (!exists()) mkdirs() }.absolutePath
-        val sandboxHome = com.lagradost.common.platform.PlatformPaths.sandboxDir.absolutePath
+        val resolvedSandboxHome = sandboxHomeDir ?: com.lagradost.common.platform.PlatformPaths.sandboxDir
+        val resolvedTempDir = tempDir ?: File(resolvedSandboxHome, "tmp")
+        val sandboxTmpDir = resolvedTempDir.apply { if (!exists()) mkdirs() }.absolutePath
+        val sandboxHome = resolvedSandboxHome.apply { if (!exists()) mkdirs() }.absolutePath
+        // CreateProcessW for AppContainer tokens overrides TEMP/TMP to %LOCALAPPDATA%\Packages\<moniker>\AC\Temp,
+        // so ensure that directory exists inside the ACL-granted custom LOCALAPPDATA root.
+        File(resolvedSandboxHome, "Packages/${containerName.lowercase()}/AC/Temp").apply {
+            if (!exists()) mkdirs()
+        }
 
         val envEntries = buildList {
             add("SystemRoot=$sysRoot")

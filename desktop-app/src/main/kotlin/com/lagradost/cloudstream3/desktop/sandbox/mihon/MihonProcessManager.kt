@@ -1,6 +1,8 @@
 package com.lagradost.cloudstream3.desktop.sandbox.mihon
 
 import com.lagradost.cloudstream3.desktop.sandbox.host.SandboxSecurityPolicy
+import com.lagradost.cloudstream3.desktop.sandbox.host.SandboxStderrLevel
+import com.lagradost.cloudstream3.desktop.sandbox.host.classifyWorkerStderrLine
 import com.lagradost.cloudstream3.desktop.sandbox.host.solveForWorker
 import com.lagradost.cloudstream3.desktop.sandbox.host.verificationTarget
 import com.lagradost.cloudstream3.desktop.sandbox.windows.WindowsAppContainerApi
@@ -252,6 +254,8 @@ class MihonProcessManager(
                 workingDir = mihonRoot,
                 capabilities = listOf(WindowsAppContainerApi.CAPABILITY_INTERNET_CLIENT),
                 jobObject = job,
+                sandboxHomeDir = mihonRoot,
+                tempDir = workerTmp,
             )
         } catch (t: Throwable) {
             runCatching { job.close() }
@@ -290,23 +294,11 @@ class MihonProcessManager(
                             if (stderrTail.size >= 24) stderrTail.removeAt(0)
                             stderrTail.add(trimmed)
                         }
-                        when {
-                            trimmed.contains(" ERROR ") ||
-                                trimmed.startsWith("[ERROR]") ||
-                                trimmed.startsWith("Error:") ||
-                                trimmed.startsWith("Exception") ||
-                                trimmed.startsWith("Caused by:") ||
-                                trimmed.startsWith("at ") ||
-                                trimmed.contains("Cannot create VM", ignoreCase = true) ||
-                                trimmed.contains("fatal", ignoreCase = true) ||
-                                trimmed.contains("NoClassDefFoundError") ||
-                                trimmed.contains("OutOfMemoryError") ->
-                                AppLogger.e("Mihon:Worker", trimmed)
-                            trimmed.contains(" WARN ") || trimmed.startsWith("[WARN]") ->
-                                AppLogger.w("Mihon:Worker", trimmed)
-                            trimmed.contains(" INFO ") || trimmed.startsWith("[INFO]") ->
-                                AppLogger.i("Mihon:Worker", trimmed)
-                            else -> AppLogger.d("Mihon:Worker", trimmed)
+                        when (classifyWorkerStderrLine(trimmed)) {
+                            SandboxStderrLevel.ERROR -> AppLogger.e("Mihon:Worker", trimmed)
+                            SandboxStderrLevel.WARN -> AppLogger.w("Mihon:Worker", trimmed)
+                            SandboxStderrLevel.INFO -> AppLogger.i("Mihon:Worker", trimmed)
+                            SandboxStderrLevel.DEBUG -> AppLogger.d("Mihon:Worker", trimmed)
                         }
                     }
                 }

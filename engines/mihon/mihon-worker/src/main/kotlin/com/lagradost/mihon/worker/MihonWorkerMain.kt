@@ -298,7 +298,7 @@ object MihonWorkerMain {
             }
             MihonWorkerResponse(id = req.id, success = true, payloadJson = payloadJson)
         } catch (t: Throwable) {
-            logger.warn("Request ${req.id} (${req.action}) failed: ${t.message}")
+            logger.warn("Request ${req.id} (${req.action}) failed: ${t::class.java.simpleName}: ${t.message}", t)
             MihonWorkerResponse(
                 id = req.id,
                 success = false,

@@ -11,7 +11,7 @@ import java.util.zip.ZipInputStream
 import java.util.zip.ZipOutputStream
 
 object PluginBytecodeTransformer {
-    const val CACHE_VERSION = "3"
+    const val CACHE_VERSION = "4"
 
     private class TransformSession(private val effectiveLoader: ClassLoader) {
         val resolveCache = HashMap<String, Boolean>(64)
@@ -421,6 +421,22 @@ object PluginBytecodeTransformer {
                                                 return
                                             }
 
+                                            // Route File.createTempFile and kotlin.io temp helpers through NIO Files.createTempFile
+                                            // to avoid WinNTFileSystem.getNameMax0 failing on drive-root queries inside AppContainer.
+                                            if (opcode == Opcodes.INVOKESTATIC) {
+                                                val tempReplacement = resolveStaticTempCall(owner, methodName, descriptor)
+                                                if (tempReplacement != null) {
+                                                    super.visitMethodInsn(
+                                                        opcode,
+                                                        "com/lagradost/runtime/loader/stubs/PluginFileSecurityStub",
+                                                        tempReplacement,
+                                                        descriptor,
+                                                        false,
+                                                    )
+                                                    return
+                                                }
+                                            }
+
                                             super.visitMethodInsn(newOpcode, newOwner, fixMethodName(methodName), newDesc, isInterface)
                                         }
 
@@ -451,6 +467,34 @@ object PluginBytecodeTransformer {
                                 }
                             }
 
+    }
+
+    private fun resolveStaticTempCall(
+        owner: String,
+        methodName: String,
+        descriptor: String,
+    ): String? {
+        if (owner == "java/io/File" && methodName == "createTempFile") {
+            if (descriptor == "(Ljava/lang/String;Ljava/lang/String;)Ljava/io/File;" ||
+                descriptor == "(Ljava/lang/String;Ljava/lang/String;Ljava/io/File;)Ljava/io/File;"
+            ) {
+                return "createTempFile"
+            }
+        }
+        if (owner == "kotlin/io/FilesKt" || owner == "kotlin/io/FilesKt__UtilsKt") {
+            return when (methodName to descriptor) {
+                "createTempFile" to "(Ljava/lang/String;Ljava/lang/String;Ljava/io/File;)Ljava/io/File;" ->
+                    "createTempFileKt"
+                "createTempFile\$default" to "(Ljava/lang/String;Ljava/lang/String;Ljava/io/File;ILjava/lang/Object;)Ljava/io/File;" ->
+                    "createTempFileKtDefault"
+                "createTempDir" to "(Ljava/lang/String;Ljava/lang/String;Ljava/io/File;)Ljava/io/File;" ->
+                    "createTempDirKt"
+                "createTempDir\$default" to "(Ljava/lang/String;Ljava/lang/String;Ljava/io/File;ILjava/lang/Object;)Ljava/io/File;" ->
+                    "createTempDirKtDefault"
+                else -> null
+            }
+        }
+        return null
     }
 
     private fun fixMethodName(name: String): String {

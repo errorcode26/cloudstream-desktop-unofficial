@@ -94,4 +94,23 @@ class PluginFileSecurityTest {
             PluginFileSecurityStub.checkFile(badFile)
         }
     }
+
+    @Test
+    fun `createTempFile isolates files inside plugin storage and blocks outside directories`() {
+        val defaultTmp = PluginFileSecurityStub.createTempFile("cs3", ".tmp")
+        assertTrue(defaultTmp.isFile)
+        assertTrue(defaultTmp.canonicalPath.startsWith(storageRoot.canonicalPath))
+        defaultTmp.delete()
+
+        val cacheSubDir = File(storageRoot, "cache/filters").apply { mkdirs() }
+        val explicitTmp = PluginFileSecurityStub.createTempFile("flt", null, cacheSubDir)
+        assertTrue(explicitTmp.isFile)
+        assertTrue(explicitTmp.canonicalPath.startsWith(cacheSubDir.canonicalPath))
+        explicitTmp.delete()
+
+        val outsideDir = File(tempDir, "outside_dir").apply { mkdirs() }
+        assertFailsWith<SecurityException> {
+            PluginFileSecurityStub.createTempFile("bad", ".tmp", outsideDir)
+        }
+    }
 }

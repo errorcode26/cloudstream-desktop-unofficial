@@ -39,6 +39,7 @@ import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import org.koin.core.context.GlobalContext
 import org.koin.core.context.startKoin
 import org.koin.core.context.stopKoin
+import suwayomi.tachidesk.manga.impl.util.BytecodeEditor
 import suwayomi.tachidesk.manga.impl.util.PackageTools
 import uy.kohesive.injekt.Injekt
 import uy.kohesive.injekt.api.get
@@ -166,15 +167,21 @@ object MihonEngine {
             libVersion = metaList.firstOrNull { it.name == PackageTools.METADATA_EXTENSION_LIB }?.value ?: ""
         }
 
+        val targetJar = (translatedJarCacheFile ?: File(File(compatTranslatedDir(), pkgName), "$pkgName.jar")).toPath()
         val loadableJar: Path = if (isApk) {
-            val targetJar = (translatedJarCacheFile ?: File(File(compatTranslatedDir(), pkgName), "$pkgName.jar")).toPath()
             Files.createDirectories(targetJar.parent)
             if (!Files.exists(targetJar) || Files.size(targetJar) == 0L) {
                 PackageTools.dex2jar(path, targetJar, targetJar.parent)
+            } else {
+                val expectedStamp = BytecodeEditor.stampForSource(path)
+                if (!BytecodeEditor.isUpToDate(targetJar, expectedStamp)) {
+                    BytecodeEditor.fixAndroidClasses(targetJar, expectedStamp)
+                }
             }
             targetJar
         } else {
-            path
+            // Rewritten copies live inside compatTranslatedDir because source archives in .cas/mihon/ are read-only in AppContainer.
+            BytecodeEditor.ensureTransformedJar(path, targetJar)
         }
 
         unloadLocked(pkgName)

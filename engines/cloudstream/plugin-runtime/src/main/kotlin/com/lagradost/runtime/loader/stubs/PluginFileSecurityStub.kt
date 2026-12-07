@@ -5,6 +5,8 @@ import com.lagradost.common.platform.PlatformPaths
 import com.lagradost.runtime.loader.ExtensionLoader
 import java.io.File
 import java.net.URI
+import java.nio.file.Files
+import java.nio.file.InvalidPathException
 import java.nio.file.Path
 import java.nio.file.Paths
 import java.util.concurrent.ConcurrentHashMap
@@ -203,5 +205,84 @@ object PluginFileSecurityStub {
         }
         val safePath = checkPath(rawPath)
         return Paths.get(safePath)
+    }
+
+    private fun resolveTempDir(directory: File?): Path {
+        if (directory != null) {
+            return Paths.get(checkPath(directory.path))
+        }
+        val pluginName = ExtensionLoader.getCallingPluginName() ?: "UnknownPlugin"
+        val defaultTmp = if (customBaseDir == null && System.getProperty("cloudstream.sandbox.worker") == "true") {
+            val sysTmp = System.getProperty("java.io.tmpdir")
+            if (!sysTmp.isNullOrBlank()) File(sysTmp) else File(getStorageRootForPlugin(pluginName), "tmp")
+        } else {
+            File(getStorageRootForPlugin(pluginName), "tmp")
+        }
+        if (!defaultTmp.exists()) {
+            defaultTmp.mkdirs()
+        }
+        return defaultTmp.toPath()
+    }
+
+    @JvmStatic
+    fun createTempFile(prefix: String, suffix: String?): File = createTempFile(prefix, suffix, null)
+
+    @JvmStatic
+    fun createTempFile(prefix: String, suffix: String?, directory: File?): File {
+        if (prefix.length < 3) {
+            throw IllegalArgumentException("Prefix string \"$prefix\" too short: length must be at least 3")
+        }
+        val effectiveSuffix = suffix ?: ".tmp"
+        val dirPath = resolveTempDir(directory)
+        return try {
+            Files.createTempFile(dirPath, prefix, effectiveSuffix).toFile()
+        } catch (e: InvalidPathException) {
+            throw IllegalArgumentException("Invalid temp file prefix or suffix", e)
+        }
+    }
+
+    @JvmStatic
+    fun createTempFileKt(prefix: String, suffix: String?, directory: File?): File =
+        createTempFile(prefix, suffix, directory)
+
+    @JvmStatic
+    fun createTempFileKtDefault(
+        prefix: String?,
+        suffix: String?,
+        directory: File?,
+        mask: Int,
+        marker: Any?,
+    ): File {
+        val p = if ((mask and 1) != 0) "tmp" else (prefix ?: "")
+        val s = if ((mask and 2) != 0) null else suffix
+        val d = if ((mask and 4) != 0) null else directory
+        return createTempFile(p, s, d)
+    }
+
+    @JvmStatic
+    fun createTempDirKt(prefix: String, suffix: String?, directory: File?): File {
+        if (prefix.length < 3) {
+            throw IllegalArgumentException("Prefix string \"$prefix\" too short: length must be at least 3")
+        }
+        val dirPath = resolveTempDir(directory)
+        return try {
+            Files.createTempDirectory(dirPath, prefix).toFile()
+        } catch (e: InvalidPathException) {
+            throw IllegalArgumentException("Invalid temp directory prefix", e)
+        }
+    }
+
+    @JvmStatic
+    fun createTempDirKtDefault(
+        prefix: String?,
+        suffix: String?,
+        directory: File?,
+        mask: Int,
+        marker: Any?,
+    ): File {
+        val p = if ((mask and 1) != 0) "tmp" else (prefix ?: "")
+        val s = if ((mask and 2) != 0) null else suffix
+        val d = if ((mask and 4) != 0) null else directory
+        return createTempDirKt(p, s, d)
     }
 }

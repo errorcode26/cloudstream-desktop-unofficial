@@ -406,14 +406,11 @@ class SandboxProcessManager(
                             com.lagradost.common.logging.AppLogger.d("Sandbox:HTTP", "<- $statusLabel (${durationMs}ms)")
                         }
                     } else {
-                        when {
-                            trimmed.startsWith("[ERROR]") || trimmed.contains(" ERROR ") ||
-                                trimmed.startsWith("Error:") || trimmed.startsWith("Exception in thread") ||
-                                trimmed.contains("Cannot create VM") || trimmed.contains("fatal exception") ->
-                                com.lagradost.common.logging.AppLogger.e("Sandbox:Worker", trimmed)
-                            trimmed.startsWith("[WARN]") || trimmed.contains(" WARN ") -> com.lagradost.common.logging.AppLogger.w("Sandbox:Worker", trimmed)
-                            trimmed.startsWith("[INFO]") || trimmed.contains(" INFO ") -> com.lagradost.common.logging.AppLogger.i("Sandbox:Worker", trimmed)
-                            else -> com.lagradost.common.logging.AppLogger.d("Sandbox:Worker", trimmed)
+                        when (classifyWorkerStderrLine(trimmed)) {
+                            SandboxStderrLevel.ERROR -> com.lagradost.common.logging.AppLogger.e("Sandbox:Worker", trimmed)
+                            SandboxStderrLevel.WARN -> com.lagradost.common.logging.AppLogger.w("Sandbox:Worker", trimmed)
+                            SandboxStderrLevel.INFO -> com.lagradost.common.logging.AppLogger.i("Sandbox:Worker", trimmed)
+                            SandboxStderrLevel.DEBUG -> com.lagradost.common.logging.AppLogger.d("Sandbox:Worker", trimmed)
                         }
                     }
                 }

@@ -66,7 +66,7 @@ object PackageTools {
             }
             throw IllegalStateException("dex2jar failed converting ${dexOrApkFile.fileName}")
         }
-        BytecodeEditor.fixAndroidClasses(jarFile)
+        BytecodeEditor.fixAndroidClasses(jarFile, BytecodeEditor.stampForSource(dexOrApkFile))
         copyApkAssetsToJar(dexOrApkFile, jarFile)
     }
 

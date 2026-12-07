@@ -171,6 +171,16 @@ class PluginBytecodeTransformerTest {
             visitEnd()
         }
 
+        cw.visitMethod(Opcodes.ACC_PUBLIC, "probeTempFile", "()Ljava/io/File;", null, null).apply {
+            visitCode()
+            visitLdcInsn("probe")
+            visitLdcInsn(".tmp")
+            visitMethodInsn(Opcodes.INVOKESTATIC, "java/io/File", "createTempFile", "(Ljava/lang/String;Ljava/lang/String;)Ljava/io/File;", false)
+            visitInsn(Opcodes.ARETURN)
+            visitMaxs(2, 1)
+            visitEnd()
+        }
+
         cw.visitEnd()
         return cw.toByteArray()
     }
@@ -201,7 +211,7 @@ class PluginBytecodeTransformerTest {
         // Version stamp + passthrough resource verification
         ZipFile(jarFile).use { zip ->
             val versionEntry = zip.getEntry("META-INF/shadowui.version")
-            assertEquals("3", zip.getInputStream(versionEntry).bufferedReader().readText())
+            assertEquals(PluginBytecodeTransformer.CACHE_VERSION, zip.getInputStream(versionEntry).bufferedReader().readText())
             assertEquals("hello", zip.getInputStream(zip.getEntry("assets/info.txt")).bufferedReader().readText())
 
             val transformedBytes = zip.getInputStream(zip.getEntry("test/StubProbePlugin.class")).readBytes()
@@ -249,6 +259,11 @@ class PluginBytecodeTransformerTest {
                 redirectedFile.canonicalPath.startsWith(extensionsRoot),
                 "Expected file under $extensionsRoot, got ${redirectedFile.canonicalPath}",
             )
+
+            val createdTemp = clazz.getMethod("probeTempFile").invoke(instance) as File
+            assertTrue(createdTemp.isFile)
+            assertTrue(createdTemp.canonicalPath.startsWith(extensionsRoot))
+            createdTemp.delete()
 
             // file:// URL blocked by URLStub
             val urlEx = assertThrows(InvocationTargetException::class.java) {

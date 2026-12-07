@@ -14,6 +14,11 @@ import mockwebserver3.MockWebServer
 import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.io.TempDir
+import org.objectweb.asm.ClassReader
+import org.objectweb.asm.ClassWriter
+import org.objectweb.asm.Opcodes
+import org.objectweb.asm.tree.ClassNode
+import org.objectweb.asm.tree.MethodInsnNode
 import suwayomi.tachidesk.manga.impl.util.BytecodeEditor
 import uy.kohesive.injekt.Injekt
 import uy.kohesive.injekt.api.get
@@ -65,6 +70,113 @@ class MihonEngineTest {
         }
         val ascii = String(classEntryBytes, Charsets.ISO_8859_1)
         assertTrue(ascii.contains("xyz/nulldev/androidcompat/replace/java/text/SimpleDateFormat"))
+    }
+
+    @Test
+    fun `bytecode editor rewrites File createTempFile calls and MihonEngine transforms prebuilt jar extensions`() = runBlocking {
+        val compatRoot = tempDir.resolve("compat-temp").toFile()
+        MihonEngine.initialize(compatRoot)
+
+        val pkgName = "test.synthetic.tempprobe"
+        val classInternal = "test/synthetic/tempprobe/TempProbeSource"
+        val cw = ClassWriter(ClassWriter.COMPUTE_FRAMES or ClassWriter.COMPUTE_MAXS)
+        cw.visit(Opcodes.V17, Opcodes.ACC_PUBLIC, classInternal, null, "eu/kanade/tachiyomi/source/online/HttpSource", null)
+
+        cw.visitMethod(Opcodes.ACC_PUBLIC, "<init>", "()V", null, null).apply {
+            visitCode()
+            visitVarInsn(Opcodes.ALOAD, 0)
+            visitMethodInsn(Opcodes.INVOKESPECIAL, "eu/kanade/tachiyomi/source/online/HttpSource", "<init>", "()V", false)
+            visitInsn(Opcodes.RETURN)
+            visitMaxs(0, 0)
+            visitEnd()
+        }
+        for ((name, value) in listOf("getName" to "TempProbe", "getLang" to "en", "getBaseUrl" to "http://127.0.0.1")) {
+            cw.visitMethod(Opcodes.ACC_PUBLIC, name, "()Ljava/lang/String;", null, null).apply {
+                visitCode()
+                visitLdcInsn(value)
+                visitInsn(Opcodes.ARETURN)
+                visitMaxs(0, 0)
+                visitEnd()
+            }
+        }
+        cw.visitMethod(Opcodes.ACC_PUBLIC, "getSupportsLatest", "()Z", null, null).apply {
+            visitCode()
+            visitInsn(Opcodes.ICONST_0)
+            visitInsn(Opcodes.IRETURN)
+            visitMaxs(0, 0)
+            visitEnd()
+        }
+        cw.visitMethod(Opcodes.ACC_PUBLIC, "getFilterList", "()Leu/kanade/tachiyomi/source/model/FilterList;", null, null).apply {
+            visitCode()
+            visitTypeInsn(Opcodes.NEW, "java/io/File")
+            visitInsn(Opcodes.DUP)
+            visitLdcInsn(compatRoot.resolve("ext-cache").apply { mkdirs() }.absolutePath)
+            visitMethodInsn(Opcodes.INVOKESPECIAL, "java/io/File", "<init>", "(Ljava/lang/String;)V", false)
+            visitVarInsn(Opcodes.ASTORE, 1)
+
+            visitLdcInsn("filters")
+            visitLdcInsn(".tmp")
+            visitVarInsn(Opcodes.ALOAD, 1)
+            visitMethodInsn(Opcodes.INVOKESTATIC, "java/io/File", "createTempFile", "(Ljava/lang/String;Ljava/lang/String;Ljava/io/File;)Ljava/io/File;", false)
+            visitVarInsn(Opcodes.ASTORE, 2)
+
+            visitVarInsn(Opcodes.ALOAD, 2)
+            visitMethodInsn(Opcodes.INVOKEVIRTUAL, "java/io/File", "delete", "()Z", false)
+            visitInsn(Opcodes.POP)
+
+            visitTypeInsn(Opcodes.NEW, "eu/kanade/tachiyomi/source/model/FilterList")
+            visitInsn(Opcodes.DUP)
+            visitTypeInsn(Opcodes.NEW, "eu/kanade/tachiyomi/source/model/Filter\$Header")
+            visitInsn(Opcodes.DUP)
+            visitVarInsn(Opcodes.ALOAD, 2)
+            visitMethodInsn(Opcodes.INVOKEVIRTUAL, "java/io/File", "getName", "()Ljava/lang/String;", false)
+            visitMethodInsn(Opcodes.INVOKESPECIAL, "eu/kanade/tachiyomi/source/model/Filter\$Header", "<init>", "(Ljava/lang/String;)V", false)
+            visitMethodInsn(Opcodes.INVOKESTATIC, "java/util/Collections", "singletonList", "(Ljava/lang/Object;)Ljava/util/List;", false)
+            visitMethodInsn(Opcodes.INVOKESPECIAL, "eu/kanade/tachiyomi/source/model/FilterList", "<init>", "(Ljava/util/List;)V", false)
+            visitInsn(Opcodes.ARETURN)
+            visitMaxs(0, 0)
+            visitEnd()
+        }
+        cw.visitEnd()
+
+        val sourceJar = tempDir.resolve("prebuilt-temp-ext.jar").toFile()
+        val manifestXml = """
+            <?xml version="1.0" encoding="utf-8"?>
+            <manifest xmlns:android="http://schemas.android.com/apk/res/android"
+                package="$pkgName"
+                android:versionCode="1"
+                android:versionName="1.0">
+                <application android:label="Temp Probe Extension">
+                    <meta-data android:name="tachiyomi.extension.class" android:value="test.synthetic.tempprobe.TempProbeSource" />
+                </application>
+            </manifest>
+        """.trimIndent()
+        ZipOutputStream(sourceJar.outputStream().buffered()).use { zos ->
+            zos.putNextEntry(ZipEntry("$classInternal.class"))
+            zos.write(cw.toByteArray())
+            zos.closeEntry()
+            zos.putNextEntry(ZipEntry("AndroidManifest.xml"))
+            zos.write(manifestXml.toByteArray(Charsets.UTF_8))
+            zos.closeEntry()
+        }
+
+        val dto = MihonEngine.loadExtension(sourceJar)
+        val filters = MihonEngine.getFilters(dto.sources.first().id)
+        assertTrue(filters.single().name.startsWith("filters"))
+
+        // Source JAR remains untransformed while compatTranslatedDir holds the rewritten copy
+        val transformedJar = compatRoot.resolve("translated-jars/$pkgName/$pkgName.jar")
+        assertTrue(transformedJar.isFile)
+        java.util.zip.ZipFile(transformedJar).use { zip ->
+            assertNotNull(zip.getEntry("META-INF/mihoncompat.version"))
+            val entryBytes = zip.getInputStream(zip.getEntry("$classInternal.class")).readBytes()
+            val node = ClassNode()
+            ClassReader(entryBytes).accept(node, 0)
+            val filterCalls = node.methods.first { it.name == "getFilterList" }
+                .instructions.toArray().filterIsInstance<MethodInsnNode>()
+            assertTrue(filterCalls.any { it.owner == "xyz/nulldev/androidcompat/replace/java/io/TempFileCompat" && it.name == "createTempFile" })
+            assertTrue(filterCalls.none { it.owner == "java/io/File" && it.name == "createTempFile" })
+        }
     }
 
     @Test
