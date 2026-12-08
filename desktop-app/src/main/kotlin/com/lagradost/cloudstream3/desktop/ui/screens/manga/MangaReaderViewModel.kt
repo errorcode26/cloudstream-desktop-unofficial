@@ -15,6 +15,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
@@ -22,6 +23,7 @@ import kotlinx.coroutines.withContext
 import org.jetbrains.skia.Image
 import java.io.File
 import java.util.Base64
+import java.util.concurrent.ConcurrentHashMap
 
 class MangaReaderViewModel(
     val sourceId: Long,
@@ -76,13 +78,16 @@ class MangaReaderViewModel(
         zoomScale = initialSettings.zoomScale.coerceIn(0.5f, 2.2f),
         webtoonGapDp = initialSettings.webtoonGapDp.coerceIn(0, 24),
         backdrop = initialSettings.backdrop,
+        displayFilter = initialSettings.displayFilter.coerced(),
         showCornerIndicator = initialSettings.showCornerIndicator,
     ),
 ) {
     private val imageLoadSemaphore = Semaphore(3)
     private var chapterJob: Job? = null
     private var hydrateChaptersJob: Job? = null
-    private val activePageJobs = mutableMapOf<Int, Job>()
+    private var persistSettingsJob: Job? = null
+    private val activePageJobs = ConcurrentHashMap<Int, Job>()
+    private val activePageJobsLock = Any()
     private val progressWriteQueue = Channel<MangaReadingProgress>(Channel.UNLIMITED)
     private val sessionChapterPages = mutableMapOf<String, Int>()
     private val sessionCompletedChapters = mutableSetOf<String>()
@@ -166,6 +171,24 @@ class MangaReaderViewModel(
                 updateState { copy(backdrop = event.backdrop) }
                 persistReaderSettings()
             }
+            is MangaReaderUiEvent.OnSelectRenderPreset -> {
+                val capUpscale = uiState.value.displayFilter.capWebtoonUpscale
+                val presetConfig = MangaDisplayFilterConfig.forPreset(
+                    preset = event.preset,
+                    capWebtoonUpscale = capUpscale,
+                )
+                updateState { copy(displayFilter = presetConfig) }
+                persistReaderSettings()
+            }
+            is MangaReaderUiEvent.OnSetDisplayFilter -> {
+                val normalized = event.config.withUserTweakedParams()
+                updateState { copy(displayFilter = normalized) }
+                persistReaderSettings(debounced = true)
+            }
+            MangaReaderUiEvent.OnResetDisplayFilter -> {
+                updateState { copy(displayFilter = MangaDisplayFilterConfig()) }
+                persistReaderSettings()
+            }
             MangaReaderUiEvent.OnToggleCornerIndicator -> {
                 updateState { copy(showCornerIndicator = !showCornerIndicator) }
                 persistReaderSettings()
@@ -177,6 +200,16 @@ class MangaReaderViewModel(
                 updateState {
                     copy(
                         showChapterDrawer = event.open,
+                        showDisplaySheet = if (event.open) false else showDisplaySheet,
+                        showShortcutsSheet = if (event.open) false else showShortcutsSheet,
+                    )
+                }
+            }
+            is MangaReaderUiEvent.OnSetDisplaySheetOpen -> {
+                updateState {
+                    copy(
+                        showDisplaySheet = event.open,
+                        showChapterDrawer = if (event.open) false else showChapterDrawer,
                         showShortcutsSheet = if (event.open) false else showShortcutsSheet,
                     )
                 }
@@ -186,6 +219,7 @@ class MangaReaderViewModel(
                     copy(
                         showShortcutsSheet = event.open,
                         showChapterDrawer = if (event.open) false else showChapterDrawer,
+                        showDisplaySheet = if (event.open) false else showDisplaySheet,
                     )
                 }
             }
@@ -304,13 +338,20 @@ class MangaReaderViewModel(
         }
     }
 
+    private fun cancelAllPageJobs() {
+        synchronized(activePageJobsLock) {
+            val snapshot = activePageJobs.values.toList()
+            activePageJobs.clear()
+            snapshot.forEach { it.cancel() }
+        }
+    }
+
     private fun refreshChaptersAndLoad(
         targetChapter: MihonChapterDto,
         initialPage: Int,
     ) {
         chapterJob?.cancel()
-        activePageJobs.values.forEach { it.cancel() }
-        activePageJobs.clear()
+        cancelAllPageJobs()
 
         chapterJob = viewModelScope.launch {
             MihonResponseCache.invalidateManga(sourceId, manga.url)
@@ -363,8 +404,7 @@ class MangaReaderViewModel(
         initialPage: Int,
     ) {
         chapterJob?.cancel()
-        activePageJobs.values.forEach { it.cancel() }
-        activePageJobs.clear()
+        cancelAllPageJobs()
 
         // Mark loading state synchronously so back-to-back page turns never skip chapters before Main dispatch runs.
         updateState {
@@ -516,12 +556,9 @@ class MangaReaderViewModel(
         val currentPages = uiState.value.pages
         val target = currentPages.getOrNull(pageIndex) ?: return
         if (!forceReload && (target.bitmap != null || target.isLoading)) return
-        if (activePageJobs[pageIndex]?.isActive == true && !forceReload) return
-
-        activePageJobs[pageIndex]?.cancel()
         val expectedChapterUrl = uiState.value.currentChapter.url
 
-        activePageJobs[pageIndex] = viewModelScope.launch {
+        val job = viewModelScope.launch {
             updatePageState(expectedChapterUrl, pageIndex) {
                 copy(isLoading = true, errorMessage = null)
             }
@@ -554,6 +591,13 @@ class MangaReaderViewModel(
                     copy(isLoading = false, errorMessage = e.message ?: "Image load failed")
                 }
             }
+        }
+        synchronized(activePageJobsLock) {
+            if (activePageJobs[pageIndex]?.isActive == true && !forceReload) {
+                job.cancel()
+                return
+            }
+            activePageJobs.put(pageIndex, job)?.cancel()
         }
     }
 
@@ -621,7 +665,7 @@ class MangaReaderViewModel(
         return pages.size > 1 && pageIndex >= lastIdx
     }
 
-    private fun persistReaderSettings() {
+    private fun persistReaderSettings(debounced: Boolean = false) {
         val state = uiState.value
         val snapshot = MangaReaderSettings(
             readingMode = state.readingMode,
@@ -629,9 +673,14 @@ class MangaReaderViewModel(
             zoomScale = state.zoomScale,
             webtoonGapDp = state.webtoonGapDp,
             backdrop = state.backdrop,
+            displayFilter = state.displayFilter,
             showCornerIndicator = state.showCornerIndicator,
         )
-        viewModelScope.launch {
+        persistSettingsJob?.cancel()
+        persistSettingsJob = viewModelScope.launch {
+            if (debounced) {
+                delay(120L)
+            }
             runCatching {
                 withContext(Dispatchers.IO) { saveSettingsAction(snapshot) }
             }
@@ -639,11 +688,11 @@ class MangaReaderViewModel(
     }
 
     override fun dispose() {
+        persistSettingsJob?.cancel()
         progressWriteQueue.close()
         chapterJob?.cancel()
         hydrateChaptersJob?.cancel()
-        activePageJobs.values.forEach { it.cancel() }
-        activePageJobs.clear()
+        cancelAllPageJobs()
         super.dispose()
     }
 

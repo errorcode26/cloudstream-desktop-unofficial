@@ -83,6 +83,7 @@ data class MangaReaderSettings(
     val zoomScale: Float = 1.0f,
     val webtoonGapDp: Int = 0,
     val backdrop: MangaReaderBackdrop = MangaReaderBackdrop.THEME,
+    val displayFilter: MangaDisplayFilterConfig = MangaDisplayFilterConfig(),
     val showCornerIndicator: Boolean = true,
     val chapterViewMode: MangaChapterViewMode = MangaChapterViewMode.CARDS,
     val chapterSortDescending: Boolean = true,

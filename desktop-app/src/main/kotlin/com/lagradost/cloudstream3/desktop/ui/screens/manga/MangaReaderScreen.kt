@@ -53,6 +53,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -77,7 +78,6 @@ import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
@@ -97,6 +97,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -105,6 +106,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.lagradost.cloudstream3.desktop.ui.DesktopDimens
 import com.lagradost.cloudstream3.desktop.ui.LocalFullscreenController
+import com.lagradost.cloudstream3.desktop.ui.LocalRawScreenDensity
 import com.lagradost.cloudstream3.desktop.ui.components.AppToastManager
 import com.lagradost.cloudstream3.desktop.ui.components.DesktopButton
 import com.lagradost.cloudstream3.desktop.ui.components.DesktopDrilldownScaffold
@@ -142,6 +144,7 @@ fun MangaReaderScreen(
 ) {
     val state by viewModel.uiState.collectAsState()
     val theme = LocalDesktopTheme.current
+    val rawDensity = LocalRawScreenDensity.current ?: LocalDensity.current
     val performanceMode by AppearanceConfig.performanceModeEnabled.collectAsState()
     val fullscreenController = LocalFullscreenController.current
     val coroutineScope = rememberCoroutineScope()
@@ -155,6 +158,7 @@ fun MangaReaderScreen(
     val readerFocusRequester = remember { FocusRequester() }
 
     var showModeMenu by remember { mutableStateOf(false) }
+    var isCompareOriginalHeld by remember { mutableStateOf(false) }
     var canvasDirectlyFocused by remember { mutableStateOf(false) }
     var stageViewportSize by remember { mutableStateOf(IntSize.Zero) }
     var webtoonViewportSize by remember { mutableStateOf(IntSize.Zero) }
@@ -175,11 +179,13 @@ fun MangaReaderScreen(
     LaunchedEffect(
         state.currentChapter.url,
         state.showChapterDrawer,
+        state.showDisplaySheet,
         state.showShortcutsSheet,
         showModeMenu,
         state.showOverlayControls,
     ) {
         if (!state.showChapterDrawer &&
+            !state.showDisplaySheet &&
             !state.showShortcutsSheet &&
             !showModeMenu &&
             (!state.showOverlayControls || !DesktopKeyboardFocusState.isKeyboardModeActive)
@@ -446,6 +452,7 @@ fun MangaReaderScreen(
         onBack = {
             when {
                 state.showShortcutsSheet -> viewModel.onEvent(MangaReaderUiEvent.OnSetShortcutsSheetOpen(false))
+                state.showDisplaySheet -> viewModel.onEvent(MangaReaderUiEvent.OnSetDisplaySheetOpen(false))
                 state.showChapterDrawer -> viewModel.onEvent(MangaReaderUiEvent.OnSetChapterDrawerOpen(false))
                 showModeMenu -> showModeMenu = false
                 else -> onBack()
@@ -453,6 +460,7 @@ fun MangaReaderScreen(
         },
         contentPadding = PaddingValues(0.dp),
         modifier = Modifier
+            .testTag("manga_reader_stage")
             .focusRequester(readerFocusRequester)
             .onFocusChanged { canvasDirectlyFocused = it.isFocused }
             .focusable()
@@ -462,6 +470,14 @@ fun MangaReaderScreen(
                 // Defer Escape to DesktopDrilldownScaffold.handleEscapeKey so KeyDown+KeyUp are consumed together.
                 if (keyEvent.key == Key.Escape) return@onPreviewKeyEvent false
 
+                if (state.showDisplaySheet) {
+                    return@onPreviewKeyEvent if (keyEvent.key == Key.T && !keyEvent.isCtrlPressed) {
+                        viewModel.onEvent(MangaReaderUiEvent.OnSetDisplaySheetOpen(false))
+                        true
+                    } else {
+                        false
+                    }
+                }
                 if (state.showChapterDrawer || showModeMenu) return@onPreviewKeyEvent false
                 if (state.showShortcutsSheet) {
                     return@onPreviewKeyEvent if (keyEvent.key == Key.Slash || keyEvent.key == Key.F1) {
@@ -618,6 +634,10 @@ fun MangaReaderScreen(
                     }
                     Key.C -> {
                         viewModel.onEvent(MangaReaderUiEvent.OnSetChapterDrawerOpen(!state.showChapterDrawer))
+                        true
+                    }
+                    Key.T -> {
+                        viewModel.onEvent(MangaReaderUiEvent.OnSetDisplaySheetOpen(!state.showDisplaySheet))
                         true
                     }
                     Key.R -> {
@@ -919,11 +939,25 @@ fun MangaReaderScreen(
                                     LaunchedEffect(state.currentChapter.url, pageState.index) {
                                         viewModel.ensurePageLoaded(pageState.index)
                                     }
+                                    val webtoonPageModifier = if (
+                                        state.displayFilter.capWebtoonUpscale &&
+                                        state.zoomScale <= 1.02f &&
+                                        pageState.bitmap != null &&
+                                        pageState.bitmap.width > 0
+                                    ) {
+                                        val cappedNativeDp = with(rawDensity) { (pageState.bitmap.width * 1.15f).toDp() }
+                                        Modifier.widthIn(max = minOf(baseWidthDp, cappedNativeDp)).fillMaxWidth()
+                                    } else {
+                                        Modifier.widthIn(max = baseWidthDp).fillMaxWidth()
+                                    }
                                     ReaderPageItem(
                                         pageState = pageState,
                                         onRetry = { viewModel.onEvent(MangaReaderUiEvent.OnRetryPage(pageState.index)) },
                                         fitMode = MangaPageFitMode.FIT_WIDTH,
-                                        modifier = Modifier.widthIn(max = baseWidthDp).fillMaxWidth(),
+                                        displayFilter = state.displayFilter,
+                                        compareOriginal = isCompareOriginalHeld,
+                                        allowRuntimeShader = !performanceMode,
+                                        modifier = webtoonPageModifier,
                                     )
                                 }
 
@@ -1148,8 +1182,9 @@ fun MangaReaderScreen(
                             ) {
                                 orderedIndices.forEach { idx ->
                                     val pageState = state.pages.getOrNull(idx) ?: return@forEach
+                                    val effectiveItemDensity = if (state.fitMode == MangaPageFitMode.ORIGINAL) rawDensity else density
                                     val naturalWidthDp = pageState.bitmap?.let { bmp ->
-                                        with(density) { (bmp.width.toDp() * state.zoomScale) }
+                                        with(effectiveItemDensity) { (bmp.width.toDp() * state.zoomScale) }
                                     }
                                     val itemModifier = when (state.fitMode) {
                                         MangaPageFitMode.FIT_HEIGHT -> {
@@ -1174,12 +1209,32 @@ fun MangaReaderScreen(
                                             }
                                         }
                                     }
-                                    ReaderPageItem(
-                                        pageState = pageState,
-                                        onRetry = { viewModel.onEvent(MangaReaderUiEvent.OnRetryPage(pageState.index)) },
-                                        fitMode = state.fitMode,
-                                        modifier = itemModifier,
-                                    )
+                                    val itemExtraScale = if (state.fitMode == MangaPageFitMode.FIT_HEIGHT) state.zoomScale else 1.0f
+                                    if (state.fitMode == MangaPageFitMode.ORIGINAL) {
+                                        CompositionLocalProvider(LocalDensity provides rawDensity) {
+                                            ReaderPageItem(
+                                                pageState = pageState,
+                                                onRetry = { viewModel.onEvent(MangaReaderUiEvent.OnRetryPage(pageState.index)) },
+                                                fitMode = state.fitMode,
+                                                displayFilter = state.displayFilter,
+                                                compareOriginal = isCompareOriginalHeld,
+                                                extraScaleFactor = itemExtraScale,
+                                                allowRuntimeShader = !performanceMode,
+                                                modifier = itemModifier,
+                                            )
+                                        }
+                                    } else {
+                                        ReaderPageItem(
+                                            pageState = pageState,
+                                            onRetry = { viewModel.onEvent(MangaReaderUiEvent.OnRetryPage(pageState.index)) },
+                                            fitMode = state.fitMode,
+                                            displayFilter = state.displayFilter,
+                                            compareOriginal = isCompareOriginalHeld,
+                                            extraScaleFactor = itemExtraScale,
+                                            allowRuntimeShader = !performanceMode,
+                                            modifier = itemModifier,
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -1425,6 +1480,7 @@ fun MangaReaderScreen(
                     val next = entries[(entries.indexOf(state.backdrop) + 1) % entries.size]
                     viewModel.onEvent(MangaReaderUiEvent.OnSetBackdrop(next))
                 },
+                onToggleDisplaySheet = { viewModel.onEvent(MangaReaderUiEvent.OnSetDisplaySheetOpen(!state.showDisplaySheet)) },
                 onReloadChapter = { viewModel.onEvent(MangaReaderUiEvent.OnReloadChapter) },
                 onToggleShortcutsSheet = { viewModel.onEvent(MangaReaderUiEvent.OnSetShortcutsSheetOpen(!state.showShortcutsSheet)) },
                 onHideHud = { viewModel.onEvent(MangaReaderUiEvent.OnToggleOverlayControls) },
@@ -1483,6 +1539,33 @@ fun MangaReaderScreen(
                 )
             }
 
+            // Live Display, Scaling & Shader Filters Popover
+            AnimatedVisibility(
+                visible = state.showDisplaySheet,
+                enter = slideInHorizontally(initialOffsetX = { it }) + fadeIn(),
+                exit = slideOutHorizontally(targetOffsetX = { it }) + fadeOut(),
+                modifier = Modifier
+                    .align(Alignment.CenterEnd)
+                    .padding(
+                        top = DesktopDimens.DrilldownTopPadding,
+                        bottom = DesktopDimens.WatermarkBottomInset + 10.dp,
+                        end = 16.dp,
+                    ),
+            ) {
+                ReaderDisplayPopover(
+                    active = state.showDisplaySheet,
+                    config = state.displayFilter,
+                    isComparingOriginal = isCompareOriginalHeld,
+                    isLiteShaderMode = performanceMode || MangaPageShaderEngine.isSoftwareRenderBackend(),
+                    hazeState = hudHazeState,
+                    onSelectPreset = { preset -> viewModel.onEvent(MangaReaderUiEvent.OnSelectRenderPreset(preset)) },
+                    onUpdateConfig = { updated -> viewModel.onEvent(MangaReaderUiEvent.OnSetDisplayFilter(updated)) },
+                    onResetConfig = { viewModel.onEvent(MangaReaderUiEvent.OnResetDisplayFilter) },
+                    onCompareHoldingChanged = { holding -> isCompareOriginalHeld = holding },
+                    onClose = { viewModel.onEvent(MangaReaderUiEvent.OnSetDisplaySheetOpen(false)) },
+                )
+            }
+
             // Keyboard & Mouse Controls Cheat-Sheet Overlay
             AnimatedVisibility(
                 visible = state.showShortcutsSheet,
@@ -1503,6 +1586,10 @@ private fun ReaderPageItem(
     pageState: MangaReaderPageState,
     onRetry: () -> Unit,
     fitMode: MangaPageFitMode,
+    displayFilter: MangaDisplayFilterConfig,
+    compareOriginal: Boolean = false,
+    extraScaleFactor: Float = 1.0f,
+    allowRuntimeShader: Boolean = true,
     modifier: Modifier = Modifier,
 ) {
     val theme = LocalDesktopTheme.current
@@ -1514,11 +1601,17 @@ private fun ReaderPageItem(
     }
     when {
         bmp != null -> {
-            Image(
+            val painter = rememberMangaPagePainter(
                 bitmap = bmp,
+                displayFilter = displayFilter,
+                compareOriginal = compareOriginal,
+                extraScaleFactor = extraScaleFactor,
+                allowRuntimeShader = allowRuntimeShader,
+            )
+            Image(
+                painter = painter,
                 contentDescription = "Page ${pageState.index + 1}",
                 contentScale = contentScale,
-                filterQuality = FilterQuality.High,
                 modifier = modifier,
             )
         }
@@ -1869,7 +1962,7 @@ private fun ReaderShortcutsOverlay(
                     ShortcutRow("P / [ / Ctrl+Left", "Previous chapter")
                     ShortcutRow("Home / End", "First / last page")
                     ShortcutRow("+ / - / 0", "Zoom in / out / reset 100%")
-                    ShortcutRow("M / V / H / C / F", "Mode / Fit / HUD / Chapter Drawer / Fullscreen")
+                    ShortcutRow("M / V / H / C / T / F", "Mode / Fit / HUD / Chapters / Filters / Fullscreen")
                     ShortcutRow("R / ? / F1 / Esc", "Reload chapter / Help / Close overlay or back")
                 }
             }

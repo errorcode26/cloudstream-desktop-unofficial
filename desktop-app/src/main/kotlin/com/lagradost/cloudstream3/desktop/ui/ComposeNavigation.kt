@@ -86,6 +86,7 @@ val LocalVideoPlayer = androidx.compose.runtime.staticCompositionLocalOf<(VideoL
 val LocalVideoPlayerActive = androidx.compose.runtime.compositionLocalOf<Boolean> { false }
 val LocalWindowState = androidx.compose.runtime.staticCompositionLocalOf<androidx.compose.ui.window.WindowState?> { null }
 val LocalComposeWindow = androidx.compose.runtime.staticCompositionLocalOf<java.awt.Window?> { null }
+val LocalRawScreenDensity = androidx.compose.runtime.staticCompositionLocalOf<androidx.compose.ui.unit.Density?> { null }
 
 /**
  * Provides real AWT exclusive fullscreen control across the entire Compose tree.
@@ -662,6 +663,7 @@ fun CloudstreamApp(rootComponent: RootComponent) {
                                 RetainedBrowsingLayer(covered = activeVideo != null && (playerVisible || revealingEntry)) {
                                     CompositionLocalProvider(
                                         androidx.compose.ui.platform.LocalDensity provides scaledDensity,
+                                        LocalRawScreenDensity provides baseDensity,
                                     ) {
                                     DesktopAppShell(
                                         onNavigate = { config -> rootComponent.bringToFront(config) },

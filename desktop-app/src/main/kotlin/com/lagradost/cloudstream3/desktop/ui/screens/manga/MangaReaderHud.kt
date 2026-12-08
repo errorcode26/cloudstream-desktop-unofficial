@@ -54,6 +54,7 @@ import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.filled.SkipPrevious
 import androidx.compose.material.icons.filled.SwapVert
+import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.ViewAgenda
 import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material.icons.filled.ZoomIn
@@ -265,6 +266,7 @@ internal fun MangaReaderTopHud(
     onCycleFitMode: () -> Unit,
     onCycleWebtoonGap: () -> Unit,
     onCycleBackdrop: () -> Unit,
+    onToggleDisplaySheet: () -> Unit = {},
     onReloadChapter: () -> Unit,
     onToggleShortcutsSheet: () -> Unit,
     onHideHud: () -> Unit,
@@ -393,6 +395,18 @@ internal fun MangaReaderTopHud(
                     tooltip = "Cycle canvas backdrop",
                     onRestoreCanvasFocus = onRestoreCanvasFocus,
                     onClick = onCycleBackdrop,
+                )
+
+                ReaderHudSegmentButton(
+                    icon = Icons.Default.Tune,
+                    label = if (state.displayFilter.preset == MangaRenderPreset.ORIGINAL) {
+                        "Filters"
+                    } else {
+                        state.displayFilter.preset.shortLabel
+                    },
+                    active = state.showDisplaySheet || state.displayFilter.requiresPixelShader,
+                    tooltip = "Display & shader filters (T)",
+                    onClick = onToggleDisplaySheet,
                 )
 
                 HudVerticalDivider()
