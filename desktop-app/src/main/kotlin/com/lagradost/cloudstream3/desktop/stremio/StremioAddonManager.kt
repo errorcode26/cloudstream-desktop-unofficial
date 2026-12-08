@@ -116,6 +116,7 @@ object StremioAddonManager {
                 types = manifest.types,
                 idPrefixes = manifest.idPrefixes,
                 catalogsSummary = manifest.catalogs.map { it.name.ifBlank { it.id } },
+                searchableCatalogs = manifest.catalogs.filter { it.supportsSearch || it.id.equals("top", ignoreCase = true) },
                 isP2P = manifest.behaviorHints.p2p,
                 isConfigurable = manifest.behaviorHints.configurable,
             )
@@ -181,6 +182,7 @@ object StremioAddonManager {
                             types = manifest.types,
                             idPrefixes = manifest.idPrefixes,
                             catalogsSummary = manifest.catalogs.map { it.name.ifBlank { it.id } },
+                            searchableCatalogs = manifest.catalogs.filter { it.supportsSearch || it.id.equals("top", ignoreCase = true) },
                             isP2P = manifest.behaviorHints.p2p,
                             isConfigurable = manifest.behaviorHints.configurable,
                             errorMessage = null,
@@ -470,32 +472,54 @@ object StremioAddonManager {
         season: Int?,
         episode: Int?,
         imdbId: String? = null,
+        tmdbId: Int? = null,
     ): List<Map<String, Any?>> = withContext(Dispatchers.IO) {
         val activeAddons = getEnabledSubtitleAddons()
         if (activeAddons.isEmpty()) return@withContext emptyList()
 
-        // Resolve IMDb ID via active metadata addons if needed
-        var resolvedImdb = imdbId?.takeIf { it.startsWith("tt") }
-        if (resolvedImdb == null && query.isNotBlank()) {
-            resolvedImdb = resolveImdbId(query, isSeries = (season != null && season > 0))
+        val isSeries = (season != null && season > 0) || (episode != null && episode > 0)
+        val trimmedQuery = query.trim()
+        var resolvedImdb = imdbId?.trim()?.takeIf { it.startsWith("tt", ignoreCase = true) }
+            ?: trimmedQuery.takeIf { it.matches(Regex("""^tt\d{5,}$""", RegexOption.IGNORE_CASE)) }?.lowercase()
+
+        if (resolvedImdb == null && tmdbId != null && tmdbId > 0) {
+            resolvedImdb = com.lagradost.cloudstream3.desktop.subtitles.SubtitleTitleSuggestionService.resolveImdbFromTmdb(tmdbId, isSeries)
+        }
+        if (resolvedImdb == null && trimmedQuery.isNotBlank()) {
+            resolvedImdb = resolveImdbId(trimmedQuery, isSeries = isSeries)
         }
 
-        if (resolvedImdb == null) {
-            AppLogger.d(TAG, "Cannot query Stremio subtitle addons: No valid IMDb ID for '$query'")
+        if (resolvedImdb == null && (tmdbId == null || tmdbId <= 0)) {
+            AppLogger.d(TAG, "Cannot query Stremio subtitle addons: No valid IMDb or TMDB ID for '$query'")
             return@withContext emptyList()
         }
 
-        val isSeries = (season != null && season > 0) || (episode != null && episode > 0)
         val requestType = if (isSeries) "series" else "movie"
-        val requestVideoId = if (isSeries) {
-            "$resolvedImdb:${season ?: 1}:${episode ?: 1}"
-        } else {
-            resolvedImdb
+        val imdbVideoId = resolvedImdb?.let { id ->
+            if (isSeries) "$id:${season ?: 1}:${episode ?: 1}" else id
         }
+        val tmdbVideoId = tmdbId?.takeIf { it > 0 }?.let { id ->
+            if (isSeries) "tmdb:$id:${season ?: 1}:${episode ?: 1}" else "tmdb:$id"
+        }
+
+        val queryableAddons = activeAddons.mapNotNull { addon ->
+            val typeOk = addon.types.isEmpty() || addon.types.any { it.equals(requestType, ignoreCase = true) }
+            if (!typeOk) return@mapNotNull null
+
+            val supportsImdb = addon.idPrefixes.isEmpty() || addon.idPrefixes.any { it.equals("tt", ignoreCase = true) }
+            val supportsTmdb = addon.idPrefixes.any { it.startsWith("tmdb", ignoreCase = true) }
+            val targetId = when {
+                supportsImdb && imdbVideoId != null -> imdbVideoId
+                supportsTmdb && tmdbVideoId != null -> tmdbVideoId
+                else -> null
+            }
+            targetId?.let { addon to it }
+        }
+        if (queryableAddons.isEmpty()) return@withContext emptyList()
 
         val allResults = mutableListOf<Map<String, Any?>>()
 
-        val deferredList = activeAddons.map { addon ->
+        val deferredList = queryableAddons.map { (addon, requestVideoId) ->
             async {
                 try {
                     val subUrl = StremioTransport.buildSubtitleUrl(
@@ -558,50 +582,43 @@ object StremioAddonManager {
         return@withContext allResults
     }
 
-    private fun isTitleMatch(query: String, candidate: String): Boolean {
-        fun tokenize(text: String): Set<String> {
-            val unaccented = java.text.Normalizer.normalize(text, java.text.Normalizer.Form.NFD)
-                .replace(Regex("\\p{InCombiningDiacriticalMarks}+"), "")
-                .lowercase()
-                .replace(Regex("(?i)\\b(season\\s*\\d+|s\\d+|\\(\\d{4}\\))\\b"), " ")
-            return unaccented.split(Regex("[^a-z0-9]+")).filter { it.length > 1 }.toSet()
-        }
-        val qTokens = tokenize(query)
-        val cTokens = tokenize(candidate)
-        if (qTokens.isEmpty() || cTokens.isEmpty()) return false
-        if (qTokens == cTokens) return true
-        val intersection = qTokens.intersect(cTokens)
-        return intersection.size.toDouble() / qTokens.size >= 0.7 && intersection.isNotEmpty()
-    }
-
     private suspend fun resolveImdbId(query: String, isSeries: Boolean): String? {
+        val (cleanTitle, _) = com.lagradost.cloudstream3.desktop.subtitles.SubtitleTitleSuggestionService.parseQueryAndYear(query)
         val metaAddons = getEnabledMetadataAddons()
+        val type = if (isSeries) "series" else "movie"
         for (addon in metaAddons) {
-            try {
-                val clean = query.trim()
-                val type = if (isSeries) "series" else "movie"
-                val encoded = java.net.URLEncoder.encode(clean, "UTF-8")
-                val baseUrl = StremioTransport.getBaseUrl(addon.manifestUrl)
-                val searchUrl = "$baseUrl/catalog/$type/top/search=$encoded.json"
+            val catalogIds = addon.searchableCatalogs
+                .filter { it.type.equals(type, ignoreCase = true) && it.id.isNotBlank() }
+                .map { it.id }
+                .ifEmpty { listOf("top") }
+            for (catalogId in catalogIds) {
+                try {
+                    val searchUrl = StremioTransport.buildCatalogSearchUrl(
+                        manifestUrl = addon.manifestUrl,
+                        type = type,
+                        catalogId = catalogId,
+                        searchQuery = cleanTitle,
+                    )
 
-                val jsonText = app.get(searchUrl, timeout = 5000L).text
-                val root = mapper.readTree(jsonText)
-                val metas = root["metas"]
-                val matchedMeta = metas?.firstOrNull { meta ->
-                    val metaId = meta["id"]?.asText() ?: return@firstOrNull false
-                    if (!metaId.startsWith("tt")) return@firstOrNull false
-                    val metaName = meta["name"]?.asText() ?: return@firstOrNull false
-                    isTitleMatch(clean, metaName)
+                    val jsonText = app.get(searchUrl, timeout = 5000L).text
+                    val root = mapper.readTree(jsonText)
+                    val metas = root["metas"]
+                    val matchedMeta = metas?.firstOrNull { meta ->
+                        val metaId = meta["id"]?.asText() ?: return@firstOrNull false
+                        if (!metaId.startsWith("tt", ignoreCase = true)) return@firstOrNull false
+                        val metaName = meta["name"]?.asText() ?: return@firstOrNull false
+                        com.lagradost.cloudstream3.desktop.subtitles.SubtitleTitleSuggestionService.isTitleMatch(cleanTitle, metaName)
+                    }
+                    val id = matchedMeta?.get("id")?.asText()
+                    if (id != null) {
+                        AppLogger.d(TAG, "Resolved '$query' -> $id via ${addon.name}")
+                        return id
+                    }
+                } catch (_: Exception) {
+                    // Try next catalog or metadata addon
                 }
-                val id = matchedMeta?.get("id")?.asText()
-                if (id != null) {
-                    AppLogger.d(TAG, "Resolved '$query' -> $id via ${addon.name}")
-                    return id
-                }
-            } catch (e: Exception) {
-                // Try next metadata addon
             }
         }
-        return null
+        return com.lagradost.cloudstream3.desktop.subtitles.SubtitleTitleSuggestionService.resolveBestImdbId(query, isSeries)
     }
 }

@@ -53,6 +53,7 @@ import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -182,6 +183,7 @@ internal fun ExtensionSearchToolbar(
     onQueryChange: (String) -> Unit,
     placeholder: String,
     matchCount: Int? = null,
+    searchMaxWidth: Dp = 360.dp,
     modifier: Modifier = Modifier,
     trailingControls: @Composable RowScope.() -> Unit = {},
 ) {
@@ -194,18 +196,18 @@ internal fun ExtensionSearchToolbar(
                 1.dp,
                 if (isLightMode) Color.Black.copy(alpha = 0.08f) else Color.White.copy(alpha = 0.10f),
             ),
-            modifier = fieldModifier.height(44.dp),
+            modifier = fieldModifier.height(40.dp),
         ) {
             Row(
                 modifier = Modifier.fillMaxSize().padding(horizontal = 12.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 Icon(
                     imageVector = Icons.Default.Search,
                     contentDescription = "Search",
                     tint = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.size(18.dp),
+                    modifier = Modifier.size(16.dp),
                 )
 
                 Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
@@ -250,7 +252,7 @@ internal fun ExtensionSearchToolbar(
                         contentDescription = "Clear",
                         tint = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier
-                            .size(18.dp)
+                            .size(16.dp)
                             .clip(CircleShape)
                             .pointerHoverIcon(PointerIcon.Hand)
                             .clickable { onQueryChange("") },
@@ -261,7 +263,7 @@ internal fun ExtensionSearchToolbar(
     }
 
     BoxWithConstraints(modifier = modifier.fillMaxWidth()) {
-        if (maxWidth < 720.dp) {
+        if (maxWidth < 740.dp) {
             Column(
                 modifier = Modifier.fillMaxWidth(),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -278,10 +280,20 @@ internal fun ExtensionSearchToolbar(
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
             ) {
-                searchField(Modifier.weight(1f))
-                trailingControls()
+                val cappedModifier = if (searchMaxWidth != Dp.Unspecified) {
+                    Modifier.weight(1f, fill = false).widthIn(min = 220.dp, max = searchMaxWidth)
+                } else {
+                    Modifier.weight(1f)
+                }
+                searchField(cappedModifier)
+                Row(
+                    modifier = Modifier.padding(start = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    content = trailingControls,
+                )
             }
         }
     }
@@ -552,6 +564,8 @@ internal fun ExtensionRepoDetailScaffold(
     onRemove: () -> Unit,
     avatarContent: @Composable () -> Unit,
     modifier: Modifier = Modifier,
+    toolbarTrailing: @Composable RowScope.() -> Unit = {},
+    secondaryToolbar: @Composable () -> Unit = {},
     content: @Composable BoxScope.() -> Unit,
 ) {
     var copied by remember(repoUrl) { mutableStateOf(false) }
@@ -672,7 +686,11 @@ internal fun ExtensionRepoDetailScaffold(
             onQueryChange = onSearchQueryChange,
             placeholder = searchPlaceholder,
             matchCount = itemCount,
+            searchMaxWidth = 340.dp,
+            trailingControls = toolbarTrailing,
         )
+
+        secondaryToolbar()
 
         Box(modifier = Modifier.weight(1f).fillMaxWidth(), content = content)
     }
@@ -929,16 +947,27 @@ internal fun RepoDirectoryCard(
     onInspect: () -> Unit,
     onCopyUrl: () -> Unit,
     onRemove: () -> Unit,
+    showCheckbox: Boolean = false,
+    isChecked: Boolean = false,
+    onCheckedChange: ((Boolean) -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     val repoInteraction = remember { MutableInteractionSource() }
     val isRepoHovered by repoInteraction.collectIsHoveredAsState()
     val repoCardColor by animateColorAsState(
-        if (isRepoHovered) MaterialTheme.colorScheme.surfaceVariant else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.72f),
+        when {
+            isChecked -> MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.28f)
+            isRepoHovered -> MaterialTheme.colorScheme.surfaceVariant
+            else -> MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.72f)
+        },
         label = "repoCardBg",
     )
     val repoBorderColor by animateColorAsState(
-        if (isRepoHovered) MaterialTheme.colorScheme.primary.copy(alpha = 0.55f) else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.25f),
+        when {
+            isChecked -> MaterialTheme.colorScheme.primary.copy(alpha = 0.75f)
+            isRepoHovered -> MaterialTheme.colorScheme.primary.copy(alpha = 0.55f)
+            else -> MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.25f)
+        },
         label = "repoCardBorder",
     )
     var cardCopied by remember(url) { mutableStateOf(false) }
@@ -967,12 +996,23 @@ internal fun RepoDirectoryCard(
             Row(
                 modifier = Modifier.weight(1f),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(14.dp),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
+                if (showCheckbox && onCheckedChange != null) {
+                    Box(
+                        modifier = Modifier.size(22.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Checkbox(
+                            checked = isChecked,
+                            onCheckedChange = onCheckedChange,
+                        )
+                    }
+                }
                 RepoLogoAvatar(
                     name = name,
                     iconCandidates = iconCandidates,
-                    size = 52.dp,
+                    size = 46.dp,
                 )
                 Column(
                     modifier = Modifier.weight(1f),
@@ -980,7 +1020,7 @@ internal fun RepoDirectoryCard(
                 ) {
                     Text(
                         text = name,
-                        fontWeight = FontWeight.ExtraBold,
+                        fontWeight = FontWeight.Bold,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                         style = MaterialTheme.typography.titleMedium,
@@ -988,56 +1028,132 @@ internal fun RepoDirectoryCard(
                     Text(
                         text = url,
                         style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.78f),
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        DesktopBadgePill(
-                            text = "$itemCount $itemCountUnit",
-                            containerColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.14f),
-                            contentColor = MaterialTheme.colorScheme.primary,
-                            fontWeight = FontWeight.Bold,
-                            contentPadding = PaddingValues(horizontal = 7.dp, vertical = 2.dp),
-                        )
-                        Text(
-                            text = "Inspect catalog",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.72f),
-                            maxLines = 1,
-                            softWrap = false,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
+                    DesktopBadgePill(
+                        text = "$itemCount $itemCountUnit",
+                        containerColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.14f),
+                        contentColor = MaterialTheme.colorScheme.primary,
+                        fontWeight = FontWeight.Bold,
+                        contentPadding = PaddingValues(horizontal = 7.dp, vertical = 2.dp),
+                    )
                 }
             }
 
-            Row(verticalAlignment = Alignment.CenterVertically) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(2.dp),
+                modifier = Modifier.padding(start = 4.dp),
+            ) {
                 DesktopIconButton(
                     onClick = {
                         onCopyUrl()
                         cardCopied = true
                     },
+                    modifier = Modifier.size(32.dp),
                 ) {
                     Icon(
                         Icons.Default.ContentCopy,
                         contentDescription = "Copy repository URL",
-                        modifier = Modifier.size(18.dp),
+                        modifier = Modifier.size(16.dp),
                         tint = if (cardCopied) Color(0xFF81C784) else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
                     )
                 }
-                DesktopIconButton(onClick = onRemove) {
+                DesktopIconButton(
+                    onClick = onRemove,
+                    modifier = Modifier.size(32.dp),
+                ) {
                     Icon(
                         Icons.Default.Delete,
                         contentDescription = "Remove repository",
-                        modifier = Modifier.size(18.dp),
+                        modifier = Modifier.size(16.dp),
                         tint = MaterialTheme.colorScheme.error.copy(alpha = 0.75f),
                     )
                 }
             }
         }
+    }
+}
+
+private val REPO_SANDBOX_KEY_REGEX = Regex("[^a-zA-Z0-9.-]")
+
+internal fun buildInstalledPluginKeySet(installedPlugins: List<LocalPlugin>): Set<String> {
+    val set = mutableSetOf<String>()
+    installedPlugins.forEach { installed ->
+        val parent = installed.file.parentFile?.name ?: ""
+        val cleanInstalledRepo = installed.repoName.replace(REPO_SANDBOX_KEY_REGEX, "_")
+        set.add("$parent:${installed.internalName}")
+        set.add("${installed.repoName}:${installed.internalName}")
+        set.add("$cleanInstalledRepo:${installed.internalName}")
+        set.add("internal:${installed.internalName.lowercase()}")
+    }
+    return set
+}
+
+internal fun isCatalogPluginInstalled(
+    repoName: String,
+    internalName: String,
+    installedKeys: Set<String>,
+): Boolean {
+    val cleanRepo = repoName.replace(REPO_SANDBOX_KEY_REGEX, "_")
+    return "$cleanRepo:$internalName" in installedKeys ||
+        "$repoName:$internalName" in installedKeys ||
+        "internal:${internalName.lowercase()}" in installedKeys
+}
+
+@Composable
+internal fun ExtensionSelectionActionBar(
+    totalCount: Int,
+    selectedCount: Int,
+    allSelected: Boolean,
+    onToggleSelectAll: () -> Unit,
+    onClearSelection: () -> Unit,
+    selectAllLabel: String = "Select All ($totalCount)",
+    modifier: Modifier = Modifier,
+    leadingContent: @Composable RowScope.() -> Unit = {},
+    actions: @Composable RowScope.() -> Unit = {},
+) {
+    Row(
+        modifier = modifier.fillMaxWidth().padding(bottom = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween,
+    ) {
+        Row(
+            modifier = Modifier.weight(1f, fill = false),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            leadingContent()
+            if (totalCount > 0) {
+                DesktopOutlinedButton(
+                    onClick = onToggleSelectAll,
+                    modifier = Modifier.height(34.dp),
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
+                ) {
+                    Text(
+                        text = if (allSelected) "Unselect All" else selectAllLabel,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                }
+            }
+            if (selectedCount > 0) {
+                DesktopOutlinedButton(
+                    onClick = onClearSelection,
+                    modifier = Modifier.height(34.dp),
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
+                ) {
+                    Text("Clear ($selectedCount)", fontSize = 12.sp)
+                }
+            }
+        }
+
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            content = actions,
+        )
     }
 }

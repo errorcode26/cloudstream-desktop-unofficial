@@ -32,6 +32,7 @@ class PrimaryStremioSubApi : SubtitleAPI() {
                 season = query.seasonNumber,
                 episode = query.epNumber,
                 imdbId = query.imdbId,
+                tmdbId = query.tmdbId,
             )
 
             return@withContext rawResults.map { map ->

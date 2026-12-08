@@ -6,7 +6,6 @@ import com.lagradost.cloudstream3.desktop.domain.plugins.interactor.*
 import com.lagradost.cloudstream3.desktop.domain.plugins.repository.PluginRepository
 import com.lagradost.cloudstream3.desktop.init.lowMemoryExtensionsEnabled
 import com.lagradost.cloudstream3.desktop.repo.DesktopRepositoryManager
-import com.lagradost.cloudstream3.desktop.repo.ExtensionRepositoryApprovals
 import com.lagradost.cloudstream3.desktop.repo.PluginFileUtils
 import com.lagradost.cloudstream3.desktop.repo.SitePlugin
 import com.lagradost.cloudstream3.desktop.ui.base.BaseMviViewModel
@@ -16,9 +15,14 @@ import com.lagradost.cloudstream3.desktop.ui.screens.extensions.contract.Extensi
 import com.lagradost.cloudstream3.desktop.sandbox.SandboxedPluginManager
 import com.lagradost.common.storage.DesktopDataStore
 import com.lagradost.runtime.loader.ExtensionLoader
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import java.io.File
 
@@ -54,7 +58,6 @@ class ExtensionsViewModel(
 ) {
     private var syncJob: kotlinx.coroutines.Job? = null
     private var refreshJob: kotlinx.coroutines.Job? = null
-    internal val repositoryRequests = ExtensionRepositoryApprovals.current.pending
     init {
         viewModelScope.launch {
             com.lagradost.cloudstream3.desktop.profile.ProfileManager.activeProfile.collect { profile ->
@@ -110,20 +113,25 @@ class ExtensionsViewModel(
                 updateState { copy(lowMemoryExtensions = event.enabled) }
             }
             is ExtensionsUiEvent.OnInspectRepository -> inspectRepository(event.repoName)
-            is ExtensionsUiEvent.OnInstallPlugin -> installPlugin(event.repoName, event.plugin)
+            is ExtensionsUiEvent.OnSetBrowseRepoFilter -> updateState { copy(browseRepoFilter = event.repoNames) }
+            is ExtensionsUiEvent.OnInstallPlugin -> installPlugins(listOf(event.repoName to event.plugin), singleDirectPrompt = true)
+            is ExtensionsUiEvent.OnInstallPlugins -> installPlugins(event.items, singleDirectPrompt = false)
             is ExtensionsUiEvent.OnUninstallPlugins -> uninstallPlugins(event.plugins)
+            is ExtensionsUiEvent.OnUninstallCatalogPlugins -> uninstallCatalogPlugins(event.items)
             is ExtensionsUiEvent.OnUninstallByInternalName -> uninstallByInternalName(event.internalName)
             is ExtensionsUiEvent.OnUninstallPlugin -> uninstallPlugin(event.repoName, event.internalName)
             is ExtensionsUiEvent.OnLoadLocalPlugin -> loadLocalPlugin(event.file)
             is ExtensionsUiEvent.OnRemoveRepository -> removeRepository(event.url)
+            is ExtensionsUiEvent.OnRemoveRepositories -> removeRepositories(event.urls)
             is ExtensionsUiEvent.OnClearBypass -> clearBypass()
+            is ExtensionsUiEvent.OnClearBatchBypass -> updateState { copy(pluginsRequiringBatchBypass = emptyList(), isDialogInstalling = false) }
             is ExtensionsUiEvent.OnBypassSecurityAndInstall -> bypassSecurityAndInstall(event.repoName, event.plugin)
+            is ExtensionsUiEvent.OnBypassSecurityAndInstallAll -> bypassSecurityAndInstallAll()
             is ExtensionsUiEvent.OnClearPermissionRequest -> clearPermissionRequest()
             is ExtensionsUiEvent.OnGrantPermissionAndInstall -> grantPermissionAndInstall(event.repoName, event.plugin, event.permissionName)
             is ExtensionsUiEvent.OnAddRepositoryFromInput -> addRepositoryFromInput(event.input)
-            is ExtensionsUiEvent.OnApproveExtensionRepository -> approveExtensionRepository(event.url)
-            is ExtensionsUiEvent.OnDeclineExtensionRepository -> ExtensionRepositoryApprovals.current.decline(event.url)
             is ExtensionsUiEvent.OnSyncAllRepos -> syncAllRepos()
+            is ExtensionsUiEvent.OnSyncRepositories -> syncRepositories(event.urls)
             is ExtensionsUiEvent.OnClearUpdateHistory -> clearUpdateHistory()
             is ExtensionsUiEvent.OnReloadPluginAfterSettings -> reloadPluginAfterSettings(event.file, event.pluginName)
             is ExtensionsUiEvent.OnAddStremioAddon -> addStremioAddon(event.url)
@@ -132,23 +140,6 @@ class ExtensionsViewModel(
             is ExtensionsUiEvent.OnSetStremioAddonEnabled -> setStremioAddonEnabled(event.manifestUrl, event.enabled)
             is ExtensionsUiEvent.OnRefreshStremioAddon -> refreshStremioAddon(event.manifestUrl)
             is ExtensionsUiEvent.OnMoveStremioAddon -> moveStremioAddon(event.fromIndex, event.toIndex)
-        }
-    }
-
-    private fun approveExtensionRepository(url: String) {
-        viewModelScope.launch(Dispatchers.IO) {
-            try {
-                if (!ExtensionRepositoryApprovals.current.approve(url)) return@launch
-                updateState { copy(statusText = "Repository added.") }
-                DesktopRepositoryManager.getCachedRepository(url)?.pluginLists.orEmpty().forEach { listUrl ->
-                    DesktopRepositoryManager.getCachedPlugins(listUrl)
-                }
-                DesktopRepositoryManager.incrementSyncGeneration()
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                updateState { copy(statusText = "Could not finish adding the repository. Check the address or try again.") }
-            }
         }
     }
 
@@ -174,6 +165,68 @@ class ExtensionsViewModel(
         viewModelScope.launch(Dispatchers.IO) {
             removePluginRepository.await(url)
             pluginRepo.incrementSyncGeneration()
+            refreshInstalled()
+        }
+    }
+
+    private fun removeRepositories(urls: List<String>) {
+        if (urls.isEmpty()) return
+        viewModelScope.launch(Dispatchers.IO) {
+            updateState { copy(isFetching = true, statusText = "Removing ${urls.size} repositories...") }
+            try {
+                val removedCount = DesktopRepositoryManager.removeRepositories(urls)
+                refreshInstalled()
+                val validRepoNames = DesktopRepositoryManager.getSavedRepositories().map { it.name }.toSet()
+                updateState {
+                    copy(
+                        browseRepoFilter = browseRepoFilter.filterTo(linkedSetOf()) { it in validRepoNames },
+                        statusText = "Removed $removedCount repositor${if (removedCount == 1) "y" else "ies"}.",
+                    )
+                }
+                com.lagradost.cloudstream3.desktop.ui.components.AppToastManager.showInfo(
+                    "Removed $removedCount repositor${if (removedCount == 1) "y" else "ies"}.",
+                )
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                val reason = e.message ?: e.javaClass.simpleName
+                updateState { copy(statusText = "Error removing repositories: $reason") }
+                com.lagradost.cloudstream3.desktop.ui.components.AppToastManager.showError("Failed removing repositories: $reason")
+            } finally {
+                updateState { copy(isFetching = false) }
+            }
+        }
+    }
+
+    private fun syncRepositories(urls: List<String>) {
+        if (urls.isEmpty()) return
+        syncJob?.cancel()
+        syncJob = viewModelScope.launch(Dispatchers.IO) {
+            updateState { copy(isSyncing = true, isFetching = true, statusText = "Refreshing ${urls.size} selected repositories...") }
+            try {
+                val count = DesktopRepositoryManager.syncRepositories(urls) { done, total ->
+                    val currentPlugins = getAvailablePlugins.get()
+                    updateState {
+                        copy(
+                            plugins = currentPlugins,
+                            statusText = "Refreshing selected repositories ($done/$total)...",
+                        )
+                    }
+                }
+                val allPlugins = getAvailablePlugins.get()
+                updateState { copy(plugins = allPlugins, statusText = "Refreshed ${urls.size} repositories ($count plugins indexed).") }
+                com.lagradost.cloudstream3.desktop.ui.components.AppToastManager.showSuccess(
+                    "Synced ${urls.size} repositor${if (urls.size == 1) "y" else "ies"} ($count plugins).",
+                )
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                val reason = com.lagradost.cloudstream3.desktop.repo.ExtensionRetryUtils.formatFailureReason(e)
+                updateState { copy(statusText = "Error refreshing: $reason") }
+                com.lagradost.cloudstream3.desktop.ui.components.AppToastManager.showError("Repository sync failed: $reason")
+            } finally {
+                updateState { copy(isSyncing = false, isFetching = false) }
+            }
         }
     }
 
@@ -308,80 +361,180 @@ class ExtensionsViewModel(
         }
     }
 
-    private fun installPlugin(repoName: String, plugin: SitePlugin) {
-        viewModelScope.launch(Dispatchers.IO) {
-            val repoCleanName = repoName.replace(REPO_CLEAN_REGEX, "_")
-            val installKey = "$repoCleanName:${plugin.internalName}"
-            val profileName = com.lagradost.cloudstream3.desktop.profile.ProfileManager.activeProfile.value.name
-            updateState { copy(installingPlugins = installingPlugins + installKey + plugin.internalName) }
+    private fun installPluginKeys(repoName: String, plugin: SitePlugin): Set<String> {
+        val repoCleanName = repoName.replace(REPO_CLEAN_REGEX, "_")
+        return setOf("$repoCleanName:${plugin.internalName}", "$repoName:${plugin.internalName}", plugin.internalName)
+    }
 
-            val existingForInternal = com.lagradost.cloudstream3.desktop.repo.ProfileExtensionStore.getProfileExtensions()
-                .firstOrNull { it.internalName.equals(plugin.internalName, ignoreCase = true) }
-            val existingJar = existingForInternal?.let { com.lagradost.cloudstream3.desktop.repo.ProfileExtensionStore.casFileFor(it.sha256) }
+    private fun installPlugins(items: List<Pair<String, SitePlugin>>, singleDirectPrompt: Boolean = false) {
+        if (items.isEmpty()) return
+        viewModelScope.launch(Dispatchers.IO) {
+            val installedInternalNames = uiState.value.installedPlugins.map { it.internalName.lowercase() }.toSet()
+            val activeInstalling = uiState.value.installingPlugins
+            val queue = items
+                .distinctBy { it.second.internalName.lowercase() }
+                .filter { (repoName, plugin) ->
+                    plugin.internalName.lowercase() !in installedInternalNames &&
+                        installPluginKeys(repoName, plugin).none { it in activeInstalling }
+                }
+            if (queue.isEmpty()) return@launch
+
+            val allKeys = queue.flatMap { (repoName, plugin) -> installPluginKeys(repoName, plugin) }.toSet()
+            val profileName = com.lagradost.cloudstream3.desktop.profile.ProfileManager.activeProfile.value.name
+            val showBatchProgress = queue.size > 1
+            updateState {
+                copy(
+                    installingPlugins = installingPlugins + allKeys,
+                    batchInstallProgress = if (showBatchProgress) 0 to queue.size else batchInstallProgress,
+                    statusText = if (showBatchProgress) "Installing 0/${queue.size} extensions..." else statusText,
+                )
+            }
 
             try {
-                // Only unload an older different version of this same plugin before loading the new archive.
-                if (existingJar != null && existingJar.isFile) {
-                    if (SandboxedPluginManager.isEnabled()) {
-                        runCatching { SandboxedPluginManager.unloadPlugin(existingJar) }
-                    }
-                    runCatching { ExtensionLoader.unloadPlugin(existingJar.absolutePath) }
+                val semaphore = Semaphore(4)
+                val existingByInternal = com.lagradost.cloudstream3.desktop.repo.ProfileExtensionStore.getProfileExtensions()
+                    .associateBy { it.internalName.lowercase() }
+
+                val completedCount = java.util.concurrent.atomic.AtomicInteger(0)
+                val downloadedResults = coroutineScope {
+                    queue.map { (repoName, plugin) ->
+                        async {
+                            semaphore.withPermit {
+                                val existingEntry = existingByInternal[plugin.internalName.lowercase()]
+                                val existingJar = existingEntry?.let { com.lagradost.cloudstream3.desktop.repo.ProfileExtensionStore.casFileFor(it.sha256) }
+                                if (existingJar != null && existingJar.isFile) {
+                                    if (SandboxedPluginManager.isEnabled()) {
+                                        runCatching { SandboxedPluginManager.unloadPlugin(existingJar) }
+                                    }
+                                    runCatching { ExtensionLoader.unloadPlugin(existingJar.absolutePath) }
+                                }
+                                val casResult = runCatching {
+                                    DesktopRepositoryManager.downloadOrReusePlugin(repoName, plugin)
+                                }.getOrNull()
+                                if (casResult != null) {
+                                    com.lagradost.cloudstream3.desktop.repo.ProfileExtensionStore.clearQuarantineForProfile(casResult.jarFile)
+                                    ExtensionLoader.clearFailedMarker(casResult.jarFile)
+                                }
+                                if (showBatchProgress) {
+                                    val done = completedCount.incrementAndGet()
+                                    updateState {
+                                        copy(
+                                            batchInstallProgress = done to queue.size,
+                                            statusText = "Downloaded $done/${queue.size} extensions...",
+                                        )
+                                    }
+                                }
+                                Triple(repoName, plugin, casResult)
+                            }
+                        }
+                    }.awaitAll()
                 }
 
-                val casResult = DesktopRepositoryManager.downloadOrReusePlugin(repoName, plugin)
-                if (casResult != null) {
-                    com.lagradost.cloudstream3.desktop.repo.ProfileExtensionStore.clearQuarantineForProfile(casResult.jarFile)
-                    ExtensionLoader.clearFailedMarker(casResult.jarFile)
-                    ExtensionLoader.setActiveProfileJars(com.lagradost.cloudstream3.desktop.repo.ProfileExtensionStore.getActiveExtensionFiles())
-                    if (!ExtensionLoader.isPluginLoaded(casResult.jarFile.absolutePath)) {
-                        loadInstalledPlugin(casResult.jarFile)
-                    } else {
-                        ExtensionLoader.filterActiveProviders()
-                        com.lagradost.cloudstream3.desktop.repo.ActiveProviderRepository.refreshProviders()
+                ExtensionLoader.setActiveProfileJars(com.lagradost.cloudstream3.desktop.repo.ProfileExtensionStore.getActiveExtensionFiles())
+
+                var installedCount = 0
+                var reusedCount = 0
+                var downloadFailedCount = 0
+                var loadFailedCount = 0
+                val flaggedBypass = mutableListOf<Triple<String, SitePlugin, String>>()
+                var firstPermRequest: Triple<String, SitePlugin, String>? = null
+                var singleSuccessMessage: String? = null
+                var singleErrorMessage: String? = null
+
+                for ((repoName, plugin, casResult) in downloadedResults) {
+                    if (casResult == null) {
+                        downloadFailedCount++
+                        singleErrorMessage = "Failed to download '${plugin.name}': Network or server error"
+                        continue
                     }
-                    refreshInstalled()
-                    pluginRepo.incrementSyncGeneration()
-                    if (casResult.reusedExistingBlob) {
-                        com.lagradost.cloudstream3.desktop.ui.components.AppToastManager.showSuccess(
-                            "Enabled '${plugin.name}' (v${casResult.entry.version}) for '$profileName' (reused cached extension)",
+
+                    try {
+                        if (!ExtensionLoader.isPluginLoaded(casResult.jarFile.absolutePath)) {
+                            loadInstalledPlugin(casResult.jarFile)
+                        }
+                        installedCount++
+                        if (casResult.reusedExistingBlob) {
+                            reusedCount++
+                        }
+                        if (queue.size == 1) {
+                            singleSuccessMessage = if (casResult.reusedExistingBlob) {
+                                "Enabled '${plugin.name}' (v${casResult.entry.version}) for '$profileName' (reused cached extension)"
+                            } else {
+                                "Installed '${plugin.name}' (v${plugin.version}) for '$profileName'"
+                            }
+                        }
+                    } catch (e: com.lagradost.runtime.security.RequiresPermissionException) {
+                        com.lagradost.common.logging.AppLogger.e("Permission required for plugin", e)
+                        if (firstPermRequest == null) {
+                            firstPermRequest = Triple(repoName, plugin, e.permissionName)
+                        }
+                    } catch (e: java.lang.SecurityException) {
+                        com.lagradost.cloudstream3.desktop.repo.ProfileExtensionStore.uninstallFromProfile(
+                            internalNames = listOf(plugin.internalName),
                         )
-                    } else {
-                        com.lagradost.cloudstream3.desktop.ui.components.AppToastManager.showSuccess(
-                            "Installed '${plugin.name}' (v${plugin.version}) for '$profileName'",
-                        )
+                        com.lagradost.common.logging.AppLogger.e("Security notice installing plugin", e)
+                        val reason = e.message ?: "Suspicious bytecode or unverified class access detected."
+                        flaggedBypass.add(Triple(repoName, plugin, reason))
+                    } catch (e: Throwable) {
+                        loadFailedCount++
+                        com.lagradost.common.logging.AppLogger.e("Error loading plugin", e)
+                        singleErrorMessage = "Failed to install '${plugin.name}': ${e.message ?: e.javaClass.simpleName}"
                     }
-                } else {
-                    com.lagradost.cloudstream3.desktop.ui.components.AppToastManager.showError(
-                        "Failed to download '${plugin.name}': Network or server error",
+                }
+
+                ExtensionLoader.filterActiveProviders()
+                com.lagradost.cloudstream3.desktop.repo.ActiveProviderRepository.refreshProviders()
+                refreshInstalled()
+                pluginRepo.incrementSyncGeneration()
+
+                if (firstPermRequest != null && singleDirectPrompt) {
+                    updateState { copy(pluginRequiringPermission = firstPermRequest) }
+                }
+
+                if (flaggedBypass.size == 1 && singleDirectPrompt) {
+                    updateState { copy(pluginRequiringBypass = flaggedBypass.first()) }
+                } else if (flaggedBypass.isNotEmpty()) {
+                    updateState { copy(pluginsRequiringBatchBypass = flaggedBypass) }
+                }
+
+                val failedTotal = downloadFailedCount + loadFailedCount
+                when {
+                    queue.size == 1 && singleSuccessMessage != null -> {
+                        com.lagradost.cloudstream3.desktop.ui.components.AppToastManager.showSuccess(singleSuccessMessage)
+                    }
+                    queue.size == 1 && singleErrorMessage != null && flaggedBypass.isEmpty() && firstPermRequest == null -> {
+                        com.lagradost.cloudstream3.desktop.ui.components.AppToastManager.showError(singleErrorMessage)
+                    }
+                    installedCount > 0 -> {
+                        val reusedSuffix = if (reusedCount > 0) " ($reusedCount reused from cache)" else ""
+                        val failedSuffix = if (failedTotal > 0) "; $failedTotal failed" else ""
+                        val trustSuffix = if (flaggedBypass.isNotEmpty()) "; ${flaggedBypass.size} need review" else ""
+                        val summary = "Installed $installedCount extension(s) for '$profileName'$reusedSuffix$failedSuffix$trustSuffix"
+                        updateState { copy(statusText = summary) }
+                        com.lagradost.cloudstream3.desktop.ui.components.AppToastManager.showSuccess(summary)
+                    }
+                    failedTotal > 0 -> {
+                        val summary = "Failed to install $failedTotal extension(s)."
+                        updateState { copy(statusText = summary) }
+                        com.lagradost.cloudstream3.desktop.ui.components.AppToastManager.showError(summary)
+                    }
+                }
+            } finally {
+                updateState {
+                    copy(
+                        installingPlugins = installingPlugins - allKeys,
+                        batchInstallProgress = if (showBatchProgress) null else batchInstallProgress,
                     )
                 }
-            } catch (e: com.lagradost.runtime.security.RequiresPermissionException) {
-                com.lagradost.common.logging.AppLogger.e("Permission required for plugin", e)
-                updateState { copy(pluginRequiringPermission = Triple(repoName, plugin, e.permissionName)) }
-            } catch (e: java.lang.SecurityException) {
-                com.lagradost.cloudstream3.desktop.repo.ProfileExtensionStore.uninstallFromProfile(
-                    internalNames = listOf(plugin.internalName),
-                )
-                com.lagradost.common.logging.AppLogger.e("Security notice installing plugin", e)
-                val reason = e.message ?: "Suspicious bytecode or unverified class access detected."
-                updateState { copy(pluginRequiringBypass = Triple(repoName, plugin, reason)) }
-            } catch (e: Throwable) {
-                com.lagradost.common.logging.AppLogger.e("Error loading plugin", e)
-                com.lagradost.cloudstream3.desktop.ui.components.AppToastManager.showError(
-                    "Failed to install '${plugin.name}': ${e.message ?: e.javaClass.simpleName}",
-                )
-            } finally {
-                updateState { copy(installingPlugins = installingPlugins - installKey - "$repoName:${plugin.internalName}" - plugin.internalName) }
             }
         }
     }
 
     private fun bypassSecurityAndInstall(repoName: String, plugin: SitePlugin) {
         viewModelScope.launch(Dispatchers.IO) {
-            val repoCleanName = repoName.replace(REPO_CLEAN_REGEX, "_")
-            val installKey = "$repoCleanName:${plugin.internalName}"
+            val allKeys = installPluginKeys(repoName, plugin)
             val profileName = com.lagradost.cloudstream3.desktop.profile.ProfileManager.activeProfile.value.name
-            updateState { copy(isDialogInstalling = true, installingPlugins = installingPlugins + installKey + plugin.internalName) }
+            updateState { copy(isDialogInstalling = true, installingPlugins = installingPlugins + allKeys) }
 
             try {
                 DesktopDataStore.setPluginsTrusted(listOf(plugin.internalName, plugin.name), true)
@@ -414,7 +567,83 @@ class ExtensionsViewModel(
                     "Failed to load '${plugin.name}': ${e.message ?: e.javaClass.simpleName}",
                 )
             } finally {
-                updateState { copy(pluginRequiringBypass = null, isDialogInstalling = false, installingPlugins = installingPlugins - installKey - "$repoName:${plugin.internalName}" - plugin.internalName) }
+                updateState { copy(pluginRequiringBypass = null, isDialogInstalling = false, installingPlugins = installingPlugins - allKeys) }
+            }
+        }
+    }
+
+    private fun bypassSecurityAndInstallAll() {
+        val batch = uiState.value.pluginsRequiringBatchBypass
+        if (batch.isEmpty()) return
+        viewModelScope.launch(Dispatchers.IO) {
+            val allKeys = batch.flatMap { (repoName, plugin, _) -> installPluginKeys(repoName, plugin) }.toSet()
+            val profileName = com.lagradost.cloudstream3.desktop.profile.ProfileManager.activeProfile.value.name
+            updateState { copy(isDialogInstalling = true, installingPlugins = installingPlugins + allKeys) }
+
+            try {
+                val trustedNames = batch.flatMap { (_, plugin, _) -> listOf(plugin.internalName, plugin.name) }
+                DesktopDataStore.setPluginsTrusted(trustedNames, true)
+
+                val semaphore = Semaphore(4)
+                val downloaded = coroutineScope {
+                    batch.map { (repoName, plugin, _) ->
+                        async {
+                            semaphore.withPermit {
+                                val casResult = runCatching { DesktopRepositoryManager.downloadOrReusePlugin(repoName, plugin) }.getOrNull()
+                                if (casResult != null) {
+                                    com.lagradost.cloudstream3.desktop.repo.ProfileExtensionStore.clearQuarantineForProfile(casResult.jarFile)
+                                    ExtensionLoader.addTrusted(casResult.jarFile, plugin.internalName, manifestName = plugin.name)
+                                    ExtensionLoader.clearFailedMarker(casResult.jarFile)
+                                }
+                                Triple(repoName, plugin, casResult)
+                            }
+                        }
+                    }.awaitAll()
+                }
+
+                ExtensionLoader.setActiveProfileJars(com.lagradost.cloudstream3.desktop.repo.ProfileExtensionStore.getActiveExtensionFiles())
+                var successCount = 0
+                var failedCount = 0
+                for ((_, plugin, casResult) in downloaded) {
+                    if (casResult == null) {
+                        failedCount++
+                        continue
+                    }
+                    runCatching {
+                        if (!ExtensionLoader.isPluginLoaded(casResult.jarFile.absolutePath)) {
+                            loadInstalledPlugin(casResult.jarFile, bypassSecurity = true)
+                        }
+                    }.onSuccess {
+                        successCount++
+                    }.onFailure {
+                        failedCount++
+                        com.lagradost.common.logging.AppLogger.e("Error loading trusted plugin '${plugin.name}'", it)
+                    }
+                }
+
+                ExtensionLoader.filterActiveProviders()
+                com.lagradost.cloudstream3.desktop.repo.ActiveProviderRepository.refreshProviders()
+                refreshInstalled()
+                pluginRepo.incrementSyncGeneration()
+
+                if (successCount > 0) {
+                    val failedSuffix = if (failedCount > 0) " ($failedCount failed)" else ""
+                    com.lagradost.cloudstream3.desktop.ui.components.AppToastManager.showSuccess(
+                        "Trusted and installed $successCount extension(s) for '$profileName'$failedSuffix",
+                    )
+                } else if (failedCount > 0) {
+                    com.lagradost.cloudstream3.desktop.ui.components.AppToastManager.showError(
+                        "Failed to install $failedCount trusted extension(s).",
+                    )
+                }
+            } finally {
+                updateState {
+                    copy(
+                        pluginsRequiringBatchBypass = emptyList(),
+                        isDialogInstalling = false,
+                        installingPlugins = installingPlugins - allKeys,
+                    )
+                }
             }
         }
     }
@@ -426,7 +655,7 @@ class ExtensionsViewModel(
     private fun grantPermissionAndInstall(repoName: String, plugin: SitePlugin, permissionName: String) {
         com.lagradost.runtime.permission.PluginPermissionAPI.grantPermission(plugin.internalName, permissionName)
         updateState { copy(pluginRequiringPermission = null) }
-        installPlugin(repoName, plugin)
+        installPlugins(listOf(repoName to plugin), singleDirectPrompt = true)
     }
 
     private fun clearPermissionRequest() {
@@ -478,6 +707,23 @@ class ExtensionsViewModel(
                 val uninstalledPaths = plugins.map { it.file.absolutePath }.toSet()
                 updateState { copy(installedPlugins = installedPlugins.filter { it.file.absolutePath !in uninstalledPaths }, isUninstalling = false) }
             }
+        }
+    }
+
+    private fun uninstallCatalogPlugins(items: List<Pair<String, SitePlugin>>) {
+        if (items.isEmpty()) return
+        val installed = uiState.value.installedPlugins
+        val matches = items.mapNotNull { (repoName, plugin) ->
+            val cleanRepo = repoName.replace(REPO_CLEAN_REGEX, "_")
+            installed.find {
+                it.internalName == plugin.internalName && (
+                    it.file.parentFile?.name?.equals(cleanRepo, ignoreCase = true) == true ||
+                        it.repoName.equals(repoName, ignoreCase = true)
+                    )
+            } ?: installed.find { it.internalName == plugin.internalName }
+        }.distinctBy { it.file.absolutePath }
+        if (matches.isNotEmpty()) {
+            uninstallPlugins(matches)
         }
     }
 

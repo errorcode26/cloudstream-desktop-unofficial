@@ -157,4 +157,51 @@ class PlayerInboundEventTest {
         assertEquals("stereo", tree.get("audioChannels").asText())
         assertEquals(42.5, tree.get("demuxerCacheDurationSec").asDouble(), 0.01)
     }
+
+    @Test
+    fun testParse_SuggestAndSearchSubtitles() {
+        val suggestPayload = mapper.writeValueAsString(
+            mapOf(
+                "type" to "suggestSubtitleTitles",
+                "value" to mapper.writeValueAsString(
+                    mapOf("query" to "Sample Show", "preferredType" to "series", "requestId" to 7),
+                ),
+            ),
+        )
+        val suggestEvent = parseEvent(suggestPayload)
+        assertIs<PlayerInboundEvent.SuggestSubtitleTitles>(suggestEvent)
+        assertEquals("Sample Show", suggestEvent.query)
+        assertEquals("series", suggestEvent.preferredType)
+        assertEquals(7L, suggestEvent.requestId)
+
+        val searchPayload = mapper.writeValueAsString(
+            mapOf(
+                "type" to "searchSubtitles",
+                "value" to mapper.writeValueAsString(
+                    mapOf(
+                        "query" to "Sample Show",
+                        "lang" to "en",
+                        "season" to "2",
+                        "episode" to "5",
+                        "imdbId" to "tt1234567",
+                        "tmdbId" to 9876,
+                        "year" to 2021,
+                        "mediaType" to "series",
+                        "manualQuery" to true,
+                    ),
+                ),
+            ),
+        )
+        val searchEvent = parseEvent(searchPayload)
+        assertIs<PlayerInboundEvent.SearchSubtitles>(searchEvent)
+        assertEquals("Sample Show", searchEvent.query)
+        assertEquals("en", searchEvent.lang)
+        assertEquals(2, searchEvent.season)
+        assertEquals(5, searchEvent.episode)
+        assertEquals("tt1234567", searchEvent.imdbId)
+        assertEquals(9876, searchEvent.tmdbId)
+        assertEquals(2021, searchEvent.year)
+        assertEquals("series", searchEvent.mediaType)
+        assertTrue(searchEvent.manualQuery)
+    }
 }

@@ -47,6 +47,7 @@ import com.lagradost.cloudstream3.desktop.ui.screens.extensions.mihon.MihonExten
 import com.lagradost.cloudstream3.desktop.ui.screens.settings.SettingsAddons
 import com.lagradost.common.storage.DesktopDataStore
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 
 internal data class ExtensionsRouteState(
     val ecosystemIndex: Int,
@@ -100,6 +101,13 @@ fun ComposeExtensionScreen(
     val mihonUiState by activeMihonViewModel.uiState.collectAsState()
     val syncGen = uiState.syncGeneration
     val inspectedRepoName = uiState.inspectedRepoName
+    val activeDetailRepo = remember(uiState.savedRepositories, inspectedRepoName, selectedEcosystem, showUpdateHistory) {
+        if (!showUpdateHistory && selectedEcosystem == 0 && !inspectedRepoName.isNullOrBlank()) {
+            uiState.savedRepositories.find { it.name.equals(inspectedRepoName, ignoreCase = true) }
+        } else {
+            null
+        }
+    }
 
     LaunchedEffect(inspectedRepoName) {
         if (!inspectedRepoName.isNullOrBlank()) {
@@ -135,8 +143,10 @@ fun ComposeExtensionScreen(
         val dividerBottomPadding = if (isCompactHeight) 8.dp else 12.dp
         val bannerBottomPadding = if (isCompactHeight) 8.dp else 14.dp
         val isSyncingActiveTab = if (selectedEcosystem == 2) mihonUiState.isSyncingRepos else uiState.isSyncing
-
-        var isRecommendationDismissed by remember { mutableStateOf(false) }
+        val scope = rememberCoroutineScope()
+        var isRecommendationDismissed by remember {
+            mutableStateOf(DesktopDataStore.getKey<Boolean>("extensions_profile_scope_banner_dismissed") == true)
+        }
 
         val actionBarContent: @Composable RowScope.() -> Unit = {
             if (uiState.activeProfileName.isNotBlank() && selectedEcosystem != 1 && !showUpdateHistory) {
@@ -206,6 +216,23 @@ fun ComposeExtensionScreen(
             }
         }
 
+        if (activeDetailRepo != null) {
+            val detailPadding = if (isInsideSettings) {
+                PaddingValues(0.dp)
+            } else {
+                PaddingValues(
+                    horizontal = DesktopDimens.TabInnerHorizontalPadding,
+                    vertical = DesktopDimens.TabInnerVerticalPadding,
+                )
+            }
+            Box(modifier = Modifier.fillMaxSize().padding(detailPadding)) {
+                CloudstreamRepoDetailScreen(
+                    repo = activeDetailRepo,
+                    viewModel = viewModel,
+                    onBack = { viewModel.onEvent(ExtensionsUiEvent.OnInspectRepository("")) },
+                )
+            }
+        } else {
         DesktopTabScaffold(
             contentPadding = if (isInsideSettings) {
                 PaddingValues(0.dp)
@@ -332,7 +359,12 @@ fun ComposeExtensionScreen(
                             modifier = Modifier.weight(1f),
                         )
                         DesktopIconButton(
-                            onClick = { isRecommendationDismissed = true },
+                            onClick = {
+                                isRecommendationDismissed = true
+                                scope.launch(Dispatchers.IO) {
+                                    DesktopDataStore.setKey("extensions_profile_scope_banner_dismissed", true)
+                                }
+                            },
                             modifier = Modifier.size(20.dp),
                         ) {
                             Icon(Icons.Default.Close, contentDescription = "Dismiss", modifier = Modifier.size(14.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f))
@@ -378,7 +410,10 @@ fun ComposeExtensionScreen(
                                 catalogCount = uiState.plugins.size,
                             ) { section ->
                                 when (section) {
-                                    ExtensionEcosystemSection.REPOSITORIES -> RepositoriesTab(viewModel = viewModel)
+                                    ExtensionEcosystemSection.REPOSITORIES -> RepositoriesTab(
+                                        viewModel = viewModel,
+                                        onBrowseSelectedRepos = { cloudstreamSection = ExtensionEcosystemSection.CATALOG },
+                                    )
                                     ExtensionEcosystemSection.INSTALLED -> InstalledTab(
                                         viewModel = viewModel,
                                         syncGeneration = syncGen,
@@ -404,6 +439,7 @@ fun ComposeExtensionScreen(
                     }
                 }
             }
+        }
         }
     }
 
@@ -483,6 +519,110 @@ fun ComposeExtensionScreen(
                     }
                 },
             )
+        }
+
+        if (uiState.pluginsRequiringBatchBypass.isNotEmpty()) {
+            val batch = uiState.pluginsRequiringBatchBypass
+            val isDialogInstalling = uiState.isDialogInstalling
+            val listState = androidx.compose.foundation.lazy.rememberLazyListState()
+
+            com.lagradost.cloudstream3.desktop.ui.components.CloudstreamCustomDialog(
+                show = true,
+                onDismissRequest = { if (!isDialogInstalling) viewModel.onEvent(ExtensionsUiEvent.OnClearBatchBypass) },
+                modifier = Modifier.fillMaxWidth(0.85f).fillMaxHeight(0.85f),
+            ) {
+                Column(
+                    modifier = Modifier.fillMaxSize().padding(24.dp),
+                    verticalArrangement = Arrangement.spacedBy(16.dp),
+                ) {
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text(
+                            text = "Trust & Install ${batch.size} Flagged Extension${if (batch.size == 1) "" else "s"}?",
+                            style = MaterialTheme.typography.headlineSmall,
+                            fontWeight = FontWeight.Bold,
+                        )
+                        Text(
+                            text = "These extensions triggered security warnings during batch install. Only trust extensions from repositories you trust.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+
+                    Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+                        androidx.compose.foundation.lazy.LazyColumn(
+                            state = listState,
+                            modifier = Modifier.fillMaxSize().padding(end = 12.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            items(
+                                count = batch.size,
+                                key = { idx -> "${batch[idx].first}:${batch[idx].second.internalName}" },
+                            ) { idx ->
+                                val (bRepo, bPlugin, bReason) = batch[idx]
+                                val cleanReason = bReason
+                                    .removePrefix("Plugin Security Notice: ")
+                                    .removePrefix("Plugin Security: ")
+                                    .trim()
+                                Surface(
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+                                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.35f)),
+                                    modifier = Modifier.fillMaxWidth(),
+                                ) {
+                                    Column(
+                                        modifier = Modifier.padding(14.dp),
+                                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                                    ) {
+                                        Text(
+                                            text = "${bPlugin.name}  •  $bRepo",
+                                            style = MaterialTheme.typography.titleSmall,
+                                            fontWeight = FontWeight.SemiBold,
+                                        )
+                                        if (cleanReason.isNotBlank()) {
+                                            Text(
+                                                text = cleanReason,
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.onErrorContainer,
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        com.lagradost.cloudstream3.desktop.ui.components.DesktopVerticalScrollbar(
+                            listState = listState,
+                            modifier = Modifier.align(Alignment.CenterEnd),
+                        )
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.End,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        if (isDialogInstalling) {
+                            CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp)
+                            Spacer(Modifier.width(12.dp))
+                            Text("Installing trusted extensions...", style = MaterialTheme.typography.bodyMedium)
+                        } else {
+                            DesktopOutlinedButton(
+                                onClick = { viewModel.onEvent(ExtensionsUiEvent.OnClearBatchBypass) },
+                                modifier = Modifier.height(40.dp),
+                            ) {
+                                Text("Skip All")
+                            }
+                            Spacer(Modifier.width(10.dp))
+                            DesktopButton(
+                                onClick = { viewModel.onEvent(ExtensionsUiEvent.OnBypassSecurityAndInstallAll) },
+                                modifier = Modifier.height(40.dp),
+                                colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary),
+                            ) {
+                                Text("Trust & Install All (${batch.size})")
+                            }
+                        }
+                    }
+                }
+            }
         }
 
         uiState.pluginRequiringPermission?.let { (reqRepo, reqPlugin, reqPermission) ->

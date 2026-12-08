@@ -296,11 +296,33 @@ sourceSets {
     }
 }
 
+val referencedStyleBadges: Set<String> by lazy {
+    val badgePngRegex = Regex(""""([a-z0-9-]+\.png)"""")
+    val jsPngRegex = Regex("""badge:\s*'([a-z0-9-]+\.png)'""")
+    val extractorFile = file("src/main/kotlin/com/lagradost/cloudstream3/desktop/ui/badges/StreamTechTagExtractor.kt")
+    val playerJsFile = file("src/main/resources/player-ui/player.js")
+    buildSet {
+        if (extractorFile.isFile) {
+            badgePngRegex.findAll(extractorFile.readText()).forEach { add(it.groupValues[1]) }
+        }
+        if (playerJsFile.isFile) {
+            jsPngRegex.findAll(playerJsFile.readText()).forEach { add(it.groupValues[1]) }
+        }
+    }
+}
+
 tasks.named<org.gradle.language.jvm.tasks.ProcessResources>("processResources") {
     dependsOn(generateInstallerVersion, generateVersionProperties, generateTrackerProperties)
+    inputs.property("referencedStyleBadges", referencedStyleBadges.sorted())
     exclude { details ->
         val rel = details.relativePath.pathString.replace('\\', '/')
-        rel.startsWith("badges/Badges-") && !rel.startsWith("badges/Badges-Black-White/")
+        when {
+            rel == "badges/Badges-Black-White" -> false
+            rel.startsWith("badges/Badges-Black-White/") ->
+                !details.isDirectory && details.file.name !in referencedStyleBadges
+            rel.startsWith("badges/Badges-") -> true
+            else -> false
+        }
     }
 }
 
@@ -706,7 +728,9 @@ val packageReleasePortableZip = registerPortableZipTask(
 
 val verifyTrackedAssetsAndPrivacy by tasks.registering {
     group = "verification"
-    description = "Verifies tracked runtime assets, secret exclusion, and absence of gitignored required files."
+    description = "Verifies tracked runtime assets, processed badge resources, secret exclusion, and absence of gitignored required files."
+    dependsOn(tasks.named("processResources"))
+    val processedResourcesDirProvider = layout.buildDirectory.dir("resources/main")
 
     doLast {
         val repoRoot = rootProject.projectDir
@@ -818,7 +842,29 @@ val verifyTrackedAssetsAndPrivacy by tasks.registering {
             )
         }
 
-        logger.lifecycle("verifyTrackedAssetsAndPrivacy passed (${trackedFiles.size} tracked files verified).")
+        val processedResourcesDir = processedResourcesDirProvider.get().asFile
+        val missingStyleTracked = referencedStyleBadges
+            .map { "desktop-app/src/main/resources/badges/Badges-Black-White/$it" }
+            .filter { it !in trackedFiles }
+        if (missingStyleTracked.isNotEmpty()) {
+            throw GradleException(
+                "Code references style badge assets that are not tracked in Git:\n" +
+                    missingStyleTracked.joinToString("\n"),
+            )
+        }
+        val missingPackagedBadges = referencedStyleBadges
+            .filter { name ->
+                val processedFile = File(processedResourcesDir, "badges/Badges-Black-White/$name")
+                !processedFile.isFile || processedFile.length() == 0L
+            }
+        if (missingPackagedBadges.isNotEmpty()) {
+            throw GradleException(
+                "Packaged resources are missing referenced style badges under build/resources/main/badges/Badges-Black-White/:\n" +
+                    missingPackagedBadges.joinToString("\n"),
+            )
+        }
+
+        logger.lifecycle("verifyTrackedAssetsAndPrivacy passed (${trackedFiles.size} tracked files verified, ${referencedStyleBadges.size} style badges packaged).")
     }
 }
 

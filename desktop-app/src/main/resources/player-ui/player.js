@@ -5616,6 +5616,7 @@
             else if (p.type === 'presentation_visible') revealProbingControls();
             else if (p.type === 'playback_ready') dismissProbingOverlay();
             else if (p.type === 'subtitle_search_results') handleSubtitleSearchResults(p);
+            else if (p.type === 'subtitle_title_suggestions') handleSubtitleTitleSuggestions(p);
             else if (p.type === 'show_toast') showToast(p.message);
             else if (p.type === 'show_inactivity_prompt') showInactivityPrompt();
             else if (p.type === 'hide_inactivity_prompt') hideInactivityPrompt();
@@ -5824,6 +5825,179 @@
         }).join('');
     };
 
+    let _subSearchSelectedMatch = null;
+    let _subSuggestTimer = null;
+    let _subSuggestSeq = 0;
+    let _subSuggestItems = [];
+    let _subSuggestActiveIdx = -1;
+
+    const hideSubSuggestions = () => {
+        if (_subSuggestTimer) {
+            clearTimeout(_subSuggestTimer);
+            _subSuggestTimer = null;
+        }
+        _subSuggestItems = [];
+        _subSuggestActiveIdx = -1;
+        const popover = document.getElementById('subSearchSuggestionsPopover');
+        if (popover) popover.style.display = 'none';
+    };
+
+    const updateSubMatchHint = () => {
+        const hintEl = document.getElementById('subSearchMatchHint');
+        const textEl = document.getElementById('subSearchMatchHintText');
+        if (!hintEl || !textEl) return;
+        if (_subSearchSelectedMatch) {
+            const m = _subSearchSelectedMatch;
+            const releasePart = m.releaseYear ? ` (${m.releaseYear})` : '';
+            const typePart = m.mediaType === 'series' ? 'Series' : 'Movie';
+            const idPart = m.imdbId ? ` · ${m.imdbId}` : (m.tmdbId ? ` · TMDB:${m.tmdbId}` : '');
+            textEl.textContent = `Matched: ${m.title}${releasePart} · ${typePart}${idPart}`;
+            hintEl.style.display = 'flex';
+        } else {
+            textEl.textContent = '';
+            hintEl.style.display = 'none';
+        }
+    };
+
+    const renderSubSuggestions = () => {
+        const popover = document.getElementById('subSearchSuggestionsPopover');
+        const list = document.getElementById('subSearchSuggestionsList');
+        if (!popover || !list) return;
+
+        list.textContent = '';
+        if (!_subSuggestItems.length) {
+            popover.style.display = 'none';
+            return;
+        }
+
+        _subSuggestItems.forEach((item, idx) => {
+            const btn = document.createElement('button');
+            btn.type = 'button';
+            btn.className = 'subsearch-suggestion-item' + (idx === _subSuggestActiveIdx ? ' active' : '');
+
+            const main = document.createElement('span');
+            main.className = 'subsearch-suggestion-main';
+
+            const titleSpan = document.createElement('span');
+            titleSpan.className = 'subsearch-suggestion-title';
+            titleSpan.textContent = item.title || '';
+            main.appendChild(titleSpan);
+
+            if (item.releaseYear) {
+                const yearSpan = document.createElement('span');
+                yearSpan.className = 'subsearch-suggestion-year';
+                yearSpan.textContent = `(${item.releaseYear})`;
+                main.appendChild(yearSpan);
+            }
+
+            const metaSpan = document.createElement('span');
+            metaSpan.className = 'subsearch-suggestion-meta';
+            metaSpan.textContent = item.mediaType === 'series' ? 'Series' : 'Movie';
+
+            btn.appendChild(main);
+            btn.appendChild(metaSpan);
+            btn.addEventListener('click', (e) => {
+                e.stopPropagation();
+                selectSubSuggestion(idx);
+            });
+            list.appendChild(btn);
+        });
+
+        popover.style.display = 'flex';
+    };
+
+    const selectSubSuggestion = (index) => {
+        const item = _subSuggestItems[index];
+        if (!item) return;
+
+        _subSearchSelectedMatch = item;
+        const queryInput = document.getElementById('subSearchQuery');
+        const clearBtn = document.getElementById('subSearchClearBtn');
+        const seasonInput = document.getElementById('subSearchSeason');
+        const episodeInput = document.getElementById('subSearchEpisode');
+
+        if (queryInput) {
+            queryInput.value = item.title || '';
+            queryInput._userEdited = true;
+        }
+        if (clearBtn) {
+            clearBtn.style.display = item.title ? 'flex' : 'none';
+        }
+
+        if (item.mediaType === 'movie') {
+            if (seasonInput && !seasonInput._userEdited) seasonInput.value = '';
+            if (episodeInput && !episodeInput._userEdited) episodeInput.value = '';
+        }
+
+        hideSubSuggestions();
+        updateSearchTypeBadge();
+        updateSubMatchHint();
+        doSubSearch();
+    };
+
+    const scheduleSubSuggestions = (rawQuery) => {
+        if (_subSuggestTimer) {
+            clearTimeout(_subSuggestTimer);
+            _subSuggestTimer = null;
+        }
+        const trimmed = (rawQuery || '').trim();
+        if (trimmed.length < 2) {
+            hideSubSuggestions();
+            return;
+        }
+        _subSuggestTimer = setTimeout(() => {
+            const queryInput = document.getElementById('subSearchQuery');
+            const searchView = document.getElementById('audioSubsSearchView');
+            if (!queryInput || document.activeElement !== queryInput || !searchView || searchView.style.display === 'none') {
+                return;
+            }
+            const sVal = document.getElementById('subSearchSeason')?.value?.trim();
+            const epVal = document.getElementById('subSearchEpisode')?.value?.trim();
+            const preferredType = (sVal || epVal) ? 'series' : '';
+            const requestId = ++_subSuggestSeq;
+            send('suggestSubtitleTitles', JSON.stringify({ query: trimmed, preferredType, requestId }));
+        }, 300);
+    };
+
+    const handleSubtitleTitleSuggestions = (p) => {
+        if (!p || p.requestId !== _subSuggestSeq) return;
+        const queryInput = document.getElementById('subSearchQuery');
+        const searchView = document.getElementById('audioSubsSearchView');
+        if (!queryInput || !searchView || searchView.style.display === 'none') return;
+        if (document.activeElement !== queryInput) return;
+
+        _subSuggestItems = Array.isArray(p.suggestions) ? p.suggestions : [];
+        _subSuggestActiveIdx = -1;
+        renderSubSuggestions();
+    };
+
+    window.clearSubSearchQuery = () => {
+        const queryInput = document.getElementById('subSearchQuery');
+        const clearBtn = document.getElementById('subSearchClearBtn');
+        if (queryInput) {
+            queryInput.value = '';
+            queryInput._userEdited = true;
+            queryInput.focus();
+        }
+        if (clearBtn) clearBtn.style.display = 'none';
+        _subSearchSelectedMatch = null;
+        hideSubSuggestions();
+        updateSubMatchHint();
+    };
+
+    window.clearSelectedSubMatch = () => {
+        _subSearchSelectedMatch = null;
+        updateSubMatchHint();
+    };
+
+    document.addEventListener('click', (e) => {
+        const inputWrap = document.getElementById('subSearchInputWrap');
+        const popover = document.getElementById('subSearchSuggestionsPopover');
+        if (popover && popover.style.display === 'flex' && inputWrap && !inputWrap.contains(e.target)) {
+            hideSubSuggestions();
+        }
+    });
+
     // Close language popover if clicking outside
     document.addEventListener('click', (e) => {
         const wrap = document.getElementById('customLangSelectWrap');
@@ -5947,6 +6121,7 @@
         const tracksFooter = document.getElementById('audioSubsTracksFooter');
         const searchView = document.getElementById('audioSubsSearchView');
         const langPopover = document.getElementById('customLangPopover');
+        hideSubSuggestions();
 
         if (searchHeader) searchHeader.style.display = 'none';
         if (searchView) searchView.style.display = 'none';
@@ -6083,12 +6258,14 @@
 
     // Subtitle Search Execution
     window.doSubSearch = () => {
-        const query   = document.getElementById('subSearchQuery')?.value?.trim() || '';
+        hideSubSuggestions();
+        const queryEl = document.getElementById('subSearchQuery');
+        const query   = queryEl?.value?.trim() || '';
         const lang    = document.getElementById('subSearchLang')?.value || '';
         const season  = document.getElementById('subSearchSeason')?.value?.trim() || '';
         const episode = document.getElementById('subSearchEpisode')?.value?.trim() || '';
         if (!query) {
-            document.getElementById('subSearchQuery')?.focus();
+            queryEl?.focus();
             return;
         }
 
@@ -6110,8 +6287,14 @@
         if (btnText) btnText.style.display = 'none';
         if (spinner) spinner.style.display = 'block';
 
-        const imdbId = (window.lastMeta && window.lastMeta.imdbId) || '';
-        send('searchSubtitles', JSON.stringify({ query, lang, season, episode, imdbId }));
+        const manualQuery = Boolean(queryEl && queryEl._userEdited);
+        const picked = _subSearchSelectedMatch;
+        const directImdb = /^tt\d{5,}$/i.test(query) ? query.toLowerCase() : '';
+        const imdbId = picked?.imdbId || directImdb || (!manualQuery && window.lastMeta && window.lastMeta.imdbId ? window.lastMeta.imdbId : '');
+        const tmdbId = picked?.tmdbId || null;
+        const year = picked?.year || null;
+        const mediaType = picked?.mediaType || ((season || episode) ? 'series' : '');
+        send('searchSubtitles', JSON.stringify({ query, lang, season, episode, imdbId, tmdbId, year, mediaType, manualQuery }));
     };
 
     // Render Subtitle Results with Quick Filters
@@ -6267,9 +6450,38 @@
         }, 400);
     };
 
-    // Mark query and season/episode as user-edited
+    // Mark query and season/episode as user-edited and trigger debounced text suggestions
     document.getElementById('subSearchQuery')?.addEventListener('input', function() {
         this._userEdited = true;
+        _subSearchSelectedMatch = null;
+        updateSubMatchHint();
+        const clearBtn = document.getElementById('subSearchClearBtn');
+        if (clearBtn) clearBtn.style.display = this.value ? 'flex' : 'none';
+        scheduleSubSuggestions(this.value);
+    });
+    document.getElementById('subSearchQuery')?.addEventListener('keydown', function(e) {
+        const popover = document.getElementById('subSearchSuggestionsPopover');
+        const isOpen = Boolean(popover && popover.style.display === 'flex' && _subSuggestItems.length > 0);
+        if (e.key === 'ArrowDown' && isOpen) {
+            e.preventDefault();
+            _subSuggestActiveIdx = (_subSuggestActiveIdx + 1) % _subSuggestItems.length;
+            renderSubSuggestions();
+        } else if (e.key === 'ArrowUp' && isOpen) {
+            e.preventDefault();
+            _subSuggestActiveIdx = _subSuggestActiveIdx <= 0 ? _subSuggestItems.length - 1 : _subSuggestActiveIdx - 1;
+            renderSubSuggestions();
+        } else if (e.key === 'Escape' && isOpen) {
+            e.preventDefault();
+            e.stopPropagation();
+            hideSubSuggestions();
+        } else if (e.key === 'Enter') {
+            e.preventDefault();
+            if (isOpen && _subSuggestActiveIdx >= 0) {
+                selectSubSuggestion(_subSuggestActiveIdx);
+            } else {
+                doSubSearch();
+            }
+        }
     });
     document.getElementById('subSearchSeason')?.addEventListener('input', function() {
         this._userEdited = true;

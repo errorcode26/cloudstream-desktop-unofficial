@@ -69,7 +69,22 @@ sealed interface PlayerInboundEvent {
     data class SetSubtitleBold(val bold: String) : PlayerInboundEvent
     data class SetSubtitleItalic(val italic: String) : PlayerInboundEvent
     data class SetSubtitlePosition(val pos: Int) : PlayerInboundEvent
-    data class SearchSubtitles(val query: String, val lang: String?, val season: Int?, val episode: Int?, val imdbId: String? = null) : PlayerInboundEvent
+    data class SearchSubtitles(
+        val query: String,
+        val lang: String?,
+        val season: Int?,
+        val episode: Int?,
+        val imdbId: String? = null,
+        val tmdbId: Int? = null,
+        val year: Int? = null,
+        val mediaType: String? = null,
+        val manualQuery: Boolean = false,
+    ) : PlayerInboundEvent
+    data class SuggestSubtitleTitles(
+        val query: String,
+        val preferredType: String? = null,
+        val requestId: Long = 0L,
+    ) : PlayerInboundEvent
     data class DownloadSubtitle(val idPrefix: String, val data: String, val name: String, val lang: String, val source: String) : PlayerInboundEvent
     data class SetSubsourceApiKey(val apiKey: String) : PlayerInboundEvent
     data object OpenLocalSubtitlePicker : PlayerInboundEvent
@@ -196,6 +211,7 @@ sealed interface PlayerInboundEvent {
                 "setSubtitlePosition" -> SetSubtitlePosition(eventValue.toIntOrNull() ?: 100)
 
                 "searchSubtitles" -> parseSearchSubtitles(rootNode, rawPayload)
+                "suggestSubtitleTitles" -> parseSuggestSubtitleTitles(rawPayload)
                 "downloadSubtitle" -> parseDownloadSubtitle(rootNode, rawPayload)
                 "setSubsourceApiKey" -> SetSubsourceApiKey(eventValue.trim())
                 "openLocalSubtitlePicker" -> OpenLocalSubtitlePicker
@@ -259,13 +275,36 @@ sealed interface PlayerInboundEvent {
                 SearchSubtitles(
                     query = parsed["query"]?.asText() ?: "",
                     lang = parsed["lang"]?.asText()?.takeIf { it.isNotBlank() },
-                    season = parsed["season"]?.asText()?.toIntOrNull(),
-                    episode = parsed["episode"]?.asText()?.toIntOrNull(),
+                    season = parsed["season"]?.asText()?.takeIf { it.isNotBlank() }?.toIntOrNull()
+                        ?: parsed["season"]?.takeIf { it.isNumber }?.asInt(),
+                    episode = parsed["episode"]?.asText()?.takeIf { it.isNotBlank() }?.toIntOrNull()
+                        ?: parsed["episode"]?.takeIf { it.isNumber }?.asInt(),
                     imdbId = parsed["imdbId"]?.asText()?.takeIf { it.isNotBlank() },
+                    tmdbId = parsed["tmdbId"]?.takeIf { it.isNumber || it.isTextual }?.asInt()?.takeIf { it > 0 },
+                    year = parsed["year"]?.takeIf { it.isNumber || it.isTextual }?.asInt()?.takeIf { it in 1880..2100 },
+                    mediaType = parsed["mediaType"]?.asText()?.takeIf { it.isNotBlank() },
+                    manualQuery = parsed["manualQuery"]?.asBoolean(false) ?: false,
                 )
             } catch (t: Throwable) {
                 AppLogger.e("Player:IPC", "Failed to parse searchSubtitles payload: $rawPayload", t)
                 Unknown("searchSubtitles", rawPayload)
+            }
+        }
+
+        private fun parseSuggestSubtitleTitles(rawPayload: String): PlayerInboundEvent {
+            return try {
+                val clean = rawPayload.replace(Regex("[\\x00-\\x1F]"), "")
+                val root = ipcObjectMapper.readTree(clean)
+                val innerJson = root.get("value")?.asText()?.takeIf { it.isNotBlank() } ?: "{}"
+                val parsed = ipcObjectMapper.readTree(innerJson)
+                SuggestSubtitleTitles(
+                    query = parsed["query"]?.asText() ?: "",
+                    preferredType = parsed["preferredType"]?.asText()?.takeIf { it.isNotBlank() },
+                    requestId = parsed["requestId"]?.asLong() ?: 0L,
+                )
+            } catch (t: Throwable) {
+                AppLogger.e("Player:IPC", "Failed to parse suggestSubtitleTitles payload: $rawPayload", t)
+                Unknown("suggestSubtitleTitles", rawPayload)
             }
         }
 

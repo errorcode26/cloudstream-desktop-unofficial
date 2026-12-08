@@ -460,14 +460,19 @@
     <div class="subsearch-inner-container" id="audioSubsSearchView" style="display: none;">
         <!-- Search Controls Box -->
         <div class="subsearch-controls-card">
-            <!-- Row 1: Query Input with Search & Clear icons -->
-            <div class="subsearch-input-wrapper">
+            <!-- Row 1: Query Input with Search, Clear & Text Suggestions -->
+            <div class="subsearch-input-wrapper" id="subSearchInputWrap">
                 <svg class="subsearch-input-icon" width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><path d="M15.5 14h-.79l-.28-.27C15.41 12.59 16 11.11 16 9.5 16 5.91 13.09 3 9.5 3S3 5.91 3 9.5 5.91 16 9.5 16c1.61 0 3.09-.59 4.23-1.57l.27.28v.79l5 4.99L20.49 19l-4.99-5zm-6 0C7.01 14 5 11.99 5 9.5S7.01 5 9.5 5 14 7.01 14 9.5 11.99 14 9.5 14z"/></svg>
-                <input id="subSearchQuery" type="text" placeholder="Movie or series title..."
-                    class="subsearch-text-input" autocomplete="off" spellcheck="false"
-                    onkeydown="if(event.key === 'Enter') doSubSearch()"
-                    oninput="document.getElementById('subSearchClearBtn').style.display = this.value ? 'flex' : 'none';" />
-                <button id="subSearchClearBtn" class="subsearch-clear-btn" style="display:none;" onclick="document.getElementById('subSearchQuery').value=''; this.style.display='none'; document.getElementById('subSearchQuery').focus();">✕</button>
+                <input id="subSearchQuery" type="text" placeholder="Movie, series title, or tt ID..."
+                    class="subsearch-text-input" autocomplete="off" spellcheck="false" />
+                <button id="subSearchClearBtn" class="subsearch-clear-btn" style="display:none;" onclick="clearSubSearchQuery()">✕</button>
+                <div id="subSearchSuggestionsPopover" class="subsearch-suggestions-popover" style="display:none;" onclick="event.stopPropagation()">
+                    <div id="subSearchSuggestionsList" class="subsearch-suggestions-list"></div>
+                </div>
+            </div>
+            <div id="subSearchMatchHint" class="subsearch-match-hint" style="display:none;">
+                <span id="subSearchMatchHintText" class="subsearch-match-hint-text"></span>
+                <button type="button" class="subsearch-match-reset" onclick="clearSelectedSubMatch()">Unlock</button>
             </div>
 
             <!-- Row 2: Custom Searchable Language Dropdown + Season/Episode inputs + Search Button -->

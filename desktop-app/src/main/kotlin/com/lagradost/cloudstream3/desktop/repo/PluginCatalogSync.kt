@@ -283,6 +283,62 @@ internal object PluginCatalogSync {
         total.get()
     }
 
+    suspend fun syncRepositories(
+        urls: Collection<String>,
+        onProgress: (suspend (completed: Int, total: Int) -> Unit)? = null,
+    ): Int = withContext(Dispatchers.IO) {
+        val targetNorms = urls.map { RepositoryStorage.normalizeRepoUrl(it).lowercase() }.toSet()
+        if (targetNorms.isEmpty()) return@withContext 0
+
+        val matchingRepos = RepositoryStorage.getSavedRepositories().filter {
+            RepositoryStorage.normalizeRepoUrl(it.url).lowercase() in targetNorms
+        }
+        if (matchingRepos.isEmpty()) return@withContext 0
+
+        val completedCounter = AtomicInteger(0)
+        val totalPlugins = AtomicInteger(0)
+
+        coroutineScope {
+            matchingRepos.map { saved ->
+                async {
+                    try {
+                        val manifest = networkThrottle.withPermit {
+                            PluginNetworkClient.fetchRepository(saved.url)
+                        }
+                        if (manifest != null) {
+                            RepositoryStorage.repoCache[saved.url] = manifest
+                            val listUrls = manifest.pluginLists.takeIf { it.isNotEmpty() }
+                                ?: listOf(RepositoryStorage.getPluginsJsonUrl(saved.url))
+                            listUrls.map { listUrl ->
+                                async {
+                                    try {
+                                        val plugins = networkThrottle.withPermit {
+                                            PluginNetworkClient.fetchPlugins(listUrl)
+                                        }
+                                        RepositoryStorage.pluginsCache[listUrl] = plugins
+                                        totalPlugins.addAndGet(plugins.size)
+                                    } catch (e: Exception) {
+                                        AppLogger.w("Failed to fetch plugins list from $listUrl: ${e.message}")
+                                    }
+                                }
+                            }.awaitAll()
+                        }
+                    } catch (e: Exception) {
+                        AppLogger.w("Failed to sync repository manifest from ${saved.url}: ${e.message}")
+                    } finally {
+                        val done = completedCounter.incrementAndGet()
+                        onProgress?.invoke(done, matchingRepos.size)
+                    }
+                }
+            }.awaitAll()
+        }
+
+        refreshIconsForActiveProfile()
+        RepositoryStorage.saveCachesToDisk()
+        incrementSyncGeneration()
+        totalPlugins.get()
+    }
+
     fun getAllPlugins(): List<Pair<String, SitePlugin>> {
         val list = mutableListOf<Pair<String, SitePlugin>>()
         for (saved in RepositoryStorage.getSavedRepositories()) {

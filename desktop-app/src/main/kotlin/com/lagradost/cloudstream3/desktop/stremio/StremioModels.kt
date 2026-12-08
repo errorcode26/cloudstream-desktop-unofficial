@@ -13,6 +13,7 @@ data class StremioCatalogDescriptor(
     @JsonProperty("id") val id: String = "",
     @JsonProperty("name") val name: String = "",
     @JsonProperty("type") val type: String = "",
+    @JsonProperty("supportsSearch") val supportsSearch: Boolean = false,
 )
 
 @JsonIgnoreProperties(ignoreUnknown = true)
@@ -74,6 +75,7 @@ data class ManagedStremioAddon(
     @JsonProperty("types") val types: List<String> = emptyList(),
     @JsonProperty("idPrefixes") val idPrefixes: List<String> = emptyList(),
     @JsonProperty("catalogsSummary") val catalogsSummary: List<String> = emptyList(),
+    @JsonProperty("searchableCatalogs") val searchableCatalogs: List<StremioCatalogDescriptor> = emptyList(),
     @JsonProperty("isP2P") val isP2P: Boolean = false,
     @JsonProperty("isConfigurable") val isConfigurable: Boolean = false,
     @JsonProperty("errorMessage") val errorMessage: String? = null,

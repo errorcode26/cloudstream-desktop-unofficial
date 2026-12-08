@@ -18,16 +18,33 @@ object SubtitlePipeline {
         season: Int?,
         episode: Int?,
         imdbId: String? = null,
+        tmdbId: Int? = null,
+        year: Int? = null,
+        mediaType: String? = null,
     ): List<Map<String, Any?>> = withContext(Dispatchers.IO) {
+        val cleanQuery = query.trim()
+        val isSeriesHint = mediaType.equals("series", ignoreCase = true) ||
+            (season != null && season > 0) ||
+            (episode != null && episode > 0)
+
+        var resolvedImdb = imdbId?.trim()?.takeIf { it.startsWith("tt", ignoreCase = true) }
+            ?: cleanQuery.takeIf { it.matches(Regex("""^tt\d{5,}$""", RegexOption.IGNORE_CASE)) }?.lowercase()
+
+        if (resolvedImdb == null && tmdbId != null && tmdbId > 0) {
+            resolvedImdb = SubtitleTitleSuggestionService.resolveImdbFromTmdb(tmdbId, isSeriesHint)
+        }
+
         val search = SubtitleSearch(
-            query = query,
+            query = cleanQuery,
             lang = lang?.takeIf { it.isNotBlank() && !it.equals("all", true) },
-            imdbId = imdbId,
+            imdbId = resolvedImdb,
+            tmdbId = tmdbId?.takeIf { it > 0 },
             seasonNumber = season,
             epNumber = episode,
+            year = year?.takeIf { it > 0 },
         )
 
-        AppLogger.i(TAG, "Starting concurrent subtitle search for '$query' [lang=${lang ?: "all"}, s=$season, e=$episode, imdb=$imdbId]")
+        AppLogger.i(TAG, "Starting concurrent subtitle search for '$cleanQuery' [lang=${lang ?: "all"}, s=$season, e=$episode, imdb=$resolvedImdb, tmdb=$tmdbId]")
 
         val allResults = mutableListOf<Map<String, Any?>>()
         val deferredList = AccountManager.subtitleProviders.map { provider ->

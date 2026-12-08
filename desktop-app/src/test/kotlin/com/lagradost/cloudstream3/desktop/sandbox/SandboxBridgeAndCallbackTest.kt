@@ -2,7 +2,7 @@ package com.lagradost.cloudstream3.desktop.sandbox
 
 import com.lagradost.cloudstream3.desktop.sandbox.host.ActiveLinkConsumer
 import com.lagradost.cloudstream3.desktop.sandbox.host.SandboxHostCallbackHandler
-import com.lagradost.cloudstream3.desktop.repo.ExtensionRepositoryApprovals
+import com.lagradost.cloudstream3.desktop.repo.ExtensionRepositoryRegistrar
 import com.lagradost.cloudstream3.desktop.sandbox.protocol.SerializableCookie
 import com.lagradost.cloudstream3.desktop.sandbox.protocol.WorkerCallbackRequest
 import com.lagradost.cloudstream3.desktop.sandbox.protocol.WorkerCallbackResponse
@@ -13,10 +13,12 @@ import com.lagradost.cloudstream3.utils.newExtractorLink
 import com.lagradost.common.storage.DesktopDataStore
 import com.lagradost.common.storage.PluginSettingsSchemaRegistry
 import com.sun.net.httpserver.HttpServer
+import com.lagradost.cloudstream3.ui.settings.extensions.RepositoryData
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
@@ -199,40 +201,66 @@ class SandboxBridgeAndCallbackTest {
     }
 
     @Test
-    fun `repository callback stays pending until desktop approval and declines are ignored`() = runBlocking<Unit> {
-        val savedUrls = mutableListOf<String>()
-        val checkedUrls = mutableListOf<String>()
-        val approvals = ExtensionRepositoryApprovals(
-            isSaved = { it in savedUrls },
-            isBlocked = { url ->
-                checkedUrls.add(url)
-                false
+    fun `repository callback auto-registers valid URLs, strips fragments, deduplicates, and batches sync`() = runBlocking<Unit> {
+        val savedRepos = mutableListOf<RepositoryData>()
+        val syncedBatches = mutableListOf<List<String>>()
+        val notifiedBatches = mutableListOf<List<String>>()
+        val syncDone = CompletableDeferred<Unit>()
+        val toastDone = CompletableDeferred<Unit>()
+        val registrar = ExtensionRepositoryRegistrar(
+            isBlocked = { url -> url.contains("blocked.invalid") },
+            save = { repo ->
+                if (savedRepos.any { it.url == repo.url }) {
+                    false
+                } else {
+                    savedRepos.add(repo)
+                    true
+                }
             },
-            save = { savedUrls.add(it.url) },
+            syncBatch = { batch ->
+                syncedBatches.add(batch.map { it.url })
+                syncDone.complete(Unit)
+            },
+            notifySummary = { batch ->
+                notifiedBatches.add(batch.map { it.name })
+                toastDone.complete(Unit)
+            },
         )
-        val handler = SandboxHostCallbackHandler(ConcurrentHashMap(), emptySet(), {}, approvals::request)
-        val approved = "https://example.invalid/approved.json"
-        val declined = "https://example.invalid/declined.json"
-        suspend fun propose(url: String) = handler.handleWorkerCallback(
-            WorkerCallbackRequest(callbackId = 1L, action = WorkerCallbackRequest.ACTION_ADD_REPOSITORY,
-                repoName = "Fixture repository", repoUrl = url),
+        val handler = SandboxHostCallbackHandler(ConcurrentHashMap(), emptySet(), {}, registrar::register)
+        suspend fun addRepo(name: String?, url: String?, icon: String? = null) = handler.handleWorkerCallback(
+            WorkerCallbackRequest(
+                callbackId = 1L,
+                action = WorkerCallbackRequest.ACTION_ADD_REPOSITORY,
+                repoName = name,
+                repoUrl = url,
+                repoIcon = icon,
+            ),
         )
 
-        propose(approved)
-        propose(approved)
-        propose(declined)
-        assertEquals(listOf(approved, declined), approvals.pending.value.map { it.url })
-        assertTrue(savedUrls.isEmpty())
-        assertTrue(checkedUrls.isEmpty())
+        addRepo("Repo One", "https://example.invalid/one.json#frag", "https://example.invalid/icon.png")
+        addRepo("Repo One Duplicate", "https://example.invalid/one.json", null)
+        addRepo("Repo Two", "https://example.invalid/two.json", "https://blocked.invalid/bad-icon.png")
+        addRepo("Blocked Repo", "https://blocked.invalid/repo.json", null)
+        addRepo("Credentialed Repo", "https://user:pass@example.invalid/secret.json", null)
+        addRepo("Invalid Scheme", "ftp://example.invalid/repo.json", null)
 
-        approvals.decline(declined)
-        propose(declined)
-        assertFalse(approvals.approve(declined))
-        assertTrue(approvals.approve(approved))
-        propose(approved)
-        assertEquals(listOf(approved), checkedUrls)
-        assertEquals(listOf(approved), savedUrls)
-        assertTrue(approvals.pending.value.isEmpty())
+        assertEquals(
+            listOf(
+                RepositoryData("https://example.invalid/icon.png", "Repo One", "https://example.invalid/one.json"),
+                RepositoryData(null, "Repo Two", "https://example.invalid/two.json"),
+            ),
+            savedRepos,
+        )
+
+        withTimeout(5_000L) {
+            syncDone.await()
+            toastDone.await()
+        }
+        assertEquals(
+            listOf(listOf("https://example.invalid/one.json", "https://example.invalid/two.json")),
+            syncedBatches,
+        )
+        assertEquals(listOf(listOf("Repo One", "Repo Two")), notifiedBatches)
     }
 
     @Test

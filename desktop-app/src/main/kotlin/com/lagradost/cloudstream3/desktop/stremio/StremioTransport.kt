@@ -38,8 +38,22 @@ object StremioTransport {
     fun buildSubtitleUrl(manifestUrl: String, type: String, id: String): String {
         val baseUrl = getBaseUrl(manifestUrl)
         val query = getQueryParams(manifestUrl)
-        val encodedId = URLEncoder.encode(id, "UTF-8").replace("+", "%20")
+        val encodedId = URLEncoder.encode(id, "UTF-8")
+            .replace("+", "%20")
+            .replace("%3A", ":")
         return "$baseUrl/subtitles/$type/$encodedId.json$query"
+    }
+
+    fun buildCatalogSearchUrl(
+        manifestUrl: String,
+        type: String,
+        catalogId: String,
+        searchQuery: String,
+    ): String {
+        val baseUrl = getBaseUrl(manifestUrl)
+        val query = getQueryParams(manifestUrl)
+        val encodedQuery = URLEncoder.encode(searchQuery.trim(), "UTF-8").replace("+", "%20")
+        return "$baseUrl/catalog/$type/$catalogId/search=$encodedQuery.json$query"
     }
 
     fun buildMetadataUrl(manifestUrl: String, type: String, id: String): String {

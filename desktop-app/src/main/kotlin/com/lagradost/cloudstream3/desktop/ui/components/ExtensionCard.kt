@@ -75,8 +75,17 @@ fun ExtensionCard(
         modifier = modifier.fillMaxWidth().height(180.dp),
         elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
         shape = RoundedCornerShape(16.dp),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = uiCardOpacity)),
-        border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.25f)),
+        colors = CardDefaults.cardColors(
+            containerColor = if (isChecked) {
+                MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.24f)
+            } else {
+                MaterialTheme.colorScheme.surfaceVariant.copy(alpha = uiCardOpacity)
+            },
+        ),
+        border = androidx.compose.foundation.BorderStroke(
+            1.dp,
+            if (isChecked) MaterialTheme.colorScheme.primary.copy(alpha = 0.7f) else MaterialTheme.colorScheme.outline.copy(alpha = 0.25f),
+        ),
     ) {
         Column(
             modifier = Modifier.fillMaxSize().padding(14.dp),
@@ -88,11 +97,15 @@ fun ExtensionCard(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 if (showCheckbox && onCheckedChange != null) {
-                    Checkbox(
-                        checked = isChecked,
-                        onCheckedChange = onCheckedChange,
-                        modifier = Modifier.padding(end = 4.dp),
-                    )
+                    Box(
+                        modifier = Modifier.padding(end = 8.dp).size(22.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Checkbox(
+                            checked = isChecked,
+                            onCheckedChange = onCheckedChange,
+                        )
+                    }
                 }
 
                 val resolvedIconUrl = com.lagradost.cloudstream3.desktop.utils.ImageUtils.enhanceIconUrl(iconUrl)

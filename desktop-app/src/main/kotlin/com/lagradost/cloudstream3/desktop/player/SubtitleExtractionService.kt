@@ -24,12 +24,18 @@ object SubtitleExtractionService {
         season: Int?,
         episode: Int?,
         imdbId: String? = null,
+        tmdbId: Int? = null,
+        year: Int? = null,
+        mediaType: String? = null,
     ): List<Map<String, Any?>> = SubtitlePipeline.searchSubtitles(
         query = query,
         lang = lang,
         season = season,
         episode = episode,
         imdbId = imdbId,
+        tmdbId = tmdbId,
+        year = year,
+        mediaType = mediaType,
     )
 
     suspend fun downloadAndExtractSubtitle(

@@ -1,6 +1,6 @@
 package com.lagradost.cloudstream3.desktop.sandbox.host
 
-import com.lagradost.cloudstream3.desktop.repo.ExtensionRepositoryApprovals
+import com.lagradost.cloudstream3.desktop.repo.ExtensionRepositoryRegistrar
 import com.lagradost.cloudstream3.desktop.sandbox.protocol.WorkerCallbackRequest
 import com.lagradost.cloudstream3.desktop.sandbox.protocol.WorkerCallbackResponse
 import com.lagradost.cloudstream3.desktop.sandbox.protocol.WorkerProtocolSerializer
@@ -22,7 +22,7 @@ class SandboxHostCallbackHandler(
     private val activeLinkConsumers: ConcurrentHashMap<Long, ActiveLinkConsumer>,
     private val loadedPluginPaths: Set<String>,
     private val sendCallbackResponse: (WorkerCallbackResponse) -> Unit,
-    private val requestRepository: (String?, String?) -> Unit = ExtensionRepositoryApprovals.current::request,
+    private val registerRepository: suspend (String?, String?, String?) -> Boolean = ExtensionRepositoryRegistrar.current::register,
 ) {
     companion object {
         internal fun filterRedirectHeaders(
@@ -104,7 +104,7 @@ class SandboxHostCallbackHandler(
         }
 
         if (cbReq.action == WorkerCallbackRequest.ACTION_ADD_REPOSITORY) {
-            requestRepository(cbReq.repoName, cbReq.repoUrl)
+            registerRepository(cbReq.repoName, cbReq.repoUrl, cbReq.repoIcon)
             return
         }
 

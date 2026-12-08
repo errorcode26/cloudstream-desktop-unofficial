@@ -11,18 +11,23 @@ sealed interface ExtensionsUiEvent : UiEvent {
     data object OnRefreshInstalled : ExtensionsUiEvent
     data class OnSetLowMemoryExtensions(val enabled: Boolean) : ExtensionsUiEvent
     data class OnAddRepositoryFromInput(val input: String) : ExtensionsUiEvent
-    data class OnApproveExtensionRepository(val url: String) : ExtensionsUiEvent
-    data class OnDeclineExtensionRepository(val url: String) : ExtensionsUiEvent
     data object OnSyncAllRepos : ExtensionsUiEvent
+    data class OnSyncRepositories(val urls: List<String>) : ExtensionsUiEvent
     data class OnInspectRepository(val repoName: String?) : ExtensionsUiEvent
+    data class OnSetBrowseRepoFilter(val repoNames: Set<String>) : ExtensionsUiEvent
     data class OnInstallPlugin(val repoName: String, val plugin: SitePlugin) : ExtensionsUiEvent
+    data class OnInstallPlugins(val items: List<Pair<String, SitePlugin>>) : ExtensionsUiEvent
     data class OnUninstallPlugins(val plugins: List<LocalPlugin>) : ExtensionsUiEvent
+    data class OnUninstallCatalogPlugins(val items: List<Pair<String, SitePlugin>>) : ExtensionsUiEvent
     data class OnUninstallByInternalName(val internalName: String) : ExtensionsUiEvent
     data class OnUninstallPlugin(val repoName: String, val internalName: String) : ExtensionsUiEvent
     data class OnLoadLocalPlugin(val file: File) : ExtensionsUiEvent
     data class OnRemoveRepository(val url: String) : ExtensionsUiEvent
+    data class OnRemoveRepositories(val urls: List<String>) : ExtensionsUiEvent
     data object OnClearBypass : ExtensionsUiEvent
+    data object OnClearBatchBypass : ExtensionsUiEvent
     data class OnBypassSecurityAndInstall(val repoName: String, val plugin: SitePlugin) : ExtensionsUiEvent
+    data object OnBypassSecurityAndInstallAll : ExtensionsUiEvent
     data object OnClearPermissionRequest : ExtensionsUiEvent
     data class OnGrantPermissionAndInstall(val repoName: String, val plugin: SitePlugin, val permissionName: String) : ExtensionsUiEvent
     data object OnClearUpdateHistory : ExtensionsUiEvent

@@ -41,6 +41,9 @@ class PlayerInboundDispatcher(
 ) {
     private val playerObjectMapper = jacksonObjectMapper()
 
+    @Volatile
+    private var activeSuggestJob: kotlinx.coroutines.Job? = null
+
     fun dispatch(event: PlayerInboundEvent) {
         when (event) {
             is PlayerInboundEvent.ClientError -> {
@@ -60,12 +63,47 @@ class PlayerInboundDispatcher(
             is PlayerInboundEvent.SelectShader -> {
                 playerState?.setShader(event.name)
             }
+            is PlayerInboundEvent.SuggestSubtitleTitles -> {
+                activeSuggestJob?.cancel()
+                activeSuggestJob = scope.launch(Dispatchers.IO) {
+                    try {
+                        val suggestions = com.lagradost.cloudstream3.desktop.subtitles.SubtitleTitleSuggestionService.suggestTitles(
+                            rawQuery = event.query,
+                            preferredType = event.preferredType,
+                        )
+                        val json = playerObjectMapper.writeValueAsString(
+                            mapOf(
+                                "type" to "subtitle_title_suggestions",
+                                "requestId" to event.requestId,
+                                "query" to event.query,
+                                "suggestions" to suggestions,
+                            ),
+                        )
+                        NativePlayerBridge.safePostMessage(json)
+                    } catch (e: kotlinx.coroutines.CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        AppLogger.w("Player:Web", "suggestSubtitleTitles failed: ${e.message}")
+                    }
+                }
+            }
             is PlayerInboundEvent.SearchSubtitles -> {
+                activeSuggestJob?.cancel()
                 scope.launch(Dispatchers.IO) {
                     try {
-                        val effectiveImdbId = event.imdbId?.takeIf { it.isNotBlank() } ?: resolvedImdbId
-                        AppLogger.i("Player:Web", "Searching online subtitles: query='${event.query}', lang='${event.lang}', season=${event.season}, episode=${event.episode}, imdbId=$effectiveImdbId")
-                        val allResults = SubtitleExtractionService.searchSubtitles(event.query, event.lang, event.season, event.episode, effectiveImdbId)
+                        val effectiveImdbId = event.imdbId?.takeIf { it.isNotBlank() }
+                            ?: if (event.manualQuery) null else resolvedImdbId
+                        AppLogger.i("Player:Web", "Searching online subtitles: query='${event.query}', lang='${event.lang}', season=${event.season}, episode=${event.episode}, imdbId=$effectiveImdbId, tmdbId=${event.tmdbId}, manual=${event.manualQuery}")
+                        val allResults = SubtitleExtractionService.searchSubtitles(
+                            query = event.query,
+                            lang = event.lang,
+                            season = event.season,
+                            episode = event.episode,
+                            imdbId = effectiveImdbId,
+                            tmdbId = event.tmdbId,
+                            year = event.year,
+                            mediaType = event.mediaType,
+                        )
                         AppLogger.i("Player:Web", "Subtitle search complete: returned ${allResults.size} tracks")
 
                         val json = playerObjectMapper.writeValueAsString(

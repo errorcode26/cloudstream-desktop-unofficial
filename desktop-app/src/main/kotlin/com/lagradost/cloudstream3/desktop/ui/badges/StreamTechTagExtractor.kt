@@ -66,6 +66,19 @@ object StreamTechTagExtractor {
         Triple(REGEX_TUR, "TUR", "lang-tr.png"),
     )
 
+    internal val REQUIRED_STYLE_BADGE_FILES: List<String> = listOf(
+        "rd.png", "torbox.png", "alldebrid.png", "premiumize.png", "debridlink.png",
+        "source-remux.png", "source-bluray.png", "source-webdl.png", "source-webrip.png",
+        "cam.png", "telesync.png", "tc.png", "scr.png", "source-hdtv.png", "source-dvd.png",
+        "imax-enhanced.png", "imax.png", "directors-cut.png", "extended.png", "remastered.png", "proper.png",
+        "dolby-vision.png", "hdr10plus.png", "hdr10.png", "hdr.png",
+        "av1.png", "hevc.png", "avc.png", "prores.png", "vp9.png", "10bit.png",
+        "atmos.png", "truehd.png", "dtsx.png", "dtshd-ma.png", "dts.png",
+        "ddplus.png", "dd.png", "flac.png", "aac.png", "opus.png",
+        "7-1.png", "5-1.png", "2-0.png",
+        "dual-audio.png", "multi-audio.png", "dubbed.png", "multi-sub.png",
+    ) + LANGUAGE_RULES.map { it.third }
+
     fun extract(rawName: String): List<TechTag> {
         if (rawName.isBlank()) return emptyList()
         return try {

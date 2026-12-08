@@ -1,7 +1,6 @@
 package com.lagradost.cloudstream3.plugins
 
 import com.lagradost.cloudstream3.desktop.repo.DesktopRepositoryManager
-import com.lagradost.cloudstream3.desktop.repo.ExtensionRepositoryApprovals
 import com.lagradost.cloudstream3.ui.settings.extensions.RepositoryData
 import com.lagradost.common.logging.AppLogger
 
@@ -34,7 +33,7 @@ object RepositoryManager {
             return
         }
 
-        ExtensionRepositoryApprovals.current.request(normalized.name, normalized.url)
+        DesktopRepositoryManager.registerExtensionRepository(normalized.name, normalized.url, normalized.iconUrl)
     }
 
     suspend fun parseRepository(url: String): Repository? {

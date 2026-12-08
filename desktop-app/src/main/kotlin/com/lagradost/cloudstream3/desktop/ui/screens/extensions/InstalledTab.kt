@@ -7,7 +7,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowForward
 import androidx.compose.material.icons.filled.Add
-import androidx.compose.material.icons.filled.Extension
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.outlined.ExtensionOff
 import androidx.compose.material.icons.outlined.FolderOpen
@@ -19,6 +18,7 @@ import androidx.compose.ui.unit.dp
 import com.lagradost.cloudstream3.desktop.ui.components.CloudstreamAlertDialog
 import com.lagradost.cloudstream3.desktop.ui.components.DesktopButton
 import com.lagradost.cloudstream3.desktop.ui.components.DesktopFilledTonalButton
+import com.lagradost.cloudstream3.desktop.ui.components.DesktopOutlinedButton
 import com.lagradost.cloudstream3.desktop.ui.components.DesktopTextButton
 import com.lagradost.cloudstream3.desktop.ui.components.ExtensionCard
 import com.lagradost.cloudstream3.desktop.ui.screens.PluginSettingsDialog
@@ -71,6 +71,14 @@ fun InstalledTab(
         viewModel.onEvent(ExtensionsUiEvent.OnRefreshInstalled)
     }
 
+    LaunchedEffect(installedPlugins) {
+        val activePaths = installedPlugins.mapTo(hashSetOf()) { it.file.absolutePath }
+        val pruned = selectedPlugins.filterTo(linkedSetOf()) { it.file.absolutePath in activePaths }
+        if (pruned.size != selectedPlugins.size) {
+            selectedPlugins = pruned
+        }
+    }
+
     activeSettingsPlugin?.let { plugin ->
         val prefName = plugin.internalName + "_"
         PluginSettingsDialog(
@@ -119,12 +127,13 @@ fun InstalledTab(
         modifier = Modifier.fillMaxSize(),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        ExtensionSectionHeader(
-            title = "Installed Plugins",
-            count = installedPlugins.size,
-            subtitle = "Manage installed extensions, configure provider settings, or sideload local archives",
-            leadingIcon = Icons.Default.Extension,
-            actions = {
+        ExtensionSearchToolbar(
+            query = searchQuery,
+            onQueryChange = { searchQuery = it },
+            placeholder = "Search ${installedPlugins.size} installed plugins...",
+            matchCount = if (searchQuery.isNotBlank()) filteredInstalledPlugins.size else null,
+            searchMaxWidth = 360.dp,
+            trailingControls = {
                 DesktopFilledTonalButton(
                     onClick = {
                         coroutineScope.launch(Dispatchers.IO) {
@@ -138,10 +147,31 @@ fun InstalledTab(
                             }
                         }
                     },
+                    modifier = Modifier.height(40.dp),
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
                 ) {
                     Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(16.dp))
                     Spacer(Modifier.width(6.dp))
                     Text("Load Local")
+                }
+
+                if (filteredInstalledPlugins.isNotEmpty()) {
+                    val visiblePaths = filteredInstalledPlugins.mapTo(hashSetOf()) { it.file.absolutePath }
+                    val selectedPaths = selectedPlugins.mapTo(hashSetOf()) { s -> s.file.absolutePath }
+                    val allVisibleSelected = filteredInstalledPlugins.all { it.file.absolutePath in selectedPaths }
+                    DesktopOutlinedButton(
+                        onClick = {
+                            selectedPlugins = if (allVisibleSelected) {
+                                selectedPlugins.filterNotTo(linkedSetOf()) { it.file.absolutePath in visiblePaths }
+                            } else {
+                                selectedPlugins + filteredInstalledPlugins
+                            }
+                        },
+                        modifier = Modifier.height(40.dp),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
+                    ) {
+                        Text(if (allVisibleSelected) "Clear" else "Select All (${filteredInstalledPlugins.size})")
+                    }
                 }
 
                 androidx.compose.animation.AnimatedVisibility(
@@ -151,22 +181,16 @@ fun InstalledTab(
                 ) {
                     DesktopButton(
                         onClick = { showDeleteConfirm = true },
+                        enabled = !uiState.isUninstalling,
+                        modifier = Modifier.height(40.dp),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
                         colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
                     ) {
-                        Text("Uninstall (${selectedPlugins.size})")
+                        Text(if (uiState.isUninstalling) "Uninstalling..." else "Uninstall (${selectedPlugins.size})")
                     }
                 }
             },
         )
-
-        if (installedPlugins.isNotEmpty()) {
-            ExtensionSearchToolbar(
-                query = searchQuery,
-                onQueryChange = { searchQuery = it },
-                placeholder = "Search ${installedPlugins.size} installed plugins by name or repository...",
-                matchCount = filteredInstalledPlugins.size,
-            )
-        }
 
         SettingsToggleItem(
             label = "Aggressive extension RAM saver",

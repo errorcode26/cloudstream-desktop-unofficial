@@ -52,11 +52,13 @@ class SubDlApi : SubtitleAPI() {
     ): List<AbstractSubtitleEntities.SubtitleEntity>? {
         if (auth == null) return null
         val apiKey = auth.token.accessToken ?: return null
-        val queryText = query.query
+        val encodedQueryText = java.net.URLEncoder.encode(query.query, "UTF-8")
         val epNum = query.epNumber ?: 0
         val seasonNum = query.seasonNumber ?: 0
         val yearNum = query.year ?: 0
-        val langSubdlCode = langTagIETF2subdl[query.lang.toString()] ?: query.lang
+        val langSubdlCode = query.lang
+            ?.let { langTagIETF2subdl[it] ?: it }
+            ?.takeIf { it.isNotBlank() }
 
         val idQuery = when {
             query.imdbId != null -> "&imdb_id=${query.imdbId}"
@@ -64,14 +66,15 @@ class SubDlApi : SubtitleAPI() {
             else -> null
         }
 
+        val langQuery = if (langSubdlCode != null) "&languages=$langSubdlCode" else ""
         val epQuery = if (epNum > 0) "&episode_number=$epNum" else ""
         val seasonQuery = if (seasonNum > 0) "&season_number=$seasonNum" else ""
         val yearQuery = if (yearNum > 0) "&year=$yearNum" else ""
 
         val searchQueryUrl = when (idQuery) {
             // Use imdb/tmdb id to search if its valid
-            null -> "$APIENDPOINT?api_key=$apiKey&film_name=$queryText&languages=$langSubdlCode$epQuery$seasonQuery$yearQuery"
-            else -> "$APIENDPOINT?api_key=${apiKey}$idQuery&languages=$langSubdlCode$epQuery$seasonQuery$yearQuery"
+            null -> "$APIENDPOINT?api_key=$apiKey&film_name=$encodedQueryText$langQuery$epQuery$seasonQuery$yearQuery"
+            else -> "$APIENDPOINT?api_key=${apiKey}$idQuery$langQuery$epQuery$seasonQuery$yearQuery"
         }
 
         val req = app.get(

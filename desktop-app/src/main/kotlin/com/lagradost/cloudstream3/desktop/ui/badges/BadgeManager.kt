@@ -11,6 +11,9 @@ object BadgeManager {
     @Volatile
     internal var badgesRootOverrideForTesting: File? = null
 
+    @Volatile
+    private var defaultStyleExtracted = false
+
     val currentStyle: String
         get() = DesktopDataStore.getKey<String>(PREF_BADGE_STYLE) ?: DEFAULT_STYLE
 
@@ -108,10 +111,33 @@ object BadgeManager {
     }
 
     /**
+     * Ensures the bundled style's referenced badge PNGs exist on disk under [DEFAULT_STYLE]
+     * when running from packaged installers so HTML/WebView2 relative lookups resolve locally.
+     */
+    fun ensureBundledStyleExtracted() {
+        if (defaultStyleExtracted || badgesRootOverrideForTesting != null) return
+        val hasDevDir = File("desktop-app/src/main/resources/badges/$DEFAULT_STYLE").isDirectory ||
+            File("src/main/resources/badges/$DEFAULT_STYLE").isDirectory
+        if (hasDevDir) {
+            defaultStyleExtracted = true
+            return
+        }
+        val cacheDir = File(PlatformPaths.appDataDir, "badges/$DEFAULT_STYLE")
+        for (fileName in StreamTechTagExtractor.REQUIRED_STYLE_BADGE_FILES) {
+            val dest = File(cacheDir, fileName)
+            if (!dest.exists() || dest.length() == 0L) {
+                StreamTechTagExtractor.extractClasspathResourceIfNeeded("/badges/$DEFAULT_STYLE/$fileName", dest)
+            }
+        }
+        defaultStyleExtracted = true
+    }
+
+    /**
      * Returns the base file:/// URI for the active badge style directory (with trailing slash)
      * suitable for HTML / WebView2 img src concatenation.
      */
     fun getBadgesBaseUri(style: String = currentStyle): String {
+        ensureBundledStyleExtracted()
         val dir = getBadgesDir(style)
         var uri = toNormalizedFileUri(dir)
         if (!uri.endsWith("/")) {

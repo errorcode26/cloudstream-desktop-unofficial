@@ -1,5 +1,6 @@
 package com.lagradost.cloudstream3.desktop.ui.screens.extensions
 
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.items
@@ -21,8 +22,11 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.lagradost.cloudstream3.desktop.ui.components.AppDropdownMenu
+import com.lagradost.cloudstream3.desktop.ui.components.CloudstreamAlertDialog
 import com.lagradost.cloudstream3.desktop.ui.components.DesktopButton
 import com.lagradost.cloudstream3.desktop.ui.components.DesktopFilledTonalButton
+import com.lagradost.cloudstream3.desktop.ui.components.DesktopOutlinedButton
+import com.lagradost.cloudstream3.desktop.ui.components.DesktopTextButton
 import com.lagradost.cloudstream3.desktop.ui.components.ExtensionCard
 import com.lagradost.cloudstream3.desktop.ui.components.FlagImage
 import com.lagradost.cloudstream3.desktop.ui.screens.extensions.contract.ExtensionsUiEvent
@@ -37,14 +41,25 @@ fun BrowseTab(
     var searchQuery by remember { mutableStateOf("") }
     var selectedLanguages by remember { mutableStateOf(emptySet<String>()) }
     var selectedCategories by remember { mutableStateOf(emptySet<String>()) }
-    var selectedRepos by remember { mutableStateOf(emptySet<String>()) }
+    var showOnlyUninstalled by remember { mutableStateOf(false) }
+    var selectedPluginKeys by remember { mutableStateOf(emptySet<String>()) }
+    var showBulkUninstallConfirm by remember { mutableStateOf(false) }
 
     val uiState by viewModel.uiState.collectAsState()
     val plugins = uiState.plugins
     val isFetching = uiState.isFetching
-    val statusText = uiState.statusText
-    val pluginRequiringBypass = uiState.pluginRequiringBypass
-    val pluginRequiringPermission = uiState.pluginRequiringPermission
+    val selectedRepos = uiState.browseRepoFilter
+    val installedPluginKeys = remember(uiState.installedPlugins) {
+        buildInstalledPluginKeySet(uiState.installedPlugins)
+    }
+
+    LaunchedEffect(plugins) {
+        val activeKeys = plugins.mapTo(hashSetOf()) { "${it.first}:${it.second.internalName}" }
+        val pruned = selectedPluginKeys.filterTo(linkedSetOf()) { it in activeKeys }
+        if (pruned.size != selectedPluginKeys.size) {
+            selectedPluginKeys = pruned
+        }
+    }
 
     val languages = remember(plugins) {
         listOf("All") + plugins.mapNotNull { it.second.language?.takeIf { l -> l.isNotBlank() } }.distinct().sorted()
@@ -65,15 +80,53 @@ fun BrowseTab(
         }
     }
 
-    val filteredPlugins = remember(plugins, searchQuery, selectedLanguages, selectedCategories, selectedRepos) {
-        plugins.filter {
-            val matchesSearch = it.second.name.contains(searchQuery, ignoreCase = true) ||
-                it.second.internalName.contains(searchQuery, ignoreCase = true)
-            val matchesLang = selectedLanguages.isEmpty() || it.second.language in selectedLanguages
-            val matchesCat = selectedCategories.isEmpty() || it.second.tvTypes?.any { t -> t in selectedCategories } == true
-            val matchesRepo = selectedRepos.isEmpty() || it.first in selectedRepos
-            matchesSearch && matchesLang && matchesCat && matchesRepo
+    val filteredPlugins = remember(plugins, searchQuery, selectedLanguages, selectedCategories, selectedRepos, showOnlyUninstalled, installedPluginKeys) {
+        plugins.filter { (repoName, plugin) ->
+            val matchesSearch = plugin.name.contains(searchQuery, ignoreCase = true) ||
+                plugin.internalName.contains(searchQuery, ignoreCase = true)
+            val matchesLang = selectedLanguages.isEmpty() || plugin.language in selectedLanguages
+            val matchesCat = selectedCategories.isEmpty() || plugin.tvTypes?.any { t -> t in selectedCategories } == true
+            val matchesRepo = selectedRepos.isEmpty() || repoName in selectedRepos
+            val isInst = isCatalogPluginInstalled(repoName, plugin.internalName, installedPluginKeys)
+            matchesSearch && matchesLang && matchesCat && matchesRepo && (!showOnlyUninstalled || !isInst)
         }
+    }
+
+    val selectedCatalogItems = remember(filteredPlugins, selectedPluginKeys) {
+        filteredPlugins.filter { (repoName, plugin) -> "$repoName:${plugin.internalName}" in selectedPluginKeys }
+    }
+    val selectedUninstalledItems = remember(selectedCatalogItems, installedPluginKeys) {
+        selectedCatalogItems.filterNot { (repoName, plugin) ->
+            isCatalogPluginInstalled(repoName, plugin.internalName, installedPluginKeys)
+        }
+    }
+    val selectedInstalledItems = remember(selectedCatalogItems, installedPluginKeys) {
+        selectedCatalogItems.filter { (repoName, plugin) ->
+            isCatalogPluginInstalled(repoName, plugin.internalName, installedPluginKeys)
+        }
+    }
+
+    if (showBulkUninstallConfirm && selectedInstalledItems.isNotEmpty()) {
+        CloudstreamAlertDialog(
+            show = true,
+            onDismissRequest = { showBulkUninstallConfirm = false },
+            title = { Text("Confirm Uninstall") },
+            text = { Text("Are you sure you want to uninstall ${selectedInstalledItems.size} selected extension(s)?") },
+            confirmButton = {
+                DesktopTextButton(
+                    onClick = {
+                        showBulkUninstallConfirm = false
+                        viewModel.onEvent(ExtensionsUiEvent.OnUninstallCatalogPlugins(selectedInstalledItems))
+                        selectedPluginKeys = selectedPluginKeys - selectedInstalledItems.map { "${it.first}:${it.second.internalName}" }.toSet()
+                    },
+                ) {
+                    Text("Uninstall", color = MaterialTheme.colorScheme.error, fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                DesktopTextButton(onClick = { showBulkUninstallConfirm = false }) { Text("Cancel") }
+            },
+        )
     }
 
     val posterWidthDp by AppearanceConfig.posterWidthDp.collectAsState()
@@ -84,14 +137,15 @@ fun BrowseTab(
             query = searchQuery,
             onQueryChange = { searchQuery = it },
             placeholder = "Search ${plugins.size} plugins by name, language, or provider...",
-            matchCount = filteredPlugins.size,
+            matchCount = if (searchQuery.isNotBlank()) filteredPlugins.size else null,
+            searchMaxWidth = 340.dp,
             modifier = Modifier.padding(bottom = 8.dp),
             trailingControls = {
                 // Language Filter — multi-select
                 Box {
                     DesktopFilledTonalButton(
                         onClick = { showLangDropdown = true },
-                        modifier = Modifier.height(44.dp),
+                        modifier = Modifier.height(40.dp),
                         contentPadding = PaddingValues(horizontal = 12.dp),
                     ) {
                         when {
@@ -136,7 +190,7 @@ fun BrowseTab(
                 Box {
                     DesktopFilledTonalButton(
                         onClick = { showRepoDropdown = true },
-                        modifier = Modifier.height(44.dp),
+                        modifier = Modifier.height(40.dp),
                         contentPadding = PaddingValues(horizontal = 12.dp),
                     ) {
                         val repoLabel = when {
@@ -152,7 +206,7 @@ fun BrowseTab(
                         if (selectedRepos.isNotEmpty()) {
                             DropdownMenuItem(
                                 text = { Text("Clear", fontSize = 12.sp, color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.SemiBold) },
-                                onClick = { selectedRepos = emptySet() },
+                                onClick = { viewModel.onEvent(ExtensionsUiEvent.OnSetBrowseRepoFilter(emptySet())) },
                             )
                             HorizontalDivider()
                         }
@@ -167,7 +221,8 @@ fun BrowseTab(
                                     }
                                 },
                                 onClick = {
-                                    selectedRepos = if (isSelected) selectedRepos - r else selectedRepos + r
+                                    val next = if (isSelected) selectedRepos - r else selectedRepos + r
+                                    viewModel.onEvent(ExtensionsUiEvent.OnSetBrowseRepoFilter(next))
                                 },
                             )
                         }
@@ -178,7 +233,7 @@ fun BrowseTab(
                 DesktopFilledTonalButton(
                     onClick = { viewModel.onEvent(ExtensionsUiEvent.OnFetchPlugins) },
                     enabled = !isFetching,
-                    modifier = Modifier.height(44.dp),
+                    modifier = Modifier.height(40.dp),
                     contentPadding = PaddingValues(horizontal = 14.dp),
                 ) {
                     if (isFetching) {
@@ -192,60 +247,161 @@ fun BrowseTab(
             },
         )
 
-        // Category filter chips
-        if (categories.isNotEmpty()) {
+        // Category chips + inline batch selection controls on one compact row
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
             LazyRow(
-                modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp),
+                modifier = Modifier.weight(1f),
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 item {
-                    val isAllSelected = selectedCategories.isEmpty()
                     Surface(
-                        onClick = { selectedCategories = emptySet() },
+                        onClick = { showOnlyUninstalled = !showOnlyUninstalled },
                         shape = RoundedCornerShape(20.dp),
-                        color = if (isAllSelected) MaterialTheme.colorScheme.primary else Color.Transparent,
+                        color = if (showOnlyUninstalled) MaterialTheme.colorScheme.secondaryContainer else Color.Transparent,
                         border = androidx.compose.foundation.BorderStroke(
                             1.dp,
-                            if (isAllSelected) Color.Transparent else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f),
+                            if (showOnlyUninstalled) MaterialTheme.colorScheme.primary.copy(alpha = 0.6f) else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f),
                         ),
                     ) {
                         Text(
-                            text = "All",
-                            color = if (isAllSelected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
+                            text = if (showOnlyUninstalled) "Not Installed ✓" else "Not Installed",
+                            color = if (showOnlyUninstalled) MaterialTheme.colorScheme.onSecondaryContainer else MaterialTheme.colorScheme.onSurfaceVariant,
                             fontSize = 11.sp,
-                            fontWeight = if (isAllSelected) FontWeight.Bold else FontWeight.Medium,
+                            fontWeight = if (showOnlyUninstalled) FontWeight.Bold else FontWeight.Medium,
                             maxLines = 1,
                             softWrap = false,
-                            overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
                         )
                     }
                 }
 
-                items(categories) { category ->
-                    val isSelected = category in selectedCategories
-                    Surface(
+                if (categories.isNotEmpty()) {
+                    item {
+                        val isAllSelected = selectedCategories.isEmpty()
+                        Surface(
+                            onClick = { selectedCategories = emptySet() },
+                            shape = RoundedCornerShape(20.dp),
+                            color = if (isAllSelected) MaterialTheme.colorScheme.primary else Color.Transparent,
+                            border = androidx.compose.foundation.BorderStroke(
+                                1.dp,
+                                if (isAllSelected) Color.Transparent else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f),
+                            ),
+                        ) {
+                            Text(
+                                text = "All",
+                                color = if (isAllSelected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                fontSize = 11.sp,
+                                fontWeight = if (isAllSelected) FontWeight.Bold else FontWeight.Medium,
+                                maxLines = 1,
+                                softWrap = false,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
+                            )
+                        }
+                    }
+
+                    items(categories) { category ->
+                        val isSelected = category in selectedCategories
+                        Surface(
+                            onClick = {
+                                selectedCategories = if (isSelected) selectedCategories - category else selectedCategories + category
+                            },
+                            shape = RoundedCornerShape(20.dp),
+                            color = if (isSelected) MaterialTheme.colorScheme.primary else Color.Transparent,
+                            border = androidx.compose.foundation.BorderStroke(
+                                1.dp,
+                                if (isSelected) Color.Transparent else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f),
+                            ),
+                        ) {
+                            Text(
+                                text = category,
+                                color = if (isSelected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                fontSize = 11.sp,
+                                fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                                maxLines = 1,
+                                softWrap = false,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
+                            )
+                        }
+                    }
+                }
+            }
+
+            if (filteredPlugins.isNotEmpty()) {
+                val visibleKeys = filteredPlugins.mapTo(hashSetOf()) { "${it.first}:${it.second.internalName}" }
+                val allVisibleSelected = filteredPlugins.all { "${it.first}:${it.second.internalName}" in selectedPluginKeys }
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    DesktopOutlinedButton(
                         onClick = {
-                            selectedCategories = if (isSelected) selectedCategories - category else selectedCategories + category
+                            selectedPluginKeys = if (allVisibleSelected) {
+                                selectedPluginKeys - visibleKeys
+                            } else {
+                                val uninstalledVisible = filteredPlugins
+                                    .filterNot { (repoName, plugin) -> isCatalogPluginInstalled(repoName, plugin.internalName, installedPluginKeys) }
+                                    .mapTo(linkedSetOf()) { "${it.first}:${it.second.internalName}" }
+                                if (uninstalledVisible.isNotEmpty() && selectedPluginKeys.none { it in visibleKeys }) {
+                                    selectedPluginKeys + uninstalledVisible
+                                } else {
+                                    selectedPluginKeys + visibleKeys
+                                }
+                            }
                         },
-                        shape = RoundedCornerShape(20.dp),
-                        color = if (isSelected) MaterialTheme.colorScheme.primary else Color.Transparent,
-                        border = androidx.compose.foundation.BorderStroke(
-                            1.dp,
-                            if (isSelected) Color.Transparent else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f),
-                        ),
+                        modifier = Modifier.height(34.dp),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
                     ) {
                         Text(
-                            text = category,
-                            color = if (isSelected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
-                            fontSize = 11.sp,
-                            fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
-                            maxLines = 1,
-                            softWrap = false,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
+                            text = if (allVisibleSelected) "Unselect All" else "Select All (${filteredPlugins.size})",
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold,
                         )
+                    }
+                    if (selectedCatalogItems.isNotEmpty()) {
+                        DesktopOutlinedButton(
+                            onClick = { selectedPluginKeys = emptySet() },
+                            modifier = Modifier.height(34.dp),
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
+                        ) {
+                            Text("Clear (${selectedCatalogItems.size})", fontSize = 12.sp)
+                        }
+                    }
+                    AnimatedVisibility(visible = selectedUninstalledItems.isNotEmpty() || uiState.batchInstallProgress != null) {
+                        val prog = uiState.batchInstallProgress
+                        DesktopButton(
+                            onClick = {
+                                viewModel.onEvent(ExtensionsUiEvent.OnInstallPlugins(selectedUninstalledItems))
+                                selectedPluginKeys = selectedPluginKeys - selectedUninstalledItems.map { "${it.first}:${it.second.internalName}" }.toSet()
+                            },
+                            enabled = prog == null && selectedUninstalledItems.isNotEmpty(),
+                            modifier = Modifier.height(34.dp),
+                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 0.dp),
+                        ) {
+                            Text(
+                                text = if (prog != null) "Installing ${prog.first}/${prog.second}..." else "Install (${selectedUninstalledItems.size})",
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Bold,
+                            )
+                        }
+                    }
+                    AnimatedVisibility(visible = selectedInstalledItems.isNotEmpty()) {
+                        DesktopOutlinedButton(
+                            onClick = { showBulkUninstallConfirm = true },
+                            enabled = !uiState.isUninstalling,
+                            modifier = Modifier.height(34.dp),
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
+                            colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error),
+                            border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.55f)),
+                        ) {
+                            Text("Uninstall (${selectedInstalledItems.size})", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                        }
                     }
                 }
             }
@@ -399,7 +555,8 @@ fun BrowseTab(
                     onAction = {
                         selectedLanguages = emptySet()
                         selectedCategories = emptySet()
-                        selectedRepos = emptySet()
+                        showOnlyUninstalled = false
+                        viewModel.onEvent(ExtensionsUiEvent.OnSetBrowseRepoFilter(emptySet()))
                         searchQuery = ""
                     },
                 )
@@ -407,18 +564,6 @@ fun BrowseTab(
 
             // Normal populated grid
             else -> {
-                val installedPluginKeys = remember(uiState.installedPlugins) {
-                    val set = mutableSetOf<String>()
-                    uiState.installedPlugins.forEach { installed ->
-                        val parent = installed.file.parentFile?.name ?: ""
-                        val cleanInstalledRepo = installed.repoName.replace(Regex("[^a-zA-Z0-9.-]"), "_")
-                        set.add("$parent:${installed.internalName}")
-                        set.add("${installed.repoName}:${installed.internalName}")
-                        set.add("$cleanInstalledRepo:${installed.internalName}")
-                    }
-                    set
-                }
-
                 ExtensionAdaptiveGrid(minColumnWidth = extMinSize) {
                     items(filteredPlugins, key = { "${it.first}-${it.second.internalName}" }) { (repoName, plugin) ->
                         val iconUrl = plugin.iconUrl
@@ -427,8 +572,7 @@ fun BrowseTab(
 
                         val cleanRepo = remember(repoName) { repoName.replace(Regex("[^a-zA-Z0-9.-]"), "_") }
                         val isPluginInstalled = remember(plugin.internalName, cleanRepo, repoName, installedPluginKeys) {
-                            installedPluginKeys.contains("$cleanRepo:${plugin.internalName}") ||
-                                installedPluginKeys.contains("$repoName:${plugin.internalName}")
+                            isCatalogPluginInstalled(repoName, plugin.internalName, installedPluginKeys)
                         }
                         val isInstalling = uiState.installingPlugins.contains("$cleanRepo:${plugin.internalName}") ||
                             uiState.installingPlugins.contains("$repoName:${plugin.internalName}") ||
@@ -438,6 +582,7 @@ fun BrowseTab(
                             isInstalling -> "Installing..."
                             else -> ""
                         }
+                        val selectionKey = "$repoName:${plugin.internalName}"
 
                         ExtensionCard(
                             name = plugin.name,
@@ -453,6 +598,18 @@ fun BrowseTab(
                             onInstallClick = {
                                 if (!isInstalling && !isPluginInstalled) {
                                     viewModel.onEvent(ExtensionsUiEvent.OnInstallPlugin(repoName, plugin))
+                                }
+                            },
+                            onUninstallClick = {
+                                viewModel.onEvent(ExtensionsUiEvent.OnUninstallCatalogPlugins(listOf(repoName to plugin)))
+                            },
+                            showCheckbox = true,
+                            isChecked = selectionKey in selectedPluginKeys,
+                            onCheckedChange = { checked ->
+                                selectedPluginKeys = if (checked) {
+                                    selectedPluginKeys + selectionKey
+                                } else {
+                                    selectedPluginKeys - selectionKey
                                 }
                             },
                             description = plugin.description,

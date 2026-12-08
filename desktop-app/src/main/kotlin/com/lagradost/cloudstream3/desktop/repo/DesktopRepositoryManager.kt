@@ -89,6 +89,30 @@ object DesktopRepositoryManager {
     suspend fun removeRepository(url: String) =
         RepositoryStorage.removeRepository(url)
 
+    suspend fun removeRepositories(urls: Collection<String>): Int = withContext(Dispatchers.IO) {
+        var removed = 0
+        for (url in urls.distinct()) {
+            RepositoryStorage.removeRepository(url)
+            removed++
+        }
+        if (removed > 0) {
+            PluginCatalogSync.refreshIconsForActiveProfile()
+            PluginCatalogSync.incrementSyncGeneration()
+        }
+        removed
+    }
+
+    suspend fun syncRepositories(
+        urls: Collection<String>,
+        onProgress: (suspend (completed: Int, total: Int) -> Unit)? = null,
+    ): Int = PluginCatalogSync.syncRepositories(urls, onProgress)
+
+    suspend fun registerExtensionRepository(
+        name: String?,
+        url: String?,
+        iconUrl: String? = null,
+    ): Boolean = ExtensionRepositoryRegistrar.current.register(name, url, iconUrl)
+
     suspend fun addRepositoryFromInput(inputUrl: String): List<Repository>? =
         PluginCatalogSync.addRepositoryFromInput(inputUrl)
 

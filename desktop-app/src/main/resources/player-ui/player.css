@@ -2168,6 +2168,52 @@
             display: flex; align-items: center; justify-content: center;
         }
         .subsearch-clear-btn:hover { color: #fff; background: var(--cs-surface-hover); }
+        .subsearch-suggestions-popover {
+            position: absolute; top: calc(100% + 6px); left: 0; right: 0;
+            background: var(--cs-surface-popover); border: 1px solid var(--cs-border-default); border-radius: 10px;
+            box-shadow: var(--cs-shadow-modal); z-index: 1050; padding: 6px; max-height: 236px;
+            display: flex; flex-direction: column; animation: subSearchFadeIn 0.14s ease;
+        }
+        .subsearch-suggestions-list {
+            overflow-y: auto; max-height: 222px; display: flex; flex-direction: column; gap: 2px; padding-right: 2px;
+        }
+        .subsearch-suggestions-list::-webkit-scrollbar { width: 4px; }
+        .subsearch-suggestions-list::-webkit-scrollbar-thumb { background: rgba(255,255,255,0.15); border-radius: 2px; }
+        .subsearch-suggestion-item {
+            display: flex; align-items: center; justify-content: space-between; gap: 10px;
+            width: 100%; padding: 8px 10px; border-radius: 8px; border: none; background: transparent;
+            color: #e4e6eb; font-size: 13px; font-family: inherit; text-align: left; cursor: pointer;
+            transition: background 0.12s ease, color 0.12s ease;
+        }
+        .subsearch-suggestion-item:hover,
+        .subsearch-suggestion-item.active {
+            background: var(--cs-surface-hover); color: #ffffff;
+        }
+        .subsearch-suggestion-main {
+            display: flex; align-items: baseline; gap: 6px; min-width: 0; flex: 1;
+        }
+        .subsearch-suggestion-title {
+            font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+        }
+        .subsearch-suggestion-year {
+            color: rgba(255, 255, 255, 0.52); font-size: 12px; flex-shrink: 0;
+        }
+        .subsearch-suggestion-meta {
+            color: rgba(255, 255, 255, 0.58); font-size: 11px; font-weight: 600;
+            background: rgba(255, 255, 255, 0.06); padding: 2px 6px; border-radius: 4px; flex-shrink: 0;
+        }
+        .subsearch-match-hint {
+            display: flex; align-items: center; justify-content: space-between; gap: 8px;
+            font-size: 11.5px; color: rgba(255, 255, 255, 0.65); padding: 0 2px;
+        }
+        .subsearch-match-hint-text {
+            white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+        }
+        .subsearch-match-reset {
+            background: transparent; border: none; padding: 0 4px; color: var(--accent-color);
+            font-size: 11.5px; font-weight: 600; cursor: pointer; font-family: inherit; flex-shrink: 0;
+        }
+        .subsearch-match-reset:hover { text-decoration: underline; }
 
         .subsearch-filter-row {
             display: flex; gap: 8px; align-items: center; position: relative;

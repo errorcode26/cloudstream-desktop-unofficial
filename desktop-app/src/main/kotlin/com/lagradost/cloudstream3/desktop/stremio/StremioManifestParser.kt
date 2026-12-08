@@ -54,8 +54,23 @@ object StremioManifestParser {
                 val catId = node["id"]?.asText() ?: ""
                 val catName = node["name"]?.asText() ?: catId
                 val catType = node["type"]?.asText() ?: ""
+                val hasSearchExtra = node["extra"]?.any { extraNode ->
+                    extraNode["name"]?.asText().equals("search", ignoreCase = true)
+                } == true || node["extraSupported"]?.any { extraNode ->
+                    extraNode.asText().equals("search", ignoreCase = true)
+                } == true
+                val supportsSearch = hasSearchExtra ||
+                    catId.equals("top", ignoreCase = true) ||
+                    catId.equals("search", ignoreCase = true)
                 if (catName.isNotBlank()) {
-                    catalogs.add(StremioCatalogDescriptor(id = catId, name = catName, type = catType))
+                    catalogs.add(
+                        StremioCatalogDescriptor(
+                            id = catId,
+                            name = catName,
+                            type = catType,
+                            supportsSearch = supportsSearch,
+                        ),
+                    )
                 }
             }
         }
