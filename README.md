@@ -3,12 +3,12 @@
 [![Discord](https://img.shields.io/badge/Discord-Join%20Community-5865F2?logo=discord&logoColor=white)](https://discord.gg/cgy9GZcdAH)
 [![License: GPL v3](https://img.shields.io/badge/License-GPLv3-blue.svg)](LICENSE)
 [![Platform](https://img.shields.io/badge/Platform-Windows%2010%2F11-0078D4?logo=windows&logoColor=white)](https://github.com/errorcode26/cloudstream-desktop-unofficial/releases)
-[![Unofficial](https://img.shields.io/badge/Status-Unofficial%20Fork-orange)](https://github.com/errorcode26/cloudstream-desktop-unofficial)
+[![Unofficial](https://img.shields.io/badge/Status-Experimental%20Alpha-orange)](https://github.com/errorcode26/cloudstream-desktop-unofficial)
 
-An independent, unaffiliated **Windows** desktop client fork of [CloudStream-3](https://github.com/Lagradost/CloudStream-3) (`recloudstream/cloudstream`), built with **Compose Multiplatform**, **SQLDelight**, and **MPV**, running CloudStream (`.cs3` / `.jar`), sandboxed Mihon (`.apk`), and **Stremio** addons locally without Android emulators.
+An independent, unaffiliated **Windows** desktop client fork of [CloudStream-3](https://github.com/Lagradost/CloudStream-3) (`recloudstream/cloudstream`), built with **Compose Multiplatform**, **SQLDelight**, and **MPV**, running sandboxed CloudStream (`.cs3` / `.jar`), sandboxed Mihon (`.apk` / `.jar`), and HTTP/JSON **Stremio** addons locally without Android emulators.
 
 > [!CAUTION]
-> **ALPHA — Testers & Developers Only.** Expect breaking changes and pre-release instability. Parts of this codebase are AI-assisted. Distributed under [GPLv3](LICENSE) as-is with no warranty; see [LEGAL.md](LEGAL.md).
+> **EXPERIMENTAL / ALPHA — Testers & Developers Only.** This repository is under active development — expect breaking changes, incomplete UI/UX, and pre-release instability. Features such as Mihon extension compatibility and Stremio addon support are experimental. Parts of this codebase are AI-assisted. Distributed under [GPLv3](LICENSE) as-is with no warranty; see [LEGAL.md](LEGAL.md).
 
 ## Install (Windows)
 
@@ -19,9 +19,9 @@ Download `CloudStream-Setup-*.exe` (installer) or `CloudStream-Portable-*.zip` (
 
 ## Highlights
 
-- **Sandboxed Extension Runtimes:** DEX-to-JVM translation (`dex-tools` + static ASM verification) for `.cs3` / `.jar` plugins, isolated **Windows AppContainer** worker (`CloudStream-Worker.exe`) for Mihon `.apk` extensions, and native HTTP Stremio addon support.
-- **Native Playback & Shaders:** Hardware-accelerated `libmpv-2.dll` rendering inside a Win32 `HWND` with a transparent WebView2 overlay (`player_bridge.cpp`) and bundled Anime4K shaders.
-- **Multi-Profile & Sync:** Isolated SQLDelight profiles with optional metadata enrichment and watch-progress sync.
+- **Sandboxed Extension Runtimes:** Both CloudStream (`.cs3` / `.jar` via DEX-to-JVM translation and ASM bytecode transforms) and Mihon (`.apk` / `.jar` via Android compatibility layer, experimental) run out-of-process in isolated **Windows AppContainer** workers (`CloudStream-Worker.exe`) with Win32 Job Object and ACL boundaries, alongside in-process HTTP/JSON **Stremio** addon support (experimental).
+- **Native Playback, Subtitles & Manga:** Hardware-accelerated `libmpv-2.dll` rendering inside a Win32 `HWND` with a transparent WebView2 overlay (`player_bridge.cpp`), bundled Anime4K shaders, title-assisted online subtitle search, and an integrated desktop Manga reader.
+- **Multi-Profile & Sync:** Isolated SQLDelight profiles (per-profile repositories and extensions reusing cached binaries) with optional metadata enrichment and watch-progress sync.
 
 ## Docs
 
