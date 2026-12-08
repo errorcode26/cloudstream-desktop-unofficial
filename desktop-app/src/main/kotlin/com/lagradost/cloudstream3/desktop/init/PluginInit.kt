@@ -64,8 +64,6 @@ private val isPluginsInitialized = java.util.concurrent.atomic.AtomicBoolean(fal
 private val pluginInitMutex = Mutex()
 private val onDemandPluginMutex = Mutex()
 
-internal fun lowMemoryExtensionsEnabled(): Boolean =
-    DesktopDataStore.getKey<Boolean>(PreferenceKeys.PREF_LOW_MEMORY_EXTENSIONS) == true
 
 /**
  * Load installed plugins and cloned sites.
@@ -494,44 +492,6 @@ fun loadPluginForProvider(providerKey: String): Boolean {
     }
 }
 
-/**
- * Loads all remaining installed plugins on-demand (e.g. when opening the provider selection dialog).
- */
-fun loadAllRemainingPlugins(): Int {
-    val jarFiles = installedPluginArchives().filter { !isQuarantined(it) }
-
-    var count = 0
-    for (jarFile in jarFiles) {
-        val isAlreadyLoaded = ExtensionLoader.plugins.containsKey(jarFile.absolutePath) ||
-            ExtensionLoader.plugins.containsKey(
-                try {
-                    jarFile.canonicalPath
-                } catch (_: Throwable) {
-                    jarFile.absolutePath
-                },
-            )
-        if (!isAlreadyLoaded && !isQuarantined(jarFile)) {
-            val loaded = kotlinx.coroutines.runBlocking {
-                mountPluginWithRetryAndDiagnostics(jarFile, timeoutMs = 35_000L)
-            }
-            if (loaded) {
-                count++
-                com.lagradost.cloudstream3.desktop.repo.ActiveProviderRepository.refreshProviders()
-            }
-        }
-    }
-    PluginWarmupState.update(
-        PluginWarmupProgress(
-            current = jarFiles.size,
-            total = jarFiles.size,
-            currentPluginName = "",
-            isWarmingUp = false,
-            isComplete = true,
-        ),
-    )
-    return count
-}
-
 data class PluginWarmupProgress(
     val current: Int = 0,
     val total: Int = 0,
@@ -627,24 +587,6 @@ object PluginWarmupState {
             },
         )
     }
-}
-
-private val isWarmingUpActive = java.util.concurrent.atomic.AtomicBoolean(false)
-
-/**
- * Progressively loads all remaining installed plugins sequentially in the background.
- * Uses cooperative yielding and delays between each plugin to prevent CPU spikes or RAM ballooning.
- */
-suspend fun warmupRemainingPluginsProgressively() {
-    PluginWarmupState.update(
-        PluginWarmupProgress(
-            current = 0,
-            total = 0,
-            currentPluginName = "",
-            isWarmingUp = false,
-            isComplete = true,
-        ),
-    )
 }
 
 /**

@@ -1,5 +1,6 @@
 package com.lagradost.cloudstream3.desktop.sandbox.mihon
 
+import com.lagradost.common.cache.BoundedLruCache
 import com.lagradost.mihon.ipc.MihonChapterDto
 import com.lagradost.mihon.ipc.MihonFilterDto
 import com.lagradost.mihon.ipc.MihonImageBytesDto
@@ -14,87 +15,7 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.isActive
 import java.util.concurrent.ConcurrentHashMap
 
-internal class TimedLruCache<K : Any, V : Any>(
-    private val maxEntries: Int,
-    private val ttlMs: Long,
-    private val maxWeightBytes: Long = Long.MAX_VALUE,
-    private val weigher: (V) -> Long = { 1L },
-    private val clockMillis: () -> Long = System::currentTimeMillis,
-) {
-    private data class CacheEntry<V>(
-        val value: V,
-        val weight: Long,
-        val expiresAtMs: Long,
-    )
-
-    private val lock = Any()
-    private val map = LinkedHashMap<K, CacheEntry<V>>(maxEntries.coerceAtLeast(8), 0.75f, true)
-    private var totalWeightBytes: Long = 0L
-
-    fun getIfValid(key: K): V? {
-        val now = clockMillis()
-        synchronized(lock) {
-            val entry = map[key] ?: return null
-            if (now >= entry.expiresAtMs) {
-                map.remove(key)
-                totalWeightBytes = (totalWeightBytes - entry.weight).coerceAtLeast(0L)
-                return null
-            }
-            return entry.value
-        }
-    }
-
-    fun put(key: K, value: V) {
-        val now = clockMillis()
-        val weight = weigher(value).coerceAtLeast(1L)
-        if (weight > maxWeightBytes) return
-
-        synchronized(lock) {
-            val prev = map.remove(key)
-            if (prev != null) {
-                totalWeightBytes = (totalWeightBytes - prev.weight).coerceAtLeast(0L)
-            }
-            map[key] = CacheEntry(
-                value = value,
-                weight = weight,
-                expiresAtMs = now + ttlMs,
-            )
-            totalWeightBytes += weight
-            trimLocked()
-        }
-    }
-
-    fun invalidate(predicate: (K) -> Boolean) {
-        synchronized(lock) {
-            val it = map.entries.iterator()
-            while (it.hasNext()) {
-                val e = it.next()
-                if (predicate(e.key)) {
-                    totalWeightBytes = (totalWeightBytes - e.value.weight).coerceAtLeast(0L)
-                    it.remove()
-                }
-            }
-        }
-    }
-
-    fun clear() {
-        synchronized(lock) {
-            map.clear()
-            totalWeightBytes = 0L
-        }
-    }
-
-    fun size(): Int = synchronized(lock) { map.size }
-
-    private fun trimLocked() {
-        val it = map.entries.iterator()
-        while ((map.size > maxEntries || totalWeightBytes > maxWeightBytes) && it.hasNext()) {
-            val eldest = it.next()
-            totalWeightBytes = (totalWeightBytes - eldest.value.weight).coerceAtLeast(0L)
-            it.remove()
-        }
-    }
-}
+internal typealias TimedLruCache<K, V> = BoundedLruCache<K, V>
 
 /**
  * In-memory bounded LRU + TTL cache for Mihon catalog, manga details, chapter lists, page lists,

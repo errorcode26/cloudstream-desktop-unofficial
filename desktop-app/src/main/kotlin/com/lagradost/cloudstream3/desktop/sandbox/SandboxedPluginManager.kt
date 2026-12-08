@@ -89,6 +89,17 @@ object SandboxedPluginManager : Closeable {
     fun isPluginLoadedInWorker(jarFile: File): Boolean =
         activeHost?.isJarLoadedInWorker(jarFile) == true
 
+    fun isProviderResident(api: MainAPI): Boolean {
+        if (api is com.lagradost.cloudstream3.desktop.data.providers.LazyPluginProvider) return false
+        val src = api.sourcePlugin
+        if (src.isNullOrBlank() || src == "built-in") return true
+        if (!isEnabled()) {
+            return com.lagradost.runtime.loader.ExtensionLoader.isPluginLoaded(src)
+        }
+        val host = activeHost ?: return false
+        return host.isProviderResident(api.name, src)
+    }
+
     fun lookupProvidersForJar(jarFile: File): List<String> =
         activeHost?.lookupProvidersForJar(jarFile).orEmpty()
 
@@ -156,7 +167,7 @@ object SandboxedPluginManager : Closeable {
         com.lagradost.runtime.loader.ExtensionLoader.registerMasterProviders(proxies)
         com.lagradost.runtime.loader.ExtensionLoader.filterActiveProviders()
 
-        registeredProxies.getOrPut(canonicalPath) { mutableListOf() }.addAll(proxies)
+        registeredProxies[canonicalPath] = proxies.toMutableList()
         val dummy = SandboxedDummyPlugin(jarFile.absolutePath)
         com.lagradost.runtime.loader.ExtensionLoader.plugins[canonicalPath] = dummy
         com.lagradost.runtime.loader.ExtensionLoader.plugins[jarFile.absolutePath] = dummy
@@ -204,7 +215,7 @@ object SandboxedPluginManager : Closeable {
 
     suspend fun syncClonedSites(clonedSitesJson: String) {
         if (!isEnabled()) return
-        val host = activeHost ?: return
+        val host = getHost()
         try {
             val updatedMetadata = host.syncClonedSites(clonedSitesJson) ?: return
             synchronized(APIHolder.allProviders) {

@@ -52,14 +52,10 @@ class MihonSandboxedHost(
 
     companion object {
         internal const val MAX_CRASH_RESTORE_EXTENSIONS = 2
-        private const val IDLE_SWEEP_INTERVAL_MS = 45_000L
+        private const val IDLE_SWEEP_INTERVAL_MS = 30_000L
         private const val CRITICAL_RECYCLE_METASPACE_RATIO = 0.90
 
         val instance: MihonSandboxedHost by lazy { MihonSandboxedHost() }
-
-        private fun isAggressiveRamSaverEnabled(): Boolean =
-            runCatching { DesktopDataStore.getKey<Boolean>(PreferenceKeys.PREF_LOW_MEMORY_EXTENSIONS) == true }
-                .getOrDefault(false)
     }
 
     data class ExtensionMount(
@@ -79,13 +75,10 @@ class MihonSandboxedHost(
 
     internal val workingSet = BoundedExtensionWorkingSet<String>(
         maxResidentProvider = {
-            DesktopExtensionMemoryBudget.baseMaxResident(
-                isMihon = true,
-                aggressive = isAggressiveRamSaverEnabled(),
-            )
+            DesktopExtensionMemoryBudget.baseMaxResident(isMihon = true)
         },
         idlePolicyProvider = {
-            DesktopExtensionMemoryBudget.idlePolicy(isAggressiveRamSaverEnabled())
+            DesktopExtensionMemoryBudget.DEFAULT_IDLE_POLICY
         },
     )
 
@@ -100,25 +93,42 @@ class MihonSandboxedHost(
         scope.launch {
             while (isActive) {
                 delay(IDLE_SWEEP_INTERVAL_MS)
-                if (!processManager.isAlive() || workingSet.residentSize() == 0) continue
+                if (!processManager.isAlive()) {
+                    workingSet.resetIdleShutdownClock()
+                    continue
+                }
                 try {
-                    val sweep = workingSet.evictIdleEntries(
-                        onEvict = { evictPkg -> unloadExtensionFromWorkerOnly(evictPkg) },
-                        queryMemory = ::queryWorkerMemoryUsage,
-                    )
-                    if (sweep.evictedKeys.isNotEmpty()) {
-                        AppLogger.i(
-                            "MihonSandboxedHost",
-                            "Idle sweep evicted ${sweep.evictedKeys.size} Mihon extension(s) (${sweep.remainingResident} resident)",
+                    if (workingSet.residentSize() > 0) {
+                        val sweep = workingSet.evictIdleEntries(
+                            onEvict = { evictPkg -> unloadExtensionFromWorkerOnly(evictPkg) },
+                            queryMemory = ::queryWorkerMemoryUsage,
                         )
+                        if (sweep.evictedKeys.isNotEmpty()) {
+                            AppLogger.i(
+                                "MihonSandboxedHost",
+                                "Idle sweep evicted ${sweep.evictedKeys.size} Mihon extension(s) (${sweep.remainingResident} resident)",
+                            )
+                        }
+                        if (sweep.remainingResident == 0 &&
+                            workingSet.totalPins() == 0 &&
+                            sweep.pressure == MemoryPressure.CRITICAL &&
+                            sweep.maxRatio >= CRITICAL_RECYCLE_METASPACE_RATIO
+                        ) {
+                            AppLogger.w("MihonSandboxedHost", "Mihon worker remained critically constrained while idle (${String.format("%.2f", sweep.maxRatio)}); recycling worker process.")
+                            processManager.recycleWorker()
+                            workingSet.resetIdleShutdownClock()
+                            continue
+                        }
                     }
-                    if (sweep.remainingResident == 0 &&
+                    val shutdownGraceNs = DesktopExtensionMemoryBudget.IDLE_WORKER_SHUTDOWN_GRACE_NS
+                    if (workingSet.residentSize() == 0 &&
                         workingSet.totalPins() == 0 &&
-                        sweep.pressure == MemoryPressure.CRITICAL &&
-                        sweep.maxRatio >= CRITICAL_RECYCLE_METASPACE_RATIO
+                        processManager.recycleIfIdle {
+                            workingSet.shouldShutdownIdleWorker(graceNs = shutdownGraceNs)
+                        }
                     ) {
-                        AppLogger.w("MihonSandboxedHost", "Mihon worker remained critically constrained while idle (${String.format("%.2f", sweep.maxRatio)}); recycling worker process.")
-                        processManager.recycleWorker()
+                        workingSet.resetIdleShutdownClock()
+                        AppLogger.i("MihonSandboxedHost", "Shut down idle Mihon worker process to reclaim memory.")
                     }
                 } catch (c: CancellationException) {
                     throw c

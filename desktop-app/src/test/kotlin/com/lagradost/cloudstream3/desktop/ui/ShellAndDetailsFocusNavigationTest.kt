@@ -635,6 +635,22 @@ class ShellAndDetailsFocusNavigationTest {
             "Portrait artwork always enables poster-blur + vignette",
         )
 
+        assertEquals(
+            8.0f,
+            handoffBackdropBlurSigmaPx(isPosterBlur = false, density = 1.0f, playerZoom = 1.0f),
+            0.001f,
+        )
+        assertEquals(
+            24.0f,
+            handoffBackdropBlurSigmaPx(isPosterBlur = true, density = 1.0f, playerZoom = 1.0f),
+            0.001f,
+        )
+        assertEquals(
+            11.0f,
+            handoffBackdropBlurSigmaPx(isPosterBlur = false, density = 1.25f, playerZoom = 1.1f),
+            0.001f,
+        )
+
         val video = VideoLaunchData(
             initialIndex = 0,
             title = "Sample Episode",

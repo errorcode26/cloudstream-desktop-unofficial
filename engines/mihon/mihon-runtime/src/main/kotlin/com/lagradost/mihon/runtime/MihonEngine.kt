@@ -66,11 +66,17 @@ object MihonEngine {
         val sourceIds: List<Long>,
     )
 
+    private class MangaLockEntry(
+        val mutex: Mutex = Mutex(),
+        var refs: Int = 0,
+    )
+
     private val lifecycleMutex = Mutex()
     private val loadedExtensions = ConcurrentHashMap<String, LoadedExtensionRecord>()
     private val loadedSources = ConcurrentHashMap<Long, Source>()
     private val sourceToPkgName = ConcurrentHashMap<Long, String>()
-    private val mangaUpdateLocks = ConcurrentHashMap<String, Mutex>()
+    private val mangaLockGuard = Any()
+    private val mangaUpdateLocks = HashMap<String, MangaLockEntry>()
 
     @Volatile
     private var initializedRootDir: Path? = null
@@ -324,13 +330,25 @@ object MihonEngine {
         )
     }
 
-    private suspend inline fun <T> withMangaUpdateLock(
+    private suspend fun <T> withMangaUpdateLock(
         sourceId: Long,
         mangaUrl: String,
-        crossinline block: suspend () -> T,
+        block: suspend () -> T,
     ): T {
-        val lock = mangaUpdateLocks.computeIfAbsent("$sourceId|$mangaUrl") { Mutex() }
-        return lock.withLock { block() }
+        val key = "$sourceId|$mangaUrl"
+        val entry = synchronized(mangaLockGuard) {
+            mangaUpdateLocks.getOrPut(key) { MangaLockEntry() }.also { it.refs++ }
+        }
+        return try {
+            entry.mutex.withLock { block() }
+        } finally {
+            synchronized(mangaLockGuard) {
+                entry.refs--
+                if (entry.refs <= 0) {
+                    mangaUpdateLocks.remove(key, entry)
+                }
+            }
+        }
     }
 
     suspend fun getMangaDetails(

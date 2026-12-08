@@ -269,6 +269,57 @@ object TestingUtils {
         return TestResult.Pass
     }
 
+    suspend fun runSingleProviderTest(api: MainAPI): TestResultProvider {
+        val logger = Logger()
+        return try {
+            logger.log("Trying ${api.name}")
+
+            // Test Homepage
+            val homepage = testHomepage(api, logger)
+            assertTrue("Homepage failed to load", homepage.success)
+            val homePageList = (homepage as? TestResultList)?.results ?: emptyList()
+
+            // Test Search Results
+            val searchQueries =
+                (
+                    homePageList.shuffled(Random).take(3).map { it.name.split(" ").first() } +
+                        listOf("over", "iron", "guy")
+                    ).take(3)
+
+            val searchResults = testSearch(api, searchQueries, logger)
+            assertTrue("Failed to get search results", searchResults.success)
+            searchResults as TestResultList
+
+            // Test Load and LoadLinks
+            val success = searchResults.results.take(3).any { searchResponse ->
+                logger.log("Testing search result: ${searchResponse.url}")
+                val loadResponse = testLoad(api, searchResponse, logger)
+                if (loadResponse !is TestResultLoad) {
+                    false
+                } else {
+                    if (loadResponse.shouldLoadLinks) {
+                        testLinkLoading(api, loadResponse.extractorData, logger).success
+                    } else {
+                        logger.log("Skipping link loading test")
+                        true
+                    }
+                }
+            }
+
+            if (success) {
+                logger.log("Success ${api.name}")
+                TestResultProvider(true, logger.getRawLog(), null)
+            } else {
+                logger.error("Link loading failed")
+                TestResultProvider(false, logger.getRawLog(), null)
+            }
+        } catch (c: CancellationException) {
+            throw c
+        } catch (e: Throwable) {
+            TestResultProvider(false, logger.getRawLog(), e)
+        }
+    }
+
     fun getDeferredProviderTests(
         scope: CoroutineScope,
         providers: Array<MainAPI>,
@@ -276,56 +327,7 @@ object TestingUtils {
     ) {
         providers.forEach { api ->
             scope.launch {
-                val logger = Logger()
-
-                val result = try {
-                    logger.log("Trying ${api.name}")
-
-                    // Test Homepage
-                    val homepage = testHomepage(api, logger)
-                    assertTrue("Homepage failed to load", homepage.success)
-                    val homePageList = (homepage as? TestResultList)?.results ?: emptyList()
-
-                    // Test Search Results
-                    val searchQueries =
-                        // Use the random 3 home page results as queries since they are guaranteed to exist
-                        (
-                            homePageList.shuffled(Random).take(3).map { it.name.split(" ").first() } +
-                                // If home page is sparse then use generic search queries
-                                listOf("over", "iron", "guy")
-                            ).take(3)
-
-                    val searchResults = testSearch(api, searchQueries, logger)
-                    assertTrue("Failed to get search results", searchResults.success)
-                    searchResults as TestResultList
-
-                    // Test Load and LoadLinks
-                    // Only try the first 3 search results to prevent spamming
-                    val success = searchResults.results.take(3).any { searchResponse ->
-                        logger.log("Testing search result: ${searchResponse.url}")
-                        val loadResponse = testLoad(api, searchResponse, logger)
-                        if (loadResponse !is TestResultLoad) {
-                            false
-                        } else {
-                            if (loadResponse.shouldLoadLinks) {
-                                testLinkLoading(api, loadResponse.extractorData, logger).success
-                            } else {
-                                logger.log("Skipping link loading test")
-                                true
-                            }
-                        }
-                    }
-
-                    if (success) {
-                        logger.log("Success ${api.name}")
-                        TestResultProvider(true, logger.getRawLog(), null)
-                    } else {
-                        logger.error("Link loading failed")
-                        TestResultProvider(false, logger.getRawLog(), null)
-                    }
-                } catch (e: Throwable) {
-                    TestResultProvider(false, logger.getRawLog(), e)
-                }
+                val result = runSingleProviderTest(api)
                 callback.invoke(api, result)
             }
         }

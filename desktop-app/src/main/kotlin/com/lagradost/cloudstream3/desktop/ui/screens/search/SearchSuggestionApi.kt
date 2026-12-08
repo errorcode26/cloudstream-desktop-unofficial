@@ -20,8 +20,11 @@ object SearchSuggestionApi {
     private const val TAG = "SearchSuggestionApi"
     private const val TMDB_API_URL = "https://api.themoviedb.org/3/search/multi"
 
-    // In-memory cache for suggestions
-    private val memoryCache = ConcurrentHashMap<String, List<SearchSuggestionItem>>()
+    // Bounded in-memory cache for search suggestions
+    private val memoryCache = com.lagradost.common.cache.BoundedLruCache<String, List<SearchSuggestionItem>>(
+        maxEntries = 64,
+        ttlMs = 30 * 60_000L,
+    )
 
     @JsonIgnoreProperties(ignoreUnknown = true)
     data class TmdbSearchResult(
@@ -42,7 +45,7 @@ object SearchSuggestionApi {
         if (trimmed.length < 2) return@withContext emptyList()
 
         val cacheKey = trimmed.lowercase()
-        memoryCache[cacheKey]?.let { cached ->
+        memoryCache.getIfValid(cacheKey)?.let { cached ->
             return@withContext mergeHistory(trimmed, history, cached)
         }
 
@@ -94,7 +97,7 @@ object SearchSuggestionApi {
         }
 
         val finalNetwork = networkResults.take(10)
-        memoryCache[cacheKey] = finalNetwork
+        memoryCache.put(cacheKey, finalNetwork)
 
         return@withContext mergeHistory(trimmed, history, finalNetwork)
     }

@@ -57,7 +57,7 @@ class SandboxedPluginHost(
 
     companion object {
         internal const val MAX_CRASH_RESTORE_PLUGINS = 2
-        private const val IDLE_SWEEP_INTERVAL_MS = 45_000L
+        private const val IDLE_SWEEP_INTERVAL_MS = 30_000L
         private const val CRITICAL_RECYCLE_METASPACE_RATIO = 0.90
 
         typealias ActiveLinkConsumer = com.lagradost.cloudstream3.desktop.sandbox.host.ActiveLinkConsumer
@@ -70,10 +70,6 @@ class SandboxedPluginHost(
 
         internal fun normalizeJarKey(jarFile: File): String =
             try { jarFile.canonicalPath } catch (_: Throwable) { jarFile.absolutePath }
-
-        private fun isAggressiveRamSaverEnabled(): Boolean =
-            runCatching { DesktopDataStore.getKey<Boolean>(PreferenceKeys.PREF_LOW_MEMORY_EXTENSIONS) == true }
-                .getOrDefault(false)
     }
 
     private val logger = LoggerFactory.getLogger(SandboxedPluginHost::class.java)
@@ -88,13 +84,10 @@ class SandboxedPluginHost(
 
     internal val workingSet = BoundedExtensionWorkingSet<String>(
         maxResidentProvider = {
-            DesktopExtensionMemoryBudget.baseMaxResident(
-                isMihon = false,
-                aggressive = isAggressiveRamSaverEnabled(),
-            )
+            DesktopExtensionMemoryBudget.baseMaxResident(isMihon = false)
         },
         idlePolicyProvider = {
-            DesktopExtensionMemoryBudget.idlePolicy(isAggressiveRamSaverEnabled())
+            DesktopExtensionMemoryBudget.DEFAULT_IDLE_POLICY
         },
     )
 
@@ -111,24 +104,45 @@ class SandboxedPluginHost(
         scope.launch {
             while (isActive) {
                 delay(IDLE_SWEEP_INTERVAL_MS)
-                if (!processManager.isAlive() || workingSet.residentSize() == 0) continue
+                if (!processManager.isAlive()) {
+                    workingSet.resetIdleShutdownClock()
+                    continue
+                }
                 try {
-                    val sweep = workingSet.evictIdleEntries(
-                        onEvict = { evictKey -> unloadPluginFromWorkerOnly(evictKey) },
-                        queryMemory = ::queryWorkerMemoryUsage,
-                    )
-                    if (sweep.evictedKeys.isNotEmpty()) {
-                        logger.info(
-                            "Idle sweep evicted ${sweep.evictedKeys.size} extension(s) from CS3 worker (${sweep.remainingResident} resident)",
+                    if (workingSet.residentSize() > 0) {
+                        val sweep = workingSet.evictIdleEntries(
+                            onEvict = { evictKey -> unloadPluginFromWorkerOnly(evictKey) },
+                            queryMemory = ::queryWorkerMemoryUsage,
                         )
+                        if (sweep.evictedKeys.isNotEmpty()) {
+                            logger.info(
+                                "Idle sweep evicted ${sweep.evictedKeys.size} extension(s) from CS3 worker (${sweep.remainingResident} resident)",
+                            )
+                        }
+                        if (sweep.remainingResident == 0 &&
+                            workingSet.totalPins() == 0 &&
+                            sweep.pressure == MemoryPressure.CRITICAL &&
+                            sweep.maxRatio >= CRITICAL_RECYCLE_METASPACE_RATIO
+                        ) {
+                            logger.warn("CS3 worker remained critically constrained while idle (${String.format("%.2f", sweep.maxRatio)}); recycling worker process.")
+                            recycleWorker()
+                            workingSet.resetIdleShutdownClock()
+                            continue
+                        }
                     }
-                    if (sweep.remainingResident == 0 &&
+                    val shutdownGraceNs = DesktopExtensionMemoryBudget.IDLE_WORKER_SHUTDOWN_GRACE_NS
+                    if (workingSet.residentSize() == 0 &&
                         workingSet.totalPins() == 0 &&
-                        sweep.pressure == MemoryPressure.CRITICAL &&
-                        sweep.maxRatio >= CRITICAL_RECYCLE_METASPACE_RATIO
+                        activeLinkConsumers.isEmpty() &&
+                        processManager.recycleIfIdle {
+                            workingSet.shouldShutdownIdleWorker(
+                                graceNs = shutdownGraceNs,
+                                externalActiveCount = activeLinkConsumers.size,
+                            )
+                        }
                     ) {
-                        logger.warn("CS3 worker remained critically constrained while idle (${String.format("%.2f", sweep.maxRatio)}); recycling worker process.")
-                        recycleWorker()
+                        workingSet.resetIdleShutdownClock()
+                        logger.info("Shut down idle CS3 sandbox worker process to reclaim memory.")
                     }
                 } catch (c: CancellationException) {
                     throw c
@@ -385,6 +399,14 @@ class SandboxedPluginHost(
 
     fun isJarLoadedInWorker(jarFile: File): Boolean =
         workingSet.isResident(normalizeJarKey(jarFile))
+
+    fun isProviderResident(providerName: String, sourcePlugin: String?): Boolean {
+        val key = providerToJarKey[providerName] ?: sourcePlugin
+            ?.takeIf { it.isNotBlank() && it != "built-in" }
+            ?.let { normalizeJarKey(File(it)) }
+            ?: return true
+        return workingSet.isResident(key)
+    }
 
     fun lookupProvidersForJar(jarFile: File): List<String> {
         val key = normalizeJarKey(jarFile)

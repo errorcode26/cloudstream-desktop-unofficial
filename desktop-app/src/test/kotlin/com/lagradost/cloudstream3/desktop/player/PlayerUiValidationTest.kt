@@ -82,11 +82,20 @@ class PlayerUiValidationTest {
         assertTrue(!subtitleBlock.contains("box-shadow"), "#linkProbingSubtitle must not use box-shadow")
         assertTrue(css.contains("#linkProbingSubtitle .probing-ep-code"), "player.css must style .probing-ep-code prefix")
 
+        val probingActions = ruleBlock(".link-probing-actions {")
+        assertTrue(probingActions.contains("display: inline-grid;"), ".link-probing-actions must use equal-column grid layout")
+        assertTrue(probingActions.contains("grid-auto-flow: column;"), ".link-probing-actions must arrange buttons in a single row")
+
         val probingBtnBase = ruleBlock(".probing-btn,")
         assertTrue(
             probingBtnBase.contains("min(var(--cs-btn-radius-medium, 10px), 10px)"),
             "Probing buttons must use compact 10px-capped radius",
         )
+        assertTrue(probingBtnBase.contains("height: 36px;"), "Probing buttons must enforce uniform 36px height")
+        assertTrue(probingBtnBase.contains("padding: 0 16px;"), "Probing buttons must share horizontal padding")
+
+        val probingClose = ruleBlock(".probing-btn.close,")
+        assertTrue(!probingClose.contains("padding:"), ".probing-btn.close must not override probing button padding")
         listOf(
             ".probing-btn.play,",
             ".probing-btn.close,",

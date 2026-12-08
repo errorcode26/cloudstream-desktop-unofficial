@@ -13,7 +13,7 @@ object SandboxSecurityPolicy {
         DesktopDataStore.TRUSTED_PLUGINS_KEY,
         DesktopDataStore.PREF_ALLOW_CF_BYPASS,
         PreferenceKeys.USER_PROVIDER_API,
-        PreferenceKeys.PREF_LOW_MEMORY_EXTENSIONS,
+        "low_memory_extensions",
         "user_custom_sites",
         "preferred_player",
         "home_active_providers",

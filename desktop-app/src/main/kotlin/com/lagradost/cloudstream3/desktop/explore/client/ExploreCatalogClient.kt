@@ -16,13 +16,12 @@ object ExploreCatalogClient {
     private val mapper = jacksonObjectMapper()
     private val inflightRequests = ConcurrentHashMap<String, Deferred<List<ExploreItem>>>()
 
-    private data class CachedCatalogResult(
-        val timestamp: Long,
-        val items: List<ExploreItem>,
-    )
-
-    private val responseCache = ConcurrentHashMap<String, CachedCatalogResult>()
     private const val CACHE_TTL_MS = 15 * 60 * 1000L // 15 minutes TTL
+    private const val MAX_CACHE_ENTRIES = 64
+    private val responseCache = com.lagradost.common.cache.BoundedLruCache<String, List<ExploreItem>>(
+        maxEntries = MAX_CACHE_ENTRIES,
+        ttlMs = CACHE_TTL_MS,
+    )
 
     fun clearCache() {
         responseCache.clear()
@@ -60,9 +59,9 @@ object ExploreCatalogClient {
         }
         val url = "$cleanBase/catalog/$type/$catalogId$pathExtra.json$querySuffix"
 
-        val cached = responseCache[url]
-        if (cached != null && (System.currentTimeMillis() - cached.timestamp) < CACHE_TTL_MS && cached.items.isNotEmpty()) {
-            return@coroutineScope cached.items
+        val cached = responseCache.getIfValid(url)
+        if (cached != null && cached.isNotEmpty()) {
+            return@coroutineScope cached
         }
 
         val existing = inflightRequests[url]
@@ -120,7 +119,7 @@ object ExploreCatalogClient {
                 }
 
                 if (items.isNotEmpty()) {
-                    responseCache[url] = CachedCatalogResult(System.currentTimeMillis(), items)
+                    responseCache.put(url, items)
                 }
                 items
             } catch (e: Exception) {

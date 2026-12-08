@@ -14,8 +14,8 @@ object AniSkipProvider : ISkipProvider {
 
     private const val ANISKIP_BASE_URL = "https://api.aniskip.com/v2/skip-times"
 
-    // In-memory cache: Normalized title -> MAL ID
-    private val malIdCache = ConcurrentHashMap<String, Int>()
+    // Bounded cache: Normalized title -> MAL ID
+    private val malIdCache = com.lagradost.common.cache.BoundedLruCache<String, Int>(maxEntries = 256)
 
     private data class AniSkipResponse(
         @JsonProperty("found") val found: Boolean? = null,
@@ -116,7 +116,7 @@ object AniSkipProvider : ISkipProvider {
         val cleanTitle = cleanTitle(title)
         if (cleanTitle.isBlank()) return null
 
-        malIdCache[cleanTitle]?.let { return it }
+        malIdCache.getIfValid(cleanTitle)?.let { return it }
         AppLogger.i("AniSkipProvider", "Resolving MAL ID for '$cleanTitle'...")
 
         // 1. Try AniList GraphQL (Fast, reliable, returns idMal directly)
@@ -141,7 +141,7 @@ object AniSkipProvider : ISkipProvider {
             val parsed = tryParseJson<AniListSearchResponse>(resp)
             val malId = parsed?.data?.page?.media?.firstOrNull()?.idMal
             if (malId != null && malId > 0) {
-                malIdCache[cleanTitle] = malId
+                malIdCache.put(cleanTitle, malId)
                 AppLogger.i("AniSkipProvider", "Resolved MAL ID $malId for '$cleanTitle' via AniList")
                 return malId
             }

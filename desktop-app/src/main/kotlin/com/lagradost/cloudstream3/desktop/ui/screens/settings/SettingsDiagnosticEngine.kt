@@ -1,20 +1,27 @@
 package com.lagradost.cloudstream3.desktop.ui.screens.settings
 
 import com.lagradost.cloudstream3.APIHolder
+import com.lagradost.cloudstream3.MainAPI
 import com.lagradost.cloudstream3.ProviderType
 import com.lagradost.cloudstream3.app
+import com.lagradost.cloudstream3.desktop.data.providers.LazyPluginProvider
 import com.lagradost.cloudstream3.desktop.network.DiagnosticResult
 import com.lagradost.cloudstream3.desktop.network.DiagnosticsRunner
 import com.lagradost.cloudstream3.desktop.network.DohProvider
 import com.lagradost.cloudstream3.desktop.network.NetworkConfig
+import com.lagradost.cloudstream3.desktop.repo.ActiveProviderRepository
 import com.lagradost.cloudstream3.desktop.subtitles.SubsourceSubtitleProvider
 import com.lagradost.cloudstream3.desktop.ui.screens.settings.contract.DnsTestResult
 import com.lagradost.cloudstream3.utils.TestingUtils
 import com.lagradost.common.logging.AppLogger
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import java.time.LocalDateTime
 import java.time.format.DateTimeFormatter
 
@@ -45,20 +52,34 @@ class SettingsDiagnosticEngine(
         providerTestJob = null
     }
 
+    private fun resolveTestableProviders(): List<MainAPI> {
+        val candidates = ActiveProviderRepository.allRealProviders.value.ifEmpty { APIHolder.allProviders }
+        return candidates
+            .filter { it.providerType != ProviderType.MetaProvider && it.name != "NONE" && it.name.isNotBlank() }
+            .distinctBy { it.name }
+            .sortedBy { it.name }
+    }
+
     fun startProviderTests(
         onResult: (apiName: String, result: TestingUtils.TestResultProvider) -> Unit,
         onFinished: () -> Unit,
     ): List<String> {
         cancelProviderTests()
-        val providers = APIHolder.allProviders
-            .filter { it.providerType != ProviderType.MetaProvider && it.name != "NONE" && it.name.isNotBlank() }
-            .distinctBy { it.name }
-            .sortedBy { it.name }
+        val providers = resolveTestableProviders()
+        val concurrency = Semaphore(2)
 
         providerTestJob = scope.launch(Dispatchers.IO) {
             try {
-                TestingUtils.getDeferredProviderTests(this, providers.toTypedArray()) { api, result ->
-                    onResult(api.name, result)
+                coroutineScope {
+                    providers.forEach { api ->
+                        launch {
+                            concurrency.withPermit {
+                                val mounted = if (api is LazyPluginProvider) api.ensureMounted() ?: api else api
+                                val result = TestingUtils.runSingleProviderTest(mounted)
+                                onResult(api.name, result)
+                            }
+                        }
+                    }
                 }
             } finally {
                 onFinished()
@@ -72,12 +93,14 @@ class SettingsDiagnosticEngine(
         onResult: (apiName: String, result: TestingUtils.TestResultProvider) -> Unit,
         onFinished: () -> Unit,
     ) {
-        val target = APIHolder.allProviders.firstOrNull { it.name.equals(apiName, ignoreCase = true) } ?: return
+        val target = resolveTestableProviders().firstOrNull { it.name.equals(apiName, ignoreCase = true) } ?: return
         scope.launch(Dispatchers.IO) {
             try {
-                TestingUtils.getDeferredProviderTests(this, arrayOf(target)) { api, result ->
-                    onResult(api.name, result)
-                }
+                val mounted = if (target is LazyPluginProvider) target.ensureMounted() ?: target else target
+                val result = TestingUtils.runSingleProviderTest(mounted)
+                onResult(target.name, result)
+            } catch (c: CancellationException) {
+                throw c
             } catch (e: Throwable) {
                 AppLogger.e("SettingsDiagnosticEngine", "Single provider test failed for $apiName", e)
             } finally {

@@ -673,6 +673,20 @@ class SandboxProcessManager(
         }
     }
 
+    suspend fun recycleIfIdle(canRecycle: () -> Boolean): Boolean {
+        if (!mutex.tryLock()) return false
+        return try {
+            if (!isAlive() || pendingRequests.isNotEmpty() || !canRecycle()) {
+                false
+            } else {
+                recycleWorker()
+                true
+            }
+        } finally {
+            mutex.unlock()
+        }
+    }
+
     fun recycleWorker(expectedGeneration: Long? = null) {
         var oldProc: WindowsAppContainerLauncher.SandboxedProcess? = null
         var oldJob: WindowsJobObject? = null

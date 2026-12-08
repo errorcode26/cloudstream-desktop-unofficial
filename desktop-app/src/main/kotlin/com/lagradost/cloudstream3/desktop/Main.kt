@@ -239,7 +239,7 @@ fun main(args: Array<String> = emptyArray()) {
 
     // Pre-warm theme presets, search indexes, custom font cache, and sandboxed JVM worker on background thread
     kotlinx.coroutines.CoroutineScope(Dispatchers.IO).launch {
-        if (!isSafeModeRequested) {
+        if (!isSafeModeRequested && shouldWarmupCs3Sandbox()) {
             runCatching { com.lagradost.cloudstream3.desktop.sandbox.SandboxedPluginManager.warmup() }
         }
         com.lagradost.cloudstream3.desktop.ui.theme.CustomFontManager.getAvailableFonts()
@@ -373,7 +373,7 @@ fun main(args: Array<String> = emptyArray()) {
 
                                 // Pre-warm sandboxed AppContainer worker concurrently with network & providers
                                 val sandboxWarmupJob = async {
-                                    if (com.lagradost.cloudstream3.desktop.sandbox.SandboxedPluginManager.isEnabled()) {
+                                    if (com.lagradost.cloudstream3.desktop.sandbox.SandboxedPluginManager.isEnabled() && shouldWarmupCs3Sandbox()) {
                                         runCatching { com.lagradost.cloudstream3.desktop.sandbox.SandboxedPluginManager.warmup() }
                                             .onFailure { AppLogger.w("Sandbox warmup error: ${it.message}") }
                                     }
@@ -589,4 +589,15 @@ fun main(args: Array<String> = emptyArray()) {
 if (smokeOptions.enabled) {
     exitProcess(0)
 }
+}
+
+private fun shouldWarmupCs3Sandbox(): Boolean {
+    val hasActiveExtensions = com.lagradost.cloudstream3.desktop.repo.ProfileExtensionStore
+        .getActiveExtensionFiles()
+        .any { !com.lagradost.cloudstream3.desktop.init.isQuarantined(it) }
+    if (hasActiveExtensions) return true
+    val clonedSitesRaw = com.lagradost.common.storage.DesktopDataStore.getKey<String>(
+        com.lagradost.cloudstream3.desktop.core.preference.PreferenceKeys.USER_PROVIDER_API,
+    ) ?: com.lagradost.common.storage.DesktopDataStore.getKey<String>("user_custom_sites")
+    return !clonedSitesRaw.isNullOrBlank() && clonedSitesRaw.trim() != "[]"
 }

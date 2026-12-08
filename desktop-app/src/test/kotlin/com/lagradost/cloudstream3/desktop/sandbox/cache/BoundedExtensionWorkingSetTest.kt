@@ -212,11 +212,13 @@ class BoundedExtensionWorkingSetTest {
         )
         assertEquals(2, heavyCap)
 
-        // System RAM tiers respect aggressive mode vs adaptive desktop tiers
-        assertEquals(4, DesktopExtensionMemoryBudget.baseMaxResident(isMihon = false, aggressive = false, totalRamBytes = 8L * 1024 * 1024 * 1024))
-        assertEquals(7, DesktopExtensionMemoryBudget.baseMaxResident(isMihon = false, aggressive = false, totalRamBytes = 16L * 1024 * 1024 * 1024))
-        assertEquals(9, DesktopExtensionMemoryBudget.baseMaxResident(isMihon = false, aggressive = false, totalRamBytes = 32L * 1024 * 1024 * 1024))
-        assertEquals(3, DesktopExtensionMemoryBudget.baseMaxResident(isMihon = false, aggressive = true, totalRamBytes = 32L * 1024 * 1024 * 1024))
+        // System RAM tiers use unified adaptive desktop budgets
+        assertEquals(3, DesktopExtensionMemoryBudget.baseMaxResident(isMihon = false, totalRamBytes = 8L * 1024 * 1024 * 1024))
+        assertEquals(5, DesktopExtensionMemoryBudget.baseMaxResident(isMihon = false, totalRamBytes = 16L * 1024 * 1024 * 1024))
+        assertEquals(7, DesktopExtensionMemoryBudget.baseMaxResident(isMihon = false, totalRamBytes = 32L * 1024 * 1024 * 1024))
+        assertEquals(2, DesktopExtensionMemoryBudget.baseMaxResident(isMihon = true, totalRamBytes = 8L * 1024 * 1024 * 1024))
+        assertEquals(3, DesktopExtensionMemoryBudget.baseMaxResident(isMihon = true, totalRamBytes = 16L * 1024 * 1024 * 1024))
+        assertEquals(5, DesktopExtensionMemoryBudget.baseMaxResident(isMihon = true, totalRamBytes = 32L * 1024 * 1024 * 1024))
     }
 
     @Test
@@ -254,5 +256,38 @@ class BoundedExtensionWorkingSetTest {
         drainJob.await()
 
         assertEquals(listOf("lease1-start", "lease1-end", "drain-swap"), events)
+    }
+
+    @Test
+    fun `idle worker shutdown clock waits until empty beyond grace and resets on activity`() = runBlocking {
+        val clockNs = AtomicLong(0L)
+        val workingSet = BoundedExtensionWorkingSet<String>(
+            maxResidentProvider = { 2 },
+            nanoTimeProvider = { clockNs.get() },
+        )
+
+        val graceNs = DesktopExtensionMemoryBudget.IDLE_WORKER_SHUTDOWN_GRACE_NS
+        assertEquals(TimeUnit.SECONDS.toNanos(60), graceNs)
+        assertEquals(TimeUnit.SECONDS.toNanos(90), DesktopExtensionMemoryBudget.DEFAULT_IDLE_POLICY.nonPrimaryIdleTtlNs)
+        assertEquals(TimeUnit.MINUTES.toNanos(3), DesktopExtensionMemoryBudget.DEFAULT_IDLE_POLICY.primaryTrimIdleTtlNs)
+        assertEquals(TimeUnit.MINUTES.toNanos(5), DesktopExtensionMemoryBudget.DEFAULT_IDLE_POLICY.primaryDrainAllIdleTtlNs)
+
+        workingSet.mountIfNeeded("ext-1", ensureMounted = {}, onEvict = {})
+        assertFalse(workingSet.shouldShutdownIdleWorker(graceNs))
+
+        workingSet.markUnloaded("ext-1")
+        // Already marked empty at t = 0; still within 60s grace
+        clockNs.set(TimeUnit.SECONDS.toNanos(59))
+        assertFalse(workingSet.shouldShutdownIdleWorker(graceNs))
+
+        // External active consumer cancels shutdown countdown
+        assertFalse(workingSet.shouldShutdownIdleWorker(graceNs, externalActiveCount = 1))
+        assertFalse(workingSet.shouldShutdownIdleWorker(graceNs)) // Restarted clock at 59s
+
+        clockNs.set(TimeUnit.SECONDS.toNanos(118))
+        assertFalse(workingSet.shouldShutdownIdleWorker(graceNs))
+
+        clockNs.set(TimeUnit.SECONDS.toNanos(119))
+        assertTrue(workingSet.shouldShutdownIdleWorker(graceNs))
     }
 }

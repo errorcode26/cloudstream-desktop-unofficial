@@ -26,7 +26,7 @@ import java.util.concurrent.ConcurrentHashMap
 object MetadataPipeline {
     private const val TAG = "MetadataPipeline"
 
-    private val identityCache = ConcurrentHashMap<String, MetadataMatch>()
+    private val identityCache = com.lagradost.common.cache.BoundedLruCache<String, MetadataMatch>(maxEntries = 256)
     private val inFlightResolutions = ConcurrentHashMap<String, kotlinx.coroutines.CompletableDeferred<MetadataMatch?>>()
 
     private val providers = mutableListOf<MetadataProvider>(
@@ -69,16 +69,8 @@ object MetadataPipeline {
             AppLogger.d(TAG, "Cleared entire metadata identity cache")
         } else {
             val keyPrefix = title.lowercase().trim()
-            var count = 0
-            val it = identityCache.keys.iterator()
-            while (it.hasNext()) {
-                val key = it.next()
-                if (key.startsWith(keyPrefix)) {
-                    it.remove()
-                    inFlightResolutions.remove(key)
-                    count++
-                }
-            }
+            val count = identityCache.invalidate { it.startsWith(keyPrefix) }
+            inFlightResolutions.keys.removeIf { it.startsWith(keyPrefix) }
             AppLogger.d(TAG, "Evicted $count cache entries for '$title'")
         }
     }
@@ -233,7 +225,7 @@ object MetadataPipeline {
 
             // 3. Resolve Media Identity (Stage 1 Resolvers with Canonical Identity Caching & Cross-Provider ID Aggregation)
             val identityKey = "${cleanName.lowercase().trim()}_${loaded.year}_${loaded.type}_${directAnilistId}_${directMalId}_${directTmdbId}_${effectiveDirectImdbId}"
-            var activeMatch: MetadataMatch? = identityCache[identityKey]
+            var activeMatch: MetadataMatch? = identityCache.getIfValid(identityKey)
 
             if (activeMatch == null) {
                 var isInitiator = false
@@ -295,7 +287,7 @@ object MetadataPipeline {
                         }
 
                         if (resolved != null) {
-                            identityCache[identityKey] = resolved
+                            identityCache.put(identityKey, resolved)
                         }
                         deferred.complete(resolved)
                     } catch (e: Throwable) {
@@ -527,7 +519,7 @@ object MetadataPipeline {
         if (showName.isNullOrBlank()) return null
         val (cleanName, _) = TitleUtils.cleanProviderTitle(showName)
         val cleanLower = cleanName.lowercase().trim()
-        return identityCache.values.firstOrNull { match ->
+        return identityCache.valuesSnapshot().firstOrNull { match ->
             match.imdbId?.startsWith("tt", ignoreCase = true) == true &&
                 (match.matchedTitle.equals(cleanName, ignoreCase = true) || match.matchedTitle.lowercase().trim() == cleanLower)
         }?.imdbId

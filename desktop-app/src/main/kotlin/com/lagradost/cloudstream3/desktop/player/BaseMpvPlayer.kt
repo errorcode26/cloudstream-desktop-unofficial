@@ -313,18 +313,17 @@ fun BaseMpvPlayer(
             (com.lagradost.player.impl.proxy.LocalStreamProxyState.isManifestLive.value == true)
         val userBufferBytes = PlayerConfig.getVideoBufferBytes()
         val userBufferSecs = PlayerConfig.getVideoBufferSecs()
-        val userBackBufferBytes = (userBufferBytes * 0.5).toLong().coerceAtLeast(120_000_000L)
+        val userBackBufferBytes = (userBufferBytes * 0.5).toLong().coerceAtLeast(32_000_000L)
 
         if (isYouTube) {
             // YouTube / yt-dlp streams:
             // 1. Leave demuxer-lavf-o and stream-lavf-o empty so FFmpeg does not send raw reconnect Range headers to Google CDN.
             // 2. force-seekable MUST be "no" to prevent Matroska demuxer from seeking to end of file for Cues.
             // 3. Do not overwrite user-agent or http-header-fields (preserves yt-dlp signed client tokens).
-            // 4. Configure generous MPV RAM caching for instant intra-cache seeking.
             configureStreamCache(
                 engine = engine,
-                forwardBuf = maxOf(250_000_000L, userBufferBytes),
-                backBuf = maxOf(120_000_000L, userBackBufferBytes),
+                forwardBuf = userBufferBytes,
+                backBuf = userBackBufferBytes,
                 userBufferSecs = userBufferSecs,
                 isLiveStream = isLiveStream,
             )
@@ -354,8 +353,8 @@ fun BaseMpvPlayer(
             when (validated.streamKind) {
                 PlayerLinkHandler.StreamKind.HLS -> {
                     engine.setPropertyString("hls-bitrate", "max")
-                    val forwardBuf = if (isLiveStream) maxOf(150_000_000L, userBufferBytes) else maxOf(250_000_000L, userBufferBytes)
-                    val backBuf = if (isLiveStream) maxOf(80_000_000L, userBackBufferBytes) else maxOf(120_000_000L, userBackBufferBytes)
+                    val forwardBuf = if (isLiveStream) minOf(150_000_000L, userBufferBytes) else userBufferBytes
+                    val backBuf = if (isLiveStream) minOf(80_000_000L, userBackBufferBytes) else userBackBufferBytes
                     configureStreamCache(
                         engine = engine,
                         forwardBuf = forwardBuf,
@@ -378,8 +377,8 @@ fun BaseMpvPlayer(
                 PlayerLinkHandler.StreamKind.DASH -> {
                     configureStreamCache(
                         engine = engine,
-                        forwardBuf = maxOf(250_000_000L, userBufferBytes),
-                        backBuf = maxOf(120_000_000L, userBackBufferBytes),
+                        forwardBuf = userBufferBytes,
+                        backBuf = userBackBufferBytes,
                         userBufferSecs = userBufferSecs,
                         isLiveStream = isLiveStream,
                     )
@@ -395,8 +394,8 @@ fun BaseMpvPlayer(
                 PlayerLinkHandler.StreamKind.PROGRESSIVE -> {
                     configureStreamCache(
                         engine = engine,
-                        forwardBuf = maxOf(250_000_000L, userBufferBytes),
-                        backBuf = maxOf(120_000_000L, userBackBufferBytes),
+                        forwardBuf = userBufferBytes,
+                        backBuf = userBackBufferBytes,
                         userBufferSecs = userBufferSecs,
                         isLiveStream = isLiveStream,
                     )
@@ -832,8 +831,8 @@ private fun configureStreamCache(
     engine.setPropertyString("cache", "yes")
     engine.setPropertyString("demuxer-max-bytes", forwardBuf.toString())
     engine.setPropertyString("demuxer-max-back-bytes", backBuf.toString())
-    engine.setPropertyString("cache-secs", if (isLiveStream) "15" else maxOf(60, userBufferSecs).toString())
-    engine.setPropertyString("demuxer-readahead-secs", if (isLiveStream) "15" else maxOf(60, userBufferSecs).toString())
+    engine.setPropertyString("cache-secs", if (isLiveStream) "15" else maxOf(30, userBufferSecs).toString())
+    engine.setPropertyString("demuxer-readahead-secs", if (isLiveStream) "15" else maxOf(30, userBufferSecs).toString())
     // Hold initial start until 5s (3s on live streams) of footage buffers before dismissing probing UI.
     engine.setPropertyString("cache-pause-initial", "yes")
     engine.setPropertyString("cache-pause-wait", if (isLiveStream) "3.0" else "5.0")

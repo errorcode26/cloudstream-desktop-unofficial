@@ -29,7 +29,7 @@ data class ExploreCollectionDetail(
 object ExploreCollectionsHub {
     private const val TAG = "ExploreCollectionsHub"
     private val mapper = jacksonObjectMapper()
-    private val collectionDetailCache = ConcurrentHashMap<Int, ExploreCollectionDetail>()
+    private val collectionDetailCache = com.lagradost.common.cache.BoundedLruCache<Int, ExploreCollectionDetail>(maxEntries = 32)
 
     val CATEGORIES = listOf(
         "Sagas",
@@ -131,7 +131,7 @@ object ExploreCollectionsHub {
     )
 
     suspend fun fetchCollectionDetails(collectionId: Int): ExploreCollectionDetail? {
-        val cached = collectionDetailCache[collectionId]
+        val cached = collectionDetailCache.getIfValid(collectionId)
         if (cached != null) return cached
 
         return try {
@@ -183,7 +183,7 @@ object ExploreCollectionsHub {
                 posterUrl = posterPath?.let { "https://image.tmdb.org/t/p/w500$it" },
                 parts = sortedParts,
             )
-            collectionDetailCache[collectionId] = detail
+            collectionDetailCache.put(collectionId, detail)
             detail
         } catch (e: Exception) {
             AppLogger.e(TAG, "Failed fetching collection $collectionId: ${e.message}")

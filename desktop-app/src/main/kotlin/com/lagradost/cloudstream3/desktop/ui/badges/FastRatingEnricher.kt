@@ -22,7 +22,7 @@ object FastRatingEnricher {
     private val mapper = jacksonObjectMapper()
 
     // Normalized Title -> Rating (e.g. 8.8)
-    private val ratingCache = ConcurrentHashMap<String, Double>()
+    private val ratingCache = com.lagradost.common.cache.BoundedLruCache<String, Double>(maxEntries = 512)
     private val inFlightQueries = ConcurrentHashMap.newKeySet<String>()
 
     private val _ratingsUpdateSignal = MutableStateFlow(0L)
@@ -30,7 +30,7 @@ object FastRatingEnricher {
 
     fun getCachedRating(cleanTitle: String): Double? {
         val key = normalizeKey(cleanTitle)
-        return ratingCache[key]
+        return ratingCache.getIfValid(key)
     }
 
     fun requestRatingAsync(cleanTitle: String, isAnime: Boolean, isSeries: Boolean = false) {
@@ -47,7 +47,7 @@ object FastRatingEnricher {
                 }
 
                 if (rating != null && rating > 0.0) {
-                    ratingCache[key] = rating
+                    ratingCache.put(key, rating)
                     _ratingsUpdateSignal.value = System.currentTimeMillis()
                 }
             } catch (e: Exception) {

@@ -60,19 +60,14 @@ internal data class IdleSweepResult<K>(
 internal object DesktopExtensionMemoryBudget {
     private const val GIB = 1024L * 1024L * 1024L
 
-    val BALANCED_IDLE_POLICY = IdleEvictionPolicy(
-        nonPrimaryIdleTtlNs = TimeUnit.MINUTES.toNanos(5),
-        primaryTrimIdleTtlNs = TimeUnit.MINUTES.toNanos(10),
-        primaryDrainAllIdleTtlNs = TimeUnit.MINUTES.toNanos(20),
+    val DEFAULT_IDLE_POLICY = IdleEvictionPolicy(
+        nonPrimaryIdleTtlNs = TimeUnit.SECONDS.toNanos(90),
+        primaryTrimIdleTtlNs = TimeUnit.MINUTES.toNanos(3),
+        primaryDrainAllIdleTtlNs = TimeUnit.MINUTES.toNanos(5),
         maxHotPrimariesWhenIdle = 1,
     )
 
-    val AGGRESSIVE_IDLE_POLICY = IdleEvictionPolicy(
-        nonPrimaryIdleTtlNs = TimeUnit.MINUTES.toNanos(2),
-        primaryTrimIdleTtlNs = TimeUnit.MINUTES.toNanos(5),
-        primaryDrainAllIdleTtlNs = TimeUnit.MINUTES.toNanos(10),
-        maxHotPrimariesWhenIdle = 1,
-    )
+    val IDLE_WORKER_SHUTDOWN_GRACE_NS: Long = TimeUnit.SECONDS.toNanos(60)
 
     fun totalSystemRamBytes(): Long {
         val osBean = runCatching { ManagementFactory.getOperatingSystemMXBean() }.getOrNull()
@@ -85,31 +80,23 @@ internal object DesktopExtensionMemoryBudget {
 
     fun baseMaxResident(
         isMihon: Boolean,
-        aggressive: Boolean,
         totalRamBytes: Long = totalSystemRamBytes(),
     ): Int {
         val ramGiB = (totalRamBytes / GIB).coerceAtLeast(2L)
         return if (isMihon) {
-            if (aggressive) {
-                2
-            } else when {
-                ramGiB <= 8L -> 3
-                ramGiB <= 16L -> 4
-                else -> 6
+            when {
+                ramGiB <= 8L -> 2
+                ramGiB <= 16L -> 3
+                else -> 5
             }
         } else {
-            if (aggressive) {
-                if (ramGiB <= 4L) 2 else 3
-            } else when {
-                ramGiB <= 8L -> 4
-                ramGiB <= 16L -> 7
-                else -> 9
+            when {
+                ramGiB <= 8L -> 3
+                ramGiB <= 16L -> 5
+                else -> 7
             }
         }
     }
-
-    fun idlePolicy(aggressive: Boolean): IdleEvictionPolicy =
-        if (aggressive) AGGRESSIVE_IDLE_POLICY else BALANCED_IDLE_POLICY
 }
 
 /**
@@ -123,7 +110,7 @@ internal class BoundedExtensionWorkingSet<K : Any>(
     private val softTargetFraction: Double = 0.60,
     private val nanoTimeProvider: () -> Long = System::nanoTime,
     private val elevatedMemoryRatio: Double = 0.55,
-    private val idlePolicyProvider: () -> IdleEvictionPolicy = { DesktopExtensionMemoryBudget.BALANCED_IDLE_POLICY },
+    private val idlePolicyProvider: () -> IdleEvictionPolicy = { DesktopExtensionMemoryBudget.DEFAULT_IDLE_POLICY },
 ) {
     private data class ResidentEntry(
         var lastAccessNanos: Long,
@@ -147,6 +134,7 @@ internal class BoundedExtensionWorkingSet<K : Any>(
     private val keyLocks = HashMap<K, LockEntry>()
 
     private var baselineNonHeapBytes: Long = 0L
+    private var emptySinceNanos: Long? = null
 
     private suspend inline fun <T> withKeyLock(key: K, block: () -> T): T {
         val entry = synchronized(lockPoolGuard) {
@@ -262,6 +250,7 @@ internal class BoundedExtensionWorkingSet<K : Any>(
                     isPrimary = effectivePrimary,
                 )
             }
+            emptySinceNanos = null
         }
     }
 
@@ -270,6 +259,9 @@ internal class BoundedExtensionWorkingSet<K : Any>(
             entries.remove(key)
             pendingMountKeys.remove(key)
             signalDrainWaitersLocked(key)
+            if (entries.isEmpty() && pendingMountKeys.isEmpty()) {
+                if (emptySinceNanos == null) emptySinceNanos = nanoTimeProvider()
+            }
         }
     }
 
@@ -278,6 +270,7 @@ internal class BoundedExtensionWorkingSet<K : Any>(
             entries.clear()
             pendingMountKeys.clear()
             baselineNonHeapBytes = 0L
+            emptySinceNanos = null
             drainWaiters.values.flatten().forEach { it.complete(Unit) }
             drainWaiters.clear()
         }
@@ -297,6 +290,31 @@ internal class BoundedExtensionWorkingSet<K : Any>(
     fun snapshotResidentKeys(): Set<K> = synchronized(stateLock) { entries.keys.toSet() }
 
     fun totalPins(): Int = synchronized(stateLock) { entries.values.sumOf { it.pinCount } }
+
+    fun resetIdleShutdownClock() {
+        synchronized(stateLock) {
+            emptySinceNanos = null
+        }
+    }
+
+    fun shouldShutdownIdleWorker(
+        graceNs: Long,
+        externalActiveCount: Int = 0,
+    ): Boolean {
+        val now = nanoTimeProvider()
+        synchronized(stateLock) {
+            if (entries.isNotEmpty() || pendingMountKeys.isNotEmpty() || externalActiveCount > 0) {
+                emptySinceNanos = null
+                return false
+            }
+            val since = emptySinceNanos
+            if (since == null) {
+                emptySinceNanos = now
+                return false
+            }
+            return (now - since) >= graceNs.coerceAtLeast(0L)
+        }
+    }
 
     fun pinCountOf(key: K): Int = synchronized(stateLock) { entries[key]?.pinCount ?: 0 }
 
@@ -598,6 +616,7 @@ internal class BoundedExtensionWorkingSet<K : Any>(
                                 isPrimary = key in primaryKeys,
                             )
                         }
+                        emptySinceNanos = null
                     }
                 }
             }

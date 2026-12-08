@@ -41,11 +41,14 @@ object StremioAddonManager {
     private val _addons = MutableStateFlow<List<ManagedStremioAddon>>(emptyList())
     val addons: StateFlow<List<ManagedStremioAddon>> = _addons.asStateFlow()
 
-    private val embeddedStreamsCache = java.util.concurrent.ConcurrentHashMap<String, List<StremioStreamItem>>()
+    private val embeddedStreamsCache = com.lagradost.common.cache.BoundedLruCache<String, List<StremioStreamItem>>(
+        maxEntries = 64,
+        ttlMs = 15 * 60_000L,
+    )
 
     fun registerEmbeddedStreams(videoId: String, streams: List<StremioStreamItem>?) {
         if (streams.isNullOrEmpty()) return
-        embeddedStreamsCache[videoId] = streams
+        embeddedStreamsCache.put(videoId, streams)
     }
 
     init {
@@ -289,7 +292,7 @@ object StremioAddonManager {
 
         // 1. Emit embedded streams first if available
         if (effectiveMediaId != null) {
-            val embedded = embeddedStreamsCache[effectiveMediaId]
+            val embedded = embeddedStreamsCache.getIfValid(effectiveMediaId)
             if (!embedded.isNullOrEmpty()) {
                 AppLogger.i(TAG, "Emitting ${embedded.size} embedded streams for $effectiveMediaId")
                 for (item in embedded) {

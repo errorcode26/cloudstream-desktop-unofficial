@@ -861,7 +861,10 @@ class SettingsViewModel : BaseMviViewModel<SettingsUiState, SettingsUiEvent, Set
     }
 
     private fun testSingleProvider(apiName: String) {
-        val target = APIHolder.allProviders.firstOrNull { it.name.equals(apiName, ignoreCase = true) } ?: return
+        val target = com.lagradost.cloudstream3.desktop.repo.ActiveProviderRepository.allRealProviders.value
+            .ifEmpty { APIHolder.allProviders }
+            .firstOrNull { it.name.equals(apiName, ignoreCase = true) }
+            ?: return
         updateState {
             copy(
                 providerTestState = providerTestState.copy(

@@ -23,7 +23,6 @@ import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.scale
@@ -88,6 +87,13 @@ internal fun isPosterBlurForViewport(
     val fillsViewport = imageWidth >= cssViewportW && imageHeight >= cssViewportH
     return !isWide || !fillsViewport
 }
+
+// Chromium CSS filter: blur(Npx) passes N directly as Gaussian sigma, whereas Compose Modifier.blur scales radius by ~0.57735.
+internal fun handoffBackdropBlurSigmaPx(
+    isPosterBlur: Boolean,
+    density: Float,
+    playerZoom: Float,
+): Float = (if (isPosterBlur) 24f else 8f) * density * playerZoom
 
 internal data class PlayerHandoffArtwork(
     val title: String,
@@ -318,6 +324,22 @@ internal fun BoxScope.PlayerHandoffOverlay(
                     null
                 }
             }
+            val blurSigmaPx = handoffBackdropBlurSigmaPx(
+                isPosterBlur = isPosterBlur,
+                density = density.density,
+                playerZoom = playerZoom,
+            )
+            val backdropBlurEffect = remember(blurSigmaPx) {
+                if (blurSigmaPx > 0f) {
+                    ImageFilter.makeBlur(
+                        blurSigmaPx,
+                        blurSigmaPx,
+                        org.jetbrains.skia.FilterTileMode.CLAMP,
+                    ).asComposeRenderEffect()
+                } else {
+                    null
+                }
+            }
             Image(
                 painter = backdropPainter,
                 contentDescription = null,
@@ -326,7 +348,10 @@ internal fun BoxScope.PlayerHandoffOverlay(
                 modifier = Modifier
                     .fillMaxSize()
                     .scale(if (isPosterBlur) 1.18f else 1.08f)
-                    .blur(if (isPosterBlur) 24.dp * playerZoom else 8.dp * playerZoom),
+                    .graphicsLayer {
+                        renderEffect = backdropBlurEffect
+                        clip = true
+                    },
             )
             // Match #linkProbingGradient in player.css: linear scrim under a radial center-spotlight vignette.
             Box(

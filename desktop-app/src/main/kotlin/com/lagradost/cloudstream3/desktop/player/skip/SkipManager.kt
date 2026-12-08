@@ -9,7 +9,7 @@ import java.util.concurrent.ConcurrentHashMap
 
 object SkipManager {
 
-    private val skipCache = ConcurrentHashMap<String, List<SkipInterval>>()
+    private val skipCache = com.lagradost.common.cache.BoundedLruCache<String, List<SkipInterval>>(maxEntries = 64)
 
     private val providers: List<ISkipProvider> = listOf(
         AniSkipProvider,
@@ -26,7 +26,7 @@ object SkipManager {
         if (!enabled) return@withContext emptyList()
 
         val cacheKey = "${query.title.lowercase().trim()}_S${query.season}E${query.episode}"
-        skipCache[cacheKey]?.let { cached ->
+        skipCache.getIfValid(cacheKey)?.let { cached ->
             if (cached.isNotEmpty()) {
                 com.lagradost.common.logging.AppLogger.i("SkipManager", "Returning ${cached.size} cached skip intervals for '$cacheKey'")
                 return@withContext cached
@@ -41,7 +41,7 @@ object SkipManager {
             val aniSkipResults = AniSkipProvider.getSkipIntervals(query)
             if (aniSkipResults.isNotEmpty()) {
                 intervals.addAll(aniSkipResults)
-                skipCache[cacheKey] = intervals
+                skipCache.put(cacheKey, intervals)
                 com.lagradost.common.logging.AppLogger.i("SkipManager", "Loaded ${aniSkipResults.size} intervals from AniSkip")
                 return@withContext intervals
             }
@@ -54,7 +54,7 @@ object SkipManager {
             val introDbResults = IntroDbProvider.getSkipIntervals(query)
             if (introDbResults.isNotEmpty()) {
                 intervals.addAll(introDbResults)
-                skipCache[cacheKey] = intervals
+                skipCache.put(cacheKey, intervals)
                 com.lagradost.common.logging.AppLogger.i("SkipManager", "Loaded ${introDbResults.size} intervals from IntroDB")
                 return@withContext intervals
             }
@@ -67,7 +67,7 @@ object SkipManager {
             val chapterIntervals = ChapterSkipProvider.parseChapters(chapters, totalDurationMs)
             if (chapterIntervals.isNotEmpty()) {
                 intervals.addAll(chapterIntervals)
-                skipCache[cacheKey] = intervals
+                skipCache.put(cacheKey, intervals)
                 com.lagradost.common.logging.AppLogger.i("SkipManager", "Loaded ${chapterIntervals.size} intervals from embedded chapters")
                 return@withContext intervals
             }

@@ -52,9 +52,13 @@ class HeroRepositoryImpl : HeroRepository {
     override suspend fun prefetchTopHistory(topHistory: List<WatchHistory>, providers: List<MainAPI>) {
         withContext(Dispatchers.IO) {
             for (history in topHistory) {
-                val provider = DetailsRepository.findProviderForUrl(history.showUrl) ?: providers.find { it.name == history.apiName } ?: APIHolder.getApiFromNameNull(history.apiName)
+                val provider = DetailsRepository.findProviderForUrl(history.showUrl)
+                    ?: providers.find { it.name == history.apiName }
+                    ?: APIHolder.getApiFromNameNull(history.apiName)
+                val isResident = provider != null &&
+                    com.lagradost.cloudstream3.desktop.sandbox.SandboxedPluginManager.isProviderResident(provider)
                 val cacheKey = "${history.apiName}_${history.showUrl}"
-                if (provider != null && !DetailsCache.containsKey(history.showUrl) && HeroCache.get(cacheKey) == null) {
+                if (isResident && !DetailsCache.containsKey(history.showUrl) && HeroCache.get(cacheKey) == null) {
                     if (!prefetchingUrls.add(cacheKey)) continue
                     try {
                         val raw = DetailsRepository.fetchRaw(

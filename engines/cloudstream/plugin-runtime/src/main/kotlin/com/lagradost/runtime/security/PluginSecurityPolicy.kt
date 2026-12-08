@@ -1,12 +1,12 @@
 package com.lagradost.runtime.security
 
 /**
- * Centralized security policy for CloudStream Desktop plugins.
- * Enforces a strict Default Deny (Whitelist-Only) security model.
+ * Capability-based security policy for CloudStream Desktop plugins.
+ * Blocks dangerous OS/JVM/host capabilities while allowing benign JDK/ecosystem types automatically.
  */
 object PluginSecurityPolicy {
 
-    private val LANGUAGE_CORE = setOf(
+    private val ALLOWED_CORE_PREFIXES = setOf(
         "kotlin.",
         "kotlinx.",
         "java.util.",
@@ -14,110 +14,12 @@ object PluginSecurityPolicy {
         "java.time.",
         "java.math.",
         "java.security.",
+        "java.nio.charset.",
         "javax.crypto.",
         "javax.net.ssl.",
     )
 
-    val SAFE_JAVA_LANG_CLASSES = setOf(
-        // Core Primitives & Wrappers
-        "java.lang.Object",
-        "java.lang.String",
-        "java.lang.CharSequence",
-        "java.lang.Number",
-        "java.lang.Integer",
-        "java.lang.Long",
-        "java.lang.Double",
-        "java.lang.Float",
-        "java.lang.Short",
-        "java.lang.Byte",
-        "java.lang.Boolean",
-        "java.lang.Character",
-        "java.lang.Void",
-
-        // Language & Computation Constructs
-        "java.lang.Enum",
-        "java.lang.Comparable",
-        "java.lang.Iterable",
-        "java.lang.Cloneable",
-        "java.lang.Appendable",
-        "java.lang.StringBuilder",
-        "java.lang.StringBuffer",
-        "java.lang.Math",
-        "java.lang.StrictMath",
-        "java.lang.Class",
-        "java.lang.System",
-        "java.lang.Runtime",
-        "java.lang.AutoCloseable",
-        "java.lang.Runnable",
-        "java.lang.ThreadLocal",
-
-        // Standard Annotations
-        "java.lang.Deprecated",
-        "java.lang.Override",
-        "java.lang.SuppressWarnings",
-
-        // Standard Exceptions and Errors
-        "java.lang.Throwable",
-        "java.lang.Exception",
-        "java.lang.RuntimeException",
-        "java.lang.IllegalArgumentException",
-        "java.lang.IllegalStateException",
-        "java.lang.NullPointerException",
-        "java.lang.IndexOutOfBoundsException",
-        "java.lang.ArrayIndexOutOfBoundsException",
-        "java.lang.StringIndexOutOfBoundsException",
-        "java.lang.UnsupportedOperationException",
-        "java.lang.IllegalAccessException",
-        "java.lang.NoSuchMethodException",
-        "java.lang.NoSuchFieldException",
-        "java.lang.ClassNotFoundException",
-        "java.lang.NoClassDefFoundError",
-        "java.lang.Error",
-        "java.lang.AssertionError",
-        "java.lang.NumberFormatException",
-        "java.lang.ArithmeticException",
-        "java.lang.ClassCastException",
-        "java.lang.SecurityException",
-        "java.lang.TypeNotPresentException",
-        "java.lang.ArrayStoreException",
-        "java.lang.NegativeArraySizeException",
-        "java.lang.IllegalMonitorStateException",
-        "java.lang.NoSuchFieldError",
-        "java.lang.NoSuchMethodError",
-        "java.lang.IncompatibleClassChangeError",
-        "java.lang.LinkageError",
-        "java.lang.IllegalAccessError",
-        "java.lang.AbstractMethodError",
-        "java.lang.InstantiationError",
-        "java.lang.ExceptionInInitializerError",
-    )
-
-    private val SAFE_REFLECT = setOf(
-        "java.lang.reflect.Type",
-        "java.lang.reflect.ParameterizedType",
-        "java.lang.reflect.GenericArrayType",
-        "java.lang.reflect.WildcardType",
-        "java.lang.reflect.TypeVariable",
-        "java.lang.reflect.InvocationTargetException",
-        "java.lang.reflect.Array",
-        "java.lang.reflect.Member",
-        "java.lang.reflect.Modifier",
-        "java.lang.reflect.Method",
-        "java.lang.reflect.Field",
-        "java.lang.reflect.Constructor",
-        "java.lang.reflect.AccessibleObject",
-    )
-
-    private val DANGEROUS_UTIL_CLASSES = setOf(
-        "java.util.concurrent.Executors",
-        "java.util.concurrent.ForkJoinPool",
-        "java.util.concurrent.ThreadPoolExecutor",
-        "java.util.concurrent.ScheduledThreadPoolExecutor",
-        "java.util.ServiceLoader",
-        "java.util.jar.JarFile",
-    )
-
-    private val CLOUDSTREAM_ECOSYSTEM = setOf(
+    private val CLOUDSTREAM_ECOSYSTEM_PREFIXES = setOf(
         "com.lagradost.cloudstream3.",
         "com.lagradost.nicehttp.",
         "com.lagradost.api.",
@@ -140,23 +42,92 @@ object PluginSecurityPolicy {
         "okio.",
     )
 
-    private val NETWORK_SAFE_SUBSET = setOf(
-        "java.net.URI",
-        "java.net.URL",
-        "java.net.URLDecoder",
-        "java.net.URLEncoder",
-        "java.net.HttpCookie",
-        "java.net.CookieManager",
-        "java.net.IDN",
-        "java.net.MalformedURLException",
-        "java.net.URISyntaxException",
-        "java.net.UnknownHostException",
-        "java.net.SocketTimeoutException",
-        "java.net.ConnectException",
-        "java.net.ProtocolException",
+    private val HARD_DENY_EXACT = setOf(
+        "java.lang.Process",
+        "java.lang.ProcessBuilder",
+        "java.lang.ProcessHandle",
+        "java.lang.Compiler",
+        "java.lang.SecurityManager",
+        "java.lang.Thread",
+        "java.lang.ThreadGroup",
+        "java.lang.InheritableThreadLocal",
+        "java.lang.ClassLoader",
+        "java.lang.Module",
+        "java.lang.ModuleLayer",
+        "java.lang.StackWalker",
+        "java.lang.RuntimePermission",
+        "java.lang.reflect.ReflectPermission",
+        "java.io.RandomAccessFile",
+        "java.io.FileDescriptor",
+        "java.io.Console",
+        "java.awt.Desktop",
+        "java.awt.Robot",
+        "java.net.NetworkInterface",
+        "java.net.Authenticator",
+        "java.net.CookieHandler",
+        "java.net.ProxySelector",
+        "java.net.URLClassLoader",
+        "java.net.URLStreamHandlerFactory",
     )
 
-    private val SAFE_INVOKE = setOf(
+    private val HARD_DENY_PREFIXES = setOf(
+        "java.lang.Process$",
+        "java.lang.ProcessBuilder$",
+        "java.lang.ProcessHandle$",
+        "java.lang.Thread$",
+        "java.lang.ThreadGroup$",
+        "java.lang.ClassLoader$",
+        "java.lang.Module$",
+        "java.lang.ModuleLayer$",
+        "java.lang.StackWalker$",
+        "java.lang.instrument.",
+        "java.lang.management.",
+        "java.lang.module.",
+        "java.lang.foreign.",
+        "java.nio.file.",
+        "java.nio.channels.",
+        "java.io.ObjectInputStream",
+        "java.io.ObjectInputFilter",
+        "java.io.ObjectStreamClass",
+        "java.net.http.",
+        "java.net.spi.",
+    )
+
+    // Blocked across both untrusted and trusted plugins to protect host JVM & native bindings.
+    private val HOST_INFRA_DENY_PREFIXES = setOf(
+        "com.lagradost.common.",
+        "com.lagradost.cloudstream3.desktop.",
+        "com.lagradost.runtime.",
+        "com.sun.jna.",
+        "org.bytedeco.",
+        "app.cash.sqldelight.",
+    )
+
+    private val UNSAFE_JDK_VENDOR_PREFIXES = setOf(
+        "javax.script.",
+        "javax.naming.",
+        "javax.management.",
+        "sun.",
+        "jdk.",
+        "com.sun.",
+        "com.oracle.",
+        "org.apache.",
+        "org.w3c.",
+        "org.xml.",
+        "org.ietf.",
+        "org.omg.",
+    )
+
+    private val DANGEROUS_UTIL_CLASSES = setOf(
+        "java.util.concurrent.Executors",
+        "java.util.concurrent.ForkJoinPool",
+        "java.util.concurrent.ThreadPoolExecutor",
+        "java.util.concurrent.ScheduledThreadPoolExecutor",
+        "java.util.ServiceLoader",
+        "java.util.jar.JarFile",
+    )
+
+    private val SAFE_INVOKE_CLASSES = setOf(
         "java.lang.invoke.LambdaMetafactory",
         "java.lang.invoke.MethodType",
         "java.lang.invoke.CallSite",
@@ -164,160 +135,71 @@ object PluginSecurityPolicy {
         "java.lang.invoke.MutableCallSite",
         "java.lang.invoke.VolatileCallSite",
         "java.lang.invoke.StringConcatFactory",
+        "java.lang.invoke.SerializedLambda",
+        "java.lang.invoke.TypeDescriptor",
+        "java.lang.invoke.TypeDescriptor\$OfField",
+        "java.lang.invoke.TypeDescriptor\$OfMethod",
     )
 
-    private val SAFE_IO = setOf(
-        "java.io.InputStream",
-        "java.io.OutputStream",
-        "java.io.ByteArrayInputStream",
-        "java.io.ByteArrayOutputStream",
-        "java.io.BufferedInputStream",
-        "java.io.BufferedOutputStream",
-        "java.io.DataInputStream",
-        "java.io.DataOutputStream",
-        "java.io.Reader",
-        "java.io.Writer",
-        "java.io.StringReader",
-        "java.io.StringWriter",
-        "java.io.BufferedReader",
-        "java.io.BufferedWriter",
-        "java.io.InputStreamReader",
-        "java.io.OutputStreamWriter",
-        "java.io.Closeable",
-        "java.io.AutoCloseable",
-        "java.io.Flushable",
-        "java.io.IOException",
-        "java.io.EOFException",
-        "java.io.InterruptedIOException",
-        "java.io.UnsupportedEncodingException",
-        "java.io.CharConversionException",
-        "java.io.UTFDataFormatException",
-        "java.io.Serializable",
-        "java.io.Externalizable",
-        "java.io.ObjectStreamException",
-        "java.io.NotSerializableException",
-        "java.io.InvalidClassException",
-        "java.io.PrintStream",
-        "java.io.File",
-        "java.io.FileInputStream",
-        "java.io.FileOutputStream",
-        "java.io.FileReader",
-        "java.io.FileWriter",
-    )
-
-    private val SAFE_NIO_CLASSES = setOf(
-        "java.nio.ByteBuffer",
-        "java.nio.ByteOrder",
-        "java.nio.CharBuffer",
-        "java.nio.ShortBuffer",
-        "java.nio.IntBuffer",
-        "java.nio.LongBuffer",
-        "java.nio.FloatBuffer",
-        "java.nio.DoubleBuffer",
-        "java.nio.Buffer",
-        "java.nio.BufferUnderflowException",
-        "java.nio.BufferOverflowException",
-        "java.nio.ReadOnlyBufferException",
-        "java.nio.InvalidMarkException",
-    )
-
-    private val EXPLICIT_DENY = setOf(
-        "java.lang.Process",
-        "java.lang.ProcessBuilder",
-        "java.lang.ProcessBuilder\$Redirect",
-        "java.lang.Compiler",
-        "java.lang.SecurityManager",
-        "java.lang.Thread",
-        "java.lang.ThreadGroup",
-        "java.lang.InheritableThreadLocal",
-        "java.lang.ClassLoader",
-        "java.lang.instrument.Instrumentation",
-        "java.lang.management.ManagementFactory",
-        "java.nio.file.Files",
-        "java.nio.file.Path",
-        "java.nio.file.Paths",
-        "java.nio.file.FileSystem",
-        "java.nio.file.FileSystems",
-        "java.awt.Desktop",
-        "java.awt.Robot",
-        "java.net.NetworkInterface",
-        "java.io.RandomAccessFile",
+    private val SAFE_LANG_SUBPACKAGES = setOf(
+        "java.lang.annotation.",
+        "java.lang.ref.",
+        "java.lang.runtime.",
     )
 
     private val RAW_SOCKET_CLASSES = setOf(
         "java.net.Socket",
         "java.net.ServerSocket",
         "java.net.DatagramSocket",
+        "java.net.MulticastSocket",
         "java.net.HttpURLConnection",
         "java.net.URLConnection",
         "javax.net.ssl.HttpsURLConnection",
     )
 
+    private fun isExplicitlyDenied(className: String): Boolean =
+        HARD_DENY_EXACT.contains(className) || HARD_DENY_PREFIXES.any { className.startsWith(it) }
+
     /**
-     * Determines whether a class is permitted to be loaded by a plugin.
-     * Enforces explicit denies first, then checks against whitelisted sets.
+     * Determines whether a class is permitted to be loaded or referenced by a plugin.
+     * Enforces host-isolation and dangerous capability denies first, then permits safe runtime subsets.
      */
     fun isClassAllowed(className: String, hasSocketPermission: Boolean = false, isTrusted: Boolean = false): Boolean {
-        // 1. Explicit deny override - NEVER bypassed, even for trusted plugins
-        if (EXPLICIT_DENY.contains(className)) {
+        if (isExplicitlyDenied(className)) {
             return false
         }
 
-        // Allow our internal safety stubs (RuntimeStub, ReflectionStub, ProcessBuilderStub, etc.)
         if (className.startsWith("com.lagradost.runtime.loader.stubs.")) {
             return true
         }
 
-        // Block internal desktop application infrastructure, SQLite storage, and JNI - NEVER bypassed
-        if (className.startsWith("com.lagradost.common.") ||
-            className.startsWith("com.lagradost.cloudstream3.desktop.") ||
-            className.startsWith("com.lagradost.runtime.") ||
-            className.startsWith("com.sun.jna.") ||
-            className.startsWith("org.bytedeco.") ||
-            className.startsWith("app.cash.sqldelight.")
+        if (HOST_INFRA_DENY_PREFIXES.any { className.startsWith(it) } ||
+            UNSAFE_JDK_VENDOR_PREFIXES.any { className.startsWith(it) }
         ) {
             return false
         }
 
-        if (className.startsWith("javax.script.") || className.startsWith("javax.naming.") ||
-            className.startsWith("sun.") || className.startsWith("jdk.") ||
-            className.startsWith("com.sun.") || className.startsWith("com.oracle.") ||
-            className.startsWith("org.apache.") || className.startsWith("org.w3c.") ||
-            className.startsWith("org.xml.") || className.startsWith("org.ietf.") ||
-            className.startsWith("org.omg.")
-        ) {
-            return false
-        }
-
-        // 2. If user explicitly trusted the plugin, permit remaining non-critical class loading
         if (isTrusted) {
             return true
         }
 
-        // 3. Raw sockets check
         if (RAW_SOCKET_CLASSES.contains(className)) {
             return hasSocketPermission
         }
 
-        // 3. Special handling for java.lang, java.lang.invoke, java.lang.reflect, java.lang.annotation, java.io, java.nio, and java.util
         if (className.startsWith("java.lang.invoke.")) {
-            return SAFE_INVOKE.contains(className)
+            return SAFE_INVOKE_CLASSES.contains(className)
         }
 
         if (className.startsWith("java.lang.reflect.")) {
-            return SAFE_REFLECT.contains(className)
-        }
-
-        if (className.startsWith("java.lang.annotation.")) {
-            return true
-        }
-
-        if (className.startsWith("java.lang.ref.")) {
             return true
         }
 
         if (className.startsWith("java.lang.")) {
-            return SAFE_JAVA_LANG_CLASSES.contains(className)
+            // Allow benign top-level java.lang.* (StackTraceElement, exceptions, wrappers) and compiler
+            // runtime helpers; sensitive subpackages/classes are filtered by HARD_DENY_* above.
+            val remainder = className.removePrefix("java.lang.")
+            return !remainder.contains('.') || SAFE_LANG_SUBPACKAGES.any { className.startsWith(it) }
         }
 
         if (className.startsWith("java.util.")) {
@@ -327,39 +209,28 @@ object PluginSecurityPolicy {
         }
 
         if (className.startsWith("java.io.")) {
-            return SAFE_IO.contains(className)
-        }
-
-        if (className.startsWith("java.nio.charset.")) {
-            return true
+            // Standard File/stream constructors are jailed at runtime via PluginFileSecurityStub.
+            return !className.removePrefix("java.io.").contains('.')
         }
 
         if (className.startsWith("java.nio.")) {
-            return SAFE_NIO_CLASSES.contains(className)
+            val remainder = className.removePrefix("java.nio.")
+            return className.startsWith("java.nio.charset.") || !remainder.contains('.')
         }
 
-        // 4. Ecosystem & Language Core prefix check
-        val inLanguageCore = LANGUAGE_CORE.any { className.startsWith(it) }
-        val inCloudstream = CLOUDSTREAM_ECOSYSTEM.any { className.startsWith(it) }
-
-        if (inLanguageCore || inCloudstream) {
-            return true
+        if (className.startsWith("java.net.")) {
+            // Only benign top-level URI/encoder/exception value types; raw sockets & java.net.http are filtered above.
+            return !className.removePrefix("java.net.").contains('.')
         }
 
-        // 5. Network safe subset
-        if (NETWORK_SAFE_SUBSET.contains(className)) {
-            return true
-        }
-
-        // 6. True Default Deny: Anything not explicitly whitelisted is rejected
-        return false
+        return ALLOWED_CORE_PREFIXES.any { className.startsWith(it) } ||
+            CLOUDSTREAM_ECOSYSTEM_PREFIXES.any { className.startsWith(it) }
     }
 
     /**
      * Helper for ASM bytecode scanners where internal JVM names use '/' instead of '.'.
      */
     fun isAsmOwnerAllowed(internalName: String, isTrusted: Boolean = false): Boolean {
-        // Strip array dimensions (e.g. "[Ljava/lang/String;" -> "java/lang/String")
         val cleanInternal = internalName.trimStart('[').removePrefix("L").removeSuffix(";")
         val dotName = cleanInternal.replace('/', '.')
         return isClassAllowed(dotName, hasSocketPermission = false, isTrusted = isTrusted)
@@ -371,20 +242,7 @@ object PluginSecurityPolicy {
     fun isSystemOrHostPackage(className: String): Boolean {
         return className.startsWith("java.") ||
             className.startsWith("javax.") ||
-            className.startsWith("sun.") ||
-            className.startsWith("com.sun.") ||
-            className.startsWith("jdk.") ||
-            className.startsWith("com.oracle.") ||
-            className.startsWith("org.ietf.") ||
-            className.startsWith("org.omg.") ||
-            className.startsWith("org.w3c.") ||
-            className.startsWith("org.xml.") ||
-            className.startsWith("org.apache.") ||
-            className.startsWith("com.lagradost.common.") ||
-            className.startsWith("com.lagradost.cloudstream3.desktop.") ||
-            className.startsWith("com.lagradost.runtime.") ||
-            className.startsWith("app.cash.sqldelight.") ||
-            className.startsWith("org.bytedeco.") ||
-            className.startsWith("com.sun.jna.")
+            UNSAFE_JDK_VENDOR_PREFIXES.any { className.startsWith(it) } ||
+            HOST_INFRA_DENY_PREFIXES.any { className.startsWith(it) }
     }
 }

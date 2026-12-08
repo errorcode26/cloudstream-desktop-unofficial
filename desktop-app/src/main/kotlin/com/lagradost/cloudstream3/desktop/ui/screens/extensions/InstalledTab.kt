@@ -23,7 +23,6 @@ import com.lagradost.cloudstream3.desktop.ui.components.DesktopTextButton
 import com.lagradost.cloudstream3.desktop.ui.components.ExtensionCard
 import com.lagradost.cloudstream3.desktop.ui.screens.PluginSettingsDialog
 import com.lagradost.cloudstream3.desktop.ui.screens.extensions.contract.ExtensionsUiEvent
-import com.lagradost.cloudstream3.desktop.ui.screens.settings.SettingsToggleItem
 import com.lagradost.cloudstream3.desktop.ui.theme.AppearanceConfig
 import com.lagradost.runtime.loader.ExtensionLoader
 import kotlinx.coroutines.Dispatchers
@@ -192,13 +191,6 @@ fun InstalledTab(
             },
         )
 
-        SettingsToggleItem(
-            label = "Aggressive extension RAM saver",
-            subtitle = "Dynamic lazy loading and idle memory eviction are active by default. Enable this for tighter worker caps and faster idle unloading (2m/5m).",
-            checked = uiState.lowMemoryExtensions,
-            onCheckedChange = { viewModel.onEvent(ExtensionsUiEvent.OnSetLowMemoryExtensions(it)) },
-        )
-
         if (installedPlugins.size > 15) {
             Surface(
                 shape = RoundedCornerShape(8.dp),
@@ -262,17 +254,14 @@ fun InstalledTab(
 
                     val prefName = plugin.internalName + "_"
 
-                    val instance = remember(plugin) {
-                        ExtensionLoader.getPlugin(plugin.file.absolutePath) as? com.lagradost.cloudstream3.plugins.Plugin
-                    }
                     val showSettings = pluginHasSettings(plugin)
 
-                    val hasFailedMarker = remember(plugin, syncGeneration) {
+                    val hasFailed = remember(plugin, syncGeneration) {
                         val baseName = plugin.file.nameWithoutExtension.substringBefore("-jvm").substringBefore("-secure")
-                        java.io.File(com.lagradost.common.platform.PlatformPaths.pluginCacheDir, "$baseName.d2j_failed").exists() ||
+                        com.lagradost.cloudstream3.desktop.repo.ProfileExtensionStore.isQuarantinedForProfile(plugin.file) ||
+                            java.io.File(com.lagradost.common.platform.PlatformPaths.pluginCacheDir, "$baseName.d2j_failed").exists() ||
                             java.io.File(plugin.file.parentFile, "$baseName.d2j_failed").exists()
                     }
-                    val isLoaded = instance != null || ExtensionLoader.plugins.containsKey(plugin.file.absolutePath)
 
                     ExtensionCard(
                         name = plugin.name,
@@ -283,10 +272,8 @@ fun InstalledTab(
                         tvTypes = plugin.tvTypes,
                         iconUrl = finalIcon,
                         isInstalled = true,
-                        installStatus = if (hasFailedMarker) {
+                        installStatus = if (hasFailed) {
                             "Failed (Click to Retry)"
-                        } else if (!isLoaded) {
-                            "Disabled"
                         } else {
                             "Installed"
                         },

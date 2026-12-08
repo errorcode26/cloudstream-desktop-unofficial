@@ -176,13 +176,13 @@ object ExploreHubClient {
         }
     }
 
-    private val logoCache = java.util.concurrent.ConcurrentHashMap<String, String>()
+    private val logoCache = com.lagradost.common.cache.BoundedLruCache<String, String>(maxEntries = 256)
 
-    fun getCachedLogoForTmdb(tmdbId: Int, isTv: Boolean): String? = logoCache["${tmdbId}_$isTv"]
+    fun getCachedLogoForTmdb(tmdbId: Int, isTv: Boolean): String? = logoCache.getIfValid("${tmdbId}_$isTv")
 
     suspend fun fetchLogoForTmdb(tmdbId: Int, isTv: Boolean): String? = withContext(Dispatchers.IO) {
         val cacheKey = "${tmdbId}_$isTv"
-        logoCache[cacheKey]?.let { return@withContext it }
+        logoCache.getIfValid(cacheKey)?.let { return@withContext it }
         try {
             TmdbRateLimiter.acquire()
             val type = if (isTv) "tv" else "movie"
@@ -214,7 +214,7 @@ object ExploreHubClient {
             bestLogoCandidate?.let {
                 val path = it.first
                 val sizeParam = if (path.endsWith(".svg", ignoreCase = true)) "original" else "w500"
-                TmdbEnrichmentService.tmdbImageUrl(path, sizeParam)?.also { logoCache[cacheKey] = it }
+                TmdbEnrichmentService.tmdbImageUrl(path, sizeParam)?.also { logoCache.put(cacheKey, it) }
             }
         } catch (e: Exception) {
             AppLogger.w(TAG, "fetchLogoForTmdb failed for $tmdbId: ${e.message}")

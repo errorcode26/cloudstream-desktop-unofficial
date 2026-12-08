@@ -16,7 +16,7 @@ object IntroDbProvider : ISkipProvider {
 
     private const val INTRODB_BASE_URL = "https://api.introdb.app"
 
-    private val imdbIdCache = ConcurrentHashMap<String, String>()
+    private val imdbIdCache = com.lagradost.common.cache.BoundedLruCache<String, String>(maxEntries = 256)
 
     private data class IntroDbTimeRange(
         @JsonProperty("start") val start: Any? = null,
@@ -266,7 +266,7 @@ object IntroDbProvider : ISkipProvider {
         val clean = cleanTitle(title)
         if (clean.isBlank()) return null
 
-        imdbIdCache[clean]?.let { return it }
+        imdbIdCache.getIfValid(clean)?.let { return it }
 
         // 1. If user configured a custom Stremio metadata addon, query it first
         try {
@@ -274,7 +274,7 @@ object IntroDbProvider : ISkipProvider {
                 ?: com.lagradost.cloudstream3.desktop.metadata.stremio.StremioAddonClient.search(clean, "movie")
             val imdbId = stremioResults?.firstOrNull { it.id?.startsWith("tt") == true }?.id
             if (!imdbId.isNullOrBlank()) {
-                imdbIdCache[clean] = imdbId
+                imdbIdCache.put(clean, imdbId)
                 AppLogger.i("IntroDbProvider", "Resolved IMDb ID $imdbId for show '$clean' via custom Stremio addon")
                 return imdbId
             }
@@ -302,7 +302,7 @@ object IntroDbProvider : ISkipProvider {
                 val extResult = tryParseJson<TmdbExternalIds>(extResp)
                 val imdbId = extResult?.imdbId?.takeIf { it.startsWith("tt") }
                 if (!imdbId.isNullOrBlank()) {
-                    imdbIdCache[clean] = imdbId
+                    imdbIdCache.put(clean, imdbId)
                     AppLogger.i("IntroDbProvider", "Resolved IMDb ID $imdbId (TMDB: $tmdbId) for show '$clean'")
                     return imdbId
                 }

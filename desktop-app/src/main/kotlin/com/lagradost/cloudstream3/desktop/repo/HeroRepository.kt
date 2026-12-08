@@ -3,9 +3,9 @@ package com.lagradost.cloudstream3.desktop.repo
 import com.lagradost.cloudstream3.MainAPI
 import com.lagradost.cloudstream3.SearchResponse
 import com.lagradost.cloudstream3.desktop.di.AppContainerHolder
+import com.lagradost.common.cache.BoundedLruCache
 import com.lagradost.common.storage.WatchHistory
 import kotlinx.coroutines.flow.Flow
-import java.util.concurrent.ConcurrentHashMap
 import com.lagradost.cloudstream3.desktop.domain.hero.repository.HeroRepository as DomainHeroRepository
 
 data class HeroMeta(
@@ -26,21 +26,31 @@ internal const val HERO_CACHE_TTL_MS = 24 * 60 * 60 * 1000L // 24 hours
 
 object HeroCache {
     private const val MAX_ENTRIES = 50
-    private val cache: MutableMap<String, HeroMeta> = java.util.Collections.synchronizedMap(
-        object : java.util.LinkedHashMap<String, HeroMeta>(MAX_ENTRIES, 0.75f, true) {
-            override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, HeroMeta>?): Boolean {
-                return size > MAX_ENTRIES
-            }
-        }
+    internal var clockMillis: () -> Long = System::currentTimeMillis
+    private val cache = BoundedLruCache<String, HeroMeta>(
+        maxEntries = MAX_ENTRIES,
+        ttlMs = HERO_CACHE_TTL_MS,
+        clockMillis = { clockMillis() },
     )
 
-    fun get(key: String): HeroMeta? = cache[key]
-    fun put(key: String, meta: HeroMeta) {
-        cache[key] = meta
+    fun get(key: String): HeroMeta? {
+        val meta = cache.getIfValid(key) ?: return null
+        if (meta.cachedAtMs > 0L && (clockMillis() - meta.cachedAtMs) >= HERO_CACHE_TTL_MS) {
+            cache.remove(key)
+            return null
+        }
+        return meta
     }
+
+    fun put(key: String, meta: HeroMeta) {
+        val normalized = if (meta.cachedAtMs > 0L) meta else meta.copy(cachedAtMs = clockMillis())
+        cache.put(key, normalized)
+    }
+
     fun remove(key: String) {
         cache.remove(key)
     }
+
     fun clear() {
         cache.clear()
     }

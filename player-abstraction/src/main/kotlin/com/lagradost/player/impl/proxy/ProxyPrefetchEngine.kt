@@ -27,16 +27,28 @@ internal object ProxyPrefetchEngine {
     const val INIT_CACHE_TTL_MS = 600_000L // 10 minutes
     const val SEGMENT_CACHE_TTL_MS = 60_000L
     private const val MAX_SEGMENT_CACHE_SIZE = 150
+    private const val MAX_INIT_CACHE_SIZE = 48
 
     private val prefetchingUrls = ConcurrentHashMap.newKeySet<String>()
 
-    fun cleanupSegmentCache() {
-        val now = System.currentTimeMillis()
-        decryptedSegmentCache.entries.removeIf { now - it.value.timestamp > SEGMENT_CACHE_TTL_MS }
-        if (decryptedSegmentCache.size > MAX_SEGMENT_CACHE_SIZE) {
-            val oldest = decryptedSegmentCache.entries.sortedBy { it.value.timestamp }
-                .take(decryptedSegmentCache.size - MAX_SEGMENT_CACHE_SIZE / 2)
-            oldest.forEach { decryptedSegmentCache.remove(it.key) }
+    fun cleanupSegmentCache(nowMs: Long = System.currentTimeMillis()) {
+        pruneCacheMap(decryptedSegmentCache, MAX_SEGMENT_CACHE_SIZE, SEGMENT_CACHE_TTL_MS, nowMs) { it.timestamp }
+        pruneCacheMap(initSegmentCache, MAX_INIT_CACHE_SIZE, INIT_CACHE_TTL_MS, nowMs) { it.timestamp }
+        pruneCacheMap(rawInitSegmentCache, MAX_INIT_CACHE_SIZE, INIT_CACHE_TTL_MS, nowMs) { it.timestamp }
+    }
+
+    private inline fun <V : Any> pruneCacheMap(
+        cache: ConcurrentHashMap<String, V>,
+        maxSize: Int,
+        ttlMs: Long,
+        nowMs: Long,
+        crossinline timestampOf: (V) -> Long,
+    ) {
+        cache.entries.removeIf { nowMs - timestampOf(it.value) > ttlMs }
+        if (cache.size > maxSize) {
+            val oldest = cache.entries.sortedBy { timestampOf(it.value) }
+                .take(cache.size - maxSize / 2)
+            oldest.forEach { cache.remove(it.key) }
         }
     }
 

@@ -13,20 +13,17 @@ import java.util.LinkedHashMap
 // TmdbRateLimiter extracted to TmdbEnrichmentService.kt
 
 object DetailsCache {
-    private val _cache: MutableMap<String, LoadResponse> = Collections.synchronizedMap(
-        object : java.util.LinkedHashMap<String, LoadResponse>(50, 0.75f, true) {
-            override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, LoadResponse>?): Boolean {
-                return size > 50
-            }
-        },
+    private val _cache = com.lagradost.common.cache.BoundedLruCache<String, LoadResponse>(
+        maxEntries = 24,
+        ttlMs = 30 * 60_000L,
     )
     fun get(url: String): LoadResponse? {
         if (url.startsWith("dummy_")) return null
-        return _cache[url]
+        return _cache.getIfValid(url)
     }
     fun put(url: String, response: LoadResponse) {
         if (url.startsWith("dummy_")) return
-        _cache[url] = response
+        _cache.put(url, response)
     }
     fun remove(url: String) {
         _cache.remove(url)
@@ -38,15 +35,12 @@ object DetailsCache {
 }
 
 object EnrichedDetailsCache {
-    private val _cache: MutableMap<String, com.lagradost.cloudstream3.desktop.ui.screens.details.contract.DetailsUiState> = Collections.synchronizedMap(
-        object : java.util.LinkedHashMap<String, com.lagradost.cloudstream3.desktop.ui.screens.details.contract.DetailsUiState>(50, 0.75f, true) {
-            override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, com.lagradost.cloudstream3.desktop.ui.screens.details.contract.DetailsUiState>?): Boolean {
-                return size > 50
-            }
-        },
+    private val _cache = com.lagradost.common.cache.BoundedLruCache<String, com.lagradost.cloudstream3.desktop.ui.screens.details.contract.DetailsUiState>(
+        maxEntries = 12,
+        ttlMs = 15 * 60_000L,
     )
     fun get(url: String): com.lagradost.cloudstream3.desktop.ui.screens.details.contract.DetailsUiState? {
-        val cached = _cache[url]
+        val cached = _cache.getIfValid(url)
         if (cached?.response == null || cached.fakeData != null) {
             _cache.remove(url)
             return null
@@ -55,7 +49,7 @@ object EnrichedDetailsCache {
     }
     fun put(url: String, state: com.lagradost.cloudstream3.desktop.ui.screens.details.contract.DetailsUiState) {
         if (state.response != null && state.fakeData == null) {
-            _cache[url] = state
+            _cache.put(url, state)
         }
     }
     fun remove(url: String) {

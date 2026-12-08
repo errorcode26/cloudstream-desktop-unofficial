@@ -263,7 +263,7 @@ object WindowsWebView2Runtime {
     private var creatingEnv = false
     private val envWaiters = ArrayList<(Pointer?) -> Unit>()
     private val activeSessions = ConcurrentHashMap.newKeySet<WindowsWebView2Session>()
-    private val lastSyncedClearanceSig = ConcurrentHashMap<String, String>()
+    private val lastSyncedClearanceSig = com.lagradost.common.cache.BoundedLruCache<String, String>(maxEntries = 128)
 
     internal val environment2: Pointer? get() = env2
     internal val environment: Pointer? get() = env
@@ -511,8 +511,8 @@ object WindowsWebView2Runtime {
             domainCookies.forEach { combinedCookies[it.name] = it }
 
             val sig = "${clearanceCookie.value}_${combinedCookies.size}"
-            if (lastSyncedClearanceSig[domain] != sig) {
-                lastSyncedClearanceSig[domain] = sig
+            if (lastSyncedClearanceSig.getIfValid(domain) != sig) {
+                lastSyncedClearanceSig.put(domain, sig)
                 CloudflareKiller.saveClearance(host = domain, userAgent = userAgent, okCookies = combinedCookies.values.toList())
                 AppLogger.i("$TAG: Clearance synchronized for $domain (${combinedCookies.size} cookies).")
             }

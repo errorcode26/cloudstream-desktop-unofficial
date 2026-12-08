@@ -5695,12 +5695,16 @@
         }
         /* ── Probing & Exhausted Action Buttons (Minimal Flat Obsidian) ── */
         .link-probing-actions {
-            display: flex;
-            flex-direction: row;
+            display: inline-grid;
+            grid-auto-flow: column;
+            grid-auto-columns: minmax(120px, 1fr);
             gap: 10px;
             margin-top: 16px;
             align-items: center;
             justify-content: center;
+        }
+        .link-probing-actions .probing-btn {
+            width: 100%;
         }
         .probing-btn,
         .probing-action-btn {
@@ -5711,14 +5715,20 @@
             height: 36px;
             padding: 0 16px;
             border-radius: min(var(--cs-btn-radius-medium, 10px), 10px);
+            font-family: inherit;
             font-size: 13px;
             font-weight: 600;
+            line-height: 1;
             letter-spacing: 0.15px;
             white-space: nowrap;
             cursor: pointer;
             transition: background 0.16s ease, border-color 0.16s ease, color 0.16s ease, transform 0.12s ease, opacity 0.2s ease;
             outline: none;
             user-select: none;
+        }
+        .probing-btn svg,
+        .probing-action-btn svg {
+            flex-shrink: 0;
         }
         .probing-btn.play,
         .probing-action-btn.primary {
@@ -5734,7 +5744,6 @@
         }
         .probing-btn.close,
         .probing-action-btn.secondary {
-            padding: 0 15px;
             background: rgba(255, 255, 255, 0.04);
             border: 1px solid rgba(255, 255, 255, 0.10);
             color: rgba(255, 255, 255, 0.78);

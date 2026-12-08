@@ -4,7 +4,6 @@ import com.lagradost.cloudstream3.desktop.core.preference.PreferenceKeys
 import com.lagradost.cloudstream3.desktop.di.AppContainerHolder
 import com.lagradost.cloudstream3.desktop.domain.plugins.interactor.*
 import com.lagradost.cloudstream3.desktop.domain.plugins.repository.PluginRepository
-import com.lagradost.cloudstream3.desktop.init.lowMemoryExtensionsEnabled
 import com.lagradost.cloudstream3.desktop.repo.DesktopRepositoryManager
 import com.lagradost.cloudstream3.desktop.repo.PluginFileUtils
 import com.lagradost.cloudstream3.desktop.repo.SitePlugin
@@ -52,7 +51,6 @@ class ExtensionsViewModel(
     private val getPluginIconUseCase: GetPluginIcon = GetPluginIcon(pluginRepo),
 ) : BaseMviViewModel<ExtensionsUiState, ExtensionsUiEvent, ExtensionsUiEffect>(
     initialState = ExtensionsUiState(
-        lowMemoryExtensions = lowMemoryExtensionsEnabled(),
         activeProfileName = com.lagradost.cloudstream3.desktop.profile.ProfileManager.activeProfile.value.name,
     ),
 ) {
@@ -94,13 +92,6 @@ class ExtensionsViewModel(
                 updateState { copy(updatesHistory = history) }
             }
         }
-        viewModelScope.launch {
-            DesktopDataStore.keyUpdates.collect { key ->
-                if (key == PreferenceKeys.PREF_LOW_MEMORY_EXTENSIONS) {
-                    updateState { copy(lowMemoryExtensions = lowMemoryExtensionsEnabled()) }
-                }
-            }
-        }
     }
 
     override fun handleEvent(event: ExtensionsUiEvent) {
@@ -108,10 +99,6 @@ class ExtensionsViewModel(
             is ExtensionsUiEvent.OnFetchPlugins -> fetchPlugins()
             is ExtensionsUiEvent.OnLoadPluginsFromManager -> loadPluginsFromManager()
             is ExtensionsUiEvent.OnRefreshInstalled -> refreshInstalled()
-            is ExtensionsUiEvent.OnSetLowMemoryExtensions -> {
-                DesktopDataStore.setKey(PreferenceKeys.PREF_LOW_MEMORY_EXTENSIONS, event.enabled)
-                updateState { copy(lowMemoryExtensions = event.enabled) }
-            }
             is ExtensionsUiEvent.OnInspectRepository -> inspectRepository(event.repoName)
             is ExtensionsUiEvent.OnSetBrowseRepoFilter -> updateState { copy(browseRepoFilter = event.repoNames) }
             is ExtensionsUiEvent.OnInstallPlugin -> installPlugins(listOf(event.repoName to event.plugin), singleDirectPrompt = true)

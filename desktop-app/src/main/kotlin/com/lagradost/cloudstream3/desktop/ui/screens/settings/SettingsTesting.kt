@@ -35,18 +35,9 @@ fun SettingsTesting(
     val uiState by viewModel.uiState.collectAsState()
     val testState = uiState.providerTestState
 
-    var providersVersion by remember { mutableStateOf(0) }
-    LaunchedEffect(Unit) {
-        val loaded = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-            com.lagradost.cloudstream3.desktop.init.loadAllRemainingPlugins()
-        }
-        if (loaded > 0) {
-            providersVersion++
-        }
-    }
-
-    val allProviders = remember(providersVersion) {
-        APIHolder.allProviders
+    val realProviders by com.lagradost.cloudstream3.desktop.repo.ActiveProviderRepository.allRealProviders.collectAsState()
+    val allProviders = remember(realProviders) {
+        realProviders.ifEmpty { APIHolder.allProviders }
             .filter { it.providerType != com.lagradost.cloudstream3.ProviderType.MetaProvider && it.name != "NONE" && it.name.isNotBlank() }
             .distinctBy { it.name }
             .sortedBy { it.name }

@@ -152,29 +152,29 @@ object ImageUtils {
         return resolved
     }
 
-    private val logoDarknessCache = java.util.concurrent.ConcurrentHashMap<String, Boolean>()
+    private val logoDarknessCache = com.lagradost.common.cache.BoundedLruCache<String, Boolean>(maxEntries = 256)
 
     fun isDarkLogoCached(url: String?): Boolean? {
         if (url.isNullOrBlank()) return null
-        return logoDarknessCache[url]
+        return logoDarknessCache.getIfValid(url)
     }
 
     fun cacheDarkLogo(url: String?, isDark: Boolean) {
         if (!url.isNullOrBlank()) {
-            logoDarknessCache[url] = isDark
+            logoDarknessCache.put(url, isDark)
         }
     }
 
-    private val logoValidityCache = java.util.concurrent.ConcurrentHashMap<String, Boolean>()
+    private val logoValidityCache = com.lagradost.common.cache.BoundedLruCache<String, Boolean>(maxEntries = 256)
 
     fun isClearLogoCached(url: String?): Boolean? {
         if (url.isNullOrBlank()) return null
-        return logoValidityCache[url]
+        return logoValidityCache.getIfValid(url)
     }
 
     fun cacheClearLogo(url: String?, isValid: Boolean) {
         if (!url.isNullOrBlank()) {
-            logoValidityCache[url] = isValid
+            logoValidityCache.put(url, isValid)
         }
     }
 

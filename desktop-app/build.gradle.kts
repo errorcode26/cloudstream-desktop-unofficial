@@ -211,11 +211,15 @@ tasks.matching { it.name == "run" }.configureEach {
         "-Xmx512m",
         "-XX:+UseG1GC",
         "-XX:MaxGCPauseMillis=50",
+        "-XX:G1PeriodicGCInterval=60000",
+        "-XX:MinHeapFreeRatio=20",
+        "-XX:MaxHeapFreeRatio=40",
         "-XX:CICompilerCount=2",
         "-Djna.library.path=${project.file("appResources/windows/mpv").absolutePath};${project.file("appResources/windows/jni").absolutePath}",
         "-Djava.library.path=${project.file("appResources/windows/jni").absolutePath}",
         "-Dmihon.worker.libs.dir=${mihonWorkerLibsDir.get().asFile.absolutePath}",
         "-Dcloudstream.version=$resolvedAppVersion",
+        "-Dfile.encoding=UTF-8",
     )
 }
 

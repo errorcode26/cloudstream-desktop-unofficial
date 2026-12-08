@@ -9,11 +9,11 @@ import java.io.InputStream
 import javax.imageio.ImageIO
 
 object ImageColorExtractor {
-    private val globalColorCache = java.util.concurrent.ConcurrentHashMap<String, androidx.compose.ui.graphics.Color>()
+    private val globalColorCache = com.lagradost.common.cache.BoundedLruCache<String, androidx.compose.ui.graphics.Color>(maxEntries = 256)
 
     fun getCachedColor(imageUrl: String?): androidx.compose.ui.graphics.Color? {
         if (imageUrl.isNullOrBlank()) return null
-        return globalColorCache[imageUrl]
+        return globalColorCache.getIfValid(imageUrl)
     }
 
     fun decodeSubsampled(inputStream: InputStream, subsampleX: Int = 8, subsampleY: Int = 8): BufferedImage? {
@@ -37,7 +37,7 @@ object ImageColorExtractor {
 
     suspend fun extractDominantColorFromUrl(imageUrl: String): androidx.compose.ui.graphics.Color? {
         if (imageUrl.isBlank()) return null
-        globalColorCache[imageUrl]?.let { return it }
+        globalColorCache.getIfValid(imageUrl)?.let { return it }
         return withContext(Dispatchers.IO) {
             try {
                 val response = app.get(imageUrl)
@@ -45,7 +45,7 @@ object ImageColorExtractor {
                 val img = decodeSubsampled(bytes.inputStream(), subsampleX = 8, subsampleY = 8) ?: return@withContext null
                 val color = sampleDominantColor(img)
                 if (color != null) {
-                    globalColorCache[imageUrl] = color
+                    globalColorCache.put(imageUrl, color)
                 }
                 color
             } catch (e: Exception) {

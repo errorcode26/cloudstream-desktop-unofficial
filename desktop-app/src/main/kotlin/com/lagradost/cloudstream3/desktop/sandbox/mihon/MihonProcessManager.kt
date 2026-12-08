@@ -243,7 +243,7 @@ class MihonProcessManager(
             "-Djna.tmpdir=\"${workerTmp.absolutePath}\" " +
             "-Djava.util.prefs.PreferencesFactory=com.lagradost.mihon.worker.NoOpPreferencesFactory " +
             "-XX:+DisableAttachMechanism -Djdk.attach.allowAttachSelf=false " +
-            "-XX:TieredStopAtLevel=1 -Xss1m -Xms32m -Xmx768m -XX:MaxMetaspaceSize=320m -XX:ReservedCodeCacheSize=96m -XX:MinHeapFreeRatio=10 -XX:MaxHeapFreeRatio=20 -XX:+ExitOnOutOfMemoryError " +
+            "-XX:TieredStopAtLevel=1 -Xss1m -Xms32m -Xmx512m -XX:MaxMetaspaceSize=256m -XX:ReservedCodeCacheSize=64m -XX:+UseSerialGC -XX:MinHeapFreeRatio=10 -XX:MaxHeapFreeRatio=20 -XX:+ExitOnOutOfMemoryError " +
             "-cp \"$classpathArg\" " +
             WORKER_MAIN_CLASS
 
@@ -552,6 +552,20 @@ class MihonProcessManager(
     ): MihonWorkerResponse {
         val pending = registerAndWriteLocked(request)
         return awaitResponse(request, pending, timeoutMs)
+    }
+
+    suspend fun recycleIfIdle(canRecycle: () -> Boolean): Boolean {
+        if (!mutex.tryLock()) return false
+        return try {
+            if (!isAlive() || pendingRequests.isNotEmpty() || !canRecycle()) {
+                false
+            } else {
+                recycleWorker()
+                true
+            }
+        } finally {
+            mutex.unlock()
+        }
     }
 
     fun recycleWorker(expectedGeneration: Long? = null) {

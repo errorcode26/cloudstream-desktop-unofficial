@@ -11,7 +11,6 @@ object PreferenceKeys {
     const val PREF_ACTIVE_PROVIDERS = "home_active_providers"
     const val PREF_SELECTED_PROVIDER = "preferred_provider_name"
     const val PREF_LAST_ACTIVE_PLUGIN_JAR = "last_active_plugin_jar"
-    const val PREF_LOW_MEMORY_EXTENSIONS = "low_memory_extensions"
     const val PREF_MIHON_LAST_ACTIVE_SOURCE_ID = "mihon_last_active_source_id"
     const val PREF_MIHON_LAST_ACTIVE_PKG = "mihon_last_active_pkg"
     const val LAST_PLUGIN_SYNC_TIMESTAMP = "last_plugin_sync_timestamp"

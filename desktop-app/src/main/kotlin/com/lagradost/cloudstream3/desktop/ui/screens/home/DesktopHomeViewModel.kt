@@ -54,9 +54,34 @@ class DesktopHomeViewModel(
 ) : BaseMviViewModel<HomeUiState, HomeUiEvent, HomeUiEffect>(
     initialState = HomeUiState(),
 ) {
-    private val categoryCache = java.util.concurrent.ConcurrentHashMap<String, com.lagradost.cloudstream3.HomePageResponse>()
-    private val categoryMutex = java.util.concurrent.ConcurrentHashMap<String, kotlinx.coroutines.sync.Mutex>()
+    private class CategoryLockEntry(
+        val mutex: kotlinx.coroutines.sync.Mutex = kotlinx.coroutines.sync.Mutex(),
+        var refs: Int = 0,
+    )
+
+    private val categoryCache = com.lagradost.common.cache.BoundedLruCache<String, com.lagradost.cloudstream3.HomePageResponse>(
+        maxEntries = 24,
+        ttlMs = 15 * 60_000L,
+    )
+    private val categoryLockGuard = Any()
+    private val categoryLocks = HashMap<String, CategoryLockEntry>()
     private val categoryJobs = java.util.concurrent.ConcurrentHashMap<String, Job>()
+
+    private suspend fun <T> withCategoryLock(key: String, block: suspend () -> T): T {
+        val entry = synchronized(categoryLockGuard) {
+            categoryLocks.getOrPut(key) { CategoryLockEntry() }.also { it.refs++ }
+        }
+        try {
+            return entry.mutex.withLock { block() }
+        } finally {
+            synchronized(categoryLockGuard) {
+                entry.refs--
+                if (entry.refs <= 0) {
+                    categoryLocks.remove(key, entry)
+                }
+            }
+        }
+    }
     private var reLinkSearchJob: Job? = null
 
     init {
@@ -76,8 +101,15 @@ class DesktopHomeViewModel(
         viewModelScope.launch {
             activeProviderRepository.activeProviders.collectLatest { activeApis ->
                 updateState {
+                    val prunedCategories = if (activeApis.isEmpty()) {
+                        categories
+                    } else {
+                        val activePrefixes = activeApis.map { "${it.name}_" }
+                        categories.filterKeys { key -> activePrefixes.any { prefix -> key.startsWith(prefix) } }
+                    }
                     copy(
                         activeProviderApis = activeApis,
+                        categories = prunedCategories,
                     )
                 }
                 // Eagerly preload top categories for primary active provider so home page renders immediately
@@ -260,7 +292,7 @@ class DesktopHomeViewModel(
 
     private fun loadCategory(provider: MainAPI, pageData: MainPageData) {
         val cacheKey = "${provider.name}_${pageData.name}"
-        val cachedResponse = categoryCache[cacheKey]
+        val cachedResponse = categoryCache.getIfValid(cacheKey)
         val currentState = uiState.value.categories[cacheKey]
 
         if (cachedResponse != null && currentState?.response == cachedResponse) {
@@ -285,14 +317,13 @@ class DesktopHomeViewModel(
 
         val job = viewModelScope.launch(Dispatchers.IO) {
             try {
-                val mutex = categoryMutex.getOrPut(cacheKey) { kotlinx.coroutines.sync.Mutex() }
-                mutex.withLock {
-                    val existing = categoryCache[cacheKey]
+                withCategoryLock(cacheKey) {
+                    val existing = categoryCache.getIfValid(cacheKey)
                     if (existing != null) {
                         updateState {
                             copy(categories = categories + (cacheKey to HomeCategoryUiState(isLoading = false, response = existing, error = null)))
                         }
-                        return@withLock
+                        return@withCategoryLock
                     }
 
                     val request = MainPageRequest(pageData.name, pageData.data, pageData.horizontalImages)
@@ -308,7 +339,7 @@ class DesktopHomeViewModel(
                         val response = result.getOrNull()
                         if (response != null && response.items.isNotEmpty()) {
                             com.lagradost.common.logging.AppLogger.i("Plugin:${provider.name}", "Loaded ${response.items.size} items for category '${pageData.name}'")
-                            categoryCache[cacheKey] = response
+                            categoryCache.put(cacheKey, response)
                             updateState {
                                 copy(categories = categories + (cacheKey to HomeCategoryUiState(isLoading = false, response = response, error = null)))
                             }
@@ -502,7 +533,7 @@ class DesktopHomeViewModel(
         categoryJobs.values.forEach { it.cancel() }
         categoryJobs.clear()
         categoryCache.clear()
-        categoryMutex.clear()
+        synchronized(categoryLockGuard) { categoryLocks.clear() }
         com.lagradost.runtime.executor.PluginCircuitBreaker.resetAll()
         updateState {
             copy(
@@ -516,7 +547,7 @@ class DesktopHomeViewModel(
         categoryJobs.values.forEach { it.cancel() }
         categoryJobs.clear()
         categoryCache.clear()
-        categoryMutex.clear()
+        synchronized(categoryLockGuard) { categoryLocks.clear() }
         reLinkSearchJob?.cancel()
         super.dispose()
     }
