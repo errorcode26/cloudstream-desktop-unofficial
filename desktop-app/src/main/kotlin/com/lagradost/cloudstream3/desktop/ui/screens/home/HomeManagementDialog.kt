@@ -47,7 +47,7 @@ fun HomeManagementDialog(
     var showTorrentDisclaimer by remember { mutableStateOf(false) }
     var showHybridTorrentDialog by remember { mutableStateOf(false) }
 
-    val handleSelectProvider: (MainAPI, String) -> Unit = { provider, pKey ->
+    val promptOrRunTorrentProvider: (MainAPI, String, () -> Unit) -> Unit = { provider, pKey, onReady ->
         if (DesktopTorrentEngine.isPureTorrentProvider(provider) && !DesktopTorrentEngine.isP2pEnabled) {
             pendingTorrentProviderKey = pKey
             pendingTorrentProviderName = provider.name
@@ -57,23 +57,39 @@ fun HomeManagementDialog(
             pendingTorrentProviderName = provider.name
             showHybridTorrentDialog = true
         } else {
+            onReady()
+        }
+    }
+
+    val handleSelectProvider: (MainAPI, String) -> Unit = { provider, pKey ->
+        promptOrRunTorrentProvider(provider, pKey) {
             onSetSingleProvider(pKey)
             onDismissRequest()
         }
     }
 
     val handleAddProvider: (MainAPI, String) -> Unit = { provider, pKey ->
-        if (DesktopTorrentEngine.isPureTorrentProvider(provider) && !DesktopTorrentEngine.isP2pEnabled) {
-            pendingTorrentProviderKey = pKey
-            pendingTorrentProviderName = provider.name
-            showTorrentDisclaimer = true
-        } else if (DesktopTorrentEngine.isHybridTorrentProvider(provider) && !DesktopTorrentEngine.isP2pEnabled) {
-            pendingTorrentProviderKey = pKey
-            pendingTorrentProviderName = provider.name
-            showHybridTorrentDialog = true
-        } else {
+        promptOrRunTorrentProvider(provider, pKey) {
             onToggleProviderActive(pKey, true)
         }
+    }
+
+    val confirmP2pAndApplyPendingProvider: () -> Unit = {
+        val key = pendingTorrentProviderKey
+        coroutineScope.launch(Dispatchers.IO) {
+            DesktopDataStore.setKey(DesktopDataStore.PREF_P2P_ENABLED, true)
+        }
+        AppToastManager.showSuccess("P2P Torrent Streaming enabled")
+        if (key != null) {
+            if (isAdvancedMode) {
+                onToggleProviderActive(key, true)
+            } else {
+                onSetSingleProvider(key)
+                onDismissRequest()
+            }
+        }
+        pendingTorrentProviderKey = null
+        pendingTorrentProviderName = null
     }
 
     CloudstreamCustomDialog(
@@ -263,21 +279,7 @@ fun HomeManagementDialog(
         },
         onConfirm = {
             showTorrentDisclaimer = false
-            val key = pendingTorrentProviderKey
-            coroutineScope.launch(Dispatchers.IO) {
-                DesktopDataStore.setKey(DesktopDataStore.PREF_P2P_ENABLED, true)
-            }
-            AppToastManager.showSuccess("P2P Torrent Streaming enabled")
-            if (key != null) {
-                if (isAdvancedMode) {
-                    onToggleProviderActive(key, true)
-                } else {
-                    onSetSingleProvider(key)
-                    onDismissRequest()
-                }
-            }
-            pendingTorrentProviderKey = null
-            pendingTorrentProviderName = null
+            confirmP2pAndApplyPendingProvider()
         },
     )
 
@@ -299,21 +301,7 @@ fun HomeManagementDialog(
             com.lagradost.cloudstream3.desktop.ui.components.DesktopTextButton(
                 onClick = {
                     showHybridTorrentDialog = false
-                    val key = pendingTorrentProviderKey
-                    coroutineScope.launch(Dispatchers.IO) {
-                        DesktopDataStore.setKey(DesktopDataStore.PREF_P2P_ENABLED, true)
-                    }
-                    AppToastManager.showSuccess("P2P Torrent Streaming enabled")
-                    if (key != null) {
-                        if (isAdvancedMode) {
-                            onToggleProviderActive(key, true)
-                        } else {
-                            onSetSingleProvider(key)
-                            onDismissRequest()
-                        }
-                    }
-                    pendingTorrentProviderKey = null
-                    pendingTorrentProviderName = null
+                    confirmP2pAndApplyPendingProvider()
                 },
             ) {
                 Text("Enable P2P & Use All Sources", color = MaterialTheme.colorScheme.primary)

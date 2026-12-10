@@ -141,6 +141,52 @@ class PlayerRegressionTests {
     }
 
     @Test
+    fun `pending failover cannot replace a manually retried source`() = runBlocking {
+        val first = newExtractorLink("Offline", "First", File(tempDir, "first.mkv").absolutePath, ExtractorLinkType.VIDEO)
+        val second = newExtractorLink("Offline", "Second", File(tempDir, "second.mkv").absolutePath, ExtractorLinkType.VIDEO)
+        val history = WatchHistory(
+            parentId = "failover",
+            showName = "Local video",
+            showUrl = first.url,
+            apiName = "Offline",
+            posterUrl = null,
+            episodeThumbnailUrl = null,
+            screenshotUrl = null,
+            episode = null,
+            season = null,
+            episodeId = first.url,
+            position = 0L,
+            duration = 0L,
+        )
+        val vm = EmbeddedPlayerViewModel(trackerSyncEngine = null, trackingRepository = null)
+        try {
+            vm.onEvent(PlayerUiEvent.OnInit(VideoLaunchData(
+                links = listOf(first, second),
+                initialIndex = 0,
+                title = history.showName,
+                subtitles = emptyList(),
+                startPositionMs = 0L,
+                history = history,
+            )))
+            vm.onEvent(PlayerUiEvent.OnLinkChange(first.url))
+            vm.onEvent(PlayerUiEvent.OnPlaybackReady)
+            assertTrue(vm.uiState.value.phase is PlayerPhase.Playing)
+            vm.onEvent(PlayerUiEvent.OnPlaybackError(first.url, "HTTP 403"))
+            assertTrue(vm.uiState.value.isLoadingPlayback)
+            val previousAttempt = vm.uiState.value.reloadNonce
+            vm.onEvent(PlayerUiEvent.OnLinkChange(first.url))
+            assertEquals(previousAttempt + 1, vm.uiState.value.reloadNonce)
+            vm.onEvent(PlayerUiEvent.OnPlaybackReady)
+            delay(1_100)
+            assertEquals(first.url, vm.uiState.value.activeLink?.url)
+            assertTrue(vm.uiState.value.phase is PlayerPhase.Playing)
+            assertFalse(vm.uiState.value.isLoadingPlayback)
+        } finally {
+            vm.dispose()
+        }
+    }
+
+    @Test
     @Suppress("DEPRECATION_ERROR")
     fun `clicking Next Episode at 80 percent marks episode completed despite outgoing stale ticks`() = runBlocking {
         val fakeRepo = FakeWatchHistoryRepository(upsertDelayMs = 40L)

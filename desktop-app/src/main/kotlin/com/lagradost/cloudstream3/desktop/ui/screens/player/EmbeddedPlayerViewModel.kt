@@ -9,7 +9,6 @@ import com.lagradost.cloudstream3.desktop.domain.player.interactor.SavePlaybackP
 import com.lagradost.cloudstream3.desktop.player.PlaybackCompletionGuard
 import com.lagradost.cloudstream3.desktop.player.PlayerConfig
 import com.lagradost.cloudstream3.desktop.player.QualityDataHelper
-import com.lagradost.cloudstream3.desktop.player.webview.NativePlayerBridge
 import com.lagradost.cloudstream3.desktop.torrent.DesktopTorrentEngine
 import com.lagradost.cloudstream3.desktop.domain.tracking.repository.TrackingRepository
 import com.lagradost.cloudstream3.desktop.tracking.SyncCompletionRequest
@@ -91,6 +90,7 @@ class EmbeddedPlayerViewModel(
             playbackGeneration++
             lastSavedPositionSec = newLaunch.startPositionMs / 1000L
             resetCompletionGuard(newLaunch)
+            prepareEpisodeMetadataHelpers(newLaunch)
         },
     )
 
@@ -98,6 +98,7 @@ class EmbeddedPlayerViewModel(
         scope = viewModelScope,
         onTick = { remaining -> updateState { copy(sleepTimerRemainingSec = remaining) } },
         onModeChanged = { mode, remaining -> updateState { copy(sleepTimerMode = mode, sleepTimerRemainingSec = remaining) } },
+        onSyncUi = { modeValue -> sendEffect(PlayerUiEffect.SyncSleepTimer(modeValue)) },
         onTimerExpired = {
             flushCurrentEpisodeProgress(markCompletedIfNearEnd = false)
             playerState.pause()
@@ -112,6 +113,7 @@ class EmbeddedPlayerViewModel(
 
     init {
         PlayerDiagnosticsHolder.register(playerState)
+        playerState.observeSubtitlePreferences(viewModelScope)
 
         trackerSyncEngine?.let { engine ->
             viewModelScope.launch {
@@ -342,6 +344,7 @@ class EmbeddedPlayerViewModel(
             is PlayerUiEvent.OnContinueFromInactivity -> continueFromInactivity()
             is PlayerUiEvent.OnDismissInactivity -> dismissInactivity()
             is PlayerUiEvent.OnRetryPlayback -> retryPlayback()
+            is PlayerUiEvent.OnReplayEpisode -> replayEpisode()
         }
     }
 
@@ -373,14 +376,26 @@ class EmbeddedPlayerViewModel(
 
     private fun continueFromInactivity() {
         updateState { copy(consecutiveAutoplayCount = 0, showInactivityPrompt = false) }
-        NativePlayerBridge.safePostMessage("""{"type":"hide_inactivity_prompt"}""")
+        sendEffect(PlayerUiEffect.HideInactivityPrompt)
         loadNextEpisode()
     }
 
     private fun dismissInactivity() {
         updateState { copy(showInactivityPrompt = false) }
-        NativePlayerBridge.safePostMessage("""{"type":"hide_inactivity_prompt"}""")
+        sendEffect(PlayerUiEffect.HideInactivityPrompt)
         sendEffect(PlayerUiEffect.ClosePlayer)
+    }
+
+    private fun replayEpisode() {
+        val currentState = uiState.value
+        val launch = currentState.launchData ?: return
+        val currentEp = currentState.episodes.find { it.data == launch.history.episodeId }
+        if (currentEp != null) {
+            loadEpisode(currentEp)
+        } else {
+            playerState.pause()
+            init(launch.copy(startPositionMs = 0L))
+        }
     }
 
     private fun retryPlayback() {
@@ -483,7 +498,8 @@ class EmbeddedPlayerViewModel(
     private fun handlePlaybackReady() {
         timeoutJob?.cancel()
         completionGuard.clearError()
-        val currentPhase = uiState.value.phase
+        val currentState = uiState.value
+        val currentPhase = currentState.phase
         if (currentPhase is PlayerPhase.Probing && !currentPhase.isInitial) {
             if (hasShownNowPlayingToast.compareAndSet(false, true)) {
                 val qualStr = if (currentPhase.link.quality > 0) " (${QualityDataHelper.formatQuality(currentPhase.link.quality)})" else ""
@@ -496,6 +512,10 @@ class EmbeddedPlayerViewModel(
             } else {
                 this
             }
+        }
+        val launch = currentState.launchData
+        if (launch != null && playerState.skipIntervals.value.isEmpty()) {
+            loadSkipIntervalsForLaunch(launch, durationSeconds = playerState.durationMs.value / 1000.0)
         }
     }
 
@@ -563,9 +583,8 @@ class EmbeddedPlayerViewModel(
         if (state.sleepTimerMode == "END_OF_EPISODE") {
             playerState.pause()
             updateState { copy(sleepTimerMode = "OFF", sleepTimerRemainingSec = null) }
-            NativePlayerBridge.safePostMessage("""{"type":"sync_sleep_timer","value":"off"}""")
-            NativePlayerBridge.safePostMessage("""{"type":"cancel_countdown"}""")
-            NativePlayerBridge.safePostMessage("""{"type":"show_toast","message":"Playback paused: Sleep timer reached end of episode"}""")
+            sendEffect(PlayerUiEffect.SyncSleepTimer("off"))
+            sendEffect(PlayerUiEffect.CancelCountdown)
             sendEffect(PlayerUiEffect.ShowToast("Playback paused: Sleep timer reached end of episode"))
             return
         }
@@ -579,7 +598,7 @@ class EmbeddedPlayerViewModel(
             if (limit > 0 && state.consecutiveAutoplayCount >= limit) {
                 playerState.pause()
                 updateState { copy(showInactivityPrompt = true, countdownToNextEpisode = null) }
-                NativePlayerBridge.safePostMessage("""{"type":"show_inactivity_prompt"}""")
+                sendEffect(PlayerUiEffect.ShowInactivityPrompt)
                 return
             }
             updateState { copy(consecutiveAutoplayCount = consecutiveAutoplayCount + 1) }
@@ -663,6 +682,8 @@ class EmbeddedPlayerViewModel(
         val next = PlayerStreamSelector.pickBestActiveLink(links, newFailed.keys, startPos)
 
         if (next != null) {
+            val failedGeneration = playbackGeneration
+            val failedAttempt = currentState.reloadNonce
             val failedLinkObj = links.find { it.url == failedUrl }
             val cleanReason = PlayerErrorDiagnostics.sanitizePlaybackErrorReason(reason)
             val rawName = failedLinkObj?.name?.trim() ?: "Source"
@@ -679,7 +700,11 @@ class EmbeddedPlayerViewModel(
             }
             viewModelScope.launch {
                 delay(1000L)
-                updatePhase(PlayerPhase.Probing(next, uiState.value.isScrapingLinks, isInitial = false), newFailed)
+                val latest = uiState.value
+                if (playbackGeneration != failedGeneration || latest.reloadNonce != failedAttempt ||
+                    latest.activeLink?.url != failedUrl || failedUrl !in latest.failedLinks
+                ) return@launch
+                updatePhase(PlayerPhase.Probing(next, latest.isScrapingLinks, isInitial = false), latest.failedLinks)
             }
         } else if (currentState.isScrapingLinks) {
             updatePhase(PlayerPhase.Scraping, newFailed)
@@ -712,16 +737,20 @@ class EmbeddedPlayerViewModel(
     }
 
     private fun handleLinkChange(url: String) {
-        linkRetries.clear()
         val currentState = uiState.value
         val link = currentState.launchData?.links?.find { it.url == url }
         if (link != null) {
+            linkRetries.clear()
+            playerState.pause()
             val qualStr = if (link.quality > 0) " (${QualityDataHelper.formatQuality(link.quality)})" else ""
             sendEffect(PlayerUiEffect.ShowToast("Switching to ${link.name}$qualStr..."))
             val currentPos = playerState.positionMs.value
             val startPos = if (currentPos > 0L) currentPos else currentState.launchData.startPositionMs
             updateState {
-                copy(launchData = launchData?.copy(startPositionMs = startPos))
+                copy(
+                    launchData = launchData?.copy(startPositionMs = startPos),
+                    reloadNonce = if (currentState.activeLink?.url == url) reloadNonce + 1 else reloadNonce,
+                )
             }
             updatePhase(PlayerPhase.Probing(link, currentState.isScrapingLinks, isInitial = false), emptyMap())
         }
@@ -1039,6 +1068,7 @@ class EmbeddedPlayerViewModel(
         timeoutJob?.cancel()
         scraper.cancelPreScrape()
 
+        resetRuntimeForNewEpisode()
         val isFinished = initialData.history.duration > 0 && initialData.history.position >= initialData.history.duration - 15
         val adjustedData = if (isFinished) {
             initialData.copy(
@@ -1064,6 +1094,7 @@ class EmbeddedPlayerViewModel(
         }
 
         updateState { copy(launchData = hydratedData, phase = PlayerPhase.Idle, failedLinks = emptyMap()) }
+        prepareEpisodeMetadataHelpers(hydratedData)
 
         viewModelScope.launch(Dispatchers.IO) {
             try {
@@ -1246,7 +1277,7 @@ class EmbeddedPlayerViewModel(
         countdownJob?.cancel()
         scrapeCoordinator.cancelAll()
         playerState.pause()
-        playerState.reset()
+        resetRuntimeForNewEpisode()
 
         val isOffline = currentData.history.apiName in listOf("Offline", "Local") || File(episode.data).exists()
         if (isOffline) {
@@ -1279,6 +1310,7 @@ class EmbeddedPlayerViewModel(
                         ),
                     )
                     resetCompletionGuard(newLaunchData)
+                    prepareEpisodeMetadataHelpers(newLaunchData)
                     updateState {
                         copy(
                             launchData = newLaunchData,
@@ -1366,6 +1398,7 @@ class EmbeddedPlayerViewModel(
                 history = newHistory,
             )
             resetCompletionGuard(newLaunchData)
+            prepareEpisodeMetadataHelpers(newLaunchData)
             updateState {
                 copy(
                     launchData = newLaunchData,
@@ -1536,5 +1569,46 @@ class EmbeddedPlayerViewModel(
             }
             sendEffect(PlayerUiEffect.ShowToast("No previous episode found"))
         }
+    }
+
+    private fun resetRuntimeForNewEpisode() {
+        playerState.reset()
+        com.lagradost.player.impl.proxy.LocalStreamProxyState.loadingStatus.value = null
+    }
+
+    private fun loadSkipIntervalsForLaunch(data: VideoLaunchData, durationSeconds: Double) {
+        val currentEp = uiState.value.episodes.find { it.data == data.history.episodeId }
+        val epNum = data.history.episode ?: currentEp?.episode ?: 1
+        val seasonNum = data.history.season ?: currentEp?.season ?: 1
+        val showTitle = data.history.showName.ifBlank { data.loadResponse?.name ?: data.title.orEmpty() }
+        val isOffline = data.history.apiName in listOf("Offline", "Local")
+        if (showTitle.isNotBlank() && !isOffline) {
+            playerState.loadSkipIntervals(
+                title = showTitle,
+                episode = epNum,
+                season = seasonNum,
+                durationSeconds = durationSeconds,
+            )
+        }
+    }
+
+    private fun prepareEpisodeMetadataHelpers(data: VideoLaunchData) {
+        loadSkipIntervalsForLaunch(data, durationSeconds = 0.0)
+        val currentEp = uiState.value.episodes.find { it.data == data.history.episodeId }
+        val season = data.history.season ?: currentEp?.season
+        val episode = data.history.episode ?: currentEp?.episode
+        val parentId = data.history.parentId
+        val episodeId = data.history.episodeId
+        val imdbId = parentId.takeIf { it.startsWith("tt", ignoreCase = true) }
+            ?: episodeId?.takeIf { it.startsWith("tt", ignoreCase = true) }?.substringBefore(":")
+        val displayTitle = data.title ?: data.history.showName
+        playerState.autoFetchSubtitles(
+            title = displayTitle,
+            parentId = parentId,
+            season = season,
+            episode = episode,
+            year = data.loadResponse?.year ?: data.resolvedYear,
+            imdbId = imdbId,
+        )
     }
 }

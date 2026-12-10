@@ -44,40 +44,32 @@ import com.lagradost.cloudstream3.desktop.profile.ProfileAvatar
 import com.lagradost.cloudstream3.desktop.ui.components.DesktopButton
 import com.lagradost.cloudstream3.desktop.ui.components.DesktopOutlinedButton
 import com.lagradost.cloudstream3.desktop.ui.components.FocusLayerBoundary
-import com.lagradost.cloudstream3.desktop.ui.components.PinCodeDialog
+import com.lagradost.cloudstream3.desktop.ui.components.ProfilePinDialogHost
 import com.lagradost.cloudstream3.desktop.ui.components.collectIsKeyboardFocusedAsState
 import com.lagradost.cloudstream3.desktop.ui.components.desktopFocusRing
 import com.lagradost.cloudstream3.desktop.ui.components.desktopInteractiveFocus
 import com.lagradost.cloudstream3.desktop.ui.components.handleEscapeKey
+import com.lagradost.cloudstream3.desktop.ui.components.rememberProfileViewModel
 import com.lagradost.cloudstream3.desktop.ui.screens.profile.contract.ProfileUiEffect
 import com.lagradost.cloudstream3.desktop.ui.screens.profile.contract.ProfileUiEvent
 
 @Composable
 fun ProfileSelectScreen(
-    viewModel: ProfileViewModel = remember { ProfileViewModel() },
+    viewModel: ProfileViewModel = rememberProfileViewModel(),
     onNavigateHome: () -> Unit,
 ) {
     val uiState by viewModel.uiState.collectAsState()
+    val navigateHome by rememberUpdatedState(onNavigateHome)
 
-    LaunchedEffect(viewModel.effectFlow) {
+    LaunchedEffect(viewModel) {
         viewModel.effectFlow.collect { effect ->
             when (effect) {
-                is ProfileUiEffect.NavigateHome -> onNavigateHome()
+                is ProfileUiEffect.NavigateHome -> navigateHome()
             }
         }
     }
 
-    // PIN Verification Modal with Discrete Boxes
-    PinCodeDialog(
-        show = uiState.pinPromptProfile != null,
-        profile = uiState.pinPromptProfile,
-        onDismiss = { viewModel.onEvent(ProfileUiEvent.OnDismissPinPrompt) },
-        onVerified = {
-            uiState.pinPromptProfile?.let { target ->
-                viewModel.onEvent(ProfileUiEvent.OnVerifyPin(target.pinCode ?: ""))
-            }
-        },
-    )
+    ProfilePinDialogHost(viewModel, uiState)
 
     AnimatedContent(
         targetState = Pair(uiState.isCreatingNew, uiState.editingProfile?.id),
@@ -153,12 +145,12 @@ fun ProfileSelectScreen(
                         ProfileCardItem(
                             profile = profile,
                             isManageMode = uiState.isManageMode,
-                            isActive = profile.id == uiState.activeProfile?.id,
+                            isActive = profile.id == uiState.activeProfile.id,
                             onClick = {
                                 if (uiState.isManageMode) {
                                     viewModel.onEvent(ProfileUiEvent.OnOpenEdit(profile))
                                 } else {
-                                    viewModel.onEvent(ProfileUiEvent.OnSelectProfile(profile))
+                                    viewModel.onEvent(ProfileUiEvent.OnSelectProfile(profile.id))
                                 }
                             },
                         )

@@ -7,7 +7,6 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.focusable
@@ -107,7 +106,6 @@ import androidx.compose.ui.unit.sp
 import com.lagradost.cloudstream3.desktop.ui.DesktopDimens
 import com.lagradost.cloudstream3.desktop.ui.LocalFullscreenController
 import com.lagradost.cloudstream3.desktop.ui.LocalRawScreenDensity
-import com.lagradost.cloudstream3.desktop.ui.components.AppToastManager
 import com.lagradost.cloudstream3.desktop.ui.components.DesktopButton
 import com.lagradost.cloudstream3.desktop.ui.components.DesktopDrilldownScaffold
 import com.lagradost.cloudstream3.desktop.ui.components.DesktopFilledTonalButton
@@ -117,13 +115,11 @@ import com.lagradost.cloudstream3.desktop.ui.components.DesktopOutlinedButton
 import com.lagradost.cloudstream3.desktop.ui.components.DesktopVerticalScrollbar
 import com.lagradost.cloudstream3.desktop.ui.components.FocusLayerBoundary
 import com.lagradost.cloudstream3.desktop.ui.components.LocalDesktopTheme
-import com.lagradost.cloudstream3.desktop.ui.components.ToastType
 import com.lagradost.cloudstream3.desktop.ui.components.desktopInteractiveFocus
 import com.lagradost.cloudstream3.desktop.ui.components.desktopTextInputFocus
 import com.lagradost.cloudstream3.desktop.ui.theme.AppearanceConfig
 import dev.chrisbanes.haze.HazeState
 import dev.chrisbanes.haze.hazeSource
-import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.launch
 import kotlin.math.abs
@@ -161,7 +157,6 @@ fun MangaReaderScreen(
     var isCompareOriginalHeld by remember { mutableStateOf(false) }
     var canvasDirectlyFocused by remember { mutableStateOf(false) }
     var stageViewportSize by remember { mutableStateOf(IntSize.Zero) }
-    var webtoonViewportSize by remember { mutableStateOf(IntSize.Zero) }
     var panOffset by remember { mutableStateOf(Offset.Zero) }
     var swipePreviewPx by remember { mutableFloatStateOf(0f) }
     var isCanvasMouseDragging by remember { mutableStateOf(false) }
@@ -247,11 +242,7 @@ fun MangaReaderScreen(
                     }
                 }
                 is MangaReaderUiEffect.ShowMessage -> {
-                    if (effect.isError) {
-                        AppToastManager.showToast(effect.message, ToastType.ERROR)
-                    } else {
-                        AppToastManager.showInfo(effect.message)
-                    }
+                    showMangaToast(effect.message, effect.isError)
                 }
             }
         }
@@ -281,33 +272,20 @@ fun MangaReaderScreen(
     LaunchedEffect(webtoonListState, activeWebtoonKey, webtoonScrollReadyKey) {
         val readyKey = activeWebtoonKey ?: return@LaunchedEffect
         if (webtoonScrollReadyKey != readyKey) return@LaunchedEffect
+        val chapterUrl = state.currentChapter.url
+        val pageCount = state.pages.size
         snapshotFlow {
-            val pages = state.pages
-            if (pages.isEmpty()) {
-                null
-            } else {
-                val lastIdx = pages.lastIndex
-                val layoutInfo = webtoonListState.layoutInfo
-                val lastVisiblePage = layoutInfo.visibleItemsInfo
-                    .lastOrNull { it.index < pages.size }
-                val hasScrolledFromTop =
-                    webtoonListState.firstVisibleItemIndex > 0 || webtoonListState.firstVisibleItemScrollOffset > 0
-                if (!webtoonListState.canScrollForward &&
-                    hasScrolledFromTop &&
-                    lastVisiblePage != null &&
-                    lastVisiblePage.index >= lastIdx
-                ) {
-                    lastIdx
-                } else {
-                    webtoonListState.firstVisibleItemIndex.coerceIn(0, lastIdx)
-                }
+            val visibleItems = webtoonListState.layoutInfo.visibleItemsInfo
+            if (visibleItems.isEmpty()) return@snapshotFlow null
+            val visible = visibleItems.mapNotNull { item ->
+                item.index.takeIf { it in 0 until pageCount }
             }
-        }
-            .filterNotNull()
-            .distinctUntilChanged()
-            .collect { visibleIdx ->
-                viewModel.onEvent(MangaReaderUiEvent.OnPageChanged(visibleIdx))
-            }
+            val firstIndex = webtoonListState.firstVisibleItemIndex
+            val hasScrolledFromTop = firstIndex > 0 || webtoonListState.firstVisibleItemScrollOffset > 0
+            val reachedEnd = !webtoonListState.canScrollForward && hasScrolledFromTop && pageCount - 1 in visible
+            val focused = if (reachedEnd) pageCount - 1 else firstIndex.coerceIn(0, pageCount - 1)
+            MangaReaderUiEvent.OnWebtoonViewportChanged(chapterUrl, focused, visible)
+        }.filterNotNull().collect(viewModel::onEvent)
     }
 
     val canvasBackground = when (state.backdrop) {
@@ -438,14 +416,14 @@ fun MangaReaderScreen(
         val modes = MangaReadingMode.entries
         val next = modes[(modes.indexOf(state.readingMode) + 1) % modes.size]
         viewModel.onEvent(MangaReaderUiEvent.OnSetReadingMode(next))
-        AppToastManager.showInfo("Mode: ${next.label}")
+        showMangaToast("Mode: ${next.label}", isError = false)
     }
 
     fun cycleFitMode() {
         val fits = MangaPageFitMode.entries
         val next = fits[(fits.indexOf(state.fitMode) + 1) % fits.size]
         viewModel.onEvent(MangaReaderUiEvent.OnSetFitMode(next))
-        AppToastManager.showInfo("Fit: ${next.label}")
+        showMangaToast("Fit: ${next.label}", isError = false)
     }
 
     DesktopDrilldownScaffold(
@@ -856,7 +834,6 @@ fun MangaReaderScreen(
                         modifier = Modifier
                             .fillMaxSize()
                             .clipToBounds()
-                            .onSizeChanged { webtoonViewportSize = it }
                             .pointerInput(state.zoomScale) {
                                 awaitPointerEventScope {
                                     while (true) {
@@ -936,9 +913,6 @@ fun MangaReaderScreen(
                                     },
                             ) {
                                 items(state.pages, key = { "${state.currentChapter.url}_${it.index}" }) { pageState ->
-                                    LaunchedEffect(state.currentChapter.url, pageState.index) {
-                                        viewModel.ensurePageLoaded(pageState.index)
-                                    }
                                     val webtoonPageModifier = if (
                                         state.displayFilter.capWebtoonUpscale &&
                                         state.zoomScale <= 1.02f &&
@@ -991,12 +965,6 @@ fun MangaReaderScreen(
                     } else {
                         listOf(state.currentPageIndex)
                     }
-                    LaunchedEffect(state.currentChapter.url, state.currentPageIndex, state.readingMode) {
-                        activeIndices.forEach { idx ->
-                            viewModel.ensurePageLoaded(idx)
-                        }
-                    }
-
                     val currentZoom by rememberUpdatedState(state.zoomScale)
                     val currentFitMode by rememberUpdatedState(state.fitMode)
                     val currentReadingMode by rememberUpdatedState(state.readingMode)
@@ -1531,9 +1499,14 @@ fun MangaReaderScreen(
                     ),
             ) {
                 ReaderChapterDrawer(
-                    chaptersAscending = state.chaptersAscending,
+                    totalChapters = state.chaptersAscending.size,
+                    chapters = state.filteredDrawerChapters,
                     currentChapterUrl = state.currentChapter.url,
+                    sortDescending = state.chapterDrawerSortDescending,
+                    filterQuery = state.chapterDrawerFilterQuery,
                     hazeState = hudHazeState,
+                    onToggleSort = { viewModel.onEvent(MangaReaderUiEvent.OnToggleChapterDrawerSort) },
+                    onFilterQueryChange = { viewModel.onEvent(MangaReaderUiEvent.OnChapterDrawerFilterChange(it)) },
                     onSelectChapter = { ch -> viewModel.onEvent(MangaReaderUiEvent.OnOpenChapter(ch)) },
                     onClose = { viewModel.onEvent(MangaReaderUiEvent.OnSetChapterDrawerOpen(false)) },
                 )
@@ -1578,421 +1551,5 @@ fun MangaReaderScreen(
                 )
             }
         }
-    }
-}
-
-@Composable
-private fun ReaderPageItem(
-    pageState: MangaReaderPageState,
-    onRetry: () -> Unit,
-    fitMode: MangaPageFitMode,
-    displayFilter: MangaDisplayFilterConfig,
-    compareOriginal: Boolean = false,
-    extraScaleFactor: Float = 1.0f,
-    allowRuntimeShader: Boolean = true,
-    modifier: Modifier = Modifier,
-) {
-    val theme = LocalDesktopTheme.current
-    val bmp = pageState.bitmap
-    val contentScale = when (fitMode) {
-        MangaPageFitMode.FIT_HEIGHT -> ContentScale.Fit
-        MangaPageFitMode.FIT_WIDTH -> ContentScale.FillWidth
-        MangaPageFitMode.ORIGINAL -> ContentScale.Fit
-    }
-    when {
-        bmp != null -> {
-            val painter = rememberMangaPagePainter(
-                bitmap = bmp,
-                displayFilter = displayFilter,
-                compareOriginal = compareOriginal,
-                extraScaleFactor = extraScaleFactor,
-                allowRuntimeShader = allowRuntimeShader,
-            )
-            Image(
-                painter = painter,
-                contentDescription = "Page ${pageState.index + 1}",
-                contentScale = contentScale,
-                modifier = modifier,
-            )
-        }
-        pageState.errorMessage != null -> {
-            Surface(
-                shape = RoundedCornerShape(12.dp),
-                color = theme.SurfaceCard.copy(alpha = 0.78f),
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.25f)),
-                modifier = modifier.height(320.dp),
-            ) {
-                Box(Modifier.fillMaxSize().padding(18.dp), contentAlignment = Alignment.Center) {
-                    Column(
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(10.dp),
-                    ) {
-                        Text(
-                            text = "Page ${pageState.index + 1} failed: ${pageState.errorMessage}",
-                            fontSize = 12.sp,
-                            color = theme.TextMuted,
-                            textAlign = TextAlign.Center,
-                        )
-                        DesktopButton(onClick = onRetry, modifier = Modifier.height(36.dp)) {
-                            Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(15.dp))
-                            Spacer(Modifier.width(6.dp))
-                            Text("Retry Page")
-                        }
-                    }
-                }
-            }
-        }
-        else -> {
-            val placeholderModifier = if (fitMode == MangaPageFitMode.FIT_HEIGHT) {
-                modifier.height(520.dp)
-            } else {
-                modifier.aspectRatio(0.70f)
-            }
-            Surface(
-                shape = RoundedCornerShape(8.dp),
-                color = theme.SurfaceCard.copy(alpha = 0.38f),
-                modifier = placeholderModifier,
-            ) {
-                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    Column(
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        CircularProgressIndicator(modifier = Modifier.size(28.dp), strokeWidth = 2.5.dp)
-                        Text("Loading page ${pageState.index + 1}...", fontSize = 11.sp, color = theme.TextMuted)
-                    }
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun ChapterCompletionCard(
-    currentChapter: com.lagradost.mihon.ipc.MihonChapterDto,
-    previousChapter: com.lagradost.mihon.ipc.MihonChapterDto?,
-    nextChapter: com.lagradost.mihon.ipc.MihonChapterDto?,
-    onPreviousChapter: () -> Unit,
-    onNextChapter: () -> Unit,
-    onOpenChapters: () -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    val theme = LocalDesktopTheme.current
-    Surface(
-        shape = RoundedCornerShape(16.dp),
-        color = theme.SurfaceCard.copy(alpha = 0.88f),
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.28f)),
-        modifier = modifier,
-    ) {
-        Column(
-            modifier = Modifier.fillMaxWidth().padding(22.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-            Text(
-                text = "Finished: ${currentChapter.name}",
-                fontSize = 15.sp,
-                fontWeight = FontWeight.SemiBold,
-                textAlign = TextAlign.Center,
-            )
-            if (nextChapter != null) {
-                Text(
-                    text = "Up Next: ${nextChapter.name}",
-                    fontSize = 12.sp,
-                    color = theme.TextMuted,
-                    textAlign = TextAlign.Center,
-                )
-            } else {
-                Text(
-                    text = "You've reached the latest available chapter.",
-                    fontSize = 12.sp,
-                    color = theme.TextMuted,
-                    textAlign = TextAlign.Center,
-                )
-            }
-            Row(
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                if (previousChapter != null) {
-                    DesktopOutlinedButton(onClick = onPreviousChapter, modifier = Modifier.height(38.dp)) {
-                        Icon(Icons.AutoMirrored.Filled.NavigateBefore, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Text("Previous Chapter", fontSize = 12.sp)
-                    }
-                }
-                DesktopOutlinedButton(onClick = onOpenChapters, modifier = Modifier.height(38.dp)) {
-                    Text("All Chapters", fontSize = 12.sp)
-                }
-                if (nextChapter != null) {
-                    DesktopButton(onClick = onNextChapter, modifier = Modifier.height(38.dp)) {
-                        Text("Next Chapter", fontSize = 12.sp)
-                        Spacer(Modifier.width(4.dp))
-                        Icon(Icons.AutoMirrored.Filled.NavigateNext, contentDescription = null, modifier = Modifier.size(16.dp))
-                    }
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun ReaderChapterDrawer(
-    chaptersAscending: List<com.lagradost.mihon.ipc.MihonChapterDto>,
-    currentChapterUrl: String,
-    hazeState: HazeState?,
-    onSelectChapter: (com.lagradost.mihon.ipc.MihonChapterDto) -> Unit,
-    onClose: () -> Unit,
-) {
-    val theme = LocalDesktopTheme.current
-    var sortDescending by remember { mutableStateOf(true) }
-    var filterQuery by remember { mutableStateOf("") }
-    val drawerListState = rememberLazyListState()
-    val filterFocusRequester = remember { FocusRequester() }
-
-    val displayChapters = remember(chaptersAscending, sortDescending, filterQuery) {
-        val base = if (sortDescending) chaptersAscending.asReversed() else chaptersAscending
-        if (filterQuery.isBlank()) {
-            base
-        } else {
-            val q = filterQuery.trim()
-            base.filter { it.name.contains(q, ignoreCase = true) }
-        }
-    }
-
-    LaunchedEffect(currentChapterUrl, sortDescending) {
-        if (filterQuery.isBlank()) {
-            val idx = displayChapters.indexOfFirst { it.url == currentChapterUrl }
-            if (idx >= 0) {
-                drawerListState.scrollToItem((idx - 2).coerceAtLeast(0))
-            }
-        }
-    }
-
-    FocusLayerBoundary(
-        active = true,
-        trapFocus = true,
-        restoreFocus = false,
-        initialFocusRequester = filterFocusRequester,
-        requestFocusWhenActive = true,
-    ) {
-        ReaderGlassContainer(
-            shape = RoundedCornerShape(18.dp),
-            hazeState = hazeState,
-            modifier = Modifier.width(340.dp).fillMaxHeight(),
-        ) {
-            Column(modifier = Modifier.fillMaxSize().padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text(
-                        text = "Chapters (${chaptersAscending.size})",
-                        fontSize = 15.sp,
-                        fontWeight = FontWeight.Bold,
-                    )
-                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
-                        DesktopIconButton(onClick = { sortDescending = !sortDescending }, modifier = Modifier.size(32.dp)) {
-                            Icon(Icons.Default.SwapVert, contentDescription = "Toggle chapter order", modifier = Modifier.size(16.dp))
-                        }
-                        DesktopIconButton(onClick = onClose, modifier = Modifier.size(32.dp)) {
-                            Icon(Icons.Default.Close, contentDescription = "Close drawer", modifier = Modifier.size(16.dp))
-                        }
-                    }
-                }
-
-                OutlinedTextField(
-                    value = filterQuery,
-                    onValueChange = { filterQuery = it },
-                    placeholder = { Text("Filter chapters... (Enter opens match)", fontSize = 12.sp) },
-                    singleLine = true,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .focusRequester(filterFocusRequester)
-                        .desktopTextInputFocus(
-                            shape = RoundedCornerShape(8.dp),
-                            singleLine = true,
-                            onEscapeExit = {
-                                onClose()
-                                true
-                            },
-                        )
-                        .onPreviewKeyEvent { keyEvent ->
-                            if (keyEvent.type == KeyEventType.KeyDown &&
-                                (keyEvent.key == Key.Enter || keyEvent.key == Key.NumPadEnter) &&
-                                (filterQuery.isNotBlank() || displayChapters.size == 1)
-                            ) {
-                                val topMatch = displayChapters.firstOrNull()
-                                if (topMatch != null) {
-                                    onSelectChapter(topMatch)
-                                    true
-                                } else {
-                                    false
-                                }
-                            } else {
-                                false
-                            }
-                        },
-                )
-
-                Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
-                    LazyColumn(
-                        state = drawerListState,
-                        contentPadding = PaddingValues(end = 12.dp, bottom = 8.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp),
-                        modifier = Modifier.fillMaxSize(),
-                    ) {
-                        items(displayChapters, key = { it.url }) { ch ->
-                            val isActive = ch.url == currentChapterUrl
-                            val itemInteraction = remember(ch.url) { MutableInteractionSource() }
-                            val itemShape = RoundedCornerShape(10.dp)
-                            Surface(
-                                shape = itemShape,
-                                color = if (isActive) {
-                                    MaterialTheme.colorScheme.primary.copy(alpha = 0.18f)
-                                } else {
-                                    theme.SurfaceElevated.copy(alpha = 0.55f)
-                                },
-                                border = BorderStroke(
-                                    1.dp,
-                                    if (isActive) MaterialTheme.colorScheme.primary.copy(alpha = 0.50f) else Color.Transparent,
-                                ),
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clip(itemShape)
-                                    .desktopInteractiveFocus(interactionSource = itemInteraction, shape = itemShape)
-                                    .clickable(
-                                        interactionSource = itemInteraction,
-                                        indication = null,
-                                    ) { onSelectChapter(ch) },
-                            ) {
-                                Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp)) {
-                                    Text(
-                                        text = ch.name,
-                                        fontSize = 12.sp,
-                                        fontWeight = if (isActive) FontWeight.Bold else FontWeight.Medium,
-                                        color = if (isActive) MaterialTheme.colorScheme.primary else theme.TextPrimary,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
-                                    ch.scanlator?.takeIf { it.isNotBlank() }?.let { scanlator ->
-                                        Text(
-                                            text = scanlator,
-                                            fontSize = 10.sp,
-                                            color = theme.TextMuted,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                        )
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    DesktopVerticalScrollbar(
-                        listState = drawerListState,
-                        modifier = Modifier.align(Alignment.CenterEnd).fillMaxHeight(),
-                    )
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun ReaderShortcutsOverlay(
-    onClose: () -> Unit,
-) {
-    val theme = LocalDesktopTheme.current
-    val closeFocusRequester = remember { FocusRequester() }
-    FocusLayerBoundary(
-        active = true,
-        trapFocus = true,
-        restoreFocus = false,
-        initialFocusRequester = closeFocusRequester,
-        requestFocusWhenActive = true,
-    ) {
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .background(Color.Black.copy(alpha = 0.55f))
-                .clickable(interactionSource = null, indication = null, onClick = onClose),
-            contentAlignment = Alignment.Center,
-        ) {
-            Surface(
-                shape = RoundedCornerShape(18.dp),
-                color = theme.SurfaceCard.copy(alpha = 0.96f),
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f)),
-                modifier = Modifier
-                    .widthIn(min = 440.dp, max = 590.dp)
-                    .padding(24.dp)
-                    .clickable(interactionSource = null, indication = null) {},
-            ) {
-                Column(modifier = Modifier.padding(22.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Text("Reader Controls & Shortcuts", fontSize = 16.sp, fontWeight = FontWeight.Bold)
-                        DesktopIconButton(
-                            onClick = onClose,
-                            modifier = Modifier.size(32.dp).focusRequester(closeFocusRequester),
-                        ) {
-                            Icon(Icons.Default.Close, contentDescription = "Close", modifier = Modifier.size(16.dp))
-                        }
-                    }
-                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.25f))
-
-                    Text("Mouse Controls", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.primary)
-                    ShortcutRow("Mouse Wheel", "Scroll, pan zoomed page, or turn pages")
-                    ShortcutRow("Shift + Mouse Wheel", "Scroll horizontally or turn L/R pages")
-                    ShortcutRow("Ctrl + Mouse Wheel", "Zoom toward cursor smoothly")
-                    ShortcutRow("Left / Right Edge Click", "Turn pages in Paged/Spread modes (respects RTL)")
-                    ShortcutRow("Left Drag", "Scroll (Webtoon), pan zoomed page, or swipe to turn")
-                    ShortcutRow("Double Click", "Zoom toggle (anchored in Paged / center in Webtoon)")
-                    ShortcutRow("Right / Middle Click", "Toggle reader HUD / Toggle fullscreen")
-                    ShortcutRow("Mouse Back / Forward", "Close overlay or exit reader / Next page")
-
-                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.25f))
-
-                    Text("Keyboard Bindings", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.primary)
-                    ShortcutRow("Arrows / WASD", "Pan zoomed page, scroll, or turn pages (RTL-aware)")
-                    ShortcutRow("Space / PgUp / PgDn", "Step viewport or turn page (Shift+Space = Back)")
-                    ShortcutRow("N / ] / Ctrl+Right", "Next chapter")
-                    ShortcutRow("P / [ / Ctrl+Left", "Previous chapter")
-                    ShortcutRow("Home / End", "First / last page")
-                    ShortcutRow("+ / - / 0", "Zoom in / out / reset 100%")
-                    ShortcutRow("M / V / H / C / T / F", "Mode / Fit / HUD / Chapters / Filters / Fullscreen")
-                    ShortcutRow("R / ? / F1 / Esc", "Reload chapter / Help / Close overlay or back")
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun ShortcutRow(
-    keys: String,
-    action: String,
-) {
-    val theme = LocalDesktopTheme.current
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.SpaceBetween,
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Text(
-            text = keys,
-            fontSize = 11.sp,
-            fontWeight = FontWeight.SemiBold,
-            color = theme.TextPrimary,
-            modifier = Modifier.width(175.dp),
-        )
-        Text(
-            text = action,
-            fontSize = 11.sp,
-            color = theme.TextMuted,
-            modifier = Modifier.weight(1f),
-        )
     }
 }

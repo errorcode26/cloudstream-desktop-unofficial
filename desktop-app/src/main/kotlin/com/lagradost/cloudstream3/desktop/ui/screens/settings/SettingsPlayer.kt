@@ -14,12 +14,10 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import com.lagradost.cloudstream3.desktop.domain.tracking.repository.TrackingRepository
 import com.lagradost.cloudstream3.desktop.player.PlayerConfig
+import com.lagradost.cloudstream3.desktop.ui.screens.settings.contract.SettingsUiEvent
 import com.lagradost.common.platform.PlatformPaths
 import com.lagradost.common.storage.DesktopDataStore
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.launch
 import java.io.File
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -36,8 +34,7 @@ fun SettingsPlayerHubScreen(
     val hwdec = uiState.stringSettings[PlayerConfig.PREF_HWDEC] ?: "auto-safe"
     val gpuApi = uiState.stringSettings[PlayerConfig.PREF_GPU_API] ?: "d3d11"
     val voDriver = uiState.stringSettings[PlayerConfig.PREF_VO_DRIVER] ?: "gpu"
-    val ambientMode = uiState.booleanSettings[PlayerConfig.PREF_AMBIENT_MODE]
-        ?: remember { DesktopDataStore.getKey<Boolean>(PlayerConfig.PREF_AMBIENT_MODE) ?: false }
+    val ambientMode = uiState.booleanSettings[PlayerConfig.PREF_AMBIENT_MODE] ?: false
     val hwdecBadge = when {
         ambientMode || voDriver == "gpu-next" -> "libplacebo • GPU"
         gpuApi == "opengl" -> "OpenGL • GPU"
@@ -456,7 +453,6 @@ fun SettingsPlayerRenderingScreen(viewModel: SettingsViewModel) {
 @Composable
 fun SettingsPlayerAutoPlayScreen(
     viewModel: SettingsViewModel,
-    trackingRepo: TrackingRepository = com.lagradost.cloudstream3.desktop.di.AppContainerHolder.container.trackingRepository,
 ) {
     val uiState by viewModel.uiState.collectAsState()
     val skipEnabled = uiState.booleanSettings[PlayerConfig.PREF_ENABLE_SKIP_INTERVALS] ?: true
@@ -546,16 +542,10 @@ fun SettingsPlayerAutoPlayScreen(
             )
         }
 
-        val trackerSettingsVersion by trackingRepo.settingsVersion.collectAsState()
-        val trackerAccounts by com.lagradost.cloudstream3.syncproviders.AccountManager.accountsFlow.collectAsState()
-        val trackerScope = rememberCoroutineScope()
-        val registeredTrackers = remember { com.lagradost.cloudstream3.desktop.tracking.TrackerRegistry.all() }
-        val anyAutoTrackEnabled = remember(trackerSettingsVersion) {
-            registeredTrackers.any { trackingRepo.isAutoSyncEnabled(it.id) }
-        }
-        val thresholdPct = remember(trackerSettingsVersion) {
-            trackingRepo.getAutoSyncThresholdPercent()
-        }
+        val trackerSettings = uiState.trackerSettings
+        val registeredTrackers = trackerSettings.trackers
+        val thresholdPct = trackerSettings.thresholdPercent
+        val profileId = trackerSettings.profileId
 
         SettingsGroupCard(title = "Tracker Progress Auto-Sync") {
             Text(
@@ -566,10 +556,8 @@ fun SettingsPlayerAutoPlayScreen(
             )
 
             registeredTrackers.forEach { tracker ->
-                val isConnected = trackerAccounts[tracker.id]?.firstOrNull()?.token?.accessToken?.isNotBlank() == true
-                val isEnabled = remember(trackerSettingsVersion, tracker.id) {
-                    trackingRepo.isAutoSyncEnabled(tracker.id)
-                }
+                val isConnected = uiState.accounts[tracker.id]?.firstOrNull()?.token?.accessToken?.isNotBlank() == true
+                val isEnabled = tracker.autoTrack
                 HorizontalDivider(
                     color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.28f),
                     modifier = Modifier.padding(vertical = 4.dp),
@@ -609,8 +597,8 @@ fun SettingsPlayerAutoPlayScreen(
                     Switch(
                         checked = isEnabled,
                         onCheckedChange = { enabled ->
-                            trackerScope.launch(Dispatchers.IO) {
-                                trackingRepo.setAutoSyncEnabled(enabled, tracker.id)
+                            if (profileId != null) {
+                                viewModel.onEvent(SettingsUiEvent.SetTrackerAutoSync(profileId, tracker.id, enabled))
                             }
                         },
                         modifier = Modifier.testTag("settings_autoplay_auto_track_${tracker.id}"),
@@ -622,7 +610,7 @@ fun SettingsPlayerAutoPlayScreen(
                 }
             }
 
-            if (anyAutoTrackEnabled) {
+            if (registeredTrackers.any { it.autoTrack }) {
                 HorizontalDivider(
                     color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f),
                     modifier = Modifier.padding(vertical = 4.dp),
@@ -637,10 +625,9 @@ fun SettingsPlayerAutoPlayScreen(
                     ),
                     currentValue = thresholdPct.toString(),
                     onSelectionChanged = { valStr ->
-                        valStr.toIntOrNull()?.let { pct ->
-                            trackerScope.launch(Dispatchers.IO) {
-                                trackingRepo.setAutoSyncThresholdPercent(pct)
-                            }
+                        val percent = valStr.toIntOrNull()
+                        if (profileId != null && percent != null) {
+                            viewModel.onEvent(SettingsUiEvent.SetTrackerThreshold(profileId, percent))
                         }
                     },
                 )

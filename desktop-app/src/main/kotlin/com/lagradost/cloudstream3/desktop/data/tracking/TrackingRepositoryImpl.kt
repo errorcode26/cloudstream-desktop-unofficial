@@ -31,6 +31,10 @@ class TrackingRepositoryImpl : TrackingRepository {
     private val _settingsVersion = MutableStateFlow(0L)
     override val settingsVersion: StateFlow<Long> = _settingsVersion.asStateFlow()
 
+    override fun invalidateSettings() {
+        _settingsVersion.update { it + 1L }
+    }
+
     override fun getAccountsForProvider(idPrefix: String): Array<AuthData>? {
         return AccountManager.cachedAccounts[idPrefix] ?: AccountManager.accounts(idPrefix)
     }
@@ -39,29 +43,30 @@ class TrackingRepositoryImpl : TrackingRepository {
         AccountManager.updateAccounts(idPrefix, accounts)
     }
 
-    override fun isAutoSyncEnabled(trackerId: String): Boolean {
+    override fun isAutoSyncEnabled(trackerId: String, profileId: Int?): Boolean {
         val key = settingsKey(trackerId, DesktopTrackerStore.KEY_TRACKER_ANILIST_AUTO_SYNC)
-        return DesktopDataStore.getProfileKey<Boolean>(key) ?: false
+        return DesktopDataStore.getProfileKey<Boolean>(key, profileId ?: DesktopDataStore.activeProfileId) ?: false
     }
 
-    override suspend fun setAutoSyncEnabled(enabled: Boolean, trackerId: String) {
+    override suspend fun setAutoSyncEnabled(enabled: Boolean, trackerId: String, profileId: Int?) {
+        val targetProfile = profileId ?: DesktopDataStore.activeProfileId
         withContext(Dispatchers.IO) {
             val key = settingsKey(trackerId, DesktopTrackerStore.KEY_TRACKER_ANILIST_AUTO_SYNC)
-            DesktopDataStore.setProfileKey(key, enabled)
-            _settingsVersion.update { it + 1L }
+            DesktopDataStore.setProfileKey(key, enabled, targetProfile)
+            invalidateSettings()
         }
     }
 
-    override fun getBindPolicy(trackerId: String): TrackerBindPolicy {
+    override fun getBindPolicy(trackerId: String, profileId: Int?): TrackerBindPolicy {
         val key = settingsKey(trackerId, DesktopTrackerStore.KEY_TRACKER_ANILIST_BIND_POLICY)
-        return TrackerBindPolicy.fromString(DesktopDataStore.getProfileKey<String>(key))
+        return TrackerBindPolicy.fromString(DesktopDataStore.getProfileKey<String>(key, profileId ?: DesktopDataStore.activeProfileId))
     }
 
     override suspend fun setBindPolicy(policy: TrackerBindPolicy, trackerId: String) {
         withContext(Dispatchers.IO) {
             val key = settingsKey(trackerId, DesktopTrackerStore.KEY_TRACKER_ANILIST_BIND_POLICY)
             DesktopDataStore.setProfileKey(key, policy.name)
-            _settingsVersion.update { it + 1L }
+            invalidateSettings()
         }
     }
 
@@ -74,27 +79,31 @@ class TrackingRepositoryImpl : TrackingRepository {
         withContext(Dispatchers.IO) {
             val key = settingsKey(trackerId, DesktopTrackerStore.KEY_TRACKER_ANILIST_CONFIRM_BEFORE_SYNC)
             DesktopDataStore.setProfileKey(key, enabled)
-            _settingsVersion.update { it + 1L }
+            invalidateSettings()
         }
     }
 
-    override fun getAutoSyncThresholdPercent(): Int {
-        val stored = DesktopDataStore.getProfileKey<Int>(DesktopTrackerStore.KEY_TRACKER_AUTO_SYNC_THRESHOLD)
+    override fun getAutoSyncThresholdPercent(profileId: Int?): Int {
+        val stored = DesktopDataStore.getProfileKey<Int>(
+            DesktopTrackerStore.KEY_TRACKER_AUTO_SYNC_THRESHOLD,
+            profileId ?: DesktopDataStore.activeProfileId,
+        )
         return when (stored) {
             80, 85, 90 -> stored
             else -> 80
         }
     }
 
-    override suspend fun setAutoSyncThresholdPercent(percent: Int) {
+    override suspend fun setAutoSyncThresholdPercent(percent: Int, profileId: Int?) {
+        val targetProfile = profileId ?: DesktopDataStore.activeProfileId
         withContext(Dispatchers.IO) {
             val sanitized = when {
                 percent <= 82 -> 80
                 percent <= 87 -> 85
                 else -> 90
             }
-            DesktopDataStore.setProfileKey(DesktopTrackerStore.KEY_TRACKER_AUTO_SYNC_THRESHOLD, sanitized)
-            _settingsVersion.update { it + 1L }
+            DesktopDataStore.setProfileKey(DesktopTrackerStore.KEY_TRACKER_AUTO_SYNC_THRESHOLD, sanitized, targetProfile)
+            invalidateSettings()
         }
     }
 

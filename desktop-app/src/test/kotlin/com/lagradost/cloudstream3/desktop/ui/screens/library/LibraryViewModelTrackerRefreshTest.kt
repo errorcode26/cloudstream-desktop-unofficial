@@ -49,6 +49,8 @@ import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
 import java.io.File
 import java.nio.file.Files
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.test.assertEquals
@@ -205,6 +207,55 @@ class LibraryViewModelTrackerRefreshTest {
         awaitCondition { displayedScore() == 0 }
         assertEquals(2, otherListReads.get())
         assertTrue(movieReads.get() >= 5)
+    }
+
+    @Test
+    fun `leaving a tracker clears its pending refresh and returning loads the tracker again`() = runBlocking {
+        val firstRequestStarted = AtomicBoolean(false)
+        val releaseFirstRequest = CountDownLatch(1)
+        server!!.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                val path = request.requestUrl?.encodedPath
+                return when (path) {
+                    "/simkl/sync/activities" -> {
+                        if (firstRequestStarted.compareAndSet(false, true)) {
+                            releaseFirstRequest.await(10, TimeUnit.SECONDS)
+                            return MockResponse().setResponseCode(500)
+                        }
+                        MockResponse().setBody(
+                            """{"anime":{"all":"2026-11-20T00:00:00Z"},"tv_shows":{"all":"2026-11-20T00:00:00Z"},"movies":{"all":"2026-11-20T00:00:00Z"}}""",
+                        )
+                    }
+                    "/simkl/sync/all-items/anime", "/simkl/sync/all-items/shows", "/simkl/sync/all-items/movies" -> {
+                        MockResponse().setBody("""{"${path.substringAfterLast('/')}":[]}""")
+                    }
+                    else -> MockResponse().setResponseCode(404)
+                }
+            }
+        }
+        val auth = AuthData(user = AuthUser(id = 10, name = "Test User"), token = AuthToken(accessToken = "test"))
+        repository.updateAccounts(TrackerIds.SIMKL, arrayOf(auth))
+        val vm = createViewModel()
+        val section = LibrarySection.Tracker(TrackerIds.SIMKL)
+
+        try {
+            vm.onEvent(LibraryUiEvent.OnSelectSection(section))
+            awaitCondition { firstRequestStarted.get() }
+            assertTrue(vm.uiState.value.isLoadingTrackers)
+
+            vm.onEvent(LibraryUiEvent.OnSelectSection(LibrarySection.LocalBookmarks))
+            assertEquals(LibrarySection.LocalBookmarks, vm.uiState.value.selectedSection)
+            assertEquals(false, vm.uiState.value.isLoadingTrackers)
+            assertNull(vm.uiState.value.trackersError)
+        } finally {
+            releaseFirstRequest.countDown()
+        }
+
+        vm.onEvent(LibraryUiEvent.OnSelectSection(section))
+        awaitCondition { vm.uiState.value.trackerEntriesByProvider.containsKey(TrackerIds.SIMKL) }
+        assertEquals(section, vm.uiState.value.selectedSection)
+        assertEquals(false, vm.uiState.value.isLoadingTrackers)
+        assertNull(vm.uiState.value.trackersError)
     }
 
     @Test

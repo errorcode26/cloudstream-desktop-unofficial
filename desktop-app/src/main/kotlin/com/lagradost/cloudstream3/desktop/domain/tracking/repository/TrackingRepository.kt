@@ -13,21 +13,22 @@ interface TrackingRepository {
     val bindingsVersion: StateFlow<Long>
     val auditVersion: StateFlow<Long>
     val settingsVersion: StateFlow<Long>
+    fun invalidateSettings() {}
 
     fun getAccountsForProvider(idPrefix: String): Array<AuthData>?
     fun updateAccounts(idPrefix: String, accounts: Array<AuthData>)
 
-    fun isAutoSyncEnabled(trackerId: String = TrackerIds.ANILIST): Boolean
-    suspend fun setAutoSyncEnabled(enabled: Boolean, trackerId: String = TrackerIds.ANILIST)
+    fun isAutoSyncEnabled(trackerId: String = TrackerIds.ANILIST, profileId: Int? = null): Boolean
+    suspend fun setAutoSyncEnabled(enabled: Boolean, trackerId: String = TrackerIds.ANILIST, profileId: Int? = null)
 
-    fun getBindPolicy(trackerId: String = TrackerIds.ANILIST): TrackerBindPolicy
+    fun getBindPolicy(trackerId: String = TrackerIds.ANILIST, profileId: Int? = null): TrackerBindPolicy
     suspend fun setBindPolicy(policy: TrackerBindPolicy, trackerId: String = TrackerIds.ANILIST)
 
     fun isConfirmBeforeSync(trackerId: String = TrackerIds.ANILIST): Boolean
     suspend fun setConfirmBeforeSync(enabled: Boolean, trackerId: String = TrackerIds.ANILIST)
 
-    fun getAutoSyncThresholdPercent(): Int = 80
-    suspend fun setAutoSyncThresholdPercent(percent: Int) {}
+    fun getAutoSyncThresholdPercent(profileId: Int? = null): Int = 80
+    suspend fun setAutoSyncThresholdPercent(percent: Int, profileId: Int? = null) {}
 
     suspend fun getBinding(
         showKey: String,

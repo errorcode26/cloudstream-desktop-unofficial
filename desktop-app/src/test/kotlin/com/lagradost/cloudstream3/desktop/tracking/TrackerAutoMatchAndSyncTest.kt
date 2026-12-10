@@ -295,9 +295,9 @@ private class TestAutoTrackingRepository : TrackingRepository {
         _accounts.value = _accounts.value + (idPrefix to accounts)
     }
 
-    override fun isAutoSyncEnabled(trackerId: String): Boolean = true
-    override suspend fun setAutoSyncEnabled(enabled: Boolean, trackerId: String) {}
-    override fun getBindPolicy(trackerId: String): TrackerBindPolicy = TrackerBindPolicy.STRICT_AUTO_AND_PINNED
+    override fun isAutoSyncEnabled(trackerId: String, profileId: Int?): Boolean = true
+    override suspend fun setAutoSyncEnabled(enabled: Boolean, trackerId: String, profileId: Int?) {}
+    override fun getBindPolicy(trackerId: String, profileId: Int?): TrackerBindPolicy = TrackerBindPolicy.STRICT_AUTO_AND_PINNED
     override suspend fun setBindPolicy(policy: TrackerBindPolicy, trackerId: String) {}
     override fun isConfirmBeforeSync(trackerId: String): Boolean = false
     override suspend fun setConfirmBeforeSync(enabled: Boolean, trackerId: String) {}

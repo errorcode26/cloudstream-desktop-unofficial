@@ -12,6 +12,7 @@ import androidx.compose.material3.Checkbox
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -29,6 +30,7 @@ import com.lagradost.common.storage.DesktopDataStore
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.awt.Desktop
 import java.awt.Toolkit
 import java.awt.datatransfer.StringSelection
@@ -156,19 +158,23 @@ object ExternalLinkHandler {
     }
 
     fun openOrPrompt(url: String, onPromptNeeded: (String) -> Unit) {
-        if (!isExternalBrowserAllowed()) {
-            AppLogger.i("ExternalLinkHandler", "External browser toggle is OFF. Ignored link click: $url")
-            return
-        }
-
-        if (isDontAskEnabled()) {
-            if (isIsolatedBrowserEnabled()) {
-                launchStandaloneIsolatedBrowser(url)
-            } else {
-                launchSystemBrowser(url)
+        appScope.launch(Dispatchers.IO) {
+            if (!isExternalBrowserAllowed()) {
+                AppLogger.i("ExternalLinkHandler", "External browser toggle is OFF. Ignored link click: $url")
+                return@launch
             }
-        } else {
-            onPromptNeeded(url)
+
+            if (isDontAskEnabled()) {
+                if (isIsolatedBrowserEnabled()) {
+                    launchStandaloneIsolatedBrowser(url)
+                } else {
+                    launchSystemBrowser(url)
+                }
+            } else {
+                withContext(Dispatchers.Main) {
+                    onPromptNeeded(url)
+                }
+            }
         }
     }
 }
@@ -181,6 +187,12 @@ fun ExternalLinkConfirmationDialog(
     if (url.isNullOrBlank()) return
 
     var dontAskAgain by remember { mutableStateOf(false) }
+    var isIsolatedBrowser by remember { mutableStateOf(true) }
+    LaunchedEffect(url) {
+        isIsolatedBrowser = withContext(Dispatchers.IO) {
+            ExternalLinkHandler.isIsolatedBrowserEnabled()
+        }
+    }
 
     CloudstreamAlertDialog(
         show = true,
@@ -237,20 +249,20 @@ fun ExternalLinkConfirmationDialog(
                 }
                 DesktopButton(
                     onClick = {
-                        if (dontAskAgain) {
-                            appScope.launch(Dispatchers.IO) {
+                        appScope.launch(Dispatchers.IO) {
+                            if (dontAskAgain) {
                                 DesktopDataStore.setKey(DesktopDataStore.PREF_DONT_ASK_EXTERNAL_LINKS, true)
                             }
-                        }
-                        if (ExternalLinkHandler.isIsolatedBrowserEnabled()) {
-                            ExternalLinkHandler.launchStandaloneIsolatedBrowser(url)
-                        } else {
-                            ExternalLinkHandler.launchSystemBrowser(url)
+                            if (isIsolatedBrowser) {
+                                ExternalLinkHandler.launchStandaloneIsolatedBrowser(url)
+                            } else {
+                                ExternalLinkHandler.launchSystemBrowser(url)
+                            }
                         }
                         onDismiss()
                     },
                 ) {
-                    Text(if (ExternalLinkHandler.isIsolatedBrowserEnabled()) "Open Sandboxed" else "Open in Browser")
+                    Text(if (isIsolatedBrowser) "Open Sandboxed" else "Open in Browser")
                 }
             }
         },

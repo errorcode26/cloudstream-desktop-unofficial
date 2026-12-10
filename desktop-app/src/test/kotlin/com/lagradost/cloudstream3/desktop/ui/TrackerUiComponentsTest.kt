@@ -17,9 +17,12 @@ import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.v2.runComposeUiTest
 import androidx.compose.ui.unit.dp
 import com.lagradost.cloudstream3.desktop.data.tracking.TrackingRepositoryImpl
+import com.lagradost.cloudstream3.desktop.profile.Profile
+import com.lagradost.cloudstream3.desktop.profile.ProfileManager
 import com.lagradost.cloudstream3.desktop.tracking.BindMode
 import com.lagradost.cloudstream3.desktop.tracking.ReleaseBounds
 import com.lagradost.cloudstream3.desktop.tracking.TrackerBinding
@@ -35,11 +38,16 @@ import com.lagradost.cloudstream3.desktop.ui.screens.details.contract.DetailsTra
 import com.lagradost.cloudstream3.desktop.ui.screens.details.contract.DetailsTrackersUiState
 import com.lagradost.cloudstream3.desktop.ui.screens.details.contract.DetailsUiEvent
 import com.lagradost.cloudstream3.desktop.ui.screens.library.components.TrackerLibraryCard
+import com.lagradost.cloudstream3.desktop.ui.screens.profile.ProfileViewModel
+import com.lagradost.cloudstream3.desktop.ui.screens.settings.SettingsAccounts
 import com.lagradost.cloudstream3.desktop.ui.screens.settings.SettingsPlayerAutoPlayScreen
 import com.lagradost.cloudstream3.desktop.ui.screens.settings.SettingsViewModel
+import com.lagradost.cloudstream3.desktop.ui.screens.settings.contract.SettingsUiEvent
 import com.lagradost.common.storage.DesktopBookmark
 import com.lagradost.common.storage.DesktopDataStore
 import com.lagradost.common.storage.DesktopWatchType
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.runBlocking
 import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
@@ -316,20 +324,62 @@ class TrackerUiComponentsTest {
     }
 
     @Test
-    fun `settings autoplay per-tracker auto-track toggles remain independent`() = runComposeUiTest {
-        val repo = TrackingRepositoryImpl()
-        val settingsVm = SettingsViewModel()
+    fun `Accounts switches a protected profile only after its PIN is accepted`() = runComposeUiTest {
+        ProfileManager.resetForTesting()
+        ProfileManager.init()
+        val protectedProfile = ProfileManager.createProfile(name = "Private Profile", pinCode = "7432")
+        val settingsViewModel = SettingsViewModel()
+        val profileViewModel = ProfileViewModel()
 
         try {
             setContent {
                 MaterialTheme(colorScheme = darkColorScheme()) {
-                    SettingsPlayerAutoPlayScreen(
-                        viewModel = settingsVm,
-                        trackingRepo = repo,
-                    )
+                    SettingsAccounts(viewModel = settingsViewModel, profileViewModel = profileViewModel)
                 }
             }
 
+            onNodeWithTag("settings_accounts_switch_profile_${protectedProfile.id}").performClick()
+            onNodeWithText("Enter Profile PIN").assertIsDisplayed()
+            assertEquals(0, ProfileManager.activeProfileId)
+
+            onNodeWithTag("profile_pin_input").performTextInput("0000")
+            waitUntil(timeoutMillis = 5_000L) { profileViewModel.uiState.value.pinPrompt?.failedAttempts == 1 }
+            assertEquals(0, ProfileManager.activeProfileId)
+            mainClock.advanceTimeBy(750)
+            waitForIdle()
+
+            onNodeWithTag("profile_pin_input").performTextInput("7432")
+            waitUntil(timeoutMillis = 5_000L) { ProfileManager.activeProfileId == protectedProfile.id }
+            waitUntil(timeoutMillis = 5_000L) { profileViewModel.uiState.value.pinPrompt == null }
+
+            onNodeWithTag("settings_accounts_auto_sign_in").performScrollTo().assertIsOff().performClick()
+            waitUntil(timeoutMillis = 5_000L) { profileViewModel.uiState.value.autoSignIn }
+            assertFalse(ProfileManager.isPickerOnStartup.value)
+        } finally {
+            settingsViewModel.dispose()
+            profileViewModel.dispose()
+            runBlocking { ProfileManager.awaitPendingSaves() }
+            ProfileManager.resetForTesting()
+        }
+    }
+
+    @Test
+    fun `account and autoplay controls share profile-scoped auto-track settings`() = runComposeUiTest {
+        val repo = TrackingRepositoryImpl()
+        val profile = MutableStateFlow(Profile(id = 0))
+        DesktopDataStore.activeProfileProvider = { profile.value.id }
+        val settingsVm = SettingsViewModel(repo, profile)
+        var showAccounts by mutableStateOf(false)
+
+        try {
+            setContent {
+                MaterialTheme(colorScheme = darkColorScheme()) {
+                    if (showAccounts) SettingsAccounts(viewModel = settingsVm)
+                    else SettingsPlayerAutoPlayScreen(viewModel = settingsVm)
+                }
+            }
+
+            waitUntil(timeoutMillis = 3_000L) { settingsVm.uiState.value.trackerSettings.profileId == 0 }
             waitForIdle()
             onNodeWithTag("settings_autoplay_auto_track_${TrackerIds.ANILIST}").performScrollTo().assertIsOff()
             onNodeWithTag("settings_autoplay_auto_track_${TrackerIds.MAL}").performScrollTo().assertIsOff()
@@ -338,7 +388,7 @@ class TrackerUiComponentsTest {
             onNodeWithTag("settings_autoplay_auto_track_${TrackerIds.MAL}").performScrollTo().performClick()
 
             waitUntil(timeoutMillis = 3_000L) {
-                repo.isAutoSyncEnabled(TrackerIds.MAL)
+                settingsVm.uiState.value.trackerSettings.trackers.any { it.id == TrackerIds.MAL && it.autoTrack }
             }
             waitForIdle()
 
@@ -349,8 +399,30 @@ class TrackerUiComponentsTest {
             onNodeWithTag("settings_autoplay_auto_track_${TrackerIds.MAL}").assertIsOn()
             onNodeWithTag("settings_autoplay_auto_track_${TrackerIds.ANILIST}").assertIsOff()
             onNodeWithTag("settings_autoplay_auto_track_${TrackerIds.SIMKL}").assertIsOff()
+
+            runOnIdle { showAccounts = true }
+            onNodeWithTag("settings_accounts_auto_track_${TrackerIds.MAL}").performScrollTo().assertIsOn()
+
+            runOnIdle { profile.value = Profile(id = 1) }
+            waitUntil(timeoutMillis = 3_000L) { settingsVm.uiState.value.trackerSettings.profileId == 1 }
+            onNodeWithTag("settings_accounts_auto_track_${TrackerIds.MAL}").performScrollTo().assertIsOff()
+            onNodeWithTag("settings_accounts_auto_track_${TrackerIds.SIMKL}").performScrollTo().performClick()
+            waitUntil(timeoutMillis = 3_000L) { repo.isAutoSyncEnabled(TrackerIds.SIMKL, profileId = 1) }
+
+            runOnIdle {
+                settingsVm.onEvent(SettingsUiEvent.SetTrackerAutoSync(0, TrackerIds.MAL, false))
+                settingsVm.onEvent(SettingsUiEvent.SetTrackerThreshold(1, 90))
+                profile.value = Profile(id = 0)
+            }
+            waitUntil(timeoutMillis = 3_000L) {
+                settingsVm.uiState.value.trackerSettings.profileId == 0 && repo.getAutoSyncThresholdPercent(profileId = 1) == 90
+            }
+            assertEquals(80, repo.getAutoSyncThresholdPercent(profileId = 0))
+            assertFalse(repo.isAutoSyncEnabled(TrackerIds.SIMKL, profileId = 0))
+            onNodeWithTag("settings_accounts_auto_track_${TrackerIds.MAL}").performScrollTo().assertIsOn()
         } finally {
             settingsVm.dispose()
+            runBlocking { DesktopDataStore.awaitPendingIo() }
         }
     }
 }

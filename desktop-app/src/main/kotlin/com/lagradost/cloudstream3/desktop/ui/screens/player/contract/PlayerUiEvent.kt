@@ -24,4 +24,5 @@ sealed interface PlayerUiEvent : UiEvent {
     data class OnSetSleepTimer(val mode: String) : PlayerUiEvent
     data object OnContinueFromInactivity : PlayerUiEvent
     data object OnDismissInactivity : PlayerUiEvent
+    data object OnReplayEpisode : PlayerUiEvent
 }

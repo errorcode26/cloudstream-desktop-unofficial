@@ -6,7 +6,9 @@ import com.lagradost.cloudstream3.desktop.backup.DesktopBackupEngine
 import com.lagradost.cloudstream3.desktop.backup.RestoreOptions
 import com.lagradost.cloudstream3.desktop.core.preference.PreferenceKeys
 import com.lagradost.cloudstream3.desktop.debrid.torbox.TorboxApiClient
+import com.lagradost.cloudstream3.desktop.di.AppContainerHolder
 import com.lagradost.cloudstream3.desktop.discord.DiscordRpcManager
+import com.lagradost.cloudstream3.desktop.domain.tracking.repository.TrackingRepository
 import com.lagradost.cloudstream3.desktop.download.AppDownloadManager
 import com.lagradost.cloudstream3.desktop.download.TaskStatus
 import com.lagradost.cloudstream3.desktop.downloader.DesktopDownloadManager
@@ -17,7 +19,10 @@ import com.lagradost.cloudstream3.desktop.network.webview.WindowsWebView2Runtime
 import com.lagradost.cloudstream3.desktop.player.LanguagePriorityHelper
 import com.lagradost.cloudstream3.desktop.player.PlayerConfig
 import com.lagradost.cloudstream3.desktop.player.QualityDataHelper
+import com.lagradost.cloudstream3.desktop.profile.Profile
+import com.lagradost.cloudstream3.desktop.profile.ProfileManager
 import com.lagradost.cloudstream3.desktop.torrent.DesktopTorrentEngine
+import com.lagradost.cloudstream3.desktop.tracking.TrackerRegistry
 import com.lagradost.cloudstream3.desktop.ui.base.BaseMviViewModel
 import com.lagradost.cloudstream3.desktop.ui.screens.settings.contract.DnsTestState
 import com.lagradost.cloudstream3.desktop.ui.screens.settings.contract.ProviderTestReportState
@@ -25,17 +30,29 @@ import com.lagradost.cloudstream3.desktop.ui.screens.settings.contract.SettingsU
 import com.lagradost.cloudstream3.desktop.ui.screens.settings.contract.SettingsUiEvent
 import com.lagradost.cloudstream3.desktop.ui.screens.settings.contract.SettingsUiState
 import com.lagradost.cloudstream3.desktop.ui.screens.settings.contract.StorageCacheType
+import com.lagradost.cloudstream3.desktop.ui.screens.settings.contract.TrackerSettingsRow
+import com.lagradost.cloudstream3.desktop.ui.screens.settings.contract.TrackerSettingsState
 import com.lagradost.cloudstream3.desktop.ui.theme.AppearanceConfig
 import com.lagradost.cloudstream3.desktop.updates.UnifiedUpdateManager
 import com.lagradost.cloudstream3.desktop.utils.DeveloperModeManager
 import com.lagradost.cloudstream3.network.CloudflareKiller
+import com.lagradost.cloudstream3.syncproviders.AccountManager
 import com.lagradost.cloudstream3.utils.Qualities
 import com.lagradost.common.logging.AppLogger
 import com.lagradost.common.platform.PlatformPaths
 import com.lagradost.common.storage.DesktopDataStore
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import java.io.File
 import java.net.URI
 
@@ -48,14 +65,25 @@ private val SUB_BOOLEAN_KEYS = setOf(
     PlayerConfig.PREF_SUBSOURCE_ENABLED,
 )
 
-class SettingsViewModel : BaseMviViewModel<SettingsUiState, SettingsUiEvent, SettingsUiEffect>(
+class SettingsViewModel(
+    private val trackingRepository: TrackingRepository = AppContainerHolder.container.trackingRepository,
+    private val activeProfile: StateFlow<Profile> = ProfileManager.activeProfile,
+) : BaseMviViewModel<SettingsUiState, SettingsUiEvent, SettingsUiEffect>(
     initialState = SettingsUiState(),
 ) {
     private var storageMetricsJob: Job? = null
     private val diagnosticEngine = SettingsDiagnosticEngine(viewModelScope)
     private val debridCoordinator = SettingsDebridCoordinator(viewModelScope)
+    private val subtitleAccountWrites = Mutex()
+    private val trackerPreferenceWrites = Mutex()
 
     init {
+        viewModelScope.launch {
+            AccountManager.accountsFlow.collect { accounts ->
+                updateState { copy(accounts = accounts.mapValues { it.value.toList() }) }
+            }
+        }
+        observeTrackerSettings()
         updateState {
             copy(
                 isDevModeEnabled = DeveloperModeManager.isEnabled,
@@ -90,6 +118,43 @@ class SettingsViewModel : BaseMviViewModel<SettingsUiState, SettingsUiEvent, Set
                         }
                     }
                 }
+            }
+        }
+    }
+
+    private fun observeTrackerSettings() {
+        viewModelScope.launch {
+            val profileIds = activeProfile.map { it.id }.distinctUntilChanged()
+            combine(profileIds, trackingRepository.settingsVersion) { id, _ -> id }.collectLatest { profileId ->
+                if (uiState.value.trackerSettings.profileId != profileId) {
+                    updateState { copy(trackerSettings = TrackerSettingsState()) }
+                }
+                val next = withContext(Dispatchers.IO) {
+                    TrackerSettingsState(
+                        profileId = profileId,
+                        trackers = TrackerRegistry.all().map { tracker ->
+                            TrackerSettingsRow(
+                                descriptor = tracker.descriptor,
+                                autoTrack = trackingRepository.isAutoSyncEnabled(tracker.id, profileId),
+                                bindPolicy = trackingRepository.getBindPolicy(tracker.id, profileId),
+                            )
+                        },
+                        thresholdPercent = trackingRepository.getAutoSyncThresholdPercent(profileId),
+                    )
+                }
+                if (activeProfile.value.id == profileId) updateState { copy(trackerSettings = next) }
+            }
+        }
+    }
+
+    private fun writeTrackerPreference(profileId: Int, write: suspend () -> Unit) {
+        if (profileId != activeProfile.value.id || profileId != uiState.value.trackerSettings.profileId) return
+        viewModelScope.launch {
+            try {
+                trackerPreferenceWrites.withLock { write() }
+            } catch (e: Exception) {
+                ensureActive()
+                AppLogger.w("Failed to save tracker preferences", e)
             }
         }
     }
@@ -340,6 +405,27 @@ class SettingsViewModel : BaseMviViewModel<SettingsUiState, SettingsUiEvent, Set
             is SettingsUiEvent.ClearAllIgnoredCfDomains -> clearAllIgnoredCfDomains()
             is SettingsUiEvent.TestAccountApiKey -> testAccountApiKey(event.idPrefix, event.apiKey)
             is SettingsUiEvent.ResetAccountApiTestStatus -> updateState { copy(testAccountApiStatus = null) }
+            is SettingsUiEvent.SetTrackerAutoSync -> writeTrackerPreference(event.profileId) {
+                trackingRepository.setAutoSyncEnabled(event.enabled, event.trackerId, event.profileId)
+            }
+            is SettingsUiEvent.SetTrackerThreshold -> writeTrackerPreference(event.profileId) {
+                trackingRepository.setAutoSyncThresholdPercent(event.percent, event.profileId)
+            }
+            is SettingsUiEvent.SetSubtitleAccount -> {
+                updateState { copy(testAccountApiStatus = null) }
+                viewModelScope.launch {
+                    subtitleAccountWrites.withLock {
+                        withContext(Dispatchers.IO) {
+                            if (event.idPrefix == "subsource") {
+                                val key = event.account?.token?.accessToken
+                                if (key == null) DesktopDataStore.removeKey(PlayerConfig.PREF_SUBSOURCE_API_KEY)
+                                else DesktopDataStore.setKey(PlayerConfig.PREF_SUBSOURCE_API_KEY, key)
+                            }
+                            AccountManager.updateAccounts(event.idPrefix, listOfNotNull(event.account).toTypedArray())
+                        }
+                    }
+                }
+            }
             is SettingsUiEvent.LoadBackupsList -> refreshBackupsList()
             is SettingsUiEvent.OpenExportBackupDialog -> updateState { copy(backupState = backupState.copy(showExportDialog = true)) }
             is SettingsUiEvent.DismissExportBackupDialog -> updateState { copy(backupState = backupState.copy(showExportDialog = false)) }
@@ -362,6 +448,7 @@ class SettingsViewModel : BaseMviViewModel<SettingsUiState, SettingsUiEvent, Set
             ?: PlatformPaths.screenshotsDir.absolutePath
         val cfEnabled = DesktopDataStore.getKey<Boolean>(DesktopDataStore.PREF_ALLOW_CF_BYPASS) ?: false
         val p2pEnabled = DesktopDataStore.getKey<Boolean>(DesktopDataStore.PREF_P2P_ENABLED) ?: false
+        val ambientMode = DesktopDataStore.getKey<Boolean>(PlayerConfig.PREF_AMBIENT_MODE) ?: false
         val audioNorm = DesktopDataStore.getKey<Boolean>(PlayerConfig.PREF_AUDIO_NORMALIZATION) ?: false
         val audioDelay = DesktopDataStore.getKey<Float>(PlayerConfig.PREF_AUDIO_DELAY) ?: 0f
         val downloadThreads = DesktopDataStore.getKey<Float>(DesktopDataStore.PREF_DOWNLOAD_THREADS) ?: 8f
@@ -387,6 +474,16 @@ class SettingsViewModel : BaseMviViewModel<SettingsUiState, SettingsUiEvent, Set
 
         val dohProvider = DesktopDataStore.getKey<Int>(NetworkConfig.PREF_DOH_PROVIDER) ?: 0
         val torboxApiKey = DesktopDataStore.getKey<String>(DesktopDataStore.PREF_TORBOX_API_KEY) ?: ""
+        val accountBooleans = mapOf(
+            DesktopDataStore.PREF_TORBOX_ENABLED to (DesktopDataStore.getKey<Boolean>(DesktopDataStore.PREF_TORBOX_ENABLED) ?: true),
+            DesktopDataStore.PREF_DISCORD_RPC_ENABLED to (DesktopDataStore.getKey<Boolean>(DesktopDataStore.PREF_DISCORD_RPC_ENABLED) ?: false),
+        )
+        updateState {
+            copy(
+                stringSettings = mapOf(DesktopDataStore.PREF_TORBOX_API_KEY to torboxApiKey) + stringSettings,
+                booleanSettings = accountBooleans + booleanSettings,
+            )
+        }
         val torboxUser = if (torboxApiKey.isNotBlank()) {
             try {
                 TorboxApiClient.getUser(torboxApiKey)
@@ -410,6 +507,7 @@ class SettingsViewModel : BaseMviViewModel<SettingsUiState, SettingsUiEvent, Set
                 booleanSettings = booleanSettings + mapOf(
                     DesktopDataStore.PREF_ALLOW_CF_BYPASS to cfEnabled,
                     DesktopDataStore.PREF_P2P_ENABLED to p2pEnabled,
+                    PlayerConfig.PREF_AMBIENT_MODE to ambientMode,
                     PlayerConfig.PREF_AUDIO_NORMALIZATION to audioNorm,
                     PlayerConfig.PREF_ENABLE_SUB_OVERRIDE to subOverride,
                     PlayerConfig.PREF_SUB_REMOVE_CAPTIONS to subCaptions,
@@ -574,6 +672,7 @@ class SettingsViewModel : BaseMviViewModel<SettingsUiState, SettingsUiEvent, Set
             }
             val result = DesktopBackupEngine.restoreBackup(File(filePath), options)
             if (result.success) {
+                trackingRepository.invalidateSettings()
                 loadPersistedSettingsIntoState()
             }
             updateState {
@@ -630,6 +729,7 @@ class SettingsViewModel : BaseMviViewModel<SettingsUiState, SettingsUiEvent, Set
         viewModelScope.launch(Dispatchers.IO) {
             val (success, message) = SettingsStorageEngine.resetSettingsToDefault()
             if (success) {
+                trackingRepository.invalidateSettings()
                 updateState {
                     copy(
                         stringSettings = emptyMap(),

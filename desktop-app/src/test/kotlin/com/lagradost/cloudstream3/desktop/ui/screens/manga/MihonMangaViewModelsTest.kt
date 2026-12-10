@@ -16,9 +16,15 @@ import com.lagradost.mihon.ipc.MihonPreferenceSchemaDto
 import com.lagradost.mihon.ipc.MihonRepoCatalogDto
 import com.lagradost.mihon.ipc.MihonRepoExtensionDto
 import com.lagradost.mihon.ipc.MihonSourceDto
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.job
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import org.junit.jupiter.api.Test
 import java.util.Base64
@@ -358,6 +364,66 @@ class MihonMangaViewModelsTest {
     }
 
     @Test
+    fun `webtoon keeps visible pages and discards distant image results after a jump`() = runBlocking {
+        val manga = MihonMangaDto(url = "/manga/reader", title = "Reader Test")
+        val chapter = MihonChapterDto(url = "/chapter/1", name = "Chapter 1", chapterNumber = 1f)
+        val nextChapter = MihonChapterDto(url = "/chapter/2", name = "Chapter 2", chapterNumber = 2f)
+        val firstPageStarted = CompletableDeferred<Job>()
+        val releaseFirstPage = CompletableDeferred<Unit>()
+        val firstPageReturned = CompletableDeferred<Unit>()
+        val payload = MihonImageBytesDto(
+            base64Data = Base64.getEncoder().encodeToString(byteArrayOf(1)),
+            contentType = "image/png",
+        )
+        val vm = MangaReaderViewModel(
+            sourceId = 55L,
+            sourceName = "Test Source",
+            manga = manga,
+            chapters = listOf(chapter, nextChapter),
+            initialChapter = chapter,
+            fetchPageListAction = { _, _ ->
+                List(75) { index -> MihonPageDto(index, "/p/$index", "https://example.invalid/$index.png") }
+            },
+            fetchImageAction = { _, url, _ ->
+                if (url.endsWith("/0.png")) {
+                    firstPageStarted.complete(currentCoroutineContext().job)
+                    releaseFirstPage.await()
+                    firstPageReturned.complete(Unit)
+                }
+                payload
+            },
+            decodeBitmap = { ImageBitmap(2, 2) },
+            submitProgressAction = {},
+            initialSettings = MangaReaderSettings(readingMode = MangaReadingMode.VERTICAL_WEBTOON),
+            findOfflineChapterPagesAction = { _, _ -> null },
+        )
+
+        try {
+            val sentRequest = withTimeout(5_000L) { firstPageStarted.await() }
+            withContext(Dispatchers.Main) {
+                vm.onEvent(MangaReaderUiEvent.OnWebtoonViewportChanged(chapter.url, 0, listOf(0, 20)))
+            }
+            awaitUntil { vm.uiState.value.pages[20].bitmap != null }
+
+            withContext(Dispatchers.Main) {
+                vm.onEvent(MangaReaderUiEvent.OnWebtoonViewportChanged(chapter.url, 50, listOf(50)))
+                vm.onEvent(MangaReaderUiEvent.OnWebtoonViewportChanged(nextChapter.url, 2, listOf(2)))
+            }
+            awaitUntil { vm.uiState.value.pages[50].bitmap != null }
+            assertEquals(50, vm.uiState.value.currentPageIndex)
+            assertNull(vm.uiState.value.pages[20].bitmap)
+            assertFalse(vm.uiState.value.pages[0].isLoading)
+            assertTrue(sentRequest.isActive)
+            releaseFirstPage.complete(Unit)
+            withTimeout(5_000L) { firstPageReturned.await() }
+            assertNull(vm.uiState.value.pages[0].bitmap)
+        } finally {
+            releaseFirstPage.complete(Unit)
+            vm.dispose()
+        }
+    }
+
+    @Test
     fun `MangaReaderViewModel loads pages, resolves urls, saves progress, and switches chapters`() = runBlocking {
         val manga = MihonMangaDto(url = "/manga/99", title = "Reader Test")
         val ch1 = MihonChapterDto(url = "/ch/1", name = "Ch. 1", chapterNumber = 1f)
@@ -385,7 +451,7 @@ class MihonMangaViewModelsTest {
             resolveImageUrlAction = { _, page -> "https://example.invalid/resolved${page.url}.png" },
             fetchImageAction = { _, _, _ -> MihonImageBytesDto(base64Data = encodedDummy, contentType = "image/png") },
             decodeBitmap = { ImageBitmap(width = 2, height = 2) },
-            saveProgressAction = { progress -> savedProgress.add(progress) },
+            submitProgressAction = { progress -> savedProgress.add(progress) },
             initialSettings = MangaReaderSettings(),
             saveSettingsAction = {},
         )
@@ -469,7 +535,7 @@ class MihonMangaViewModelsTest {
             },
             fetchImageAction = { _, _, _ -> MihonImageBytesDto(base64Data = encodedDummy, contentType = "image/png") },
             decodeBitmap = { ImageBitmap(width = 100, height = 150) },
-            saveProgressAction = {},
+            submitProgressAction = {},
             initialSettings = MangaReaderSettings(
                 readingMode = MangaReadingMode.SINGLE_RTL,
                 fitMode = MangaPageFitMode.FIT_WIDTH,
@@ -541,7 +607,7 @@ class MihonMangaViewModelsTest {
                     ImageBitmap(width = 100, height = 150) // standard portrait page
                 }
             },
-            saveProgressAction = {},
+            submitProgressAction = {},
             initialSettings = MangaReaderSettings(readingMode = MangaReadingMode.DOUBLE_LTR),
             saveSettingsAction = {},
         )
@@ -581,6 +647,10 @@ class MihonMangaViewModelsTest {
         val encodedDummy = Base64.getEncoder().encodeToString(byteArrayOf(1, 2, 3, 4))
         val recordedWrites = CopyOnWriteArrayList<MangaReadingProgress>()
         var delayCh2LoadMs = 0L
+        val writer = MangaProgressWriter { _, progress ->
+            if (progress.chapterUrl == ch1.url && ch1.url in progress.readChapterUrls) delay(45L)
+            recordedWrites.add(progress)
+        }
 
         val vm = MangaReaderViewModel(
             sourceId = 99L,
@@ -614,13 +684,7 @@ class MihonMangaViewModelsTest {
             },
             fetchImageAction = { _, _, _ -> MihonImageBytesDto(base64Data = encodedDummy, contentType = "image/png") },
             decodeBitmap = { ImageBitmap(width = 100, height = 150) },
-            saveProgressAction = { progress ->
-                // Simulate slower IO when persisting Ch. 1 completion vs Ch. 2 open to prove FIFO ordering.
-                if (progress.chapterUrl == ch1.url && ch1.url in progress.readChapterUrls) {
-                    delay(45L)
-                }
-                recordedWrites.add(progress)
-            },
+            submitProgressAction = { writer.submit(0, it) },
             initialSettings = MangaReaderSettings(readingMode = MangaReadingMode.DOUBLE_LTR),
             saveSettingsAction = {},
         )
@@ -643,10 +707,10 @@ class MihonMangaViewModelsTest {
             assertEquals(ch2.url, vm.uiState.value.currentChapter.url, "OnNextPage during chapter loading must not skip chapters")
 
             awaitUntil { !vm.uiState.value.isLoadingPages && vm.uiState.value.currentChapter.url == ch2.url }
-            // Wait until both Ch. 1 completion write (with 45ms simulated delay) and Ch. 2 initial open write flush
-            awaitUntil { recordedWrites.count { it.chapterUrl == ch2.url } >= 1 && recordedWrites.count { it.chapterUrl == ch1.url } >= 1 }
-            // FIFO queue guarantees Ch. 2 open write commits strictly AFTER Ch. 1 flush
-            assertEquals(ch2.url, recordedWrites.toList().last().chapterUrl)
+            awaitUntil { recordedWrites.any { it.chapterUrl == ch2.url } }
+            writer.flush()
+            assertTrue(recordedWrites.any { ch1.url in it.readChapterUrls })
+            assertEquals(ch2.url, recordedWrites.last().chapterUrl)
 
             // Turn to mid-chapter spread (2..3 of 6 pages) in Ch. 2, switch to Ch. 3, then Prev Ch -> resumes at index 2;
             // returning to completed Ch. 1 via Prev Ch restarts at 0 rather than finished last spread.
@@ -666,6 +730,7 @@ class MihonMangaViewModelsTest {
             assertEquals(0, vm.uiState.value.currentPageIndex)
         } finally {
             vm.dispose()
+            writer.flush()
         }
     }
 

@@ -25,6 +25,7 @@ import com.lagradost.cloudstream3.desktop.ui.screens.library.LibraryViewModel
 import com.lagradost.cloudstream3.desktop.ui.screens.library.contract.LibrarySection
 import com.lagradost.cloudstream3.desktop.ui.screens.library.contract.LibraryUiEffect
 import com.lagradost.cloudstream3.desktop.ui.screens.library.contract.LibraryUiEvent
+import com.lagradost.cloudstream3.desktop.ui.screens.library.contract.LibraryWatchTab
 import com.lagradost.cloudstream3.syncproviders.AuthData
 import com.lagradost.cloudstream3.syncproviders.AuthToken
 import com.lagradost.cloudstream3.syncproviders.AuthUser
@@ -131,6 +132,13 @@ class LibraryViewModelCoroutineTest {
                 cursor: String?,
                 pageSize: Int,
             ): Result<TrackerLibraryPage> {
+                if (statusFilter == UnifiedWatchStatus.DROPPED && cursor == null) {
+                    return Result.success(
+                        TrackerLibraryPage(
+                            entries = listOf(entry("104", "Delta").copy(status = UnifiedWatchStatus.DROPPED)),
+                        ),
+                    )
+                }
                 return when (cursor) {
                     null -> Result.success(
                         TrackerLibraryPage(
@@ -139,7 +147,6 @@ class LibraryViewModelCoroutineTest {
                             hasMore = true,
                             statusCounts = mapOf(UnifiedWatchStatus.WATCHING to 3),
                             totalCount = 3,
-                            supportsServerTabFilter = true,
                         ),
                     )
                     "2" -> page2Gate.await()
@@ -168,6 +175,7 @@ class LibraryViewModelCoroutineTest {
             assertEquals(listOf("101", "102"), vm.uiState.value.filteredTrackerEntries.map { it.remoteMediaId })
             assertTrue(vm.uiState.value.activeTrackerHasMore)
             assertEquals(3, vm.uiState.value.activeTrackerTotalCount)
+            assertFalse(vm.uiState.value.trackerLoadedAllByProvider.getValue(TrackerIds.MAL))
 
             // Trigger load-more with duplicate entry 102 + new entry 103
             vm.onEvent(LibraryUiEvent.OnLoadMoreTrackerEntries)
@@ -211,6 +219,17 @@ class LibraryViewModelCoroutineTest {
             assertTrue(toast.message.contains("Upstream timeout"))
             assertEquals(listOf("101", "102", "103"), vm.uiState.value.filteredTrackerEntries.map { it.remoteMediaId })
             assertFalse(vm.uiState.value.isLoadingMoreTrackers)
+
+            vm.onEvent(LibraryUiEvent.OnSelectTab(LibraryWatchTab.DROPPED))
+            val tabDeadline = System.currentTimeMillis() + 5_000L
+            while (System.currentTimeMillis() < tabDeadline &&
+                vm.uiState.value.filteredTrackerEntries.none { it.remoteMediaId == "104" }
+            ) {
+                Thread.sleep(10)
+                advanceUntilIdle()
+            }
+            assertEquals(listOf("104"), vm.uiState.value.filteredTrackerEntries.map { it.remoteMediaId })
+            assertFalse(vm.uiState.value.activeTrackerHasMore)
         } finally {
             vm.dispose()
         }
@@ -251,9 +270,9 @@ class LibraryViewModelCoroutineTest {
             _accounts.value = _accounts.value + (idPrefix to accounts)
         }
 
-        override fun isAutoSyncEnabled(trackerId: String) = false
-        override suspend fun setAutoSyncEnabled(enabled: Boolean, trackerId: String) {}
-        override fun getBindPolicy(trackerId: String) = TrackerBindPolicy.STRICT_AUTO_AND_PINNED
+        override fun isAutoSyncEnabled(trackerId: String, profileId: Int?) = false
+        override suspend fun setAutoSyncEnabled(enabled: Boolean, trackerId: String, profileId: Int?) {}
+        override fun getBindPolicy(trackerId: String, profileId: Int?) = TrackerBindPolicy.STRICT_AUTO_AND_PINNED
         override suspend fun setBindPolicy(policy: TrackerBindPolicy, trackerId: String) {}
         override fun isConfirmBeforeSync(trackerId: String) = false
         override suspend fun setConfirmBeforeSync(enabled: Boolean, trackerId: String) {}

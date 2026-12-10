@@ -555,9 +555,9 @@ private class InMemoryTestTrackingRepo : TrackingRepository {
 
     override fun getAccountsForProvider(idPrefix: String): Array<AuthData>? = null
     override fun updateAccounts(idPrefix: String, accounts: Array<AuthData>) {}
-    override fun isAutoSyncEnabled(trackerId: String): Boolean = true
-    override suspend fun setAutoSyncEnabled(enabled: Boolean, trackerId: String) {}
-    override fun getBindPolicy(trackerId: String): TrackerBindPolicy = TrackerBindPolicy.EXPLORE_OR_PINNED_ONLY
+    override fun isAutoSyncEnabled(trackerId: String, profileId: Int?): Boolean = true
+    override suspend fun setAutoSyncEnabled(enabled: Boolean, trackerId: String, profileId: Int?) {}
+    override fun getBindPolicy(trackerId: String, profileId: Int?): TrackerBindPolicy = TrackerBindPolicy.EXPLORE_OR_PINNED_ONLY
     override suspend fun setBindPolicy(policy: TrackerBindPolicy, trackerId: String) {}
     override fun isConfirmBeforeSync(trackerId: String): Boolean = false
     override suspend fun setConfirmBeforeSync(enabled: Boolean, trackerId: String) {}

@@ -163,6 +163,11 @@
                 <span>Finding sources…</span>
             </div>
         </div>
+        <nav id="probingSourcePages" class="source-pages" aria-label="Source pages" hidden>
+            <button type="button" id="probingSourcePrevious">Previous</button>
+            <span id="probingSourceRange" aria-live="polite"></span>
+            <button type="button" id="probingSourceNext">Next</button>
+        </nav>
         <div class="link-probing-actions" id="linkProbingActions">
             <button id="probingPlayBtn" class="probing-btn play" style="display: none;">
                 <svg viewBox="0 0 24 24" fill="currentColor" width="16" height="16"><path d="M6 18l8.5-6L6 6v12zM16 6v12h2V6h-2z"/></svg>
@@ -360,6 +365,11 @@
                 <div id="filterChipsContainer"></div>
             </div>
             <div class="cs-popover-col-body" id="serversList"></div>
+            <nav id="serverSourcePages" class="source-pages" aria-label="Server pages" hidden>
+                <button type="button" id="serverSourcePrevious">Previous</button>
+                <span id="serverSourceRange" aria-live="polite"></span>
+                <button type="button" id="serverSourceNext">Next</button>
+            </nav>
         </div>
     </div>
     <div class="cs-popover-hint-footer">

@@ -57,13 +57,7 @@ data class MangaReadingProgress(
     fun progressForChapter(targetChapterUrl: String): MangaChapterProgress? =
         chapterProgressMap[targetChapterUrl]
             ?: if (chapterUrl == targetChapterUrl && (pageIndex > 0 || totalPages > 0)) {
-                MangaChapterProgress(
-                    chapterUrl = chapterUrl,
-                    chapterName = chapterName,
-                    pageIndex = pageIndex,
-                    totalPages = totalPages,
-                    updatedAt = updatedAt,
-                )
+                asChapterProgress()
             } else {
                 null
             }
@@ -73,6 +67,10 @@ data class MangaReadingProgress(
         val cp = progressForChapter(targetChapterUrl) ?: return false
         return cp.totalPages > 1 && cp.pageIndex >= cp.totalPages - 1
     }
+
+    internal fun asChapterProgress() = MangaChapterProgress(chapterUrl, chapterName, pageIndex, totalPages, updatedAt)
+
+    internal fun isLastPage(): Boolean = totalPages > 1 && pageIndex >= totalPages - 1
 }
 
 @Immutable
@@ -98,6 +96,11 @@ object MangaLibraryStore {
     const val PROFILE_MANGA_READER_SETTINGS_KEY = "mihon_reader_settings_v1"
 
     private val mutex = Mutex()
+    private val progressStateLock = Any()
+    private val progressWriter = MangaProgressWriter { profileId, progress ->
+        saveProgress(progress, profileId = profileId)
+        DesktopDataStore.awaitPendingIo()
+    }
     @Volatile
     private var loadedProfileId: Int? = null
     private val _bookmarks = MutableStateFlow<List<MangaBookmarkEntry>>(emptyList())
@@ -118,7 +121,11 @@ object MangaLibraryStore {
         val profileId = DesktopDataStore.activeProfileId
         loadedProfileId = profileId
         _bookmarks.value = readBookmarksLocked(profileId)
-        _progressMap.value = readProgressLocked(profileId).associateBy { it.compositeKey }
+        synchronized(progressStateLock) {
+            if (DesktopDataStore.activeProfileId == profileId) {
+                _progressMap.value = readProgressLocked(profileId).associateBy { it.compositeKey }
+            }
+        }
         _readerSettings.value = readReaderSettingsLocked(profileId)
     }
 
@@ -241,17 +248,22 @@ object MangaLibraryStore {
         return _progressMap.value[compositeKey(sourceId, mangaUrl)]?.progressForChapter(chapterUrl)
     }
 
+    internal fun readerProgressSink(profileId: Int = DesktopDataStore.activeProfileId): (MangaReadingProgress) -> Unit =
+        { progress -> progressWriter.submit(profileId, progress) }
+
+    internal suspend fun flushReaderProgress() = progressWriter.flush()
+
     suspend fun saveProgress(
         progress: MangaReadingProgress,
         markCompleted: Boolean = false,
+        profileId: Int = DesktopDataStore.activeProfileId,
     ) = withContext(Dispatchers.IO) {
         mutex.withLock {
-            val profileId = DesktopDataStore.activeProfileId
             val current = readProgressLocked(profileId).toMutableList()
             val key = progress.compositeKey
             val existing = current.firstOrNull { it.compositeKey == key }
             val mergedReadSet = (existing?.readChapterUrls.orEmpty() + progress.readChapterUrls).toMutableSet()
-            if (markCompleted || (progress.totalPages > 1 && progress.pageIndex >= progress.totalPages - 1)) {
+            if (markCompleted || progress.isLastPage()) {
                 mergedReadSet.add(progress.chapterUrl)
             }
 
@@ -259,24 +271,12 @@ object MangaLibraryStore {
             if (existing != null) {
                 mergedChapterMap.putAll(existing.chapterProgressMap)
                 if (existing.totalPages > 0 && existing.chapterUrl !in mergedChapterMap) {
-                    mergedChapterMap[existing.chapterUrl] = MangaChapterProgress(
-                        chapterUrl = existing.chapterUrl,
-                        chapterName = existing.chapterName,
-                        pageIndex = existing.pageIndex,
-                        totalPages = existing.totalPages,
-                        updatedAt = existing.updatedAt,
-                    )
+                    mergedChapterMap[existing.chapterUrl] = existing.asChapterProgress()
                 }
             }
             mergedChapterMap.putAll(progress.chapterProgressMap)
             if (progress.totalPages > 0) {
-                mergedChapterMap[progress.chapterUrl] = MangaChapterProgress(
-                    chapterUrl = progress.chapterUrl,
-                    chapterName = progress.chapterName,
-                    pageIndex = progress.pageIndex,
-                    totalPages = progress.totalPages,
-                    updatedAt = progress.updatedAt,
-                )
+                mergedChapterMap[progress.chapterUrl] = progress.asChapterProgress()
             }
             val boundedChapterMap = if (mergedChapterMap.size > 1000) {
                 mergedChapterMap.values
@@ -295,7 +295,7 @@ object MangaLibraryStore {
             current.add(0, updatedProgress)
             val trimmed = if (current.size > 500) current.take(500) else current
             saveProgressLocked(trimmed, profileId)
-            _progressMap.value = trimmed.associateBy { it.compositeKey }
+            publishProgress(trimmed, profileId)
         }
     }
 
@@ -305,10 +305,9 @@ object MangaLibraryStore {
         manga: MihonMangaDto,
         chapters: Collection<MihonChapterDto>,
         read: Boolean,
-    ) = withContext(Dispatchers.IO) {
-        if (chapters.isEmpty()) return@withContext
-        mutex.withLock {
-            val profileId = DesktopDataStore.activeProfileId
+    ) {
+        if (chapters.isEmpty()) return
+        mutateProgress { profileId ->
             val current = readProgressLocked(profileId).toMutableList()
             val key = compositeKey(sourceId, manga.url)
             val existing = current.firstOrNull { it.compositeKey == key }
@@ -345,26 +344,36 @@ object MangaLibraryStore {
             current.removeAll { it.compositeKey == key }
             current.add(0, nextEntry)
             saveProgressLocked(current, profileId)
-            _progressMap.value = current.associateBy { it.compositeKey }
+            publishProgress(current, profileId)
         }
     }
 
-    suspend fun removeProgress(compositeKey: String) = withContext(Dispatchers.IO) {
-        mutex.withLock {
-            val profileId = DesktopDataStore.activeProfileId
-            val current = readProgressLocked(profileId).toMutableList()
-            if (current.removeAll { it.compositeKey == compositeKey }) {
-                saveProgressLocked(current, profileId)
-                _progressMap.value = current.associateBy { it.compositeKey }
+    suspend fun removeProgress(compositeKey: String) = mutateProgress { profileId ->
+        val current = readProgressLocked(profileId).toMutableList()
+        if (current.removeAll { it.compositeKey == compositeKey }) {
+            saveProgressLocked(current, profileId)
+            publishProgress(current, profileId)
+        }
+    }
+
+    suspend fun clearProgress() = mutateProgress { profileId ->
+        saveProgressLocked(emptyList(), profileId)
+        publishProgress(emptyList(), profileId)
+    }
+
+    private suspend fun mutateProgress(mutate: (Int) -> Unit) {
+        val profileId = DesktopDataStore.activeProfileId
+        flushReaderProgress()
+        withContext(Dispatchers.IO) {
+            mutex.withLock { mutate(profileId) }
+        }
+    }
+
+    private fun publishProgress(progress: List<MangaReadingProgress>, profileId: Int) {
+        synchronized(progressStateLock) {
+            if (DesktopDataStore.activeProfileId == profileId) {
+                _progressMap.value = progress.associateBy { it.compositeKey }
             }
-        }
-    }
-
-    suspend fun clearProgress() = withContext(Dispatchers.IO) {
-        mutex.withLock {
-            val profileId = DesktopDataStore.activeProfileId
-            saveProgressLocked(emptyList(), profileId)
-            _progressMap.value = emptyMap()
         }
     }
 

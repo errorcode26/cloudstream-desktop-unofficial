@@ -16,7 +16,9 @@ import com.lagradost.cloudstream3.desktop.metadata.RatingSource
 import com.lagradost.common.storage.DesktopDataStore
 import com.lagradost.common.storage.WatchHistory
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
@@ -82,6 +84,19 @@ class DetailsViewModelTest {
         assertTrue(state.isLoading)
         assertFalse(state.isPanelOpen)
         assertNull(state.playbackError)
+    }
+
+    @Test
+    fun downloadButtonPreferenceUpdatesAnOpenDetailsScreen() = runBlocking {
+        val key = DesktopDataStore.PREF_ENABLE_DOWNLOAD_BUTTONS
+        DesktopDataStore.setKey(key, false)
+        val vm = DetailsViewModel(provider = testApi, url = "https://details.example.com/show/42")
+            .also { activeVm = it }
+
+        withTimeout(5_000) { vm.uiState.first { !it.enableDownloadButtons } }
+        DesktopDataStore.setKey(key, true)
+        withTimeout(5_000) { vm.uiState.first { it.enableDownloadButtons } }
+        Unit
     }
 
     @Test

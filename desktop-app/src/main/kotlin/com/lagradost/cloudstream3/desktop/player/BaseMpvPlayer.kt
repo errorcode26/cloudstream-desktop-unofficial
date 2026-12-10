@@ -705,47 +705,49 @@ fun BaseMpvPlayer(
                             playerState.showToast("Stream does not support seeking")
                             return@KeyEventDispatcher false
                         }
-                        com.lagradost.cloudstream3.desktop.player.webview.NativePlayerBridge.executeScript("if (window.onNativeKeyActivity) window.onNativeKeyActivity($isSeek);")
+                        dispatchWindowAction {
+                            NativePlayerBridge.executeScript("if (window.onNativeKeyActivity) window.onNativeKeyActivity($isSeek);")
+                        }
                         if (mpvKey != null) {
                             when {
                                 lower == "space" || lower == "k" -> engine.executeCommand("cycle pause")
                                 lower == "left" -> {
                                     val seekSec = PlayerConfig.getSeekDurationSeconds()
                                     engine.executeCommand("seek -$seekSec")
-                                    com.lagradost.cloudstream3.desktop.player.webview.NativePlayerBridge.executeScript("if (window.triggerKeyboardSeekingHud) window.triggerKeyboardSeekingHud();")
+                                    dispatchWindowAction { NativePlayerBridge.executeScript("if (window.triggerKeyboardSeekingHud) window.triggerKeyboardSeekingHud();") }
                                 }
                                 lower == "right" -> {
                                     val seekSec = PlayerConfig.getSeekDurationSeconds()
                                     engine.executeCommand("seek $seekSec")
-                                    com.lagradost.cloudstream3.desktop.player.webview.NativePlayerBridge.executeScript("if (window.triggerKeyboardSeekingHud) window.triggerKeyboardSeekingHud();")
+                                    dispatchWindowAction { NativePlayerBridge.executeScript("if (window.triggerKeyboardSeekingHud) window.triggerKeyboardSeekingHud();") }
                                 }
                                 lower == "shift+left" -> {
                                     engine.executeCommand("seek -2")
-                                    com.lagradost.cloudstream3.desktop.player.webview.NativePlayerBridge.executeScript("if (window.triggerKeyboardSeekingHud) window.triggerKeyboardSeekingHud();")
+                                    dispatchWindowAction { NativePlayerBridge.executeScript("if (window.triggerKeyboardSeekingHud) window.triggerKeyboardSeekingHud();") }
                                 }
                                 lower == "shift+right" -> {
                                     engine.executeCommand("seek 2")
-                                    com.lagradost.cloudstream3.desktop.player.webview.NativePlayerBridge.executeScript("if (window.triggerKeyboardSeekingHud) window.triggerKeyboardSeekingHud();")
+                                    dispatchWindowAction { NativePlayerBridge.executeScript("if (window.triggerKeyboardSeekingHud) window.triggerKeyboardSeekingHud();") }
                                 }
                                 lower == "ctrl+right" -> {
                                     engine.executeCommand("seek 85")
-                                    com.lagradost.cloudstream3.desktop.player.webview.NativePlayerBridge.executeScript("if (window.triggerKeyboardSeekingHud) window.triggerKeyboardSeekingHud();")
+                                    dispatchWindowAction { NativePlayerBridge.executeScript("if (window.triggerKeyboardSeekingHud) window.triggerKeyboardSeekingHud();") }
                                 }
                                 lower == "up" -> {
                                     engine.executeCommand("add volume 5")
                                     val vol = ((playerState?._volume?.value ?: 100f) + 5f).coerceIn(0f, 100f)
-                                    com.lagradost.cloudstream3.desktop.player.webview.NativePlayerBridge.executeScript("if (window.showVolumeOsd) window.showVolumeOsd($vol);")
+                                    dispatchWindowAction { NativePlayerBridge.executeScript("if (window.showVolumeOsd) window.showVolumeOsd($vol);") }
                                 }
                                 lower == "down" -> {
                                     engine.executeCommand("add volume -5")
                                     val vol = ((playerState?._volume?.value ?: 100f) - 5f).coerceIn(0f, 100f)
-                                    com.lagradost.cloudstream3.desktop.player.webview.NativePlayerBridge.executeScript("if (window.showVolumeOsd) window.showVolumeOsd($vol);")
+                                    dispatchWindowAction { NativePlayerBridge.executeScript("if (window.showVolumeOsd) window.showVolumeOsd($vol);") }
                                 }
                                 lower == "m" -> {
                                     playerState?.toggleMute()
                                     val isM = playerState?._isMuted?.value ?: false
                                     val vol = playerState?._volume?.value ?: 100f
-                                    com.lagradost.cloudstream3.desktop.player.webview.NativePlayerBridge.executeScript("if (window.showVolumeOsd) window.showVolumeOsd($vol, $isM);")
+                                    dispatchWindowAction { NativePlayerBridge.executeScript("if (window.showVolumeOsd) window.showVolumeOsd($vol, $isM);") }
                                 }
                                 lower == "+" || lower == "=" || lower == "]" -> engine.executeCommand("add speed 0.25")
                                 lower == "-" || lower == "_" || lower == "[" -> engine.executeCommand("add speed -0.25")

@@ -68,12 +68,15 @@ fun SettingsTypographyScreen() {
                                 category = com.lagradost.cloudstream3.desktop.utils.NativeFileDialog.Category.FONT,
                             )
                             if (chosenFile != null) {
-                                val result = CustomFontManager.installFont(chosenFile)
-                                result.onSuccess { familyName ->
-                                    AppearanceConfig.setSelectedFont(familyName)
-                                    fontInstallFeedback = "Installed & applied: $familyName"
-                                }.onFailure { err ->
-                                    fontInstallFeedback = "Installation failed: ${err.message}"
+                                coroutineScope.launch(Dispatchers.IO) {
+                                    CustomFontManager.installFont(chosenFile)
+                                        .onSuccess { familyName ->
+                                            AppearanceConfig.setSelectedFont(familyName)
+                                            fontInstallFeedback = "Installed & applied: $familyName"
+                                        }
+                                        .onFailure { err ->
+                                            fontInstallFeedback = "Installation failed: ${err.message}"
+                                        }
                                 }
                             }
                         } catch (e: Exception) {

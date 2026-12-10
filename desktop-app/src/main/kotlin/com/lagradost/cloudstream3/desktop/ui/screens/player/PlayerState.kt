@@ -104,6 +104,56 @@ class PlayerState {
     )
     val activeShader: StateFlow<String> = _activeShader.asStateFlow()
 
+    private val _subtitleOverrideEnabled = MutableStateFlow(
+        com.lagradost.common.storage.DesktopDataStore.getKey<Boolean>(
+            com.lagradost.cloudstream3.desktop.player.PlayerConfig.PREF_ENABLE_SUB_OVERRIDE,
+        ) ?: true,
+    )
+    val subtitleOverrideEnabled: StateFlow<Boolean> = _subtitleOverrideEnabled.asStateFlow()
+
+    private val _subtitleSettingsVersion = MutableStateFlow(0L)
+    val subtitleSettingsVersion: StateFlow<Long> = _subtitleSettingsVersion.asStateFlow()
+
+    private val subtitlePrefsObserved = java.util.concurrent.atomic.AtomicBoolean(false)
+
+    fun observeSubtitlePreferences(scope: kotlinx.coroutines.CoroutineScope) {
+        if (!subtitlePrefsObserved.compareAndSet(false, true)) return
+        scope.launch(kotlinx.coroutines.Dispatchers.IO) {
+            com.lagradost.common.storage.DesktopDataStore.keyUpdates.collect { key ->
+                applySubtitlePreferenceKey(key)
+            }
+        }
+    }
+
+    private fun applySubtitlePreferenceKey(key: String) {
+        val cfg = com.lagradost.cloudstream3.desktop.player.PlayerConfig
+        if (!key.startsWith("player_sub_") && key != cfg.PREF_ENABLE_SUB_OVERRIDE) return
+        val store = com.lagradost.common.storage.DesktopDataStore
+        when (key) {
+            cfg.PREF_ENABLE_SUB_OVERRIDE -> {
+                val enabled = store.getKey<Boolean>(key) ?: true
+                _subtitleOverrideEnabled.value = enabled
+                setSubtitleOverrideEnabled(enabled)
+            }
+            cfg.PREF_SUB_COLOR -> setMpvProperty("sub-color", store.getKey<String>(key) ?: "#FFFFFF")
+            cfg.PREF_SUB_SIZE -> setMpvProperty("sub-font-size", store.getKey<String>(key) ?: "45")
+            cfg.PREF_SUB_FONT -> setSubtitleFont(store.getKey<String>(key))
+            cfg.PREF_SUB_BG -> setSubtitleBackground(store.getKey<String>(key) ?: "#00000000")
+            cfg.PREF_SUB_BORDER_COLOR -> setMpvProperty("sub-border-color", store.getKey<String>(key) ?: "#000000")
+            cfg.PREF_SUB_BORDER_SIZE -> setMpvProperty("sub-border-size", store.getKey<String>(key) ?: "3")
+            cfg.PREF_SUB_SHADOW_COLOR -> setMpvProperty("sub-shadow-color", store.getKey<String>(key) ?: "#00000000")
+            cfg.PREF_SUB_SHADOW_OFFSET -> setMpvProperty("sub-shadow-offset", store.getKey<String>(key) ?: "0")
+            cfg.PREF_SUB_BLUR -> setMpvProperty("sub-blur", store.getKey<String>(key) ?: "0")
+            cfg.PREF_SUB_BOLD -> setMpvProperty("sub-bold", store.getKey<String>(key) ?: "no")
+            cfg.PREF_SUB_ITALIC -> setMpvProperty("sub-italic", store.getKey<String>(key) ?: "no")
+            cfg.PREF_SUB_POS -> setSubtitlePosition((store.getKey<String>(key) ?: "100").toIntOrNull() ?: 100)
+            cfg.PREF_SUB_REMOVE_CAPTIONS -> setSubFilterSdh(store.getKey<Boolean>(key) ?: false)
+            cfg.PREF_SUB_REMOVE_BLOAT -> setSubFilterBloat(store.getKey<Boolean>(key) ?: true)
+            cfg.PREF_SUB_UPPERCASE -> setSubUppercase(store.getKey<Boolean>(key) ?: false)
+        }
+        _subtitleSettingsVersion.value += 1L
+    }
+
     // Video Stats
     internal val _videoCodec = MutableStateFlow("")
     val videoCodec: StateFlow<String> = _videoCodec.asStateFlow()
@@ -732,6 +782,7 @@ class PlayerState {
     }
 
     fun setSubtitleOverrideEnabled(enabled: Boolean) {
+        _subtitleOverrideEnabled.value = enabled
         com.lagradost.cloudstream3.desktop.utils.appScope.launch(kotlinx.coroutines.Dispatchers.IO) {
             com.lagradost.common.storage.DesktopDataStore.setKey(com.lagradost.cloudstream3.desktop.player.PlayerConfig.PREF_ENABLE_SUB_OVERRIDE, enabled)
         }

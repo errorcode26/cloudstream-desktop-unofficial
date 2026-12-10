@@ -25,6 +25,8 @@ import com.lagradost.cloudstream3.desktop.ui.screens.settings.SettingsScrollable
 import com.lagradost.cloudstream3.desktop.ui.screens.settings.SettingsSliderItem
 import com.lagradost.cloudstream3.desktop.ui.screens.settings.SettingsToggleItem
 import com.lagradost.cloudstream3.desktop.ui.theme.AppearanceConfig
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 @Composable
 fun SettingsWallpaperAmbienceScreen() {
@@ -43,6 +45,20 @@ fun SettingsWallpaperAmbienceScreen() {
     val bgImageTintEnabled by AppearanceConfig.backgroundImageTintEnabled.collectAsState()
     val bgImageTintAlpha by AppearanceConfig.backgroundImageTintAlpha.collectAsState()
     val uiCardOpacity by AppearanceConfig.uiCardOpacity.collectAsState()
+
+    val wallpaperExists by produceState(initialValue = false, key1 = bgImagePath) {
+        value = withContext(Dispatchers.IO) {
+            bgImagePath.isNotBlank() && java.io.File(bgImagePath).exists()
+        }
+    }
+    val openWallpaperPicker: () -> Unit = {
+        val chosen = com.lagradost.cloudstream3.desktop.utils.NativeFileDialog.open(
+            title = "Choose Wallpaper Image",
+            allowedExtensions = listOf("jpg", "jpeg", "png", "webp", "bmp"),
+            category = com.lagradost.cloudstream3.desktop.utils.NativeFileDialog.Category.WALLPAPER,
+        )
+        if (chosen != null) AppearanceConfig.setBackgroundImagePath(chosen.absolutePath)
+    }
 
     SettingsScrollablePage {
         // ── Performance ───────────────────────────────────────────────────────
@@ -157,7 +173,7 @@ fun SettingsWallpaperAmbienceScreen() {
                     }
                 }
 
-                if (bgImagePath.isNotBlank() && java.io.File(bgImagePath).exists()) {
+                if (wallpaperExists) {
                     val wallpaperFile = remember(bgImagePath) { java.io.File(bgImagePath) }
                     Surface(
                         shape = RoundedCornerShape(12.dp),
@@ -209,14 +225,7 @@ fun SettingsWallpaperAmbienceScreen() {
                                     )
                                 }
                                 DesktopButton(
-                                    onClick = {
-                                        val chosen = com.lagradost.cloudstream3.desktop.utils.NativeFileDialog.open(
-                                            title = "Choose Wallpaper Image",
-                                            allowedExtensions = listOf("jpg", "jpeg", "png", "webp", "bmp"),
-                                            category = com.lagradost.cloudstream3.desktop.utils.NativeFileDialog.Category.WALLPAPER,
-                                        )
-                                        if (chosen != null) AppearanceConfig.setBackgroundImagePath(chosen.absolutePath)
-                                    },
+                                    onClick = openWallpaperPicker,
                                     contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
                                 ) {
                                     Text("Change Image")
@@ -253,14 +262,7 @@ fun SettingsWallpaperAmbienceScreen() {
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
                             DesktopButton(
-                                onClick = {
-                                    val chosen = com.lagradost.cloudstream3.desktop.utils.NativeFileDialog.open(
-                                        title = "Choose Wallpaper Image",
-                                        allowedExtensions = listOf("jpg", "jpeg", "png", "webp", "bmp"),
-                                        category = com.lagradost.cloudstream3.desktop.utils.NativeFileDialog.Category.WALLPAPER,
-                                    )
-                                    if (chosen != null) AppearanceConfig.setBackgroundImagePath(chosen.absolutePath)
-                                },
+                                onClick = openWallpaperPicker,
                                 modifier = Modifier.padding(top = 4.dp),
                             ) {
                                 Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(16.dp))

@@ -26,7 +26,6 @@ import androidx.compose.ui.unit.sp
 import com.lagradost.cloudstream3.desktop.debrid.torbox.TorboxApiClient
 import com.lagradost.cloudstream3.desktop.debrid.torbox.TorboxDeviceAuthData
 import com.lagradost.cloudstream3.desktop.debrid.torbox.TorboxUserData
-import com.lagradost.cloudstream3.desktop.domain.tracking.repository.TrackingRepository
 import com.lagradost.cloudstream3.desktop.ui.badges.DesktopBadgeComponents
 import com.lagradost.cloudstream3.desktop.ui.components.CloudstreamCustomDialog
 import com.lagradost.cloudstream3.desktop.ui.components.DesktopBadgePill
@@ -36,47 +35,45 @@ import com.lagradost.cloudstream3.desktop.ui.components.DesktopOutlinedButton
 import com.lagradost.cloudstream3.desktop.ui.components.DesktopSwitch
 import com.lagradost.cloudstream3.desktop.ui.components.DesktopTextButton
 import com.lagradost.cloudstream3.desktop.ui.components.DesktopTitleBadgeRow
+import com.lagradost.cloudstream3.desktop.ui.components.ProfilePinDialogHost
 import com.lagradost.cloudstream3.desktop.ui.components.desktopTextInputFocus
+import com.lagradost.cloudstream3.desktop.ui.components.rememberProfileViewModel
 import com.lagradost.cloudstream3.desktop.ui.dialogs.TorboxAuthDialog
 import com.lagradost.cloudstream3.desktop.ui.navigation.Config
+import com.lagradost.cloudstream3.desktop.ui.screens.profile.ProfileViewModel
+import com.lagradost.cloudstream3.desktop.ui.screens.profile.contract.ProfileUiEvent
 import com.lagradost.cloudstream3.desktop.ui.screens.settings.contract.SettingsUiEvent
 import com.lagradost.cloudstream3.syncproviders.AccountManager
 import com.lagradost.cloudstream3.syncproviders.AuthAPI
 import com.lagradost.cloudstream3.syncproviders.AuthData
 import com.lagradost.common.storage.DesktopDataStore
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.launch
 
 @Composable
 fun SettingsAccounts(
     viewModel: SettingsViewModel,
     onNavigate: (Config) -> Unit = {},
     onNavigateToSubScreen: (SettingsSubScreen) -> Unit = {},
-    trackingRepo: TrackingRepository = com.lagradost.cloudstream3.desktop.di.AppContainerHolder.container.trackingRepository,
+    profileViewModel: ProfileViewModel = rememberProfileViewModel(),
 ) {
     val uiState by viewModel.uiState.collectAsState()
-    val scope = rememberCoroutineScope()
+    val profileState by profileViewModel.uiState.collectAsState()
+    val activeProfile = profileState.activeProfile
     var selectedApiForLogin by remember { mutableStateOf<AuthAPI?>(null) }
-    val cachedAccounts by AccountManager.accountsFlow.collectAsState()
-
-    val torboxApiKey = uiState.stringSettings[DesktopDataStore.PREF_TORBOX_API_KEY]
-        ?: (DesktopDataStore.getKey<String>(DesktopDataStore.PREF_TORBOX_API_KEY) ?: "")
-    val torboxEnabled = uiState.booleanSettings[DesktopDataStore.PREF_TORBOX_ENABLED]
-        ?: (DesktopDataStore.getKey<Boolean>(DesktopDataStore.PREF_TORBOX_ENABLED) ?: true)
+    val cachedAccounts = uiState.accounts
+    val torboxApiKey = uiState.stringSettings[DesktopDataStore.PREF_TORBOX_API_KEY].orEmpty()
+    val torboxEnabled = uiState.booleanSettings[DesktopDataStore.PREF_TORBOX_ENABLED] ?: true
 
     val torboxState = uiState.torboxAccountState
     var torboxKeyInput by remember(torboxApiKey) { mutableStateOf(torboxApiKey) }
     var showTorboxPassword by remember { mutableStateOf(false) }
 
-    SettingsScrollablePage(verticalSpacing = 24.dp) {
-            val profiles by com.lagradost.cloudstream3.desktop.profile.ProfileManager.profiles.collectAsState()
-            val activeProfile by com.lagradost.cloudstream3.desktop.profile.ProfileManager.activeProfile.collectAsState()
-            val isPickerOnStartup by com.lagradost.cloudstream3.desktop.profile.ProfileManager.isPickerOnStartup.collectAsState()
+    ProfilePinDialogHost(profileViewModel, profileState)
 
+    SettingsScrollablePage(verticalSpacing = 24.dp) {
             SettingsGroupCard(title = "User Profiles") {
                 Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     // Profile List Items
-                    profiles.forEach { profile ->
+                    profileState.profiles.forEach { profile ->
                         Row(
                             modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
                             verticalAlignment = Alignment.CenterVertically,
@@ -125,14 +122,11 @@ fun SettingsAccounts(
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 if (profile.id != activeProfile.id) {
                                     DesktopOutlinedButton(
-                                        onClick = {
-                                            scope.launch(Dispatchers.IO) {
-                                                com.lagradost.cloudstream3.desktop.profile.ProfileManager.switchProfile(profile.id)
-                                            }
-                                        },
+                                        onClick = { profileViewModel.onEvent(ProfileUiEvent.OnSelectProfile(profile.id)) },
+                                        enabled = !profileState.isSwitchingProfile,
                                         shape = com.lagradost.cloudstream3.desktop.ui.theme.LocalDesktopButtonShapes.current.compact,
                                         contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
-                                        modifier = Modifier.height(32.dp),
+                                        modifier = Modifier.height(32.dp).testTag("settings_accounts_switch_profile_${profile.id}"),
                                     ) {
                                         Text("Switch", style = MaterialTheme.typography.labelMedium)
                                     }
@@ -159,16 +153,14 @@ fun SettingsAccounts(
                             Text("+ Create New Profile")
                         }
 
-                        val autoSignIn by com.lagradost.cloudstream3.desktop.profile.ProfileManager.autoSignIn.collectAsState()
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             Text("Auto sign-in on launch", style = MaterialTheme.typography.bodyMedium)
                             Switch(
-                                checked = autoSignIn,
+                                checked = profileState.autoSignIn,
                                 onCheckedChange = { checked ->
-                                    scope.launch(Dispatchers.IO) {
-                                        com.lagradost.cloudstream3.desktop.profile.ProfileManager.setAutoSignIn(checked)
-                                    }
+                                    profileViewModel.onEvent(ProfileUiEvent.OnToggleAutoSignIn(checked))
                                 },
+                                modifier = Modifier.testTag("settings_accounts_auto_sign_in"),
                             )
                         }
                     }
@@ -211,12 +203,7 @@ fun SettingsAccounts(
                                     if (isLoggedIn) {
                                         DesktopOutlinedButton(
                                             onClick = {
-                                                scope.launch(Dispatchers.IO) {
-                                                    AccountManager.updateAccounts(provider.idPrefix, emptyArray())
-                                                    if (provider.idPrefix == "subsource") {
-                                                        DesktopDataStore.removeKey(com.lagradost.cloudstream3.desktop.player.PlayerConfig.PREF_SUBSOURCE_API_KEY)
-                                                    }
-                                                }
+                                                viewModel.onEvent(SettingsUiEvent.SetSubtitleAccount(provider.idPrefix, null))
                                             },
                                             colors = ButtonDefaults.outlinedButtonColors(
                                                 contentColor = MaterialTheme.colorScheme.error,
@@ -250,10 +237,11 @@ fun SettingsAccounts(
             }
 
             SettingsGroupCard(title = "Trackers & Integrations") {
-                val registeredTrackers = remember { com.lagradost.cloudstream3.desktop.tracking.TrackerRegistry.all() }
-                val plannedTrackers = remember { com.lagradost.cloudstream3.desktop.tracking.TrackerRegistry.plannedTrackers }
-                val settingsVersion by trackingRepo.settingsVersion.collectAsState()
-                val thresholdPct = remember(settingsVersion) { trackingRepo.getAutoSyncThresholdPercent() }
+                val trackerSettings = uiState.trackerSettings
+                val registeredTrackers = trackerSettings.trackers
+                val plannedTrackers = com.lagradost.cloudstream3.desktop.tracking.TrackerRegistry.plannedTrackers
+                val thresholdPct = trackerSettings.thresholdPercent
+                val profileId = trackerSettings.profileId
 
                 Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     Text(
@@ -266,8 +254,8 @@ fun SettingsAccounts(
                     registeredTrackers.forEachIndexed { index, tracker ->
                         val auth = cachedAccounts[tracker.id]?.firstOrNull()
                         val isConnected = auth?.token?.accessToken?.isNotBlank() == true
-                        val autoSyncOn = remember(settingsVersion, tracker.id) { trackingRepo.isAutoSyncEnabled(tracker.id) }
-                        val bindPolicy = remember(settingsVersion, tracker.id) { trackingRepo.getBindPolicy(tracker.id) }
+                        val autoSyncOn = tracker.autoTrack
+                        val bindPolicy = tracker.bindPolicy
 
                         Row(
                             modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
@@ -318,8 +306,8 @@ fun SettingsAccounts(
                                     DesktopSwitch(
                                         checked = autoSyncOn,
                                         onCheckedChange = { enabled ->
-                                            scope.launch(Dispatchers.IO) {
-                                                trackingRepo.setAutoSyncEnabled(enabled, tracker.id)
+                                            if (profileId != null) {
+                                                viewModel.onEvent(SettingsUiEvent.SetTrackerAutoSync(profileId, tracker.id, enabled))
                                             }
                                         },
                                         modifier = Modifier.testTag("settings_accounts_auto_track_${tracker.id}"),
@@ -422,7 +410,7 @@ fun SettingsAccounts(
                     defaultValue = false,
                 )
 
-                val discordRpcEnabled = uiState.booleanSettings[DesktopDataStore.PREF_DISCORD_RPC_ENABLED] ?: (DesktopDataStore.getKey<Boolean>(DesktopDataStore.PREF_DISCORD_RPC_ENABLED) ?: false)
+                val discordRpcEnabled = uiState.booleanSettings[DesktopDataStore.PREF_DISCORD_RPC_ENABLED] ?: false
 
                 if (discordRpcEnabled) {
                     MviSettingsToggle(
@@ -513,14 +501,8 @@ fun SettingsAccounts(
                             if (torboxApiKey.isNotBlank()) {
                                 DesktopOutlinedButton(
                                     onClick = {
-                                        scope.launch(Dispatchers.IO) {
-                                            viewModel.onEvent(SettingsUiEvent.DisconnectTorbox)
-                                            torboxKeyInput = ""
-                                            // cleared
-                                            torboxKeyInput = ""
-                                            // disconnected
-                                            // no error
-                                        }
+                                        viewModel.onEvent(SettingsUiEvent.DisconnectTorbox)
+                                        torboxKeyInput = ""
                                     },
                                     colors = ButtonDefaults.outlinedButtonColors(
                                         contentColor = MaterialTheme.colorScheme.error,
@@ -628,18 +610,10 @@ fun SettingsAccounts(
     selectedApiForLogin?.let { targetApi ->
         InAppLoginDialog(
             api = targetApi, isTestingApi = uiState.isTestingAccountApi, testApiStatus = uiState.testAccountApiStatus, onTestApi = { key -> viewModel.onEvent(SettingsUiEvent.TestAccountApiKey(targetApi.idPrefix, key)) },
+            initialKey = cachedAccounts[targetApi.idPrefix]?.firstOrNull()?.token?.accessToken.orEmpty(),
             onDismiss = { viewModel.onEvent(SettingsUiEvent.ResetAccountApiTestStatus); selectedApiForLogin = null },
             onSuccess = { authData ->
-                viewModel.onEvent(SettingsUiEvent.ResetAccountApiTestStatus)
-                val apiPrefix = targetApi.idPrefix
-                scope.launch(Dispatchers.IO) {
-                    AccountManager.updateAccounts(apiPrefix, arrayOf(authData))
-                    if (apiPrefix == "subsource") {
-                        authData.token.accessToken?.let {
-                            DesktopDataStore.setKey(com.lagradost.cloudstream3.desktop.player.PlayerConfig.PREF_SUBSOURCE_API_KEY, it)
-                        }
-                    }
-                }
+                viewModel.onEvent(SettingsUiEvent.SetSubtitleAccount(targetApi.idPrefix, authData))
                 selectedApiForLogin = null
             },
         )
@@ -656,17 +630,21 @@ fun SettingsAccounts(
 }
 
 @Composable
-fun InAppLoginDialog(api: AuthAPI, onDismiss: () -> Unit, onSuccess: (AuthData) -> Unit, isTestingApi: Boolean = false, testApiStatus: Pair<Boolean, String>? = null, onTestApi: (String) -> Unit = {}) {
-    val scope = rememberCoroutineScope()
+private fun InAppLoginDialog(
+    api: AuthAPI,
+    initialKey: String,
+    onDismiss: () -> Unit,
+    onSuccess: (AuthData) -> Unit,
+    isTestingApi: Boolean,
+    testApiStatus: Pair<Boolean, String>?,
+    onTestApi: (String) -> Unit,
+) {
     var username by remember { mutableStateOf("") }
     var password by remember { mutableStateOf("") }
     var email by remember { mutableStateOf("") }
     var server by remember { mutableStateOf("") }
-    val initialKey = AccountManager.cachedAccounts[api.idPrefix]?.firstOrNull()?.token?.accessToken ?: ""
-    var apiKeyStr by remember { mutableStateOf(initialKey) }
+    var apiKeyStr by remember(api.idPrefix, initialKey) { mutableStateOf(initialKey) }
     var errorMsg by remember { mutableStateOf<String?>(null) }
-    // var isTestingApi in ViewModel
-    // var testApiStatus in ViewModel
 
     val req = api.inAppLoginRequirement
     val isApiKeyOnly = req != null && req.apiKey && !req.username && !req.password && !req.email && !req.server

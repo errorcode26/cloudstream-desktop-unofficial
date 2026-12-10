@@ -92,7 +92,7 @@ fun ComposeDetailsScreen(
     val showHistory = uiState.watchHistory
 
     val response = uiState.response
-    val fakeData = uiState.fakeData
+    val activeData = response ?: uiState.fakeData
     val isLoading = uiState.isLoading
     val error = uiState.error
     val isPanelOpen = uiState.isPanelOpen
@@ -135,7 +135,6 @@ fun ComposeDetailsScreen(
             when (effect) {
                 is DetailsUiEffect.NavigateToPlayer -> playVideo(effect.launchData)
                 is DetailsUiEffect.OpenLinks -> onNavigate(effect.config)
-                is DetailsUiEffect.ShowErrorDialog -> viewModel.onEvent(DetailsUiEvent.OnShowPlaybackError(effect.message))
                 is DetailsUiEffect.ShowToast -> com.lagradost.cloudstream3.desktop.ui.components.AppToastManager.showInfo(effect.message)
             }
         }
@@ -153,7 +152,7 @@ fun ComposeDetailsScreen(
         },
     )
 
-    Surface(modifier = Modifier.fillMaxSize()) {
+    Box(modifier = Modifier.fillMaxSize()) {
         LaunchedEffect(response, uiState.hasAutoPlayed) {
             if (!uiState.hasAutoPlayed && response != null) {
                 if (autoPlay) {
@@ -193,6 +192,10 @@ fun ComposeDetailsScreen(
                     else -> com.lagradost.cloudstream3.desktop.ui.components.ScreenStage.ERROR
                 }
             }
+            val latestHistory = remember(showHistory) { showHistory.values.maxByOrNull { it.updateTime } }
+            val movieLike = remember(activeData) { activeData?.let(::resolveIsMovieLike) == true }
+            val availableSeasons = remember(activeData) { activeData?.let(::resolveAvailableSeasons).orEmpty() }
+            val currentSeason = resolveCurrentSeason(availableSeasons, uiState.selectedSeason, latestHistory)
             Box(
                 modifier = Modifier
                     .fillMaxSize()
@@ -262,8 +265,6 @@ fun ComposeDetailsScreen(
                     height = 800,
                     logo = true,
                 )
-                val enableDownloadButtons = com.lagradost.common.storage.DesktopDataStore.getKey<Boolean>(com.lagradost.common.storage.DesktopDataStore.PREF_ENABLE_DOWNLOAD_BUTTONS) ?: true
-
                 com.lagradost.cloudstream3.desktop.ui.components.ScreenStateCrossfade(
                     stage = currentStage,
                     modifier = Modifier.fillMaxSize(),
@@ -275,7 +276,6 @@ fun ComposeDetailsScreen(
                         )
                     },
                     content = {
-                        val activeData = response ?: fakeData
                         if (activeData != null) {
                             val handleBack = {
                                 if (uiState.trackers.isDrawerOpen) {
@@ -295,7 +295,7 @@ fun ComposeDetailsScreen(
                                 isLoading = false,
                                 onPlay = handlePlay,
                                 onDownload = handleDownload,
-                                enableDownloadButtons = enableDownloadButtons,
+                                enableDownloadButtons = uiState.enableDownloadButtons,
                                 onToggleWatched = handleToggleWatched,
                                 onToggleSeasonWatched = handleToggleSeasonWatched,
                                 onRemoveEpisodeWatched = handleRemoveEpisodeWatched,
@@ -303,6 +303,10 @@ fun ComposeDetailsScreen(
                                 onSetEpisodeViewMode = handleSetEpisodeViewMode,
                                 uiState = uiState,
                                 showHistory = showHistory,
+                                latestHistory = latestHistory,
+                                isMovieLike = movieLike,
+                                availableSeasons = availableSeasons,
+                                currentSeason = currentSeason,
                                 scrollState = scrollState,
                                 logo = logo,
                                 hasGenuineBackdrop = hasGenuineBackdrop,
@@ -386,28 +390,16 @@ fun ComposeDetailsScreen(
             }
 
             // Hoisted Tracker Drawer Layer (renders outside hazeSource so backdrop/content blur cleanly)
-            val drawerData = response ?: fakeData
-            if (drawerData != null) {
-                val drawerLatestHistory = remember(showHistory) {
-                    showHistory.values.maxByOrNull { it.updateTime }
-                }
-                val drawerIsMovieLike = remember(drawerData) { resolveIsMovieLike(drawerData) }
-                val drawerAvailableSeasons = remember(drawerData) { resolveAvailableSeasons(drawerData) }
-                val drawerCurrentSeason = remember(drawerAvailableSeasons, uiState.selectedSeason, drawerLatestHistory) {
-                    resolveCurrentSeason(drawerAvailableSeasons, uiState.selectedSeason, drawerLatestHistory)
-                }
-                val drawerSeasonEpisodes = remember(drawerData, drawerCurrentSeason, drawerAvailableSeasons) {
-                    resolveCurrentSeasonEpisodes(drawerData, drawerCurrentSeason, drawerAvailableSeasons)
-                }
-                val drawerShowName = remember(drawerData.name, uiState.preloadedName) {
-                    drawerData.name.takeIf { it.isNotBlank() } ?: uiState.preloadedName.orEmpty()
+            if (activeData != null) {
+                val drawerSeasonEpisodes = remember(activeData, currentSeason, availableSeasons) {
+                    resolveCurrentSeasonEpisodes(activeData, currentSeason, availableSeasons)
                 }
                 com.lagradost.cloudstream3.desktop.ui.screens.details.DetailsTrackerDrawerHost(
                     isOpen = uiState.trackers.isDrawerOpen,
-                    showName = drawerShowName,
+                    showName = activeData.name.ifBlank { uiState.preloadedName.orEmpty() },
                     trackersState = uiState.trackers,
                     currentSeasonEpisodes = drawerSeasonEpisodes,
-                    isMovieLike = drawerIsMovieLike,
+                    isMovieLike = movieLike,
                     hazeState = hazeState,
                     onEvent = viewModel::onEvent,
                 )
@@ -450,7 +442,7 @@ fun ComposeDetailsScreen(
 
 @OptIn(androidx.compose.ui.ExperimentalComposeUiApi::class)
 @Composable
-internal fun DetailsContent(
+private fun DetailsContent(
     onNavigate: (Config) -> Unit,
     onBack: () -> Unit,
     provider: MainAPI,
@@ -467,6 +459,10 @@ internal fun DetailsContent(
     onSetEpisodeViewMode: ((Int) -> Unit)? = null,
     uiState: com.lagradost.cloudstream3.desktop.ui.screens.details.contract.DetailsUiState? = null,
     showHistory: Map<String, com.lagradost.common.storage.WatchHistory> = emptyMap(),
+    latestHistory: com.lagradost.common.storage.WatchHistory?,
+    isMovieLike: Boolean,
+    availableSeasons: List<Int>,
+    currentSeason: Int,
     scrollState: androidx.compose.foundation.lazy.LazyListState,
     logo: DetailsArtwork?,
     hasGenuineBackdrop: Boolean = true,
@@ -477,25 +473,13 @@ internal fun DetailsContent(
 ) {
     val coroutineScope = rememberCoroutineScope()
 
-    val latestHistory = remember(data.url, uiState?.watchHistory) {
-        uiState?.watchHistory?.values?.maxByOrNull { it.updateTime }
-    }
-
     var trailersExpanded by remember { mutableStateOf(true) }
     var lightboxIndex by remember { mutableStateOf<Int?>(null) }
-
-    val isMovieLike = remember(data) { resolveIsMovieLike(data) }
-
-    val availableSeasons = remember(data) { resolveAvailableSeasons(data) }
-    val currentSeason = resolveCurrentSeason(availableSeasons, uiState?.selectedSeason, latestHistory)
 
     val detailsSectionOrder by AppearanceConfig.detailsSectionOrder.collectAsState()
     val detailsDisabledSections by AppearanceConfig.detailsDisabledSections.collectAsState()
 
         val isTrackerDrawerOpen = uiState?.trackers?.isDrawerOpen == true
-        val currentSeasonEps = remember(data, currentSeason, availableSeasons) {
-            resolveCurrentSeasonEpisodes(data, currentSeason, availableSeasons)
-        }
 
         BoxWithConstraints(
             modifier = Modifier.fillMaxSize(),
@@ -526,8 +510,6 @@ internal fun DetailsContent(
             up = topActionsRequester,
             modifier = Modifier.fillMaxSize(),
         ) {
-        val remoteIcons by com.lagradost.cloudstream3.desktop.repo.DesktopRepositoryManager.remotePluginIcons.collectAsState()
-
         val heroAction: @Composable (Modifier) -> Unit = { modifier ->
             com.lagradost.cloudstream3.desktop.ui.screens.details.DetailsPlayButton(
                 modifier = modifier,

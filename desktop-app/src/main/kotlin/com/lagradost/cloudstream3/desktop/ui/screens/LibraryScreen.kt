@@ -9,7 +9,6 @@ import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
-import kotlinx.coroutines.flow.distinctUntilChanged
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -40,7 +39,6 @@ import com.lagradost.cloudstream3.desktop.ui.components.GlobalContextMenuState
 import com.lagradost.cloudstream3.desktop.ui.components.LocalDesktopTheme
 import com.lagradost.cloudstream3.desktop.ui.navigation.Config
 import com.lagradost.cloudstream3.desktop.ui.screens.library.LibraryViewModel
-import com.lagradost.cloudstream3.desktop.ui.screens.library.TorboxCloudLibraryViewModel
 import com.lagradost.cloudstream3.desktop.ui.screens.library.components.LibraryActionBar
 import com.lagradost.cloudstream3.desktop.ui.screens.library.components.LocalBookmarkCard
 import com.lagradost.cloudstream3.desktop.ui.screens.library.components.TorboxCloudLibraryView
@@ -50,9 +48,8 @@ import com.lagradost.cloudstream3.desktop.ui.screens.library.contract.LibrarySec
 import com.lagradost.cloudstream3.desktop.ui.screens.library.contract.LibraryUiEffect
 import com.lagradost.cloudstream3.desktop.ui.screens.library.contract.LibraryUiEvent
 import com.lagradost.cloudstream3.desktop.ui.screens.library.contract.LibraryUiState
-import com.lagradost.cloudstream3.desktop.ui.screens.settings.LeafTab
-import com.lagradost.cloudstream3.desktop.ui.screens.settings.SettingsSession
 import com.lagradost.cloudstream3.desktop.ui.theme.LocalDesktopButtonShapes
+import kotlinx.coroutines.flow.first
 
 @Composable
 fun ComposeLibraryScreen(
@@ -96,11 +93,7 @@ fun ComposeLibraryScreen(
                 DesktopTabHeader(title = "Library") {
                     if (uiState.connectedTrackers.isEmpty()) {
                         DesktopOutlinedButton(
-                            onClick = {
-                                SettingsSession.selectedLeaf = LeafTab.ACCOUNTS
-                                SettingsSession.activeSubScreen = null
-                                onNavigate(Config.Settings)
-                            },
+                            onClick = { viewModel.onEvent(LibraryUiEvent.OnOpenTrackerSettings) },
                             modifier = Modifier.height(34.dp),
                         ) {
                             Text("+ Connect Trackers")
@@ -193,13 +186,9 @@ fun ComposeLibraryScreen(
             Column(modifier = Modifier.fillMaxSize()) {
 
             if (currentSection == LibrarySection.TorboxCloud) {
-                val torboxViewModel = remember { TorboxCloudLibraryViewModel() }
-                DisposableEffect(torboxViewModel) {
-                    onDispose { torboxViewModel.dispose() }
-                }
                 TorboxCloudLibraryView(
                     onNavigate = onNavigate,
-                    viewModel = torboxViewModel,
+                    viewModel = viewModel.torboxCloudViewModel,
                     modifier = Modifier.weight(1f).fillMaxWidth(),
                 )
             } else {
@@ -379,11 +368,7 @@ private fun LocalBookmarksContent(
                     }
                     if (uiState.connectedTrackers.isEmpty()) {
                         DesktopOutlinedButton(
-                            onClick = {
-                                SettingsSession.selectedLeaf = LeafTab.ACCOUNTS
-                                SettingsSession.activeSubScreen = null
-                                onNavigate(Config.Settings)
-                            },
+                            onClick = { onEvent(LibraryUiEvent.OnOpenTrackerSettings) },
                             modifier = Modifier.height(40.dp),
                         ) {
                             Text("Connect Trackers")
@@ -579,19 +564,18 @@ private fun TrackerSectionContent(
                 val gridState = rememberLazyGridState()
                 val hasMore = uiState.activeTrackerHasMore
                 val isLoadingMore = uiState.isLoadingMoreTrackers
-                LaunchedEffect(gridState, providerId, hasMore, isLoadingMore) {
+                val autoLoadCursor = uiState.trackerNextCursorByProvider[providerId]
+                    .takeIf { hasMore && !uiState.isLoadingTrackers && trackersError == null }
+                val dispatchEvent by rememberUpdatedState(onEvent)
+                LaunchedEffect(gridState, providerId, autoLoadCursor) {
+                    if (autoLoadCursor == null) return@LaunchedEffect
                     snapshotFlow {
                         val layoutInfo = gridState.layoutInfo
                         val total = layoutInfo.totalItemsCount
                         val lastVisible = layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: -1
                         total > 0 && lastVisible >= (total - 8).coerceAtLeast(0)
-                    }
-                        .distinctUntilChanged()
-                        .collect { nearEnd ->
-                            if (nearEnd && hasMore && !isLoadingMore) {
-                                onEvent(LibraryUiEvent.OnLoadMoreTrackerEntries)
-                            }
-                        }
+                    }.first { nearEnd -> nearEnd }
+                    dispatchEvent(LibraryUiEvent.OnLoadMoreTrackerEntries)
                 }
                 Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
                     LazyVerticalGrid(

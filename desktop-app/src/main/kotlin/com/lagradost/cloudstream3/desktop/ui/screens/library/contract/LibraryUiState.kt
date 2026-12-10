@@ -70,6 +70,21 @@ data class LocalTrackerLinkInfo(
     val remoteMediaId: String,
     val progress: Int? = null,
     val totalEpisodes: Int? = null,
+    val score100: Int? = null,
+    val seasonYear: Int? = null,
+)
+
+@Immutable
+data class LibraryBookmarkLinks(
+    val trackersByBookmarkId: Map<String, List<LocalTrackerLinkInfo>> = emptyMap(),
+    val bookmarksByTrackerKey: Map<String, DesktopBookmark> = emptyMap(),
+)
+
+@Immutable
+data class LibraryRows<T>(
+    val ordered: List<T> = emptyList(),
+    val visible: List<T> = ordered,
+    val tabCounts: Map<LibraryWatchTab, Int> = emptyMap(),
 )
 
 @Immutable
@@ -113,12 +128,10 @@ data class LibraryTrackerQuickEdit(
 @Immutable
 data class LibraryUiState(
     val bookmarks: List<DesktopBookmark> = emptyList(),
-    val filteredBookmarks: List<DesktopBookmark> = emptyList(),
+    val bookmarkRows: LibraryRows<DesktopBookmark> = LibraryRows(),
     val localProgressByBookmarkId: Map<String, LocalBookmarkProgress> = emptyMap(),
-    val localTabCounts: Map<LibraryWatchTab, Int> = emptyMap(),
     val trackerEntriesByProvider: Map<String, List<UnifiedLibraryEntry>> = emptyMap(),
-    val filteredTrackerEntries: List<UnifiedLibraryEntry> = emptyList(),
-    val trackerTabCounts: Map<LibraryWatchTab, Int> = emptyMap(),
+    val trackerRows: LibraryRows<UnifiedLibraryEntry> = LibraryRows(),
     val trackerNextCursorByProvider: Map<String, String?> = emptyMap(),
     val trackerHasMoreByProvider: Map<String, Boolean> = emptyMap(),
     val trackerTotalCountByProvider: Map<String, Int?> = emptyMap(),
@@ -127,8 +140,7 @@ data class LibraryUiState(
     val trackerQueryKeyByProvider: Map<String, String> = emptyMap(),
     val isLoadingMoreTrackers: Boolean = false,
     val verifiedBindings: List<LibraryTrackerBindingRecord> = emptyList(),
-    val linkedTrackersByBookmarkId: Map<String, List<LocalTrackerLinkInfo>> = emptyMap(),
-    val linkedBookmarkByTrackerKey: Map<String, DesktopBookmark> = emptyMap(),
+    val bookmarkLinks: LibraryBookmarkLinks = LibraryBookmarkLinks(),
     val connectedTrackers: List<TrackerDescriptor> = emptyList(),
     val isTorboxConfigured: Boolean = false,
     val selectedSection: LibrarySection = LibrarySection.LocalBookmarks,
@@ -151,6 +163,13 @@ data class LibraryUiState(
     val matchedResults: List<ProviderMatch> = emptyList(),
     val showError: String? = null,
 ) : UiState {
+    val filteredBookmarks get() = bookmarkRows.visible
+    val localTabCounts get() = bookmarkRows.tabCounts
+    val filteredTrackerEntries get() = trackerRows.visible
+    val trackerTabCounts get() = trackerRows.tabCounts
+    val linkedTrackersByBookmarkId get() = bookmarkLinks.trackersByBookmarkId
+    val linkedBookmarkByTrackerKey get() = bookmarkLinks.bookmarksByTrackerKey
+
     val activeTrackerDescriptor: TrackerDescriptor?
         get() = (selectedSection as? LibrarySection.Tracker)?.let { sec ->
             connectedTrackers.firstOrNull { it.id == sec.providerId }

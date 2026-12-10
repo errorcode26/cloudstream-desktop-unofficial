@@ -1,7 +1,8 @@
     // Bridge: JS -> Kotlin
     // Use window.send so inline onclick="send(...)" attributes can call it
     window.send = (type, value) => {
-        const payload = { type, value: value === undefined ? '' : String(value) };
+        const normalized = (value !== null && typeof value === 'object') ? value : (value === undefined ? '' : String(value));
+        const payload = { type, value: normalized };
         const bridge = window.chrome && window.chrome.webview;
         if (bridge) bridge.postMessage(payload);
         else console.log('[JS→Kotlin]', payload);
@@ -503,10 +504,49 @@
         applyProbingStatusDirect(text, phase);
     };
 
+    function createSourcePager(prefix, render) {
+        const pageSize = 48;
+        let page = 0;
+        const nav = document.getElementById(prefix + 'Pages');
+        const previous = document.getElementById(prefix + 'Previous');
+        const next = document.getElementById(prefix + 'Next');
+        const range = document.getElementById(prefix + 'Range');
+        previous.addEventListener('click', () => { page--; render(); });
+        next.addEventListener('click', () => { page++; render(); });
+        return {
+            hide() { nav.hidden = true; },
+            reset() { page = 0; },
+            slice(items) {
+                const last = Math.max(0, Math.ceil(items.length / pageSize) - 1);
+                page = Math.max(0, Math.min(page, last));
+                const start = page * pageSize;
+                const end = Math.min(start + pageSize, items.length);
+                nav.hidden = last === 0;
+                previous.disabled = page === 0;
+                next.disabled = page === last;
+                range.textContent = `${start + 1}–${end} of ${items.length}`;
+                return items.slice(start, end);
+            }
+        };
+    }
+
+    function indexFailedSources(failures) {
+        const byUrl = new Map();
+        const byIndex = new Map();
+        for (const failure of failures) {
+            if (failure.url) byUrl.set(failure.url, failure);
+            byIndex.set(failure.index, failure);
+        }
+        return link => byUrl.get(link.url) ?? byIndex.get(link.index);
+    }
+
+    const probingSourcePager = createSourcePager('probingSource', () => reconcileProbingList(window._latestProbingMeta));
+    const serverSourcePager = createSourcePager('serverSource', () => renderFilteredServers());
+
     function reconcileProbingList(meta) {
         const pList = document.getElementById('linkProbingList');
         if (!pList || !meta) return;
-        const failedArr = meta.failedLinks || [];
+        const failedSource = indexFailedSources(meta.failedLinks || []);
         const currIdx = typeof meta.currentLinkIndex === 'number' ? meta.currentLinkIndex : -1;
 
         if (meta.links && meta.links.length > 0) {
@@ -520,7 +560,16 @@
                 if (el.dataset.url) existingCards.set(el.dataset.url, el);
             });
 
-            const activeUrls = new Set(meta.links.map(l => l.url));
+            const failedCards = [];
+            const activeCards = [];
+            const queuedCards = [];
+            for (const linkItem of meta.links) {
+                if (failedSource(linkItem)) failedCards.push(linkItem);
+                else if (currIdx >= 0 && linkItem.index === currIdx) activeCards.push(linkItem);
+                else queuedCards.push(linkItem);
+            }
+            const visibleLinks = probingSourcePager.slice([...failedCards, ...activeCards, ...queuedCards]);
+            const activeUrls = new Set(visibleLinks.map(l => l.url));
 
             existingCards.forEach((card, url) => {
                 if (!activeUrls.has(url)) {
@@ -528,11 +577,11 @@
                 }
             });
 
-            meta.links.forEach((l, i) => {
+            visibleLinks.forEach((l, i) => {
                 let st = 'waiting';
                 let statusKey = '';
                 let statusBadgeHtml = '';
-                const failedInfo = failedArr.find(f => (f.url && f.url === l.url) || f.index === l.index);
+                const failedInfo = failedSource(l);
 
                 const qVal = l.quality;
                 let qBadgeClass = 'fhd';
@@ -671,19 +720,23 @@
                     });
                 }
             }
-        } else if (!_probingHasDiscoveredSources) {
-            const hasExistingCards = pList.querySelector('.link-probing-item') !== null;
-            if (!meta.isExhausted && !hasExistingCards && !pList.querySelector('.probing-initial-spinner')) {
-                pList.innerHTML = `<div class="probing-initial-spinner">
-                    <div class="link-spinner"><span></span></div>
-                    <span>Discovering high-speed playback sources…</span>
-                </div>`;
+        } else {
+            probingSourcePager.hide();
+            if (!_probingHasDiscoveredSources) {
+                const hasExistingCards = pList.querySelector('.link-probing-item') !== null;
+                if (!meta.isExhausted && !hasExistingCards && !pList.querySelector('.probing-initial-spinner')) {
+                    pList.innerHTML = `<div class="probing-initial-spinner">
+                        <div class="link-spinner"><span></span></div>
+                        <span>Discovering high-speed playback sources…</span>
+                    </div>`;
+                }
             }
         }
     }
 
     function applyProbingListVisibility(showDetails) {
         probingDetailsExpanded = showDetails;
+        if (!showDetails) probingSourcePager.hide();
         if (showDetails && window._latestProbingMeta && typeof reconcileProbingList === 'function') {
             reconcileProbingList(window._latestProbingMeta);
         }
@@ -2545,6 +2598,7 @@
     window.renderTechTagsHtml = renderTechTagsHtml;
 
     window.setServerFilter = (filterVal) => {
+        serverSourcePager.reset();
         activeServerFilter = filterVal;
         renderFilteredServers();
     };
@@ -2552,7 +2606,7 @@
     const renderFilteredServers = () => {
         try {
             if (!Array.isArray(linksData)) return;
-            const filtered = linksData.filter(l => {
+            let filtered = linksData.filter(l => {
                 if (!l) return false;
                 if (activeServerFilter === 'All') return true;
             
@@ -2627,6 +2681,7 @@
 
         const serversListElem = document.getElementById('serversList');
         if (!serversListElem) return;
+        filtered = serverSourcePager.slice(filtered);
 
         if (filtered.length === 0) {
             serversListElem.innerHTML = `<div style="padding: 20px; text-align: center; color: rgba(255,255,255,0.5);">No sources match your filter.</div>`;
@@ -2635,7 +2690,8 @@
         }
 
         const failedArr = (window.lastMeta && window.lastMeta.failedLinks) || [];
-        const currentFailedJson = JSON.stringify(failedArr);
+        const failedSource = indexFailedSources(failedArr);
+        const currentFailedJson = JSON.stringify(filtered.map(failedSource));
         const listSignature = activeServerFilter + '::' + (window.__BADGES_BASE_URL__ || '') + '::' + (window.currentFileSize || '') + '::' + filtered.map(l => (l.url || '') + ':' + (l.name || '') + ':' + (l.quality || '') + ':' + (l.size || '') + ':' + (l.isTorrent || '') + ':' + (l.seeds || '') + ':' + (l.logoUrl || '') + ':' + ((l.techTags || []).map(t => t.badgeUrl || t.text).join(','))).join('|');
 
         if (serversListElem._lastSignature === listSignature && serversListElem._lastFailedJson === currentFailedJson && serversListElem.children.length === filtered.length) {
@@ -2664,7 +2720,7 @@
         serversListElem.innerHTML = filtered.map(l => {
             try {
                 if (!l) return '';
-                const failedInfo = failedArr.find(f => f.index === l.index || (f.url && f.url === l.url));
+                const failedInfo = failedSource(l);
             const isFailed = !!failedInfo;
 
             const qVal = l.quality;
@@ -3291,6 +3347,8 @@
             const hasIncomingLinks = Array.isArray(meta.links) && meta.links.length > 0;
 
             if (isNewSession) {
+                probingSourcePager.reset();
+                serverSourcePager.reset();
                 lastKnownQualityLabel = 'Auto';
                 window._lastKnownQualityLabel = 'Auto';
                 _trickplayThumbCache.clear();
@@ -4073,7 +4131,7 @@
                     filterWrap.style.display = nextFilterDisplay;
                 }
             }
-            if (!isServersViewOpen() && meta.isScraping === true && meta.links.length > 24) {
+            if (!isServersViewOpen()) {
                 _serversListDirty = true;
                 const serverSub = document.getElementById('serverSubtitle');
                 if (serverSub) {
@@ -4086,6 +4144,7 @@
             }
         } else {
             linksData = [];
+            serverSourcePager.hide();
             _serversListDirty = false;
             const serverSub = document.getElementById('serverSubtitle');
             if (serverSub) serverSub.innerText = '0 sources available';
@@ -5061,7 +5120,7 @@
             if (nextFileSize !== window.currentFileSize) {
                 window.currentFileSize = nextFileSize;
                 if (typeof updateClockDisplay === 'function') updateClockDisplay();
-                if (isServersViewOpen() || !window.lastMeta?.isScraping || linksData.length <= 24) {
+                if (isServersViewOpen()) {
                     if (typeof renderFilteredServers === 'function') renderFilteredServers();
                 } else {
                     _serversListDirty = true;
@@ -5594,6 +5653,73 @@
         });
     };
 
+    let stagedMetadataSources = null;
+    let appliedMetadataSources = null;
+    let lastMetadataSequence = 0;
+    let activeMetadataSource = null;
+
+    function stageMetadataSources(packet) {
+        const { sequence, chunkIndex, links, failedLinks } = packet;
+        if (!Number.isSafeInteger(sequence) || sequence <= lastMetadataSequence ||
+            !Number.isSafeInteger(chunkIndex) || !Array.isArray(links) || !Array.isArray(failedLinks)) return;
+
+        if (chunkIndex === 0 && (!stagedMetadataSources || sequence > stagedMetadataSources.sequence)) {
+            stagedMetadataSources = { sequence, count: 0, links: [], failedLinks: [] };
+        }
+        const staged = stagedMetadataSources;
+        if (!staged || staged.sequence !== sequence || staged.count !== chunkIndex) return;
+
+        staged.links.push(...links);
+        staged.failedLinks.push(...failedLinks);
+        staged.count++;
+        send('metadata_source_chunk_applied', { sequence, chunkIndex });
+    }
+
+    function applyMetadataFrame(packet) {
+        const { sequence, sourceChunkCount, reuseLinks, reuseFailedLinks } = packet;
+        const sequenced = Number.isSafeInteger(sequence);
+        if (sequenced && sequence <= lastMetadataSequence) return;
+        let meta = packet.value;
+        if (sourceChunkCount > 0) {
+            const staged = stagedMetadataSources;
+            if (!staged || staged.sequence !== sequence || staged.count !== sourceChunkCount) return;
+            meta = { ...meta, links: staged.links, failedLinks: staged.failedLinks };
+        }
+        if (reuseLinks || reuseFailedLinks) {
+            if (!appliedMetadataSources) return;
+            meta = {
+                ...meta,
+                links: reuseLinks ? appliedMetadataSources.links : meta.links,
+                failedLinks: reuseFailedLinks ? appliedMetadataSources.failedLinks : meta.failedLinks
+            };
+        }
+        updateActiveMetadataSource(meta);
+        if (sequenced) {
+            lastMetadataSequence = sequence;
+            appliedMetadataSources = { links: meta.links, failedLinks: meta.failedLinks };
+            if (stagedMetadataSources?.sequence <= sequence) stagedMetadataSources = null;
+        }
+        try {
+            handleMetadataUpdate(meta);
+        } finally {
+            if (sequenced) send('metadata_applied', sequence);
+        }
+    }
+
+    function updateActiveMetadataSource(meta) {
+        if (activeMetadataSource) {
+            activeMetadataSource.link.isActive = false;
+            activeMetadataSource.link.size = activeMetadataSource.declaredSize;
+            activeMetadataSource = null;
+        }
+        if (!meta.sourcePlayback) return;
+        const link = meta.links?.[meta.currentLinkIndex];
+        if (!link) return;
+        activeMetadataSource = { link, declaredSize: link.size };
+        link.isActive = true;
+        link.size = meta.sourcePlayback.activeSize ?? link.size;
+    }
+
     const handleMessage = (data) => {
         try {
             // WebView2 PostWebMessageAsJson delivers the message as EITHER:
@@ -5609,7 +5735,8 @@
             else if (p.type === 'stats_update') handleStatsUpdate(p);
             else if (p.type === 'nerd_stats_update') handleNerdStatsUpdate(p);
             else if (p.type === 'p2p_stats_update') handleP2pStatsUpdate(p);
-            else if (p.type === 'metadata_update') handleMetadataUpdate(p.value);
+            else if (p.type === 'metadata_source_chunk') stageMetadataSources(p);
+            else if (p.type === 'metadata_update') applyMetadataFrame(p);
             else if (p.type === 'presentation_sync') {
                 requestAnimationFrame(() => requestAnimationFrame(() => send('presentation_painted')));
             }

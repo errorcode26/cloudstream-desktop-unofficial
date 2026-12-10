@@ -30,80 +30,91 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
-import com.lagradost.cloudstream3.desktop.profile.Profile
-import com.lagradost.cloudstream3.desktop.profile.ProfileManager
+import com.lagradost.cloudstream3.desktop.ui.screens.profile.ProfileViewModel
+import com.lagradost.cloudstream3.desktop.ui.screens.profile.contract.ProfilePinPrompt
+import com.lagradost.cloudstream3.desktop.ui.screens.profile.contract.ProfileUiEvent
+import com.lagradost.cloudstream3.desktop.ui.screens.profile.contract.ProfileUiState
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.launch
 
 @Composable
-fun PinCodeDialog(
-    show: Boolean,
-    profile: Profile?,
-    onDismiss: () -> Unit,
-    onVerified: () -> Unit,
-) {
-    if (!show || profile == null) return
+internal fun rememberProfileViewModel(): ProfileViewModel {
+    val viewModel = remember { ProfileViewModel() }
+    DisposableEffect(viewModel) {
+        onDispose { viewModel.dispose() }
+    }
+    return viewModel
+}
 
-    val expectedPinLength = remember(profile) { profile.pinCode?.length?.coerceIn(4, 6) ?: 4 }
+@Composable
+internal fun ProfilePinDialogHost(viewModel: ProfileViewModel, state: ProfileUiState) {
+    val prompt = state.pinPrompt ?: return
+    key(prompt.profileId) {
+        PinCodeDialog(
+            prompt = prompt,
+            isVerifying = state.isSwitchingProfile,
+            onDismiss = { viewModel.onEvent(ProfileUiEvent.OnDismissPinPrompt) },
+            onSubmit = { viewModel.onEvent(ProfileUiEvent.OnVerifyPin(prompt.profileId, it)) },
+            onAccepted = { viewModel.onEvent(ProfileUiEvent.OnPinPromptFinished(prompt.profileId)) },
+        )
+    }
+}
+
+@Composable
+private fun PinCodeDialog(
+    prompt: ProfilePinPrompt,
+    isVerifying: Boolean,
+    onDismiss: () -> Unit,
+    onSubmit: (String) -> Unit,
+    onAccepted: () -> Unit,
+) {
+    val expectedPinLength = prompt.pinLength
     var enteredPin by remember { mutableStateOf("") }
     var isError by remember { mutableStateOf(false) }
-    var isVerifying by remember { mutableStateOf(false) }
-    var isSuccess by remember { mutableStateOf(false) }
+    val isSuccess = prompt.isAccepted
+    val canEnterPin = !isVerifying && !isSuccess && !isError
+    val finishPrompt by rememberUpdatedState(onAccepted)
 
     val focusRequester = remember { FocusRequester() }
-    val coroutineScope = rememberCoroutineScope()
-
-    // Shake animation on error
     val shakeAnim = remember { Animatable(0f) }
 
-    LaunchedEffect(profile) {
+    LaunchedEffect(Unit) {
         delay(150)
         focusRequester.requestFocus()
     }
 
-    fun triggerShakeAndClear() {
-        coroutineScope.launch {
-            isError = true
-            isVerifying = false
-            shakeAnim.snapTo(0f)
-            shakeAnim.animateTo(
-                targetValue = 0f,
-                animationSpec = keyframes {
-                    durationMillis = 400
-                    0f at 0
-                    -12f at 50
-                    12f at 100
-                    -8f at 150
-                    8f at 200
-                    -4f at 250
-                    4f at 300
-                    0f at 400
-                },
-            )
-            delay(250)
-            enteredPin = ""
-            isError = false
-            focusRequester.requestFocus()
-        }
+    LaunchedEffect(prompt.failedAttempts) {
+        if (prompt.failedAttempts == 0) return@LaunchedEffect
+        isError = true
+        shakeAnim.snapTo(0f)
+        shakeAnim.animateTo(
+            targetValue = 0f,
+            animationSpec = keyframes {
+                durationMillis = 400
+                0f at 0
+                -12f at 50
+                12f at 100
+                -8f at 150
+                8f at 200
+                -4f at 250
+                4f at 300
+                0f at 400
+            },
+        )
+        delay(250)
+        enteredPin = ""
+        isError = false
+        focusRequester.requestFocus()
     }
 
-    fun verify(pin: String) {
-        isVerifying = true
-        coroutineScope.launch {
-            // Smooth micro-delay so the 4th dot spring animation renders completely
-            delay(180)
-            if (ProfileManager.verifyPin(profile.id, pin)) {
-                isSuccess = true
-                isVerifying = false
-                // Brief success feedback with unlocked badge
-                delay(220)
-                onVerified()
-            } else {
-                triggerShakeAndClear()
-            }
+    LaunchedEffect(isSuccess) {
+        if (isSuccess) {
+            delay(220)
+            finishPrompt()
         }
     }
 
@@ -183,10 +194,10 @@ fun PinCodeDialog(
 
                 Text(
                     text = when {
-                        isError -> "Incorrect PIN. Try again."
-                        isSuccess -> "Switching to '${profile.name}'…"
+                        isError -> prompt.errorMessage.orEmpty()
+                        isSuccess -> "Switching to '${prompt.profileName}'…"
                         isVerifying -> "Verifying security PIN…"
-                        else -> "Profile '${profile.name}' is PIN protected."
+                        else -> "Profile '${prompt.profileName}' is PIN protected."
                     },
                     style = MaterialTheme.typography.bodyMedium,
                     color = when {
@@ -205,17 +216,19 @@ fun PinCodeDialog(
                 BasicTextField(
                     value = enteredPin,
                     onValueChange = { input ->
-                        if (!isVerifying && !isSuccess && input.all { it.isDigit() } && input.length <= expectedPinLength) {
+                        if (canEnterPin && input.all { it.isDigit() } && input.length <= expectedPinLength) {
                             enteredPin = input
                             if (input.length == expectedPinLength) {
-                                verify(input)
+                                onSubmit(input)
                             }
                         }
                     },
                     enabled = !isVerifying && !isSuccess,
+                    visualTransformation = PasswordVisualTransformation(),
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
                     modifier = Modifier
                         .size(1.dp)
+                        .testTag("profile_pin_input")
                         .focusRequester(focusRequester),
                 )
 
@@ -227,7 +240,7 @@ fun PinCodeDialog(
                         interactionSource = remember { MutableInteractionSource() },
                         indication = null,
                         onClick = {
-                            if (!isVerifying && !isSuccess) focusRequester.requestFocus()
+                            if (canEnterPin) focusRequester.requestFocus()
                         },
                     ),
                 ) {

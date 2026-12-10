@@ -13,6 +13,7 @@ data class PlayerUiSyncState(
     val currentLinkIndex: Int,
     val failedLinks: List<FailedLinkPayload>,
     val links: List<LinkPayload>,
+    val sourcePlayback: SourcePlaybackPayload? = null,
     val episodes: List<EpisodePayload>,
     val audioTracks: List<SubtitleTrackPayload>,
     val subTracks: List<SubtitleTrackPayload>,
@@ -120,7 +121,6 @@ data class LinkPayload(
     val index: Int,
     val name: String,
     val quality: Int,
-    val isActive: Boolean,
     val isM3u8: Boolean,
     val isDash: Boolean,
     val url: String,
@@ -132,6 +132,8 @@ data class LinkPayload(
     val logoUrl: String? = null,
     val techTags: List<TechTagPayload> = emptyList(),
 )
+
+data class SourcePlaybackPayload(val activeSize: String? = null)
 
 data class EpisodePayload(
     val id: String?,
@@ -211,6 +213,10 @@ data class ToastPayload(
 data class MetadataUpdatePayloadWrapper(
     val type: String = "metadata_update",
     val value: PlayerUiSyncState,
+    val sequence: Long? = null,
+    val sourceChunkCount: Int = 0,
+    val reuseLinks: Boolean = false,
+    val reuseFailedLinks: Boolean = false,
 )
 
 data class NerdStatsUpdatePayload(

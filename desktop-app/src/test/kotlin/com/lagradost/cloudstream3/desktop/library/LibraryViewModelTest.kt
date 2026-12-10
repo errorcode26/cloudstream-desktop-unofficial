@@ -22,6 +22,7 @@ import org.junit.jupiter.api.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertNull
+import kotlin.test.assertSame
 import kotlin.test.assertTrue
 
 class LibraryViewModelTest {
@@ -265,6 +266,42 @@ class LibraryViewModelTest {
 
         val filteredProvider = sortedLocal.copy(selectedProvider = "ProvA").recomputeLibraryState()
         assertEquals(listOf("1"), filteredProvider.filteredBookmarks.map { it.id })
+    }
+
+    @Test
+    fun testSearchReusesLibraryOrderingAndRefreshInvalidatesLinkedScores() {
+        val alpha = trackerEntry(remoteId = "1", title = "Alpha", score100 = 40)
+        val beta = trackerEntry(remoteId = "2", title = "Beta", score100 = 60)
+        val initial = LibraryUiState(
+            bookmarks = listOf(bookmark("alpha", "Alpha"), bookmark("beta", "Beta")),
+            trackerEntriesByProvider = mapOf(TrackerIds.ANILIST to listOf(alpha, beta)),
+            connectedTrackers = listOf(aniListDescriptor),
+            verifiedBindings = listOf(
+                LibraryTrackerBindingRecord(TrackerIds.ANILIST, "alpha", alpha.remoteMediaId),
+                LibraryTrackerBindingRecord(TrackerIds.ANILIST, "beta", beta.remoteMediaId),
+            ),
+            selectedSection = LibrarySection.Tracker(TrackerIds.ANILIST),
+            sortOption = SortOption.SCORE_DESC,
+        ).recomputeLibraryState()
+        assertEquals(listOf("beta", "alpha"), initial.filteredBookmarks.map { it.id })
+
+        val searched = initial.copy(searchQuery = " ALP ").recomputeLibraryState(initial)
+        assertEquals(listOf("alpha"), searched.filteredBookmarks.map { it.id })
+        assertEquals(listOf("1"), searched.filteredTrackerEntries.map { it.remoteMediaId })
+        assertSame(initial.bookmarkLinks, searched.bookmarkLinks)
+        assertSame(initial.bookmarkRows.ordered, searched.bookmarkRows.ordered)
+        assertSame(initial.trackerRows.ordered, searched.trackerRows.ordered)
+        assertSame(initial.localTabCounts, searched.localTabCounts)
+        assertSame(initial.trackerTabCounts, searched.trackerTabCounts)
+
+        val refreshed = searched.copy(
+            trackerEntriesByProvider = mapOf(TrackerIds.ANILIST to listOf(alpha.copy(score100 = 80, progress = 4), beta)),
+            searchQuery = "",
+        ).recomputeLibraryState(searched)
+        assertEquals(listOf("alpha", "beta"), refreshed.filteredBookmarks.map { it.id })
+        assertEquals(listOf("1", "2"), refreshed.filteredTrackerEntries.map { it.remoteMediaId })
+        assertEquals(4, refreshed.linkedTrackersByBookmarkId.getValue("alpha").single().progress)
+        assertSame(initial.localTabCounts, refreshed.localTabCounts)
     }
 
     @Test

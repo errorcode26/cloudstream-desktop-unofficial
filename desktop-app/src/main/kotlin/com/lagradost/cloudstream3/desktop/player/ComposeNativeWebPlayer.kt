@@ -29,10 +29,11 @@ import java.io.File
 import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
 
-private val playerObjectMapper = jacksonObjectMapper()
+internal val playerObjectMapper = jacksonObjectMapper()
 
 private val EMPTY_LIST_FLOW = flowOf(emptyList<Nothing>())
 private val FALSE_FLOW = flowOf(false)
+private val TRUE_FLOW = flowOf(true)
 private val MINUS_ONE_FLOW = flowOf(-1)
 private val NONE_FLOW = flowOf("None")
 private val NULL_STRING_FLOW = flowOf<String?>(null)
@@ -153,6 +154,15 @@ internal fun ComposeNativeWebPlayer(
         )
     }
 
+    val metadataTransport = remember(webViewSession) {
+        PlayerMetadataTransport(
+            parentScope = scope,
+            mapper = playerObjectMapper,
+            isCurrent = webViewSession::isCurrent,
+            post = { json -> webViewSession.ifCurrent { NativePlayerBridge.postMessage(json) } },
+        )
+    }
+    val sourcePayloadCache = remember(webViewSession) { PlayerSourcePayloadCache() }
     var isUiReady by remember { mutableStateOf(false) }
     var playbackReady by remember(currentEpisodeId, reloadKey, link?.url) { mutableStateOf(false) }
     var currentHandleValue by remember { mutableStateOf(0L) }
@@ -211,89 +221,8 @@ internal fun ComposeNativeWebPlayer(
     val skipIntervals by (playerState?.skipIntervals ?: EMPTY_LIST_FLOW).collectAsState(emptyList())
     val resolution by (playerState?.resolution ?: NULL_STRING_FLOW).collectAsState(null)
     val liveFileSize by (playerState?.fileSize ?: ZERO_LONG_FLOW).collectAsState(0L)
-    var subtitleSettingsVersion by remember { mutableStateOf(0L) }
-    var activeSubtitleOverrideEnabled by remember {
-        mutableStateOf(
-            com.lagradost.common.storage.DesktopDataStore.getKey<Boolean>(
-                PlayerConfig.PREF_ENABLE_SUB_OVERRIDE,
-            ) ?: true,
-        )
-    }
-
-    LaunchedEffect(playerState) {
-        com.lagradost.common.storage.DesktopDataStore.keyUpdates.collect { key ->
-            if (key.startsWith("player_sub_") || key == PlayerConfig.PREF_ENABLE_SUB_OVERRIDE) {
-                when (key) {
-                    PlayerConfig.PREF_ENABLE_SUB_OVERRIDE -> {
-                        val v = com.lagradost.common.storage.DesktopDataStore.getKey<Boolean>(key) ?: true
-                        activeSubtitleOverrideEnabled = v
-                        playerState?.setSubtitleOverrideEnabled(v)
-                    }
-                    PlayerConfig.PREF_SUB_COLOR -> {
-                        val v = com.lagradost.common.storage.DesktopDataStore.getKey<String>(key) ?: "#FFFFFF"
-                        playerState?.setMpvProperty("sub-color", v)
-                    }
-                    PlayerConfig.PREF_SUB_SIZE -> {
-                        val v = com.lagradost.common.storage.DesktopDataStore.getKey<String>(key) ?: "45"
-                        playerState?.setMpvProperty("sub-font-size", v)
-                    }
-                    PlayerConfig.PREF_SUB_FONT -> {
-                        val v = com.lagradost.common.storage.DesktopDataStore.getKey<String>(key)
-                        playerState?.setSubtitleFont(v)
-                    }
-                    PlayerConfig.PREF_SUB_BG -> {
-                        val v = com.lagradost.common.storage.DesktopDataStore.getKey<String>(key) ?: "#00000000"
-                        playerState?.setSubtitleBackground(v)
-                    }
-                    PlayerConfig.PREF_SUB_BORDER_COLOR -> {
-                        val v = com.lagradost.common.storage.DesktopDataStore.getKey<String>(key) ?: "#000000"
-                        playerState?.setMpvProperty("sub-border-color", v)
-                    }
-                    PlayerConfig.PREF_SUB_BORDER_SIZE -> {
-                        val v = com.lagradost.common.storage.DesktopDataStore.getKey<String>(key) ?: "3"
-                        playerState?.setMpvProperty("sub-border-size", v)
-                    }
-                    PlayerConfig.PREF_SUB_SHADOW_COLOR -> {
-                        val v = com.lagradost.common.storage.DesktopDataStore.getKey<String>(key) ?: "#00000000"
-                        playerState?.setMpvProperty("sub-shadow-color", v)
-                    }
-                    PlayerConfig.PREF_SUB_SHADOW_OFFSET -> {
-                        val v = com.lagradost.common.storage.DesktopDataStore.getKey<String>(key) ?: "0"
-                        playerState?.setMpvProperty("sub-shadow-offset", v)
-                    }
-                    PlayerConfig.PREF_SUB_BLUR -> {
-                        val v = com.lagradost.common.storage.DesktopDataStore.getKey<String>(key) ?: "0"
-                        playerState?.setMpvProperty("sub-blur", v)
-                    }
-                    PlayerConfig.PREF_SUB_BOLD -> {
-                        val v = com.lagradost.common.storage.DesktopDataStore.getKey<String>(key) ?: "no"
-                        playerState?.setMpvProperty("sub-bold", v)
-                    }
-                    PlayerConfig.PREF_SUB_ITALIC -> {
-                        val v = com.lagradost.common.storage.DesktopDataStore.getKey<String>(key) ?: "no"
-                        playerState?.setMpvProperty("sub-italic", v)
-                    }
-                    PlayerConfig.PREF_SUB_POS -> {
-                        val v = com.lagradost.common.storage.DesktopDataStore.getKey<String>(key) ?: "100"
-                        playerState?.setSubtitlePosition(v.toIntOrNull() ?: 100)
-                    }
-                    PlayerConfig.PREF_SUB_REMOVE_CAPTIONS -> {
-                        val v = com.lagradost.common.storage.DesktopDataStore.getKey<Boolean>(key) ?: false
-                        playerState?.setSubFilterSdh(v)
-                    }
-                    PlayerConfig.PREF_SUB_REMOVE_BLOAT -> {
-                        val v = com.lagradost.common.storage.DesktopDataStore.getKey<Boolean>(key) ?: true
-                        playerState?.setSubFilterBloat(v)
-                    }
-                    PlayerConfig.PREF_SUB_UPPERCASE -> {
-                        val v = com.lagradost.common.storage.DesktopDataStore.getKey<Boolean>(key) ?: false
-                        playerState?.setSubUppercase(v)
-                    }
-                }
-                subtitleSettingsVersion++
-            }
-        }
-    }
+    val subtitleSettingsVersion by (playerState?.subtitleSettingsVersion ?: ZERO_LONG_FLOW).collectAsState(0L)
+    val activeSubtitleOverrideEnabled by (playerState?.subtitleOverrideEnabled ?: TRUE_FLOW).collectAsState(true)
 
     var hasAutoSelectedQuality by remember(link) { mutableStateOf(false) }
 
@@ -326,23 +255,9 @@ internal fun ComposeNativeWebPlayer(
             ?: currentEpisodeId?.takeIf { it.startsWith("tt", ignoreCase = true) }?.substringBefore(":")
     }
 
-    val autoFetchedSubtitles by (playerState?.autoFetchedSubtitles ?: kotlinx.coroutines.flow.MutableStateFlow(emptyList())).collectAsState(emptyList())
+    val autoFetchedSubtitles by (playerState?.autoFetchedSubtitles ?: EMPTY_LIST_FLOW).collectAsState(emptyList())
     val autoFetchedSubtitleTracks = remember(autoFetchedSubtitles) {
         autoFetchedSubtitles.map { LazyTrackPayload(it.url, it.name, it.language) }
-    }
-    LaunchedEffect(title, parentId, currentSeasonNumber, currentEpisodeNumber, episodes, currentEpisodeId, isUiReady) {
-        if (!isUiReady) return@LaunchedEffect
-        val ep = episodes.find { it.data == currentEpisodeId }
-        val s = currentSeasonNumber ?: ep?.season
-        val e = currentEpisodeNumber ?: ep?.episode
-        playerState?.autoFetchSubtitles(
-            title = title,
-            parentId = parentId,
-            season = s,
-            episode = e,
-            year = year,
-            imdbId = resolvedImdbId,
-        )
     }
 
     LaunchedEffect(proxyVideoTracks, link) {
@@ -382,70 +297,55 @@ internal fun ComposeNativeWebPlayer(
         )
     }
 
-    fun buildAndPostSyncState(
-        snapshotLinks: List<com.lagradost.cloudstream3.utils.ExtractorLink> = links,
-        snapshotCurrentLinkIndex: Int = currentLinkIndex,
-        snapshotFailedLinks: Map<Int, String> = failedLinks,
-        snapshotIsProbing: Boolean = isProbing,
-        snapshotIsScraping: Boolean = isScraping,
-        snapshotEpisodes: List<com.lagradost.cloudstream3.Episode> = episodes,
-        snapshotCurrentEpisodeId: String? = currentEpisodeId,
-        snapshotCurrentEpisodeNumber: Int? = currentEpisodeNumber,
-        snapshotCurrentSeasonNumber: Int? = currentSeasonNumber,
-        snapshotHistoryLookup: com.lagradost.cloudstream3.desktop.ui.screens.details.EpisodeHistoryLookup = episodeHistoryLookup,
-        snapshotAudioTracks: List<com.lagradost.cloudstream3.desktop.ui.screens.player.PlayerState.VideoTrack> = audioTracks,
-        snapshotSubtitleTracks: List<com.lagradost.cloudstream3.desktop.ui.screens.player.PlayerState.VideoTrack> = subtitleTracks,
-        snapshotVideoTracks: List<com.lagradost.cloudstream3.desktop.ui.screens.player.PlayerState.VideoTrack> = videoTracks,
-        snapshotProxyAudioTracks: List<com.lagradost.player.impl.proxy.ProxyTrack> = proxyAudioTracks,
-        snapshotProxySubtitleTracks: List<com.lagradost.player.impl.proxy.ProxyTrack> = proxySubtitleTracks,
-        snapshotProxyVideoTracks: List<com.lagradost.player.impl.proxy.ProxyTrack> = proxyVideoTracks,
-        snapshotAutoFetchedSubtitleTracks: List<LazyTrackPayload> = autoFetchedSubtitleTracks,
-        snapshotActiveShader: String? = activeShader,
-        snapshotActiveLazyVideoUrl: String? = activeLazyVideoTrackUrl,
-        snapshotActiveLazyAudioUrl: String? = activeLazyAudioTrackUrl,
-        snapshotResolution: String? = resolution,
-        snapshotActiveSubOverride: Boolean = activeSubtitleOverrideEnabled,
-        snapshotChapters: List<com.lagradost.cloudstream3.desktop.ui.screens.player.PlayerState.Chapter> = chapters,
-        snapshotCurrentChapterIndex: Int = currentChapterIndex,
-        snapshotActiveSkipInterval: com.lagradost.cloudstream3.desktop.player.skip.SkipInterval? = activeSkipInterval,
-        snapshotSkipIntervals: List<com.lagradost.cloudstream3.desktop.player.skip.SkipInterval> = skipIntervals,
-        snapshotLiveFileSize: Long = liveFileSize,
-        snapshotIsAudioOnlyStream: Boolean = isAudioOnlyStream,
-        snapshotIsAudioMode: Boolean = isAudioMode,
-        snapshotIsExhausted: Boolean = isExhausted,
-        snapshotExhaustionReason: String? = exhaustionReason,
-        snapshotExhaustionDiagnostics: String? = exhaustionDiagnostics,
-    ) {
-        try {
-            val payload = PlayerSyncStateBuilder.buildMetadataUpdatePayload(
+    fun requestMetadataSync() {
+        val snapshotAudioTracks = audioTracks
+        val snapshotSubtitleTracks = subtitleTracks
+        val snapshotVideoTracks = videoTracks
+        val snapshotProxyAudioTracks = proxyAudioTracks
+        val snapshotProxySubtitleTracks = proxySubtitleTracks
+        val snapshotProxyVideoTracks = proxyVideoTracks
+        val snapshotActiveShader = activeShader
+        val snapshotActiveLazyVideoUrl = activeLazyVideoTrackUrl
+        val snapshotActiveLazyAudioUrl = activeLazyAudioTrackUrl
+        val snapshotResolution = resolution
+        val snapshotActiveSubOverride = activeSubtitleOverrideEnabled
+        val snapshotChapters = chapters
+        val snapshotCurrentChapterIndex = currentChapterIndex
+        val snapshotActiveSkipInterval = activeSkipInterval
+        val snapshotSkipIntervals = skipIntervals
+        val snapshotLiveFileSize = liveFileSize
+        val snapshotIsAudioOnlyStream = isAudioOnlyStream
+        val snapshotIsAudioMode = isAudioMode
+        metadataTransport.offer {
+            PlayerSyncStateBuilder.buildMetadataUpdatePayload(
                 plot = plot,
                 year = year,
                 tags = tags,
                 contentRating = contentRating,
                 rating = rating,
-                isProbing = snapshotIsProbing,
-                isScraping = snapshotIsScraping,
+                isProbing = isProbing,
+                isScraping = isScraping,
                 backdropUrl = backdropUrl,
                 probingArtwork = probingArtwork,
                 logoUrl = logoUrl,
-                currentLinkIndex = snapshotCurrentLinkIndex,
-                failedLinks = snapshotFailedLinks,
-                links = snapshotLinks,
+                currentLinkIndex = currentLinkIndex,
+                failedLinks = failedLinks,
+                links = links,
                 liveFileSize = snapshotLiveFileSize,
                 providerName = providerName,
-                episodes = snapshotEpisodes,
-                currentEpisodeId = snapshotCurrentEpisodeId,
-                currentEpisodeNumber = snapshotCurrentEpisodeNumber,
-                currentSeasonNumber = snapshotCurrentSeasonNumber,
+                episodes = episodes,
+                currentEpisodeId = currentEpisodeId,
+                currentEpisodeNumber = currentEpisodeNumber,
+                currentSeasonNumber = currentSeasonNumber,
                 seriesPosterUrl = seriesPosterUrl,
-                episodeHistoryLookup = snapshotHistoryLookup,
+                episodeHistoryLookup = episodeHistoryLookup,
                 audioTracks = snapshotAudioTracks,
                 subtitleTracks = snapshotSubtitleTracks,
                 videoTracks = snapshotVideoTracks,
                 proxyAudioTracks = snapshotProxyAudioTracks,
                 proxySubtitleTracks = snapshotProxySubtitleTracks,
                 proxyVideoTracks = snapshotProxyVideoTracks,
-                autoFetchedSubtitleTracks = snapshotAutoFetchedSubtitleTracks,
+                autoFetchedSubtitleTracks = autoFetchedSubtitleTracks,
                 startPositionMs = startPositionMs,
                 title = title,
                 activeShader = snapshotActiveShader,
@@ -462,29 +362,24 @@ internal fun ComposeNativeWebPlayer(
                 skipIntervals = snapshotSkipIntervals,
                 actors = actors,
                 isAnime = isAnime,
-                isExhausted = snapshotIsExhausted,
-                exhaustionReason = snapshotExhaustionReason,
-                exhaustionDiagnostics = snapshotExhaustionDiagnostics,
+                isExhausted = isExhausted,
+                exhaustionReason = exhaustionReason,
+                exhaustionDiagnostics = exhaustionDiagnostics,
                 resolvedImdbId = resolvedImdbId,
                 imdbScore = imdbScore,
                 tmdbScore = tmdbScore,
                 anilistScore = anilistScore,
                 episodeScore = episodeScore,
                 episodeRatingSource = episodeRatingSource,
+                sourceCache = sourcePayloadCache,
             )
-
-            val json = playerObjectMapper.writeValueAsString(payload)
-            webViewSession.ifCurrent { NativePlayerBridge.postMessage(json) }
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Throwable) {
-            com.lagradost.common.logging.AppLogger.e("pushSyncStateToWebView error: ${e.message}")
         }
     }
 
-    fun pushSyncStateToWebView() {
-        buildAndPostSyncState()
-    }
+    val currentRequestMetadataSync by rememberUpdatedState(::requestMetadataSync)
+    val currentEpisodeChange by rememberUpdatedState(onEpisodeChange)
+    val currentReplayEpisode by rememberUpdatedState(onReplayEpisode)
+    val currentAutoFetchedSubtitleTracks by rememberUpdatedState(autoFetchedSubtitleTracks)
 
     fun pushMetadataToWebView() {
         try {
@@ -509,7 +404,20 @@ internal fun ComposeNativeWebPlayer(
 
     var lastSyncPriorityKey by remember { mutableStateOf<Any?>(null) }
     var lastSyncPushAtMs by remember { mutableStateOf(0L) }
-    LaunchedEffect(isUiReady, isLoading, links, currentLinkIndex, episodes, currentEpisodeId, currentEpisodeNumber, currentSeasonNumber, audioTracks, subtitleTracks, videoTracks, chapters, currentChapterIndex, proxyAudioTracks, proxySubtitleTracks, proxyVideoTracks, autoFetchedSubtitleTracks, loadingStatusText, isProbing, isScraping, failedLinks, backdropUrl, probingArtwork, logoUrl, title, activeShader, activeLazyVideoTrackUrl, activeLazyAudioTrackUrl, activeSkipInterval, skipIntervals, resolution, liveFileSize, plot, year, tags, contentRating, rating, imdbScore, tmdbScore, anilistScore, episodeScore, episodeRatingSource, activeSubtitleOverrideEnabled, subtitleSettingsVersion, isLive, isAudioOnlyStream, isAudioMode, actors, isAnime, isExhausted, exhaustionReason, exhaustionDiagnostics, watchHistoryList) {
+    LaunchedEffect(
+        isUiReady, links, currentLinkIndex, episodes,
+        currentEpisodeId, currentEpisodeNumber, currentSeasonNumber, audioTracks, subtitleTracks,
+        videoTracks, chapters, currentChapterIndex, proxyAudioTracks, proxySubtitleTracks,
+        proxyVideoTracks, autoFetchedSubtitleTracks, isProbing, isScraping,
+        failedLinks, backdropUrl, probingArtwork, logoUrl, title,
+        activeShader, activeLazyVideoTrackUrl, activeLazyAudioTrackUrl, activeSkipInterval, skipIntervals,
+        resolution, liveFileSize, plot, year, tags,
+        contentRating, rating, imdbScore, tmdbScore, anilistScore,
+        episodeScore, episodeRatingSource, activeSubtitleOverrideEnabled, subtitleSettingsVersion, isLive,
+        isAudioOnlyStream, isAudioMode, actors, isAnime, isExhausted,
+        exhaustionReason, exhaustionDiagnostics, watchHistoryList, startPositionMs, resolvedImdbId,
+        providerName, seriesPosterUrl,
+    ) {
         if (isUiReady) {
             val priorityKey = listOf(
                 isProbing,
@@ -522,83 +430,16 @@ internal fun ComposeNativeWebPlayer(
                 activeLazyAudioTrackUrl,
             )
             val isPriorityChange = priorityKey != lastSyncPriorityKey
-            lastSyncPriorityKey = priorityKey
             if (!isPriorityChange && isScraping && !isExhausted) {
                 val minCadenceMs = if (links.size > 24) 550L else 220L
-                val elapsed = System.currentTimeMillis() - lastSyncPushAtMs
+                val elapsed = System.nanoTime() / 1_000_000L - lastSyncPushAtMs
                 if (elapsed < minCadenceMs) {
                     kotlinx.coroutines.delay(minCadenceMs - elapsed)
                 }
             }
-            val snapLinks = links
-            val snapCurrentLinkIndex = currentLinkIndex
-            val snapFailedLinks = failedLinks
-            val snapIsProbing = isProbing
-            val snapIsScraping = isScraping
-            val snapEpisodes = episodes
-            val snapCurrentEpisodeId = currentEpisodeId
-            val snapCurrentEpisodeNumber = currentEpisodeNumber
-            val snapCurrentSeasonNumber = currentSeasonNumber
-            val snapHistoryLookup = episodeHistoryLookup
-            val snapAudioTracks = audioTracks
-            val snapSubtitleTracks = subtitleTracks
-            val snapVideoTracks = videoTracks
-            val snapProxyAudioTracks = proxyAudioTracks
-            val snapProxySubtitleTracks = proxySubtitleTracks
-            val snapProxyVideoTracks = proxyVideoTracks
-            val snapAutoFetchedSubTracks = autoFetchedSubtitleTracks
-            val snapActiveShader = activeShader
-            val snapActiveLazyVideoUrl = activeLazyVideoTrackUrl
-            val snapActiveLazyAudioUrl = activeLazyAudioTrackUrl
-            val snapResolution = resolution
-            val snapActiveSubOverride = activeSubtitleOverrideEnabled
-            val snapChapters = chapters
-            val snapCurrentChapterIndex = currentChapterIndex
-            val snapActiveSkipInterval = activeSkipInterval
-            val snapSkipIntervals = skipIntervals
-            val snapLiveFileSize = liveFileSize
-            val snapIsAudioOnlyStream = isAudioOnlyStream
-            val snapIsAudioMode = isAudioMode
-            val snapIsExhausted = isExhausted
-            val snapExhaustionReason = exhaustionReason
-            val snapExhaustionDiagnostics = exhaustionDiagnostics
-            lastSyncPushAtMs = System.currentTimeMillis()
-            withContext(Dispatchers.Default) {
-                buildAndPostSyncState(
-                    snapshotLinks = snapLinks,
-                    snapshotCurrentLinkIndex = snapCurrentLinkIndex,
-                    snapshotFailedLinks = snapFailedLinks,
-                    snapshotIsProbing = snapIsProbing,
-                    snapshotIsScraping = snapIsScraping,
-                    snapshotEpisodes = snapEpisodes,
-                    snapshotCurrentEpisodeId = snapCurrentEpisodeId,
-                    snapshotCurrentEpisodeNumber = snapCurrentEpisodeNumber,
-                    snapshotCurrentSeasonNumber = snapCurrentSeasonNumber,
-                    snapshotHistoryLookup = snapHistoryLookup,
-                    snapshotAudioTracks = snapAudioTracks,
-                    snapshotSubtitleTracks = snapSubtitleTracks,
-                    snapshotVideoTracks = snapVideoTracks,
-                    snapshotProxyAudioTracks = snapProxyAudioTracks,
-                    snapshotProxySubtitleTracks = snapProxySubtitleTracks,
-                    snapshotProxyVideoTracks = snapProxyVideoTracks,
-                    snapshotAutoFetchedSubtitleTracks = snapAutoFetchedSubTracks,
-                    snapshotActiveShader = snapActiveShader,
-                    snapshotActiveLazyVideoUrl = snapActiveLazyVideoUrl,
-                    snapshotActiveLazyAudioUrl = snapActiveLazyAudioUrl,
-                    snapshotResolution = snapResolution,
-                    snapshotActiveSubOverride = snapActiveSubOverride,
-                    snapshotChapters = snapChapters,
-                    snapshotCurrentChapterIndex = snapCurrentChapterIndex,
-                    snapshotActiveSkipInterval = snapActiveSkipInterval,
-                    snapshotSkipIntervals = snapSkipIntervals,
-                    snapshotLiveFileSize = snapLiveFileSize,
-                    snapshotIsAudioOnlyStream = snapIsAudioOnlyStream,
-                    snapshotIsAudioMode = snapIsAudioMode,
-                    snapshotIsExhausted = snapIsExhausted,
-                    snapshotExhaustionReason = snapExhaustionReason,
-                    snapshotExhaustionDiagnostics = snapExhaustionDiagnostics,
-                )
-            }
+            lastSyncPriorityKey = priorityKey
+            lastSyncPushAtMs = System.nanoTime() / 1_000_000L
+            requestMetadataSync()
         }
     }
 
@@ -678,15 +519,17 @@ internal fun ComposeNativeWebPlayer(
             persistentSubtitles = persistentSubtitles,
             resolvedImdbId = resolvedImdbId,
             getGlobalUiScale = { globalUiScale },
-            getAutoFetchedSubtitleTracks = { autoFetchedSubtitleTracks },
+            getAutoFetchedSubtitleTracks = { currentAutoFetchedSubtitleTracks },
             getTrickplayEngine = { currentTrickplayEngine },
             pushMetadataToWebView = ::pushMetadataToWebView,
-            pushSyncStateToWebView = ::pushSyncStateToWebView,
+            pushSyncStateToWebView = { currentRequestMetadataSync() },
             onUiReady = {
                 webViewTiming.ready()
+                val wasReady = isUiReady
+                metadataTransport.rendererReady()
                 isUiReady = true
                 pushMetadataToWebView()
-                pushSyncStateToWebView()
+                if (wasReady) currentRequestMetadataSync()
                 val nativeHandle = playerState?.getNativeHandleValue() ?: currentHandleValue
                 webViewSession.ifCurrent {
                     NativePlayerBridge.syncUiScale(globalUiScale)
@@ -699,10 +542,10 @@ internal fun ComposeNativeWebPlayer(
             onCloseRequest = currentOnCloseRequest,
             onRetryPlayback = onRetryPlayback,
             onLinkChange = onLinkChange,
-            onEpisodeChange = onEpisodeChange,
+            onEpisodeChange = { currentEpisodeChange?.invoke(it) },
             onNextEpisode = onNextEpisode,
             onCancelCountdown = onCancelCountdown,
-            onReplayEpisode = onReplayEpisode,
+            onReplayEpisode = { currentReplayEpisode?.invoke() },
             onUserInteraction = onUserInteraction,
             onSetSleepTimer = onSetSleepTimer,
             onContinueFromInactivity = onContinueFromInactivity,
@@ -738,6 +581,7 @@ internal fun ComposeNativeWebPlayer(
     }
 
     fun closeWebView() {
+        metadataTransport.close()
         val page = webViewPage.getAndSet(null)
         webViewSession.ifCurrent {
             webViewTiming.startClosing()
@@ -801,6 +645,27 @@ internal fun ComposeNativeWebPlayer(
                                     if (type != "message" || !webViewSession.isCurrent()) return
                                     val message = runCatching { playerObjectMapper.readTree(value) }.getOrNull()
                                     when (message?.get("type")?.asText()) {
+                                        "metadata_applied" -> {
+                                            message.get("value")?.asText()?.toLongOrNull()?.let { metadataTransport.acknowledge(it) }
+                                        }
+                                        "metadata_source_chunk_applied" -> {
+                                            val value = message.path("value")
+                                            val sequence = value.path("sequence").asText().toLongOrNull()
+                                            val chunk = value.path("chunkIndex").asText().toIntOrNull()
+                                            if (sequence != null && chunk != null) metadataTransport.acknowledge(sequence, chunk)
+                                        }
+                                        "player_renderer_exited" -> {
+                                            scope.launch(Dispatchers.Main) {
+                                                if (webViewSession.isCurrent()) {
+                                                    metadataTransport.close()
+                                                    com.lagradost.common.logging.AppLogger.w("Player:Web", "Player WebView2 process exited")
+                                                    com.lagradost.cloudstream3.desktop.ui.components.AppToastManager.showError(
+                                                        "The player display closed unexpectedly. Open the video again to retry.",
+                                                    )
+                                                    currentOnCloseRequest()
+                                                }
+                                            }
+                                        }
                                         "presentation_ready" -> {
                                             scope.launch(Dispatchers.Main) {
                                                 if (webViewSession.isCurrent()) currentOnPresentationReady()
@@ -845,18 +710,7 @@ internal fun ComposeNativeWebPlayer(
         onPreInitialize = { handle, _, _, _ ->
             check(webViewSession.isCurrent()) { "Playback window closed during initialization." }
             webViewSession.ifCurrent { NativePlayerBridge.syncUiScale(globalUiScale) }
-            val voDriver = PlayerConfig.resolveEffectiveVoDriver()
-            MpvLibrary.INSTANCE.mpv_set_option_string(handle, "vo", voDriver)
-            val gpuApi = com.lagradost.common.storage.DesktopDataStore.getKey<String>(PlayerConfig.PREF_GPU_API) ?: "d3d11"
-            MpvLibrary.INSTANCE.mpv_set_option_string(handle, "gpu-api", gpuApi)
-
-            val delaySec = com.lagradost.common.storage.DesktopDataStore.getKey<Float>(PlayerConfig.PREF_AUDIO_DELAY) ?: 0f
-            MpvLibrary.INSTANCE.mpv_set_option_string(handle, "audio-delay", delaySec.toString())
-
-            val audioMax = com.lagradost.common.storage.DesktopDataStore.getKey<Boolean>(PlayerConfig.PREF_AUDIO_VOLUME_MAX) ?: false
-            if (audioMax) {
-                MpvLibrary.INSTANCE.mpv_set_option_string(handle, "volume-max", "200")
-            }
+            PlayerConfig.applyPreInitOptions(handle, MpvLibrary.INSTANCE)
         },
         onPostInitialize = { handle ->
             if (webViewSession.isCurrent()) currentHandleValue = com.sun.jna.Pointer.nativeValue(handle)

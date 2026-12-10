@@ -5,9 +5,12 @@ import com.lagradost.cloudstream3.desktop.backup.BackupInspection
 import com.lagradost.cloudstream3.desktop.backup.BackupOptions
 import com.lagradost.cloudstream3.desktop.backup.RestoreOptions
 import com.lagradost.cloudstream3.desktop.network.DohProvider
+import com.lagradost.cloudstream3.desktop.tracking.TrackerBindPolicy
+import com.lagradost.cloudstream3.desktop.tracking.TrackerDescriptor
 import com.lagradost.cloudstream3.desktop.ui.base.UiEffect
 import com.lagradost.cloudstream3.desktop.ui.base.UiEvent
 import com.lagradost.cloudstream3.desktop.ui.base.UiState
+import com.lagradost.cloudstream3.syncproviders.AuthData
 import okhttp3.Cookie
 
 enum class StorageCacheType {
@@ -37,6 +40,20 @@ data class TorboxAccountState(
     val activeAuth: com.lagradost.cloudstream3.desktop.debrid.torbox.TorboxDeviceAuthData? = null,
     val feedbackMessage: String? = null,
     val feedbackIsError: Boolean = false,
+)
+
+data class TrackerSettingsRow(
+    val descriptor: TrackerDescriptor,
+    val autoTrack: Boolean,
+    val bindPolicy: TrackerBindPolicy,
+) {
+    val id get() = descriptor.id
+}
+
+data class TrackerSettingsState(
+    val profileId: Int? = null,
+    val trackers: List<TrackerSettingsRow> = emptyList(),
+    val thresholdPercent: Int = 80,
 )
 
 data class TorrServerEngineState(
@@ -175,6 +192,9 @@ sealed class SettingsUiEvent : UiEvent {
     // Account API Testing
     data class TestAccountApiKey(val idPrefix: String, val apiKey: String) : SettingsUiEvent()
     data object ResetAccountApiTestStatus : SettingsUiEvent()
+    data class SetSubtitleAccount(val idPrefix: String, val account: AuthData?) : SettingsUiEvent()
+    data class SetTrackerAutoSync(val profileId: Int, val trackerId: String, val enabled: Boolean) : SettingsUiEvent()
+    data class SetTrackerThreshold(val profileId: Int, val percent: Int) : SettingsUiEvent()
 
     // Backup & Restore
     data object LoadBackupsList : SettingsUiEvent()
@@ -218,6 +238,8 @@ data class SettingsUiState(
     val clonedSites: List<com.lagradost.cloudstream3.desktop.models.CustomSite> = emptyList(),
     val isTestingAccountApi: Boolean = false,
     val testAccountApiStatus: Pair<Boolean, String>? = null,
+    val accounts: Map<String, List<AuthData>> = emptyMap(),
+    val trackerSettings: TrackerSettingsState = TrackerSettingsState(),
     val backupState: BackupUiState = BackupUiState(),
 ) : UiState
 

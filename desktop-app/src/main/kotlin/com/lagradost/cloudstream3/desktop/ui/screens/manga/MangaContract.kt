@@ -325,6 +325,8 @@ data class MangaReaderUiState(
     val showChapterDrawer: Boolean = false,
     val showDisplaySheet: Boolean = false,
     val showShortcutsSheet: Boolean = false,
+    val chapterDrawerSortDescending: Boolean = true,
+    val chapterDrawerFilterQuery: String = "",
     val isLoadingPages: Boolean = true,
     val isRefreshingChapters: Boolean = false,
     val isOfflineChapter: Boolean = false,
@@ -367,13 +369,24 @@ data class MangaReaderUiState(
         get() = errorMessage?.contains("chapter", ignoreCase = true) == true ||
             errorMessage?.contains("refresh", ignoreCase = true) == true ||
             chaptersAscending.size <= 1
+
+    val filteredDrawerChapters: List<MihonChapterDto>
+        get() {
+            val base = if (chapterDrawerSortDescending) chaptersAscending.asReversed() else chaptersAscending
+            val q = chapterDrawerFilterQuery.trim()
+            return if (q.isEmpty()) base else base.filter { it.name.contains(q, ignoreCase = true) }
+        }
 }
 
 sealed interface MangaReaderUiEvent : UiEvent {
     data class OnOpenChapter(val chapter: MihonChapterDto, val initialPageIndex: Int? = null) : MangaReaderUiEvent
     data object OnPreviousChapter : MangaReaderUiEvent
     data object OnNextChapter : MangaReaderUiEvent
-    data class OnPageChanged(val pageIndex: Int) : MangaReaderUiEvent
+    data class OnWebtoonViewportChanged(
+        val chapterUrl: String,
+        val focusedPageIndex: Int,
+        val visiblePageIndices: List<Int>,
+    ) : MangaReaderUiEvent
     data class OnJumpToPage(val pageIndex: Int) : MangaReaderUiEvent
     data object OnNextPage : MangaReaderUiEvent
     data object OnPreviousPage : MangaReaderUiEvent
@@ -389,6 +402,8 @@ sealed interface MangaReaderUiEvent : UiEvent {
     data object OnToggleCornerIndicator : MangaReaderUiEvent
     data object OnToggleOverlayControls : MangaReaderUiEvent
     data class OnSetChapterDrawerOpen(val open: Boolean) : MangaReaderUiEvent
+    data object OnToggleChapterDrawerSort : MangaReaderUiEvent
+    data class OnChapterDrawerFilterChange(val query: String) : MangaReaderUiEvent
     data class OnSetDisplaySheetOpen(val open: Boolean) : MangaReaderUiEvent
     data class OnSetShortcutsSheetOpen(val open: Boolean) : MangaReaderUiEvent
     data class OnRetryPage(val pageIndex: Int) : MangaReaderUiEvent

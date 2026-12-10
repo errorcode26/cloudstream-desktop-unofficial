@@ -52,6 +52,9 @@ data class PlayerUiState(
     /** True while waiting for the first link to arrive (full loading overlay). */
     val isLoadingNextEpisode: Boolean get() = phase is PlayerPhase.Scraping
 
+    val isLoadingPlayback: Boolean get() =
+        isProbingOverlay || (phase is PlayerPhase.Playing && phase.link.url in failedLinks)
+
     // ---------------------------------------------------------------------------
     // Episode list helpers
     // ---------------------------------------------------------------------------
@@ -78,40 +81,11 @@ data class PlayerUiState(
         return com.lagradost.cloudstream3.desktop.utils.ArchivePackFilter.filterPlayableEpisodes(raw)
     }
 
-    val hasNextEpisode: Boolean get() {
-        val eps = episodes
-        val currentData = launchData ?: return false
-        val currentEpId = currentData.history.episodeId
-        var currentIndex = eps.indexOfFirst { it.data == currentEpId }
-        if (currentIndex == -1 && currentData.history.episode != null) {
-            currentIndex = eps.indexOfFirst {
-                it.episode == currentData.history.episode &&
-                    (currentData.history.season == null || it.season == currentData.history.season)
-            }
-        }
-        if (currentIndex == -1 || currentIndex + 1 >= eps.size) return false
-        val nextEp = eps[currentIndex + 1]
-        val lockUnreleased = com.lagradost.cloudstream3.desktop.ui.theme.AppearanceConfig.lockUnreleasedEpisodes.value
-        val hasPlayableData = nextEp.data.isNotBlank() && !nextEp.data.startsWith("unreleased_") && !nextEp.data.startsWith("synthetic_")
-        val hasCachedLinks = com.lagradost.cloudstream3.desktop.ui.screens.player.LinkCache.get(nextEp.data) != null
-        if (lockUnreleased && !hasPlayableData && !hasCachedLinks) {
-            val status = com.lagradost.cloudstream3.desktop.ui.screens.details.parseEpisodeReleaseStatus(nextEp)
-            if (status.isUnreleased) return false
-        }
-        return true
-    }
+    val hasNextEpisode: Boolean get() = nextEpisodeData != null
 
     val nextEpisodeData: Episode? get() {
         val eps = episodes
-        val currentData = launchData ?: return null
-        val currentEpId = currentData.history.episodeId
-        var currentIndex = eps.indexOfFirst { it.data == currentEpId }
-        if (currentIndex == -1 && currentData.history.episode != null) {
-            currentIndex = eps.indexOfFirst {
-                it.episode == currentData.history.episode &&
-                    (currentData.history.season == null || it.season == currentData.history.season)
-            }
-        }
+        val currentIndex = currentEpisodeIndex(eps)
         if (currentIndex == -1 || currentIndex + 1 >= eps.size) return null
         val nextEp = eps[currentIndex + 1]
         val lockUnreleased = com.lagradost.cloudstream3.desktop.ui.theme.AppearanceConfig.lockUnreleasedEpisodes.value
@@ -124,17 +98,14 @@ data class PlayerUiState(
         return nextEp
     }
 
-    val hasPrevEpisode: Boolean get() {
-        val eps = episodes
-        val currentData = launchData ?: return false
-        val currentEpId = currentData.history.episodeId
-        var currentIndex = eps.indexOfFirst { it.data == currentEpId }
-        if (currentIndex == -1 && currentData.history.episode != null) {
-            currentIndex = eps.indexOfFirst {
-                it.episode == currentData.history.episode &&
-                    (currentData.history.season == null || it.season == currentData.history.season)
-            }
+    val hasPrevEpisode: Boolean get() = currentEpisodeIndex(episodes) > 0
+
+    private fun currentEpisodeIndex(episodes: List<Episode>): Int {
+        val history = launchData?.history ?: return -1
+        val exact = episodes.indexOfFirst { it.data == history.episodeId }
+        if (exact >= 0 || history.episode == null) return exact
+        return episodes.indexOfFirst {
+            it.episode == history.episode && (history.season == null || it.season == history.season)
         }
-        return currentIndex > 0
     }
 }

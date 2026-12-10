@@ -27,6 +27,8 @@ import com.lagradost.cloudstream3.desktop.tracking.UnifiedWatchStatus
 import com.lagradost.cloudstream3.desktop.tracking.adjustedProgressForStatus
 import com.lagradost.cloudstream3.desktop.ui.base.BaseMviViewModel
 import com.lagradost.cloudstream3.desktop.ui.navigation.Config
+import com.lagradost.cloudstream3.desktop.ui.screens.settings.LeafTab
+import com.lagradost.cloudstream3.desktop.ui.screens.settings.SettingsSession
 import com.lagradost.cloudstream3.desktop.ui.screens.library.contract.LibrarySection
 import com.lagradost.cloudstream3.desktop.ui.screens.library.contract.LibraryStreamTarget
 import com.lagradost.cloudstream3.desktop.ui.screens.library.contract.LibraryStreamTargetKind
@@ -37,10 +39,8 @@ import com.lagradost.cloudstream3.desktop.ui.screens.library.contract.LibraryUiE
 import com.lagradost.cloudstream3.desktop.ui.screens.library.contract.LibraryUiState
 import com.lagradost.cloudstream3.desktop.ui.screens.library.contract.LibraryWatchTab
 import com.lagradost.cloudstream3.desktop.ui.screens.library.contract.LocalBookmarkProgress
-import com.lagradost.cloudstream3.desktop.ui.screens.library.contract.LocalTrackerLinkInfo
 import com.lagradost.cloudstream3.desktop.ui.screens.library.contract.SortOption
 import com.lagradost.cloudstream3.desktop.ui.screens.library.contract.normalizeLibraryEpochMillis
-import com.lagradost.cloudstream3.desktop.ui.screens.library.contract.toUnifiedWatchStatus
 import com.lagradost.cloudstream3.desktop.ui.theme.AppearanceConfig
 import com.lagradost.common.logging.AppLogger
 import com.lagradost.common.storage.DesktopBookmark
@@ -50,10 +50,11 @@ import com.lagradost.common.storage.WatchHistory
 import com.lagradost.player.impl.PlayerLinkHandler
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.launch
-import java.util.Locale
+import kotlinx.coroutines.withContext
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicInteger
 
@@ -68,7 +69,7 @@ class LibraryViewModel(
 ) : BaseMviViewModel<LibraryUiState, LibraryUiEvent, LibraryUiEffect>(
     initialState = LibraryUiState(
         selectedSection = consumeRequestedSection() ?: LibrarySection.LocalBookmarks,
-    ),
+    ).recomputeLibraryState(),
 ) {
     companion object {
         private const val TRACKER_PAGE_SIZE = 50
@@ -88,10 +89,13 @@ class LibraryViewModel(
     }
 
     private var streamLookupJob: Job? = null
-    private var trackerFetchJob: Job? = null
-    private var trackerLoadMoreJob: Job? = null
+    private var trackerPageJob: Job? = null
     private var bindingRefreshJob: Job? = null
     private val selfSyncAuditCounts = ConcurrentHashMap<String, AtomicInteger>()
+
+    private var _torboxCloudViewModel: TorboxCloudLibraryViewModel? = null
+    val torboxCloudViewModel: TorboxCloudLibraryViewModel
+        get() = _torboxCloudViewModel ?: TorboxCloudLibraryViewModel().also { _torboxCloudViewModel = it }
 
     init {
         refreshTorboxConfig()
@@ -101,7 +105,7 @@ class LibraryViewModel(
                 val allList = bookmarksMap.values.toList()
                 val installed = APIHolder.allProviders.map { it.name }.toSet()
                 val provMap = APIHolder.allProviders.associateBy { it.name }
-                updateState {
+                updateLibraryState {
                     val availableProvs = allList.map { it.apiName }.distinct().sorted()
                     val nextSelectedProv = if (selectedProvider in availableProvs) selectedProvider else null
                     copy(
@@ -110,7 +114,7 @@ class LibraryViewModel(
                         selectedProvider = nextSelectedProv,
                         installedProviderNames = installed,
                         providerMap = provMap,
-                    ).recomputeLibraryState()
+                    )
                 }
                 refreshBindingsIndex()
             }
@@ -121,8 +125,8 @@ class LibraryViewModel(
                 .flowOn(Dispatchers.IO)
                 .collect { allHistory ->
                     val progressMap = computeLocalBookmarkProgress(allHistory)
-                    updateState {
-                        copy(localProgressByBookmarkId = progressMap).recomputeLibraryState()
+                    updateLibraryState {
+                        copy(localProgressByBookmarkId = progressMap)
                     }
                 }
         }
@@ -133,9 +137,10 @@ class LibraryViewModel(
                 val connectedDescriptors = connected.map { it.descriptor }
                 val prevConnectedIds = uiState.value.connectedTrackers.map { it.id }.toSet()
                 val nextConnectedIds = connectedDescriptors.map { it.id }.toSet()
+                val previousSection = uiState.value.selectedSection
 
                 var activeTrackerToFetch: String? = null
-                updateState {
+                updateLibraryState {
                     val nextSection = when (val sec = selectedSection) {
                         is LibrarySection.Tracker -> if (sec.providerId in nextConnectedIds) sec else LibrarySection.LocalBookmarks
                         else -> sec
@@ -171,8 +176,9 @@ class LibraryViewModel(
                         trackerLoadedAllByProvider = trackerLoadedAllByProvider.filterKeys { it in nextConnectedIds },
                         trackerQueryKeyByProvider = trackerQueryKeyByProvider.filterKeys { it in nextConnectedIds },
                         quickEdit = quickEdit?.takeIf { it.entry.providerId in nextConnectedIds },
-                    ).recomputeLibraryState()
+                    )
                 }
+                if (uiState.value.selectedSection != previousSection) stopTrackerPage()
                 refreshBindingsIndex()
                 activeTrackerToFetch?.let { providerId ->
                     refreshTrackerSection(providerId = providerId, forceReset = true)
@@ -205,27 +211,32 @@ class LibraryViewModel(
         when (event) {
             is LibraryUiEvent.OnSelectSection -> selectSection(event.section)
             is LibraryUiEvent.OnRefreshTorboxStatus -> refreshTorboxConfig()
+            is LibraryUiEvent.OnOpenTrackerSettings -> {
+                SettingsSession.selectedLeaf = LeafTab.ACCOUNTS
+                SettingsSession.activeSubScreen = null
+                sendEffect(LibraryUiEffect.Navigate(Config.Settings))
+            }
             is LibraryUiEvent.OnResumeLibrary -> {
                 refreshTorboxConfig()
                 refreshActiveTrackerIfNeeded()
             }
             is LibraryUiEvent.OnSelectTab -> {
-                updateState {
-                    copy(selectedTab = event.tab, quickEdit = null).recomputeLibraryState()
+                updateLibraryState {
+                    copy(selectedTab = event.tab, quickEdit = null)
                 }
                 maybeReloadActiveTrackerForFilterChange(tabChanged = true)
             }
-            is LibraryUiEvent.OnSearchQueryChange -> updateState {
-                copy(searchQuery = event.query).recomputeLibraryState()
+            is LibraryUiEvent.OnSearchQueryChange -> updateLibraryState {
+                copy(searchQuery = event.query)
             }
             is LibraryUiEvent.OnSortOptionChange -> {
-                updateState {
-                    copy(sortOption = event.sortOption).recomputeLibraryState()
+                updateLibraryState {
+                    copy(sortOption = event.sortOption)
                 }
                 maybeReloadActiveTrackerForFilterChange(tabChanged = false)
             }
-            is LibraryUiEvent.OnProviderFilterChange -> updateState {
-                copy(selectedProvider = event.provider).recomputeLibraryState()
+            is LibraryUiEvent.OnProviderFilterChange -> updateLibraryState {
+                copy(selectedProvider = event.provider)
             }
             is LibraryUiEvent.OnRefreshTrackers -> refreshTrackers(force = true)
             is LibraryUiEvent.OnLoadMoreTrackerEntries -> loadMoreActiveTrackerEntries()
@@ -273,9 +284,13 @@ class LibraryViewModel(
         }
     }
 
+    private fun updateLibraryState(reducer: LibraryUiState.() -> LibraryUiState) {
+        updateState { reducer().recomputeLibraryState(previous = this) }
+    }
+
     private fun selectSection(section: LibrarySection) {
-        var trackerIdToLoad: String? = null
-        updateState {
+        val previousSection = uiState.value.selectedSection
+        updateLibraryState {
             val target = when (section) {
                 LibrarySection.TorboxCloud -> if (isTorboxConfigured) section else LibrarySection.LocalBookmarks
                 is LibrarySection.Tracker -> if (connectedTrackers.any { it.id == section.providerId }) section else LibrarySection.LocalBookmarks
@@ -289,42 +304,49 @@ class LibraryViewModel(
             } else {
                 selectedTab
             }
-            if (target is LibrarySection.Tracker) {
-                val prov = registry.get(target.providerId)
-                val queryKey = "${nextTab.filterStatus?.name ?: "ALL"}:${sortOption.name}"
-                val prevKey = trackerQueryKeyByProvider[target.providerId]
-                val loadedAll = trackerLoadedAllByProvider[target.providerId] == true
-                val enteringSimkl = target.providerId == TrackerIds.SIMKL && target != selectedSection
-                if (enteringSimkl || prevKey == null || prov?.requiresLibraryRefresh() == true || (!loadedAll && prevKey != queryKey)) {
-                    trackerIdToLoad = target.providerId
-                }
-            }
             copy(
                 selectedSection = target,
                 selectedTab = nextTab,
                 quickEdit = null,
-            ).recomputeLibraryState()
+            )
         }
-        trackerIdToLoad?.let { refreshTrackerSection(providerId = it, forceReset = true) }
+        val state = uiState.value
+        val target = state.selectedSection
+        if (target != previousSection) stopTrackerPage()
+        if (target is LibrarySection.Tracker) {
+            val providerId = target.providerId
+            val previousQuery = state.trackerQueryKeyByProvider[providerId]
+            val loadedAll = state.trackerLoadedAllByProvider[providerId] == true
+            val enteringSimkl = providerId == TrackerIds.SIMKL && target != previousSection
+            if (enteringSimkl || previousQuery == null || registry.get(providerId)?.requiresLibraryRefresh() == true ||
+                (!loadedAll && previousQuery != trackerQueryKey(state.selectedTab, state.sortOption))
+            ) {
+                refreshTrackerSection(providerId, forceReset = true)
+            }
+        }
     }
 
     private fun refreshTorboxConfig() {
         val reqSection = consumeRequestedSection()
-        viewModelScope.launch(Dispatchers.IO) {
-            val torboxConfigured = runCatching {
-                DesktopDataStore.getKey<String>(DesktopDataStore.PREF_TORBOX_API_KEY)?.trim()?.isNotBlank() == true
-            }.getOrDefault(false)
-            updateState {
-                val desiredSection = when (reqSection) {
-                    LibrarySection.TorboxCloud -> if (torboxConfigured) LibrarySection.TorboxCloud else LibrarySection.LocalBookmarks
-                    is LibrarySection.Tracker -> if (connectedTrackers.any { it.id == reqSection.providerId }) reqSection else selectedSection
-                    LibrarySection.LocalBookmarks -> LibrarySection.LocalBookmarks
-                    null -> if (!torboxConfigured && selectedSection == LibrarySection.TorboxCloud) LibrarySection.LocalBookmarks else selectedSection
+        viewModelScope.launch {
+            val torboxConfigured = withContext(Dispatchers.IO) {
+                runCatching {
+                    DesktopDataStore.getKey<String>(DesktopDataStore.PREF_TORBOX_API_KEY)?.trim()?.isNotBlank() == true
+                }.getOrDefault(false)
+            }
+            updateState { copy(isTorboxConfigured = torboxConfigured) }
+            val state = uiState.value
+            val desiredSection = when (reqSection) {
+                is LibrarySection.Tracker -> reqSection.takeIf { section ->
+                    state.connectedTrackers.any { it.id == section.providerId }
                 }
-                copy(
-                    isTorboxConfigured = torboxConfigured,
-                    selectedSection = desiredSection,
-                ).recomputeLibraryState()
+                null -> LibrarySection.LocalBookmarks.takeIf {
+                    !torboxConfigured && state.selectedSection == LibrarySection.TorboxCloud
+                }
+                else -> reqSection
+            }
+            if (desiredSection != null && desiredSection != state.selectedSection) {
+                selectSection(desiredSection)
             }
         }
     }
@@ -334,9 +356,9 @@ class LibraryViewModel(
         bindingRefreshJob = viewModelScope.launch(Dispatchers.IO) {
             val connected = registry.allConnected(trackingRepository)
             if (connected.isEmpty()) {
-                updateState {
+                updateLibraryState {
                     if (verifiedBindings.isEmpty()) this
-                    else copy(verifiedBindings = emptyList()).recomputeLibraryState()
+                    else copy(verifiedBindings = emptyList())
                 }
                 return@launch
             }
@@ -355,8 +377,8 @@ class LibraryViewModel(
                     }
                 }
             }
-            updateState {
-                copy(verifiedBindings = records).recomputeLibraryState()
+            updateLibraryState {
+                copy(verifiedBindings = records)
             }
         }
     }
@@ -430,152 +452,136 @@ class LibraryViewModel(
     }
 
     private fun refreshTrackerSection(providerId: String, forceReset: Boolean = false) {
+        viewModelScope.launch {
+            val state = uiState.value
+            if (state.selectedSection != LibrarySection.Tracker(providerId)) {
+                updateState {
+                    copy(
+                        trackerLoadedAllByProvider = trackerLoadedAllByProvider - providerId,
+                        trackerQueryKeyByProvider = trackerQueryKeyByProvider - providerId,
+                    )
+                }
+                return@launch
+            }
+            if (!forceReset && state.isLoadingTrackers) return@launch
+            requestTrackerPage(providerId)
+        }
+    }
+
+    private fun loadMoreActiveTrackerEntries() {
+        viewModelScope.launch {
+            val state = uiState.value
+            val active = state.selectedSection as? LibrarySection.Tracker ?: return@launch
+            val providerId = active.providerId
+            if (state.isLoadingTrackers || state.isLoadingMoreTrackers) return@launch
+            if (state.trackerHasMoreByProvider[providerId] != true) return@launch
+            if (state.trackerQueryKeyByProvider[providerId] != trackerQueryKey(state.selectedTab, state.sortOption)) {
+                requestTrackerPage(providerId)
+                return@launch
+            }
+            val cursor = state.trackerNextCursorByProvider[providerId] ?: return@launch
+            requestTrackerPage(providerId, cursor)
+        }
+    }
+
+    private fun requestTrackerPage(providerId: String, cursor: String? = null) {
         val provider = registry.get(providerId) ?: return
         if (!provider.isConnected(trackingRepository)) return
-        if (!forceReset && uiState.value.isLoadingTrackers) return
+        val state = uiState.value
+        val status = state.selectedTab.filterStatus
+        val sort = state.sortOption
+        val query = trackerQueryKey(state.selectedTab, sort)
+        val section = LibrarySection.Tracker(providerId)
+        val append = cursor != null
 
-        val stateSnapshot = uiState.value
-        val statusFilter = stateSnapshot.selectedTab.filterStatus
-        val sortKey = stateSnapshot.sortOption.name
-        val queryKey = "${statusFilter?.name ?: "ALL"}:$sortKey"
-
-        trackerLoadMoreJob?.cancel()
-        trackerFetchJob?.cancel()
+        trackerPageJob?.cancel()
         updateState {
             copy(
-                isLoadingTrackers = true,
-                isLoadingMoreTrackers = false,
-                trackersError = null,
+                isLoadingTrackers = !append,
+                isLoadingMoreTrackers = append,
+                trackersError = if (append) trackersError else null,
             )
         }
-        val currentJob = viewModelScope.launch(Dispatchers.IO) {
-            val result = provider.fetchLibraryPage(
-                repository = trackingRepository,
-                statusFilter = statusFilter,
-                sortKey = sortKey,
-                cursor = null,
-                pageSize = TRACKER_PAGE_SIZE,
-            )
+        trackerPageJob = viewModelScope.launch {
+            val result = try {
+                withContext(Dispatchers.IO) {
+                    provider.fetchLibraryPage(trackingRepository, status, sort.name, cursor, TRACKER_PAGE_SIZE)
+                }
+            } catch (e: Exception) {
+                ensureActive()
+                Result.failure(e)
+            }
+            val latest = uiState.value
+            if (latest.selectedSection != section) {
+                stopTrackerPage()
+                return@launch
+            }
+            val page = result.getOrNull()
+            val coversLatestQuery = page != null && !page.hasMore &&
+                (status == null || status == latest.selectedTab.filterStatus)
+            if (trackerQueryKey(latest.selectedTab, latest.sortOption) != query && !coversLatestQuery) {
+                stopTrackerPage()
+                requestTrackerPage(providerId)
+                return@launch
+            }
+
             result.fold(
                 onSuccess = { page ->
-                    refreshBindingsIndex()
-                    val loadedAll = !page.supportsServerTabFilter || (statusFilter == null && !page.hasMore)
-                    updateState {
-                        val nextEntries = trackerEntriesByProvider + (providerId to page.entries)
-                        val nextCursors = trackerNextCursorByProvider + (providerId to page.nextCursor)
-                        val nextHasMore = trackerHasMoreByProvider + (providerId to page.hasMore)
-                        val nextTotals = if (page.totalCount != null) {
-                            trackerTotalCountByProvider + (providerId to page.totalCount)
+                    if (!append) refreshBindingsIndex()
+                    val loadedAll = !page.hasMore && status == null
+                    updateLibraryState {
+                        val entries = if (append) {
+                            (trackerEntriesByProvider[providerId].orEmpty() + page.entries).distinctBy { it.uniqueKey }
                         } else {
-                            trackerTotalCountByProvider
+                            page.entries
                         }
-                        val nextStatusCounts = if (page.statusCounts != null) {
-                            trackerStatusCountsByProvider + (providerId to page.statusCounts)
-                        } else {
-                            trackerStatusCountsByProvider
-                        }
-                        val nextLoadedAll = trackerLoadedAllByProvider + (providerId to loadedAll)
-                        val nextQueryKeys = trackerQueryKeyByProvider + (providerId to queryKey)
-
-                        val activeEdit = quickEdit?.let { qe ->
-                            nextEntries[qe.entry.providerId]?.firstOrNull { it.uniqueKey == qe.entry.uniqueKey }?.let { fresh ->
-                                val score = if (qe.entry.providerId == TrackerIds.SIMKL && qe.score100 == qe.entry.score100) {
-                                    fresh.score100
-                                } else {
-                                    qe.score100
-                                }
-                                qe.copy(entry = fresh, score100 = score)
+                        val activeEdit = if (append) quickEdit else quickEdit?.let { edit ->
+                            val editEntries = if (edit.entry.providerId == providerId) entries
+                                else trackerEntriesByProvider[edit.entry.providerId].orEmpty()
+                            editEntries.firstOrNull { it.uniqueKey == edit.entry.uniqueKey }?.let { fresh ->
+                                val followsRemoteScore = providerId == TrackerIds.SIMKL &&
+                                    edit.entry.providerId == providerId && edit.score100 == edit.entry.score100
+                                edit.copy(entry = fresh, score100 = if (followsRemoteScore) fresh.score100 else edit.score100)
                             }
                         }
                         copy(
                             isLoadingTrackers = false,
                             isLoadingMoreTrackers = false,
                             trackersError = null,
-                            trackerEntriesByProvider = nextEntries,
-                            trackerNextCursorByProvider = nextCursors,
-                            trackerHasMoreByProvider = nextHasMore,
-                            trackerTotalCountByProvider = nextTotals,
-                            trackerStatusCountsByProvider = nextStatusCounts,
-                            trackerLoadedAllByProvider = nextLoadedAll,
-                            trackerQueryKeyByProvider = nextQueryKeys,
+                            trackerEntriesByProvider = trackerEntriesByProvider + (providerId to entries),
+                            trackerNextCursorByProvider = trackerNextCursorByProvider + (providerId to page.nextCursor),
+                            trackerHasMoreByProvider = trackerHasMoreByProvider + (providerId to page.hasMore),
+                            trackerTotalCountByProvider = page.totalCount?.takeUnless { append }?.let {
+                                trackerTotalCountByProvider + (providerId to it)
+                            } ?: trackerTotalCountByProvider,
+                            trackerStatusCountsByProvider = page.statusCounts?.takeUnless { append }?.let {
+                                trackerStatusCountsByProvider + (providerId to it)
+                            } ?: trackerStatusCountsByProvider,
+                            trackerLoadedAllByProvider = trackerLoadedAllByProvider + (providerId to loadedAll),
+                            trackerQueryKeyByProvider = trackerQueryKeyByProvider + (providerId to query),
                             quickEdit = activeEdit,
-                        ).recomputeLibraryState()
-                    }
-                },
-                onFailure = { err ->
-                    val message = "${provider.descriptor.displayName}: ${err.message ?: "failed"}"
-                    updateState {
-                        copy(
-                            isLoadingTrackers = false,
-                            isLoadingMoreTrackers = false,
-                            trackersError = message,
                         )
                     }
                 },
-            )
-        }
-        trackerFetchJob = currentJob
-    }
-
-    private fun loadMoreActiveTrackerEntries() {
-        val state = uiState.value
-        val activeSection = state.selectedSection as? LibrarySection.Tracker ?: return
-        val providerId = activeSection.providerId
-        if (state.isLoadingTrackers || state.isLoadingMoreTrackers) return
-        if (state.trackerHasMoreByProvider[providerId] != true) return
-        val cursor = state.trackerNextCursorByProvider[providerId] ?: return
-        val provider = registry.get(providerId) ?: return
-
-        val statusFilter = state.selectedTab.filterStatus
-        val sortKey = state.sortOption.name
-
-        updateState { copy(isLoadingMoreTrackers = true) }
-        trackerLoadMoreJob?.cancel()
-        trackerLoadMoreJob = viewModelScope.launch(Dispatchers.IO) {
-            val result = provider.fetchLibraryPage(
-                repository = trackingRepository,
-                statusFilter = statusFilter,
-                sortKey = sortKey,
-                cursor = cursor,
-                pageSize = TRACKER_PAGE_SIZE,
-            )
-            result.fold(
-                onSuccess = { page ->
-                    val loadedAll = !page.supportsServerTabFilter || (statusFilter == null && !page.hasMore)
+                onFailure = { error ->
+                    val message = "${provider.descriptor.displayName}: ${error.message ?: if (append) "failed to load more" else "failed"}"
                     updateState {
-                        val existing = trackerEntriesByProvider[providerId].orEmpty()
-                        val seenKeys = existing.mapTo(HashSet(existing.size + page.entries.size)) { it.uniqueKey }
-                        val mergedList = ArrayList<UnifiedLibraryEntry>(existing.size + page.entries.size).apply {
-                            addAll(existing)
-                            for (item in page.entries) {
-                                if (seenKeys.add(item.uniqueKey)) add(item)
-                            }
-                        }
-                        copy(
-                            isLoadingMoreTrackers = false,
-                            trackerEntriesByProvider = trackerEntriesByProvider + (providerId to mergedList),
-                            trackerNextCursorByProvider = trackerNextCursorByProvider + (providerId to page.nextCursor),
-                            trackerHasMoreByProvider = trackerHasMoreByProvider + (providerId to page.hasMore),
-                            trackerLoadedAllByProvider = if (loadedAll) {
-                                trackerLoadedAllByProvider + (providerId to true)
-                            } else {
-                                trackerLoadedAllByProvider
-                            },
-                        ).recomputeLibraryState()
+                        copy(isLoadingTrackers = false, isLoadingMoreTrackers = false, trackersError = if (append) trackersError else message)
                     }
-                },
-                onFailure = { err ->
-                    updateState { copy(isLoadingMoreTrackers = false) }
-                    sendEffect(
-                        LibraryUiEffect.ShowToast(
-                            "${provider.descriptor.displayName}: ${err.message ?: "failed to load more"}",
-                            isError = true,
-                        ),
-                    )
+                    if (append) sendEffect(LibraryUiEffect.ShowToast(message, isError = true))
                 },
             )
         }
     }
+
+    private fun stopTrackerPage() {
+        trackerPageJob?.cancel()
+        trackerPageJob = null
+        updateState { copy(isLoadingTrackers = false, isLoadingMoreTrackers = false, trackersError = null) }
+    }
+
+    private fun trackerQueryKey(tab: LibraryWatchTab, sort: SortOption): String =
+        "${tab.filterStatus?.name ?: "ALL"}:${sort.name}"
 
     private fun canonicalSeedForBookmark(bookmark: DesktopBookmark): CanonicalMediaSeed? {
         val links = uiState.value.linkedTrackersByBookmarkId[bookmark.id].orEmpty()
@@ -918,7 +924,7 @@ class LibraryViewModel(
                     status = nextStatus,
                     updatedAt = System.currentTimeMillis() / 1000L,
                 )
-                updateState {
+                updateLibraryState {
                     val updatedList = trackerEntriesByProvider[provider.id].orEmpty().map {
                         if (it.uniqueKey == entry.uniqueKey) updatedEntry else it
                     }
@@ -941,7 +947,7 @@ class LibraryViewModel(
                         } else {
                             trackerStatusCountsByProvider
                         },
-                    ).recomputeLibraryState()
+                    )
                 }
                 sendEffect(LibraryUiEffect.ShowToast("Updated '${entry.title}' to Ep $targetEpisode (${nextStatus.label})"))
             } else {
@@ -981,14 +987,14 @@ class LibraryViewModel(
             val ok = provider.toggleFavorite(trackingRepository, qe.entry.remoteMediaId) == true
             if (ok) {
                 val nextFav = !qe.isFavourite
-                updateState {
+                updateLibraryState {
                     val updatedList = trackerEntriesByProvider[provider.id].orEmpty().map {
                         if (it.uniqueKey == qe.entry.uniqueKey) it.copy(isFavourite = nextFav) else it
                     }
                     copy(
                         quickEdit = quickEdit?.copy(isFavourite = nextFav),
                         trackerEntriesByProvider = trackerEntriesByProvider + (provider.id to updatedList),
-                    ).recomputeLibraryState()
+                    )
                 }
             }
         }
@@ -1076,7 +1082,7 @@ class LibraryViewModel(
                 timestamp = System.currentTimeMillis(),
             )
             if (ok) {
-                updateState {
+                updateLibraryState {
                     val remaining = trackerEntriesByProvider[provider.id].orEmpty().filterNot { it.uniqueKey == target.uniqueKey }
                     val adjustedCounts = trackerStatusCountsByProvider[provider.id]?.let { oldMap ->
                         oldMap.toMutableMap().apply {
@@ -1098,7 +1104,7 @@ class LibraryViewModel(
                         } else {
                             trackerTotalCountByProvider
                         },
-                    ).recomputeLibraryState()
+                    )
                 }
                 sendEffect(LibraryUiEffect.ShowToast("Removed '${target.title}' from ${provider.descriptor.displayName}"))
                 refreshTrackerSection(providerId = provider.id, forceReset = true)
@@ -1127,13 +1133,13 @@ class LibraryViewModel(
     }
 
     override fun dispose() {
+        _torboxCloudViewModel?.dispose()
+        _torboxCloudViewModel = null
         streamLookupJob?.cancel()
-        trackerFetchJob?.cancel()
-        trackerLoadMoreJob?.cancel()
+        trackerPageJob?.cancel()
         bindingRefreshJob?.cancel()
         streamLookupJob = null
-        trackerFetchJob = null
-        trackerLoadMoreJob = null
+        trackerPageJob = null
         bindingRefreshJob = null
         super.dispose()
     }
@@ -1171,146 +1177,4 @@ internal fun computeLocalBookmarkProgress(allHistory: List<WatchHistory>): Map<S
         )
     }
     return result
-}
-
-internal fun LibraryUiState.recomputeLibraryState(): LibraryUiState {
-    val bookmarksById = bookmarks.associateBy { it.id }
-    val descriptorsById = connectedTrackers.associateBy { it.id }
-    val entryByKey = LinkedHashMap<String, UnifiedLibraryEntry>()
-    for ((_, list) in trackerEntriesByProvider) {
-        for (entry in list) {
-            entryByKey[entry.uniqueKey] = entry
-        }
-    }
-
-    val nextLinkedBookmarkByTrackerKey = LinkedHashMap<String, DesktopBookmark>()
-    val nextLinkedTrackersByBookmarkId = LinkedHashMap<String, MutableList<LocalTrackerLinkInfo>>()
-    for (record in verifiedBindings) {
-        val bm = bookmarksById[record.showKey] ?: continue
-        val trackerKey = "${record.trackerId}:${record.remoteMediaId}"
-        nextLinkedBookmarkByTrackerKey[trackerKey] = bm
-        val desc = descriptorsById[record.trackerId] ?: continue
-        val remoteEntry = entryByKey[trackerKey]
-        val list = nextLinkedTrackersByBookmarkId.getOrPut(bm.id) { mutableListOf() }
-        if (list.none { it.providerId == record.trackerId }) {
-            list += LocalTrackerLinkInfo(
-                providerId = record.trackerId,
-                descriptor = desc,
-                remoteMediaId = record.remoteMediaId,
-                progress = remoteEntry?.progress,
-                totalEpisodes = remoteEntry?.totalEpisodes,
-            )
-        }
-    }
-
-    // 1. Strict Local Bookmarks pipeline
-    val providerScopedBookmarks = selectedProvider?.let { prov ->
-        bookmarks.filter { it.apiName == prov }
-    } ?: bookmarks
-
-    val nextLocalTabCounts = LibraryWatchTab.entries.associateWith { tab ->
-        val target = tab.filterStatus
-        if (target == null) {
-            providerScopedBookmarks.size
-        } else {
-            providerScopedBookmarks.count { it.watchType.toUnifiedWatchStatus() == target }
-        }
-    }
-
-    var localFiltered = selectedTab.filterStatus?.let { target ->
-        providerScopedBookmarks.filter { it.watchType.toUnifiedWatchStatus() == target }
-    } ?: providerScopedBookmarks
-
-    val q = searchQuery.trim()
-    if (q.isNotEmpty()) {
-        localFiltered = localFiltered.filter { it.name.contains(q, ignoreCase = true) }
-    }
-
-    fun bookmarkScore(bmId: String): Int =
-        nextLinkedTrackersByBookmarkId[bmId]
-            ?.mapNotNull { info -> entryByKey["${info.providerId}:${info.remoteMediaId}"]?.score100 }
-            ?.maxOrNull() ?: 0
-
-    fun bookmarkYear(bmId: String): Int =
-        nextLinkedTrackersByBookmarkId[bmId]
-            ?.mapNotNull { info -> entryByKey["${info.providerId}:${info.remoteMediaId}"]?.seasonYear }
-            ?.firstOrNull() ?: 0
-
-    fun bookmarkLatestMs(bm: DesktopBookmark): Long = maxOf(
-        normalizeLibraryEpochMillis(bm.dateAdded),
-        localProgressByBookmarkId[bm.id]?.lastWatchedAtMs ?: 0L,
-    )
-
-    localFiltered = when (sortOption) {
-        SortOption.RECENTLY_UPDATED -> localFiltered.sortedByDescending { bookmarkLatestMs(it) }
-        SortOption.DATE_ADDED_ASC -> localFiltered.sortedBy { normalizeLibraryEpochMillis(it.dateAdded) }
-        SortOption.ALPHA_ASC -> localFiltered.sortedBy { it.name.lowercase(Locale.ROOT) }
-        SortOption.ALPHA_DESC -> localFiltered.sortedByDescending { it.name.lowercase(Locale.ROOT) }
-        SortOption.SCORE_DESC -> localFiltered.sortedWith(
-            compareByDescending<DesktopBookmark> { bookmarkScore(it.id) }
-                .thenBy { it.name.lowercase(Locale.ROOT) },
-        )
-        SortOption.YEAR_DESC -> localFiltered.sortedWith(
-            compareByDescending<DesktopBookmark> { bookmarkYear(it.id) }
-                .thenBy { it.name.lowercase(Locale.ROOT) },
-        )
-    }
-
-    // 2. Strict Per-Tracker Cloud List pipeline
-    val activeProviderId = (selectedSection as? LibrarySection.Tracker)?.providerId
-    val providerEntries = activeProviderId?.let { trackerEntriesByProvider[it].orEmpty() }.orEmpty()
-    val serverStatusCounts = activeProviderId?.let { trackerStatusCountsByProvider[it] }
-    val serverTotalCount = activeProviderId?.let { trackerTotalCountByProvider[it] }
-
-    val nextTrackerTabCounts = if (serverStatusCounts != null) {
-        LibraryWatchTab.entries.associateWith { tab ->
-            val target = tab.filterStatus
-            if (target == null) {
-                serverTotalCount ?: serverStatusCounts.values.sum()
-            } else {
-                serverStatusCounts[target] ?: 0
-            }
-        }
-    } else {
-        LibraryWatchTab.entries.associateWith { tab ->
-            val target = tab.filterStatus
-            if (target == null) {
-                providerEntries.size
-            } else {
-                providerEntries.count { it.status == target }
-            }
-        }
-    }
-
-    var trackerFiltered = selectedTab.filterStatus?.let { target ->
-        providerEntries.filter { it.status == target }
-    } ?: providerEntries
-
-    if (q.isNotEmpty()) {
-        trackerFiltered = trackerFiltered.filter { it.title.contains(q, ignoreCase = true) }
-    }
-
-    trackerFiltered = when (sortOption) {
-        SortOption.RECENTLY_UPDATED -> trackerFiltered.sortedByDescending { normalizeLibraryEpochMillis(it.updatedAt) }
-        SortOption.DATE_ADDED_ASC -> trackerFiltered.sortedBy { normalizeLibraryEpochMillis(it.updatedAt) }
-        SortOption.ALPHA_ASC -> trackerFiltered.sortedBy { it.title.lowercase(Locale.ROOT) }
-        SortOption.ALPHA_DESC -> trackerFiltered.sortedByDescending { it.title.lowercase(Locale.ROOT) }
-        SortOption.SCORE_DESC -> trackerFiltered.sortedWith(
-            compareByDescending<UnifiedLibraryEntry> { it.score100 }
-                .thenBy { it.title.lowercase(Locale.ROOT) },
-        )
-        SortOption.YEAR_DESC -> trackerFiltered.sortedWith(
-            compareByDescending<UnifiedLibraryEntry> { it.seasonYear ?: 0 }
-                .thenBy { it.title.lowercase(Locale.ROOT) },
-        )
-    }
-
-    return copy(
-        filteredBookmarks = localFiltered,
-        localTabCounts = nextLocalTabCounts,
-        filteredTrackerEntries = trackerFiltered,
-        trackerTabCounts = nextTrackerTabCounts,
-        linkedBookmarkByTrackerKey = nextLinkedBookmarkByTrackerKey,
-        linkedTrackersByBookmarkId = nextLinkedTrackersByBookmarkId.mapValues { it.value.toList() },
-    )
 }

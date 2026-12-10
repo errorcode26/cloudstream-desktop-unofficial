@@ -206,7 +206,7 @@ class MangaDownloadAndFilterTest {
                 fetchImageAction = { _, _, _ -> throw AssertionError("Network image fetch should not be called offline") },
                 findOfflineChapterPagesAction = { _, _ -> listOf(file1, file2) },
                 decodeBitmap = { ImageBitmap(width = 80, height = 120) },
-                saveProgressAction = {},
+                submitProgressAction = {},
                 initialSettings = MangaReaderSettings(),
                 saveSettingsAction = {},
             )
@@ -369,7 +369,7 @@ class MangaDownloadAndFilterTest {
             },
             findOfflineChapterPagesAction = { _, _ -> null },
             decodeBitmap = { ImageBitmap(width = 120, height = 200) },
-            saveProgressAction = {},
+            submitProgressAction = {},
             initialSettings = MangaReaderSettings(readingMode = MangaReadingMode.VERTICAL_WEBTOON),
             saveSettingsAction = {},
         )

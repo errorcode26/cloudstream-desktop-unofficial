@@ -21,6 +21,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
@@ -35,8 +36,6 @@ import androidx.compose.ui.graphics.ColorMatrix
 import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.asComposeRenderEffect
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.graphics.layer.drawLayer
-import androidx.compose.ui.graphics.rememberGraphicsLayer
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
@@ -64,10 +63,24 @@ import com.lagradost.cloudstream3.desktop.player.DesktopPlayerShield
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlin.math.hypot
+import kotlin.math.max
+import kotlin.math.min
+import kotlin.math.roundToInt
+import java.awt.AlphaComposite
+import java.awt.Font
+import java.awt.Graphics2D
+import java.awt.LinearGradientPaint
+import java.awt.MultipleGradientPaint
+import java.awt.RadialGradientPaint
+import java.awt.RenderingHints
+import java.awt.geom.Point2D
 import java.awt.image.BufferedImage
 import java.io.File
 import java.net.URI
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
 import javax.swing.JWindow
+import javax.swing.RootPaneContainer
 
 private fun artworkModel(uri: String): Any =
     if (uri.startsWith("file:/")) runCatching { File(URI(uri)) }.getOrNull() ?: uri else uri
@@ -197,22 +210,10 @@ internal fun BoxScope.PlayerHandoffOverlay(
     DisposableEffect(nativeShield) {
         onDispose { nativeShield[0]?.dispose() }
     }
-    val returnLayer = rememberGraphicsLayer()
     val recordReturnArtwork = useNativeShield && showNativeReturnCover
     val artworkRecorded = remember(returnCoverDrawn) { CompletableDeferred<Unit>() }
-    LaunchedEffect(recordReturnArtwork, returnCoverDrawn) {
-        if (recordReturnArtwork && returnCoverDrawn != null) {
-            artworkRecorded.await()
-            val bitmap = returnLayer.toImageBitmap()
-            val image = withContext(Dispatchers.Default) {
-                BufferedImage(bitmap.width, bitmap.height, BufferedImage.TYPE_INT_RGB).apply {
-                    bitmap.readPixels((raster.dataBuffer as java.awt.image.DataBufferInt).data)
-                }
-            }
-            nativeShield[0] = DesktopPlayerShield.show(owner, image)
-            returnCoverDrawn.complete(Unit)
-        }
-    }
+    val density = LocalDensity.current
+    val backdropCandidates = artwork.backdropCandidates
     val brand by key(artwork.logoCandidates) {
         produceState<HandoffLogo>(HandoffLogo.Loading, imageLoader) {
             for (uri in artwork.logoCandidates) {
@@ -228,7 +229,6 @@ internal fun BoxScope.PlayerHandoffOverlay(
             value = HandoffLogo.Missing
         }
     }
-    val backdropCandidates = artwork.backdropCandidates
     val backdropState by key(backdropCandidates) {
         produceState<HandoffBackdrop>(
             if (backdropCandidates.isEmpty()) HandoffBackdrop.None else HandoffBackdrop.Loading,
@@ -251,16 +251,47 @@ internal fun BoxScope.PlayerHandoffOverlay(
             value = HandoffBackdrop.None
         }
     }
+    val currentBackdrop by rememberUpdatedState((backdropState as? HandoffBackdrop.Ready)?.image)
+    val currentLogo by rememberUpdatedState((brand as? HandoffLogo.Ready)?.image)
+    LaunchedEffect(recordReturnArtwork, returnCoverDrawn) {
+        if (recordReturnArtwork && returnCoverDrawn != null) {
+            artworkRecorded.await()
+            val contentPane = (owner as? RootPaneContainer)?.contentPane ?: owner
+            val transform = contentPane.graphicsConfiguration?.defaultTransform
+            val scaleX = transform?.scaleX?.takeIf { it > 0.0 } ?: density.density.toDouble()
+            val scaleY = transform?.scaleY?.takeIf { it > 0.0 } ?: density.density.toDouble()
+            val width = (contentPane.width * scaleX).roundToInt()
+            val height = (contentPane.height * scaleY).roundToInt()
+            if (width > 0 && height > 0) {
+                // Render shield offscreen in Java2D rather than GraphicsLayer.toImageBitmap()
+                // to avoid Skiko RenderNode_nDrawInto access violations on blurred layers.
+                val image = withContext(Dispatchers.Default) {
+                    renderHandoffShieldImage(
+                        width = width,
+                        height = height,
+                        title = artwork.title,
+                        backdropImage = currentBackdrop,
+                        logoImage = currentLogo,
+                        density = density.density,
+                        fontScale = density.fontScale,
+                        playerZoom = playerZoom,
+                    )
+                }
+                nativeShield[0] = DesktopPlayerShield.show(owner, image)
+            }
+            returnCoverDrawn.complete(Unit)
+        }
+    }
     val artworkSettled = brand != HandoffLogo.Loading && backdropState != HandoffBackdrop.Loading
     LaunchedEffect(artwork, preparing, playerVisible, artworkSettled, returnCoverDrawn) {
         when {
             playerVisible || returnCoverDrawn != null -> opacity.snapTo(1f)
             preparing && artworkSettled -> {
-                opacity.animateTo(1f, tween(300))
+                opacity.animateTo(1f, tween(360))
                 onEntranceFinished()
             }
             preparing -> Unit
-            else -> opacity.animateTo(0f, tween(280))
+            else -> opacity.animateTo(0f, tween(340))
         }
     }
 
@@ -273,19 +304,16 @@ internal fun BoxScope.PlayerHandoffOverlay(
             }
         }.clipToBounds().then(
             if (returnCoverDrawn == null || playerVisible) Modifier else Modifier.drawWithContent {
+                drawContent()
                 if (recordReturnArtwork) {
-                    returnLayer.record { this@drawWithContent.drawContent() }
-                    drawLayer(returnLayer)
                     artworkRecorded.complete(Unit)
                 } else {
-                    drawContent()
                     returnCoverDrawn.complete(Unit)
                 }
             },
         ),
         contentAlignment = Alignment.Center,
     ) {
-        val density = LocalDensity.current
         val viewportPxW = with(density) { maxWidth.toPx() }
         val viewportPxH = with(density) { maxHeight.toPx() }
 
@@ -406,15 +434,7 @@ internal fun BoxScope.PlayerHandoffOverlay(
             HandoffLogo.Missing -> title()
             is HandoffLogo.Ready -> {
                 val painter = remember(logo.image, context) { logo.image.asPainter(context, FilterQuality.High) }
-                val pixelScale = density.density * playerZoom
-                val shadow = remember(pixelScale) {
-                    // CSS drop-shadow(0 4px 20px rgba(0,0,0,0.9)) maps blur radius 20px to Gaussian sigma 10px.
-                    ImageFilter.makeDropShadow(0f, 4f * pixelScale, 10f * pixelScale, 10f * pixelScale, 0xE6000000.toInt())
-                        .asComposeRenderEffect()
-                }
-                // Three standard deviations of transparent margin keep the shadow outside the logo bounds.
-                Box(Modifier.size(logoWidth + 128.dp * playerZoom, logoHeight + 128.dp * playerZoom)
-                    .graphicsLayer { renderEffect = shadow }, contentAlignment = Alignment.Center) {
+                Box(Modifier.size(logoWidth, logoHeight), contentAlignment = Alignment.Center) {
                     Image(painter, artwork.title, Modifier.size(logoWidth, logoHeight), contentScale = ContentScale.Fit)
                 }
             }
@@ -443,4 +463,235 @@ private sealed interface HandoffBackdrop {
     data object Loading : HandoffBackdrop
     data object None : HandoffBackdrop
     data class Ready(val image: coil3.Image) : HandoffBackdrop
+}
+
+private fun coil3.Image.toAwtBufferedImage(): BufferedImage? = runCatching {
+    val bmp = (this as? coil3.BitmapImage)?.bitmap ?: return null
+    val w = bmp.width
+    val h = bmp.height
+    if (w <= 0 || h <= 0) return null
+    val bytes = bmp.readPixels(
+        org.jetbrains.skia.ImageInfo(
+            w,
+            h,
+            org.jetbrains.skia.ColorType.BGRA_8888,
+            org.jetbrains.skia.ColorAlphaType.UNPREMUL,
+        ),
+        w * 4,
+    ) ?: return null
+    val argb = IntArray(w * h)
+    ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN).asIntBuffer().get(argb)
+    BufferedImage(w, h, BufferedImage.TYPE_INT_ARGB).apply {
+        setRGB(0, 0, w, h, argb, 0, w)
+    }
+}.getOrNull()
+
+internal fun renderHandoffShieldImage(
+    width: Int,
+    height: Int,
+    title: String,
+    backdropImage: coil3.Image?,
+    logoImage: coil3.Image?,
+    density: Float,
+    fontScale: Float,
+    playerZoom: Float,
+): BufferedImage {
+    val w = width.coerceAtLeast(1)
+    val h = height.coerceAtLeast(1)
+    val out = BufferedImage(w, h, BufferedImage.TYPE_INT_RGB)
+    val g = out.createGraphics()
+    try {
+        g.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON)
+        g.setRenderingHint(RenderingHints.KEY_INTERPOLATION, RenderingHints.VALUE_INTERPOLATION_BILINEAR)
+        g.setRenderingHint(RenderingHints.KEY_TEXT_ANTIALIASING, RenderingHints.VALUE_TEXT_ANTIALIAS_ON)
+
+        val baseBufferScale = min(1f, 640f / w.toFloat())
+        val bgW = (w * baseBufferScale).roundToInt().coerceAtLeast(1)
+        val bgH = (h * baseBufferScale).roundToInt().coerceAtLeast(1)
+        val bgBuffer = BufferedImage(bgW, bgH, BufferedImage.TYPE_INT_RGB)
+        val bgG = bgBuffer.createGraphics()
+        try {
+            bgG.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON)
+            bgG.setRenderingHint(RenderingHints.KEY_INTERPOLATION, RenderingHints.VALUE_INTERPOLATION_BILINEAR)
+
+            val bgCenterX = bgW * 0.5f
+            val bgCenterY = bgH * 0.45f
+            val bgRadius = hypot(bgW * 0.5f, bgH * 0.55f).coerceAtLeast(1f)
+            bgG.paint = RadialGradientPaint(
+                Point2D.Float(bgCenterX, bgCenterY),
+                bgRadius,
+                floatArrayOf(0.0f, 0.65f, 1.0f),
+                arrayOf(java.awt.Color(0x24, 0x24, 0x24), java.awt.Color(0x10, 0x10, 0x10), java.awt.Color(0x08, 0x08, 0x08)),
+            )
+            bgG.fillRect(0, 0, bgW, bgH)
+
+            val rawBackdrop = backdropImage?.toAwtBufferedImage()
+            if (rawBackdrop != null) {
+                val isPosterBlur = isPosterBlurForViewport(
+                    imageWidth = rawBackdrop.width.toFloat(),
+                    imageHeight = rawBackdrop.height.toFloat(),
+                    viewportWidthPx = w.toFloat(),
+                    viewportHeightPx = h.toFloat(),
+                    density = density,
+                    playerZoom = playerZoom,
+                )
+                val sigma = handoffBackdropBlurSigmaPx(isPosterBlur, density, playerZoom)
+                val zoom = if (isPosterBlur) 1.18f else 1.08f
+                val cropScale = max(bgW.toFloat() / rawBackdrop.width, bgH.toFloat() / rawBackdrop.height) * zoom
+                val drawW = (rawBackdrop.width * cropScale).roundToInt().coerceAtLeast(1)
+                val drawH = (rawBackdrop.height * cropScale).roundToInt().coerceAtLeast(1)
+                val drawX = (bgW - drawW) / 2
+                val drawY = (bgH - drawH) / 2
+
+                val blurSource = BufferedImage(bgW, bgH, BufferedImage.TYPE_INT_RGB)
+                val sg = blurSource.createGraphics()
+                try {
+                    sg.setRenderingHint(RenderingHints.KEY_INTERPOLATION, RenderingHints.VALUE_INTERPOLATION_BILINEAR)
+                    sg.drawImage(rawBackdrop, drawX, drawY, drawW, drawH, null)
+                    if (isPosterBlur) {
+                        sg.color = java.awt.Color(0, 0, 0, (0.20f * 255f).roundToInt())
+                        sg.fillRect(0, 0, bgW, bgH)
+                    }
+                } finally {
+                    sg.dispose()
+                }
+                val blurRadius = (sigma * baseBufferScale * 1.22f).roundToInt().coerceIn(0, 28)
+                if (blurRadius > 0) {
+                    boxBlurInPlace(blurSource, blurRadius)
+                }
+                bgG.drawImage(blurSource, 0, 0, bgW, bgH, null)
+
+                bgG.paint = LinearGradientPaint(
+                    0f, 0f, 0f, bgH.toFloat(),
+                    floatArrayOf(0.0f, 0.40f, 1.0f),
+                    arrayOf(
+                        java.awt.Color(0, 0, 0, (0.35f * 255f).roundToInt()),
+                        java.awt.Color(0, 0, 0, (0.20f * 255f).roundToInt()),
+                        java.awt.Color(0, 0, 0, (0.60f * 255f).roundToInt()),
+                    ),
+                )
+                bgG.fillRect(0, 0, bgW, bgH)
+                bgG.paint = RadialGradientPaint(
+                    Point2D.Float(bgCenterX, bgCenterY),
+                    bgRadius,
+                    floatArrayOf(0.0f, 0.65f, 1.0f),
+                    arrayOf(
+                        java.awt.Color(0, 0, 0, (0.15f * 255f).roundToInt()),
+                        java.awt.Color(0, 0, 0, (0.50f * 255f).roundToInt()),
+                        java.awt.Color(0, 0, 0, (0.78f * 255f).roundToInt()),
+                    ),
+                    MultipleGradientPaint.CycleMethod.NO_CYCLE,
+                )
+                bgG.fillRect(0, 0, bgW, bgH)
+            }
+        } finally {
+            bgG.dispose()
+        }
+        g.drawImage(bgBuffer, 0, 0, w, h, null)
+
+        val effectiveZoom = playerZoom * density
+        val maxLogoW = (w - 48f * effectiveZoom).coerceIn(0f, 380f * effectiveZoom)
+        val maxLogoH = (h * 0.13f).coerceIn(64f * effectiveZoom, 124f * effectiveZoom)
+        val rawLogo = logoImage?.toAwtBufferedImage()
+        if (rawLogo != null && maxLogoW > 0f && maxLogoH > 0f) {
+            val fit = min(maxLogoW / rawLogo.width, maxLogoH / rawLogo.height)
+            val lw = (rawLogo.width * fit).roundToInt().coerceAtLeast(1)
+            val lh = (rawLogo.height * fit).roundToInt().coerceAtLeast(1)
+            g.composite = AlphaComposite.SrcOver
+            g.drawImage(rawLogo, (w - lw) / 2, (h - lh) / 2, lw, lh, null)
+        } else if (title.isNotBlank()) {
+            val fontSizePx = (32f * (playerZoom / fontScale.coerceAtLeast(0.5f)) * density).roundToInt().coerceIn(14, 72)
+            g.font = Font(Font.SANS_SERIF, Font.BOLD, fontSizePx)
+            g.color = java.awt.Color.WHITE
+            val fm = g.fontMetrics
+            val maxTextW = min((680f * effectiveZoom).roundToInt(), (w - 48f * effectiveZoom).roundToInt()).coerceAtLeast(120)
+            drawCenteredWrappedText(g, title, w / 2, h / 2, maxTextW, fm.height)
+        }
+    } finally {
+        g.dispose()
+    }
+    return out
+}
+
+private fun drawCenteredWrappedText(
+    g: Graphics2D,
+    text: String,
+    centerX: Int,
+    centerY: Int,
+    maxWidthPx: Int,
+    lineHeight: Int,
+) {
+    val fm = g.fontMetrics
+    val words = text.split(Regex("\\s+")).filter { it.isNotEmpty() }
+    val lines = mutableListOf<String>()
+    var current = StringBuilder()
+    for (word in words) {
+        val candidate = if (current.isEmpty()) word else "$current $word"
+        if (fm.stringWidth(candidate) <= maxWidthPx || current.isEmpty()) {
+            current = StringBuilder(candidate)
+        } else {
+            lines.add(current.toString())
+            current = StringBuilder(word)
+        }
+    }
+    if (current.isNotEmpty()) lines.add(current.toString())
+    val totalHeight = lines.size * lineHeight
+    var y = centerY - totalHeight / 2 + fm.ascent
+    for (line in lines) {
+        val x = centerX - fm.stringWidth(line) / 2
+        g.drawString(line, x, y)
+        y += lineHeight
+    }
+}
+
+private fun boxBlurInPlace(image: BufferedImage, radius: Int) {
+    val w = image.width
+    val h = image.height
+    if (w <= 1 || h <= 1 || radius <= 0) return
+    val src = IntArray(w * h)
+    val tmp = IntArray(w * h)
+    image.getRGB(0, 0, w, h, src, 0, w)
+    val div = radius * 2 + 1
+    repeat(2) {
+        for (y in 0 until h) {
+            val rowOff = y * w
+            var sr = 0; var sg = 0; var sb = 0
+            for (k in -radius..radius) {
+                val p = src[rowOff + k.coerceIn(0, w - 1)]
+                sr += (p ushr 16) and 0xFF
+                sg += (p ushr 8) and 0xFF
+                sb += p and 0xFF
+            }
+            for (x in 0 until w) {
+                tmp[rowOff + x] = (0xFF shl 24) or ((sr / div) shl 16) or ((sg / div) shl 8) or (sb / div)
+                val addIdx = rowOff + (x + radius + 1).coerceAtMost(w - 1)
+                val subIdx = rowOff + (x - radius).coerceAtLeast(0)
+                val addP = src[addIdx]
+                val subP = src[subIdx]
+                sr += ((addP ushr 16) and 0xFF) - ((subP ushr 16) and 0xFF)
+                sg += ((addP ushr 8) and 0xFF) - ((subP ushr 8) and 0xFF)
+                sb += (addP and 0xFF) - (subP and 0xFF)
+            }
+        }
+        for (x in 0 until w) {
+            var sr = 0; var sg = 0; var sb = 0
+            for (k in -radius..radius) {
+                val p = tmp[k.coerceIn(0, h - 1) * w + x]
+                sr += (p ushr 16) and 0xFF
+                sg += (p ushr 8) and 0xFF
+                sb += p and 0xFF
+            }
+            for (y in 0 until h) {
+                src[y * w + x] = (0xFF shl 24) or ((sr / div) shl 16) or ((sg / div) shl 8) or (sb / div)
+                val addIdx = (y + radius + 1).coerceAtMost(h - 1) * w + x
+                val subIdx = (y - radius).coerceAtLeast(0) * w + x
+                val addP = tmp[addIdx]
+                val subP = tmp[subIdx]
+                sr += ((addP ushr 16) and 0xFF) - ((subP ushr 16) and 0xFF)
+                sg += ((addP ushr 8) and 0xFF) - ((subP ushr 8) and 0xFF)
+                sb += (addP and 0xFF) - (subP and 0xFF)
+            }
+        }
+    }
+    image.setRGB(0, 0, w, h, src, 0, w)
 }

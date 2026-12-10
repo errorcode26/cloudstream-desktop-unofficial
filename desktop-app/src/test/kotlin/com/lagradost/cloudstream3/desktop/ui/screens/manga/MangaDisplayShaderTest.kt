@@ -285,7 +285,7 @@ class MangaDisplayShaderTest {
             },
             fetchImageAction = { _, _, _ -> MihonImageBytesDto(encodedDummy, "image/png") },
             decodeBitmap = { ImageBitmap(100, 150) },
-            saveProgressAction = {},
+            submitProgressAction = {},
             initialSettings = MangaReaderSettings(),
             saveSettingsAction = { savedSettings.add(it) },
         )
@@ -341,7 +341,7 @@ class MangaDisplayShaderTest {
             fetchImageAction = { _, _, _ -> MihonImageBytesDto(dummyBytes, "image/png") },
             findOfflineChapterPagesAction = { _, _ -> null },
             decodeBitmap = { pageBitmap },
-            saveProgressAction = {},
+            submitProgressAction = {},
             initialSettings = MangaReaderSettings(readingMode = MangaReadingMode.VERTICAL_WEBTOON),
             saveSettingsAction = {},
         )

@@ -11,11 +11,14 @@ import com.lagradost.mihon.ipc.MihonImageBytesDto
 import com.lagradost.mihon.ipc.MihonMangaDto
 import com.lagradost.mihon.ipc.MihonPageDto
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
-import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
@@ -23,7 +26,6 @@ import kotlinx.coroutines.withContext
 import org.jetbrains.skia.Image
 import java.io.File
 import java.util.Base64
-import java.util.concurrent.ConcurrentHashMap
 
 class MangaReaderViewModel(
     val sourceId: Long,
@@ -47,9 +49,7 @@ class MangaReaderViewModel(
     private val decodeBitmap: (ByteArray) -> ImageBitmap = { bytes ->
         Image.makeFromEncoded(bytes).toComposeImageBitmap()
     },
-    private val saveProgressAction: suspend (MangaReadingProgress) -> Unit = { progress ->
-        MangaLibraryStore.saveProgress(progress)
-    },
+    private val submitProgressAction: (MangaReadingProgress) -> Unit = MangaLibraryStore.readerProgressSink(),
     initialSettings: MangaReaderSettings = MangaLibraryStore.currentReaderSettings(),
     private val saveSettingsAction: suspend (MangaReaderSettings) -> Unit = { settings ->
         MangaLibraryStore.saveReaderSettings(settings)
@@ -86,22 +86,13 @@ class MangaReaderViewModel(
     private var chapterJob: Job? = null
     private var hydrateChaptersJob: Job? = null
     private var persistSettingsJob: Job? = null
-    private val activePageJobs = ConcurrentHashMap<Int, Job>()
+    private val activePageJobs = mutableMapOf<Int, Job>()
     private val activePageJobsLock = Any()
-    private val progressWriteQueue = Channel<MangaReadingProgress>(Channel.UNLIMITED)
+    private var visibleWebtoonPages = emptySet<Int>()
     private val sessionChapterPages = mutableMapOf<String, Int>()
     private val sessionCompletedChapters = mutableSetOf<String>()
 
     init {
-        viewModelScope.launch {
-            for (progress in progressWriteQueue) {
-                runCatching {
-                    withContext(NonCancellable + Dispatchers.IO) {
-                        saveProgressAction(progress)
-                    }
-                }
-            }
-        }
         loadChapter(initialChapter, initialPageIndex)
         if (chapters.size <= 1) {
             hydrateChaptersQuietly()
@@ -125,7 +116,15 @@ class MangaReaderViewModel(
             }
             MangaReaderUiEvent.OnPreviousChapter -> openAdjacentChapter(delta = -1, startAtEnd = false)
             MangaReaderUiEvent.OnNextChapter -> openAdjacentChapter(delta = +1, startAtEnd = false)
-            is MangaReaderUiEvent.OnPageChanged -> onPageFocused(event.pageIndex)
+            is MangaReaderUiEvent.OnWebtoonViewportChanged -> {
+                val state = uiState.value
+                if (state.readingMode == MangaReadingMode.VERTICAL_WEBTOON &&
+                    !state.isLoadingPages && state.currentChapter.url == event.chapterUrl
+                ) {
+                    visibleWebtoonPages = event.visiblePageIndices.toSet()
+                    onPageFocused(event.focusedPageIndex)
+                }
+            }
             is MangaReaderUiEvent.OnJumpToPage -> {
                 val pages = uiState.value.pages
                 if (pages.isNotEmpty()) {
@@ -141,6 +140,7 @@ class MangaReaderViewModel(
             MangaReaderUiEvent.OnNextPage -> stepPageForward()
             MangaReaderUiEvent.OnPreviousPage -> stepPageBackward()
             is MangaReaderUiEvent.OnSetReadingMode -> {
+                if (uiState.value.readingMode != event.mode) visibleWebtoonPages = emptySet()
                 val targetPage = normalizeTargetForMode(
                     rawIndex = uiState.value.currentPageIndex,
                     pages = uiState.value.pages,
@@ -204,6 +204,12 @@ class MangaReaderViewModel(
                         showShortcutsSheet = if (event.open) false else showShortcutsSheet,
                     )
                 }
+            }
+            MangaReaderUiEvent.OnToggleChapterDrawerSort -> {
+                updateState { copy(chapterDrawerSortDescending = !chapterDrawerSortDescending) }
+            }
+            is MangaReaderUiEvent.OnChapterDrawerFilterChange -> {
+                updateState { copy(chapterDrawerFilterQuery = event.query) }
             }
             is MangaReaderUiEvent.OnSetDisplaySheetOpen -> {
                 updateState {
@@ -339,11 +345,8 @@ class MangaReaderViewModel(
     }
 
     private fun cancelAllPageJobs() {
-        synchronized(activePageJobsLock) {
-            val snapshot = activePageJobs.values.toList()
-            activePageJobs.clear()
-            snapshot.forEach { it.cancel() }
-        }
+        visibleWebtoonPages = emptySet()
+        cancelPageJobs { true }
     }
 
     private fun refreshChaptersAndLoad(
@@ -529,89 +532,106 @@ class MangaReaderViewModel(
     private fun prefetchWindowAround(centerIndex: Int) {
         val pages = uiState.value.pages
         if (pages.isEmpty()) return
+        val visible = visibleWebtoonPages
+        if (pages.size > 36) {
+            val retained = (centerIndex - 16)..(centerIndex + 16)
+            fun outsideWindow(index: Int) = index !in retained && index !in visible
+
+            cancelPageJobs(::outsideWindow)
+            updateState {
+                var trimmed: MutableList<MangaReaderPageState>? = null
+                for (page in this.pages) {
+                    if (outsideWindow(page.index) && (page.bitmap != null || page.isLoading)) {
+                        val next = trimmed ?: this.pages.toMutableList().also { trimmed = it }
+                        next[page.index] = page.copy(bitmap = null, isLoading = false)
+                    }
+                }
+                trimmed?.let { copy(pages = it) } ?: this
+            }
+        }
+        ensurePageLoaded(centerIndex)
+        visible.forEach { ensurePageLoaded(it) }
         val start = (centerIndex - 2).coerceAtLeast(0)
         val end = (centerIndex + 4).coerceAtMost(pages.lastIndex)
         for (idx in start..end) {
-            ensurePageLoaded(idx, forceReload = false)
-        }
-        if (pages.size > 36) {
-            updateState {
-                copy(
-                    pages = this.pages.map { item ->
-                        if (kotlin.math.abs(item.index - centerIndex) > 16 && item.bitmap != null) {
-                            item.copy(bitmap = null)
-                        } else {
-                            item
-                        }
-                    },
-                )
-            }
+            if (idx != centerIndex && idx !in visible) ensurePageLoaded(idx)
         }
     }
 
-    fun ensurePageLoaded(
+    private fun cancelPageJobs(shouldCancel: (Int) -> Boolean) {
+        val cancelled = synchronized(activePageJobsLock) {
+            val jobs = activePageJobs.filterKeys(shouldCancel).values.toList()
+            activePageJobs.keys.removeAll(shouldCancel)
+            jobs
+        }
+        cancelled.forEach { it.cancel() }
+    }
+
+    private fun ensurePageLoaded(
         pageIndex: Int,
         forceReload: Boolean = false,
     ) {
-        val currentPages = uiState.value.pages
-        val target = currentPages.getOrNull(pageIndex) ?: return
-        if (!forceReload && (target.bitmap != null || target.isLoading)) return
-        val expectedChapterUrl = uiState.value.currentChapter.url
-
-        val job = viewModelScope.launch {
-            updatePageState(expectedChapterUrl, pageIndex) {
-                copy(isLoading = true, errorMessage = null)
-            }
-            try {
-                val bitmap = imageLoadSemaphore.withPermit {
-                    withContext(Dispatchers.IO) {
-                        val offlineFile = target.offlineFilePath?.let { File(it) }?.takeIf { it.exists() && it.length() > 0L }
-                        if (!forceReload && offlineFile != null) {
-                            decodeBitmap(offlineFile.readBytes())
-                        } else {
-                            val imageUrl = target.page.imageUrl?.takeIf { it.isNotBlank() }
-                                ?: resolveImageUrlAction(sourceId, target.page)
-                            require(imageUrl.isNotBlank()) { "Page ${pageIndex + 1} did not resolve an image URL" }
-                            if (forceReload) {
-                                MihonResponseCache.invalidateImage(sourceId, imageUrl, target.page.headers)
-                            }
-                            val payload = fetchImageAction(sourceId, imageUrl, target.page.headers)
-                            val bytes = Base64.getDecoder().decode(payload.base64Data)
-                            decodeBitmap(bytes)
-                        }
-                    }
-                }
-                updatePageState(expectedChapterUrl, pageIndex) {
-                    copy(bitmap = bitmap, isLoading = false, errorMessage = null)
-                }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                updatePageState(expectedChapterUrl, pageIndex) {
-                    copy(isLoading = false, errorMessage = e.message ?: "Image load failed")
-                }
-            }
-        }
-        synchronized(activePageJobsLock) {
-            if (activePageJobs[pageIndex]?.isActive == true && !forceReload) {
-                job.cancel()
+        val job = synchronized(activePageJobsLock) {
+            val state = uiState.value
+            val target = state.pages.getOrNull(pageIndex) ?: return
+            if (state.isLoadingPages || (!forceReload && (target.bitmap != null || pageIndex in activePageJobs))) {
                 return
             }
-            activePageJobs.put(pageIndex, job)?.cancel()
+            val load = viewModelScope.launch(start = CoroutineStart.LAZY) {
+                val owner = coroutineContext.job
+                updatePageState(pageIndex, owner) { copy(isLoading = true, errorMessage = null) }
+                try {
+                    val bitmap = imageLoadSemaphore.withPermit {
+                        withContext(Dispatchers.IO) { loadBitmap(target, forceReload) }
+                    }
+                    updatePageState(pageIndex, owner) { copy(bitmap = bitmap, isLoading = false, errorMessage = null) }
+                } catch (e: Exception) {
+                    coroutineContext.ensureActive()
+                    updatePageState(pageIndex, owner) {
+                        copy(isLoading = false, errorMessage = e.message ?: "Image load failed")
+                    }
+                }
+            }
+            activePageJobs.put(pageIndex, load)?.cancel()
+            load.invokeOnCompletion {
+                synchronized(activePageJobsLock) {
+                    activePageJobs.remove(pageIndex, load)
+                }
+            }
+            load
         }
+        job.start()
+    }
+
+    private suspend fun loadBitmap(target: MangaReaderPageState, forceReload: Boolean): ImageBitmap {
+        val offlineFile = target.offlineFilePath?.let(::File)
+        if (!forceReload && offlineFile != null && offlineFile.exists() && offlineFile.length() > 0L) {
+            val bytes = offlineFile.readBytes()
+            currentCoroutineContext().ensureActive()
+            return decodeBitmap(bytes)
+        }
+        // The worker cannot cancel a sent request. Keep its permit until it replies.
+        val imageUrl = target.page.imageUrl?.takeIf { it.isNotBlank() }
+            ?: withContext(NonCancellable) { resolveImageUrlAction(sourceId, target.page) }
+        currentCoroutineContext().ensureActive()
+        require(imageUrl.isNotBlank()) { "Page ${target.index + 1} did not resolve an image URL" }
+        if (forceReload) MihonResponseCache.invalidateImage(sourceId, imageUrl, target.page.headers)
+        val payload = withContext(NonCancellable) { fetchImageAction(sourceId, imageUrl, target.page.headers) }
+        currentCoroutineContext().ensureActive()
+        return decodeBitmap(Base64.getDecoder().decode(payload.base64Data))
     }
 
     private fun updatePageState(
-        expectedChapterUrl: String,
         pageIndex: Int,
+        owner: Job,
         transform: MangaReaderPageState.() -> MangaReaderPageState,
     ) {
-        updateState {
-            if (currentChapter.url != expectedChapterUrl) return@updateState this
-            val list = pages.toMutableList()
-            if (pageIndex !in list.indices) return@updateState this
-            list[pageIndex] = list[pageIndex].transform()
-            copy(pages = list)
+        synchronized(activePageJobsLock) {
+            if (activePageJobs[pageIndex] !== owner) return
+            updateState {
+                val page = pages.getOrNull(pageIndex) ?: return@updateState this
+                copy(pages = pages.toMutableList().apply { this[pageIndex] = page.transform() })
+            }
         }
     }
 
@@ -648,7 +668,7 @@ class MangaReaderViewModel(
             thumbnailUrl = manga.thumbnailUrl,
             readChapterUrls = completedUrls,
         )
-        progressWriteQueue.trySend(progress)
+        submitProgressAction(progress)
     }
 
     private fun isAtChapterCompletion(
@@ -689,7 +709,6 @@ class MangaReaderViewModel(
 
     override fun dispose() {
         persistSettingsJob?.cancel()
-        progressWriteQueue.close()
         chapterJob?.cancel()
         hydrateChaptersJob?.cancel()
         cancelAllPageJobs()

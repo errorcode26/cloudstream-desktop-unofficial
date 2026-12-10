@@ -81,6 +81,7 @@ class PlayerViewModelTest {
         assertFalse(idleState.isProbingOverlay)
         assertFalse(idleState.isScrapingLinks)
         assertFalse(idleState.isLoadingNextEpisode)
+        assertFalse(idleState.isLoadingPlayback)
 
         // Phase: Scraping (Initial scrape before any link is returned)
         val scrapingState = PlayerUiState(phase = PlayerPhase.Scraping)
@@ -88,6 +89,7 @@ class PlayerViewModelTest {
         assertTrue(scrapingState.isProbingOverlay)
         assertTrue(scrapingState.isScrapingLinks)
         assertTrue(scrapingState.isLoadingNextEpisode)
+        assertTrue(scrapingState.isLoadingPlayback)
 
         // Phase: Probing while still scraping
         val probingStillScraping = PlayerUiState(
@@ -106,6 +108,7 @@ class PlayerViewModelTest {
         assertTrue(probingDoneScraping.isProbingOverlay)
         assertFalse(probingDoneScraping.isScrapingLinks)
         assertFalse(probingDoneScraping.isLoadingNextEpisode)
+        assertTrue(probingDoneScraping.isLoadingPlayback)
 
         // Phase: Playing while still accumulating background links
         val playingStillScraping = PlayerUiState(
@@ -124,6 +127,10 @@ class PlayerViewModelTest {
         assertFalse(playingDoneScraping.isProbingOverlay)
         assertFalse(playingDoneScraping.isScrapingLinks)
         assertFalse(playingDoneScraping.isLoadingNextEpisode)
+        assertFalse(playingDoneScraping.isLoadingPlayback)
+        assertTrue(playingDoneScraping.copy(failedLinks = mapOf(linkA.url to "Disconnected")).isLoadingPlayback)
+        assertFalse(playingDoneScraping.copy(failedLinks = mapOf("previous-source" to "Disconnected")).isLoadingPlayback)
+        assertFalse(PlayerUiState(phase = PlayerPhase.Exhausted("No sources", emptyMap(), "")).isLoadingPlayback)
     }
 
     // --- 3. Episode Navigation Indexing Helpers ---

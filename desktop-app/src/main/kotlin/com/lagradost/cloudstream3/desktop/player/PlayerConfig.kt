@@ -384,6 +384,20 @@ object PlayerConfig {
         }
     }
 
+    fun applyPreInitOptions(handle: Pointer, lib: MpvLibrary) {
+        lib.mpv_set_option_string(handle, "vo", resolveEffectiveVoDriver())
+        val gpuApi = DesktopDataStore.getKey<String>(PREF_GPU_API) ?: "d3d11"
+        lib.mpv_set_option_string(handle, "gpu-api", gpuApi)
+
+        val delaySec = DesktopDataStore.getKey<Float>(PREF_AUDIO_DELAY) ?: 0f
+        lib.mpv_set_option_string(handle, "audio-delay", delaySec.toString())
+
+        val audioMax = DesktopDataStore.getKey<Boolean>(PREF_AUDIO_VOLUME_MAX) ?: false
+        if (audioMax) {
+            lib.mpv_set_option_string(handle, "volume-max", "200")
+        }
+    }
+
     val GLOBAL_LANGUAGE_OPTIONS: List<Pair<String, String>> = listOf(
         "auto" to "Auto (Stream Default)",
         "original" to "Original Audio (Native / Org)",

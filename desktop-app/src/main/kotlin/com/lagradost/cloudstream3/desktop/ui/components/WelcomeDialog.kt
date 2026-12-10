@@ -18,6 +18,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -32,6 +33,7 @@ import androidx.compose.ui.unit.sp
 import com.lagradost.common.storage.DesktopDataStore
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.awt.Desktop
 import java.net.URI
 
@@ -59,26 +61,31 @@ fun openDiscordInvite() {
 @Composable
 fun WelcomeDialog() {
     val scope = rememberCoroutineScope()
-    val neverShow = remember {
-        DesktopDataStore.getKey<Boolean>(PREF_KEY_NEVER_SHOW_WELCOME)
-            ?: DesktopDataStore.getKey<Boolean>(LEGACY_PREF_KEY_1)
-            ?: DesktopDataStore.getKey<Boolean>(LEGACY_PREF_KEY_2)
-            ?: false
-    }
-    var isVisible by remember { mutableStateOf(!neverShow) }
+    var neverShow by remember { mutableStateOf<Boolean?>(null) }
+    var isDismissedThisSession by remember { mutableStateOf(false) }
     var dontShowAgain by remember { mutableStateOf(false) }
 
-    val showDialog = isVisible || WelcomeDialogState.isManuallyOpened
+    LaunchedEffect(Unit) {
+        neverShow = withContext(Dispatchers.IO) {
+            DesktopDataStore.getKey<Boolean>(PREF_KEY_NEVER_SHOW_WELCOME)
+                ?: DesktopDataStore.getKey<Boolean>(LEGACY_PREF_KEY_1)
+                ?: DesktopDataStore.getKey<Boolean>(LEGACY_PREF_KEY_2)
+                ?: false
+        }
+    }
+
+    val showDialog = WelcomeDialogState.isManuallyOpened || (neverShow == false && !isDismissedThisSession)
 
     if (!showDialog) return
 
     val handleDismiss = {
         if (dontShowAgain) {
+            neverShow = true
             scope.launch(Dispatchers.IO) {
                 DesktopDataStore.setKey(PREF_KEY_NEVER_SHOW_WELCOME, true)
             }
         }
-        isVisible = false
+        isDismissedThisSession = true
         WelcomeDialogState.isManuallyOpened = false
     }
 

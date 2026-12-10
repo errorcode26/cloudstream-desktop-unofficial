@@ -9,22 +9,21 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.window.WindowPlacement
 import com.lagradost.cloudstream3.desktop.player.ComposeNativeWebPlayer
+import com.lagradost.cloudstream3.desktop.player.playerObjectMapper
 import com.lagradost.cloudstream3.desktop.player.webview.NativePlayerBridge
 import com.lagradost.cloudstream3.desktop.player.webview.WebViewSessionLifecycle
 import com.lagradost.cloudstream3.desktop.ui.LocalFullscreenController
-import com.lagradost.cloudstream3.desktop.ui.LocalWindowState
 import com.lagradost.cloudstream3.desktop.ui.VideoLaunchData
 import com.lagradost.cloudstream3.desktop.ui.PlayerHandoffArtwork
 import com.lagradost.cloudstream3.desktop.ui.components.CloudstreamAlertDialog
 import com.lagradost.cloudstream3.desktop.ui.components.DesktopButton
 import com.lagradost.cloudstream3.desktop.ui.components.DesktopTextButton
+import com.lagradost.cloudstream3.desktop.ui.screens.player.contract.PlayerUiEffect
 import com.lagradost.cloudstream3.desktop.ui.screens.player.contract.PlayerUiEvent
+import com.lagradost.cloudstream3.desktop.ui.screens.player.contract.PlayerPhase
 import com.lagradost.cloudstream3.fixUrlNull
 import java.util.concurrent.atomic.AtomicReference
-
-private val playerToastMapper = com.fasterxml.jackson.module.kotlin.jacksonObjectMapper()
 
 @Composable
 internal fun EmbeddedVideoPlayer(
@@ -55,22 +54,35 @@ internal fun EmbeddedVideoPlayer(
     LaunchedEffect(viewModel) {
         viewModel.effectFlow.collect { effect ->
             when (effect) {
-                is com.lagradost.cloudstream3.desktop.ui.screens.player.contract.PlayerUiEffect.ShowToast -> {
-                    val json = playerToastMapper.writeValueAsString(mapOf("type" to "show_toast", "message" to effect.message))
+                is PlayerUiEffect.ShowToast -> {
+                    val json = playerObjectMapper.writeValueAsString(mapOf("type" to "show_toast", "message" to effect.message))
                     webViewSession.get()?.ifCurrent { NativePlayerBridge.postMessage(json) }
                 }
-                is com.lagradost.cloudstream3.desktop.ui.screens.player.contract.PlayerUiEffect.ClosePlayer -> {
+                is PlayerUiEffect.ClosePlayer -> {
                     onClose()
                 }
-                is com.lagradost.cloudstream3.desktop.ui.screens.player.contract.PlayerUiEffect.ShowError -> {
+                is PlayerUiEffect.ShowError -> {
                     onError(effect.message)
                 }
-                is com.lagradost.cloudstream3.desktop.ui.screens.player.contract.PlayerUiEffect.ShowVideoEnded -> {
+                is PlayerUiEffect.ShowVideoEnded -> {
                     webViewSession.get()?.ifCurrent {
                         NativePlayerBridge.executeScript(
                             "window.showVideoEnded && window.showVideoEnded(${effect.hasNextEpisode}, ${effect.autoPlayEnabled});",
                         )
                     }
+                }
+                is PlayerUiEffect.SyncSleepTimer -> {
+                    val json = playerObjectMapper.writeValueAsString(mapOf("type" to "sync_sleep_timer", "value" to effect.modeValue))
+                    webViewSession.get()?.ifCurrent { NativePlayerBridge.postMessage(json) }
+                }
+                is PlayerUiEffect.CancelCountdown -> {
+                    webViewSession.get()?.ifCurrent { NativePlayerBridge.postMessage("""{"type":"cancel_countdown"}""") }
+                }
+                is PlayerUiEffect.ShowInactivityPrompt -> {
+                    webViewSession.get()?.ifCurrent { NativePlayerBridge.postMessage("""{"type":"show_inactivity_prompt"}""") }
+                }
+                is PlayerUiEffect.HideInactivityPrompt -> {
+                    webViewSession.get()?.ifCurrent { NativePlayerBridge.postMessage("""{"type":"hide_inactivity_prompt"}""") }
                 }
             }
         }
@@ -79,361 +91,269 @@ internal fun EmbeddedVideoPlayer(
     val uiState by viewModel.uiState.collectAsState()
     val currentLaunchData = uiState.launchData
     val phase = uiState.phase
-    val isLoadingNextEpisode = phase is com.lagradost.cloudstream3.desktop.ui.screens.player.contract.PlayerPhase.Scraping
-    val nextEpisodeError = uiState.nextEpisodeError
-    val nextEpisodeLinks = uiState.nextEpisodeLinks
+    val exhaustedPhase = phase as? PlayerPhase.Exhausted
+    val isLoadingNextEpisode = uiState.isLoadingNextEpisode
     val targetEpisodeData = uiState.targetEpisodeData
 
     if (currentLaunchData == null) return
 
     val actualLaunchData = currentLaunchData
 
-    var isLoading by remember(actualLaunchData.history.episodeId) { mutableStateOf(true) }
-    var showSources by remember { mutableStateOf(false) }
-    var isFinished by remember { mutableStateOf(false) }
-
-    val windowState = LocalWindowState.current
     val fullscreenController = LocalFullscreenController.current
-    val isFullscreen = fullscreenController?.isFullscreen ?: false
-    val initialPlacement = remember { windowState?.placement ?: WindowPlacement.Floating }
 
     val playerState = viewModel.playerState
-
-    LaunchedEffect(actualLaunchData.history.episodeId) {
-        // isLoading is already reset to true by remember(episodeId) above
-        playerState.reset()
-        com.lagradost.player.impl.proxy.LocalStreamProxyState.loadingStatus.value = null
-
-        // Pre-fetch skip intervals in parallel with stream scraping for 0ms startup delay
-        val currentEp = uiState.episodes.find { it.data == actualLaunchData.history.episodeId }
-        val epNum = actualLaunchData.history.episode ?: currentEp?.episode ?: 1
-        val seasonNum = actualLaunchData.history.season ?: currentEp?.season ?: 1
-        val showTitle = actualLaunchData.history.showName.ifBlank { actualLaunchData.loadResponse?.name ?: actualLaunchData.title.orEmpty() }
-        val isOffline = actualLaunchData.history.apiName in listOf("Offline", "Local")
-        if (showTitle.isNotBlank() && !isOffline) {
-            playerState.loadSkipIntervals(
-                title = showTitle,
-                episode = epNum,
-                season = seasonNum,
-                durationSeconds = 0.0,
-            )
-        }
-    }
-
-    LaunchedEffect(nextEpisodeError) {
-        // Release local loading lock without crashing to modal error
-        if (nextEpisodeError != null) {
-            isLoading = false
-        }
-    }
-
-    LaunchedEffect(phase) {
-        when (phase) {
-            is com.lagradost.cloudstream3.desktop.ui.screens.player.contract.PlayerPhase.Playing,
-            is com.lagradost.cloudstream3.desktop.ui.screens.player.contract.PlayerPhase.Exhausted,
-            is com.lagradost.cloudstream3.desktop.ui.screens.player.contract.PlayerPhase.Idle,
-            -> isLoading = false
-            else -> Unit
-        }
-    }
 
     Column(
         modifier = modifier
             .fillMaxSize()
             .background(Color.Black),
     ) {
-        BoxWithConstraints(
+        Box(
             modifier = Modifier.weight(1f).fillMaxWidth(),
             contentAlignment = Alignment.Center,
         ) {
-            val playerMaxWidth = maxWidth
-            val playerMaxHeight = maxHeight
+            Box(modifier = Modifier.fillMaxSize().background(Color.Black)) {
+                // activeLink is owned entirely by the ViewModel — no local picking logic here.
+                val activeLink = uiState.activeLink
+                val safeLink = if (isExiting || isLoadingNextEpisode) null else activeLink
 
-            if (!isFinished) {
-                Box(modifier = Modifier.fillMaxSize().background(Color.Black)) {
-                    // activeLink is owned entirely by the ViewModel — no local picking logic here.
-                    val activeLink = uiState.activeLink
-                    val safeLink = if (isExiting || isLoadingNextEpisode) null else activeLink
-
-                    val switchingEpisode = targetEpisodeData?.takeIf { it.data != actualLaunchData.history.episodeId }
-                    val rawDisplayLinks = if (switchingEpisode != null) {
-                        uiState.nextEpisodeLinks
-                    } else {
-                        uiState.nextEpisodeLinks.ifEmpty { actualLaunchData.links }
-                    }
-                    val currentDisplayLinks = if (activeLink != null) {
-                        val failed = rawDisplayLinks.filter { it.url in uiState.failedLinks }
-                        val active = rawDisplayLinks.filter { it.url == activeLink.url }
-                        val queued = rawDisplayLinks.filter { it.url !in uiState.failedLinks && it.url != activeLink.url }
-                        failed + active + queued
-                    } else {
-                        rawDisplayLinks
-                    }
-                    val displayLinkIndex = if (activeLink != null) {
-                        currentDisplayLinks.indexOfFirst { it.url == activeLink.url }.coerceAtLeast(0)
+                val switchingEpisode = targetEpisodeData?.takeIf { it.data != actualLaunchData.history.episodeId }
+                val rawDisplayLinks = if (switchingEpisode != null) {
+                    uiState.nextEpisodeLinks
+                } else {
+                    uiState.nextEpisodeLinks.ifEmpty { actualLaunchData.links }
+                }
+                val currentDisplayLinks = rawDisplayLinks
+                val activeUrl = activeLink?.url
+                val displayLinkIndex = remember(currentDisplayLinks, activeUrl) {
+                    if (activeUrl != null) {
+                        currentDisplayLinks.indexOfFirst { it.url == activeUrl }.coerceAtLeast(0)
                     } else {
                         -1
                     }
-                    val uiFailedLinks = currentDisplayLinks
+                }
+                val uiFailedLinks = remember(currentDisplayLinks, uiState.failedLinks) {
+                    currentDisplayLinks
                         .mapIndexedNotNull { index, link -> uiState.failedLinks[link.url]?.let { index to it } }
                         .toMap()
+                }
 
-                    val displayTitle = if (switchingEpisode != null) {
-                        buildString {
-                            append(actualLaunchData.history.showName)
-                            val s = switchingEpisode.season
-                            val e = switchingEpisode.episode
-                            if (s != null && e != null) {
-                                append(" - S${s}E$e")
-                            } else if (e != null) {
-                                append(" - E$e")
-                            }
-                            val name = switchingEpisode.name
-                            if (!name.isNullOrBlank() && name != "Episode $e" && !name.equals(actualLaunchData.history.showName, ignoreCase = true)) {
-                                append(" - $name")
-                            }
+                val displayTitle = if (switchingEpisode != null) {
+                    buildString {
+                        append(actualLaunchData.history.showName)
+                        val s = switchingEpisode.season
+                        val e = switchingEpisode.episode
+                        if (s != null && e != null) {
+                            append(" - S${s}E$e")
+                        } else if (e != null) {
+                            append(" - E$e")
                         }
+                        val name = switchingEpisode.name
+                        if (!name.isNullOrBlank() && name != "Episode $e" && !name.equals(actualLaunchData.history.showName, ignoreCase = true)) {
+                            append(" - $name")
+                        }
+                    }
+                } else {
+                    actualLaunchData.title
+                }
+
+                val displayEpisodeId = targetEpisodeData?.data ?: actualLaunchData.history.episodeId
+                val displayEpisodeNumber = targetEpisodeData?.episode ?: actualLaunchData.history.episode
+                val displaySeasonNumber = targetEpisodeData?.season ?: actualLaunchData.history.season
+                val episodes = uiState.episodes
+                val provider = actualLaunchData.loadResponse?.apiName?.let { com.lagradost.cloudstream3.APIHolder.getApiFromNameNull(it) }
+                    ?: actualLaunchData.history.apiName.let { com.lagradost.cloudstream3.APIHolder.getApiFromNameNull(it) }
+
+                val rawSeriesPoster = actualLaunchData.loadResponse?.posterUrl?.takeIf { it.isNotBlank() }
+                    ?: actualLaunchData.history.posterUrl?.takeIf { it.isNotBlank() }
+                    ?: actualLaunchData.loadResponse?.backgroundPosterUrl?.takeIf { it.isNotBlank() }
+                val resolvedSeriesPosterUrl = rawSeriesPoster?.let { raw ->
+                    (provider?.fixUrlNull(raw) ?: raw).let { if (it.startsWith("//")) "https:$it" else it }
+                }
+
+                val rawBackdrop = actualLaunchData.enrichedBackdropUrl?.takeIf { it.isNotBlank() }
+                    ?: actualLaunchData.loadResponse?.backgroundPosterUrl?.takeIf { it.isNotBlank() }
+                    ?: actualLaunchData.loadResponse?.posterUrl?.takeIf { it.isNotBlank() }
+                    ?: actualLaunchData.history.posterUrl?.takeIf { it.isNotBlank() }
+                val resolvedBackdropUrl = rawBackdrop?.let { raw ->
+                    (provider?.fixUrlNull(raw) ?: raw).let { if (it.startsWith("//")) "https:$it" else it }
+                }
+                val backdropCandidates = listOfNotNull(
+                    actualLaunchData.enrichedBackdropUrl,
+                    actualLaunchData.loadResponse?.backgroundPosterUrl,
+                    episodes.find { it.data == displayEpisodeId }?.posterUrl,
+                    actualLaunchData.loadResponse?.posterUrl,
+                    actualLaunchData.history.posterUrl,
+                ).filter { it.isNotBlank() }.map { raw ->
+                    (provider?.fixUrlNull(raw) ?: raw).let { if (it.startsWith("//")) "https:$it" else it }
+                }.distinct()
+
+                val logoCandidates = remember(actualLaunchData.enrichedLogoUrl, actualLaunchData.loadResponse?.logoUrl, provider) {
+                    PlayerHandoffArtwork.logoSourcesFor(actualLaunchData)
+                }
+
+                val plot = targetEpisodeData?.description ?: actualLaunchData.loadResponse?.plot
+                val year = uiState.launchData?.loadResponse?.year
+                val tags = actualLaunchData.loadResponse?.tags
+                val contentRating = actualLaunchData.loadResponse?.contentRating
+                val rating = targetEpisodeData?.score?.toFloat(10)?.toDouble()
+                    ?: actualLaunchData.loadResponse?.score?.toFloat(10)?.toDouble()
+                val cacheShowUrl = actualLaunchData.loadResponse?.url ?: actualLaunchData.history.showUrl
+                val enrichedCacheState = remember(cacheShowUrl) {
+                    if (cacheShowUrl.isNotBlank()) com.lagradost.cloudstream3.desktop.ui.screens.details.EnrichedDetailsCache.get(cacheShowUrl) else null
+                }
+                val currentEpForRating = episodes.find { it.data == displayEpisodeId }
+                val resolvedEpScore = currentEpForRating?.score?.toFloat(10)?.toDouble()?.takeIf { it > 0.0 }
+                val epKey = (displaySeasonNumber ?: 1) to (displayEpisodeNumber ?: 0)
+                val resolvedEpSource = enrichedCacheState?.episodeRatingSources?.get(epKey)
+                    ?: actualLaunchData.loadResponse?.let {
+                        com.lagradost.cloudstream3.desktop.metadata.EpisodeRatingCoordinator.snapshotFor(it)[epKey]
+                    }
+                // Always use the start position from launchData — it is the canonical
+                // source of truth set by the ViewModel. Falling back to playerState.positionMs
+                val computedStartPos = actualLaunchData.startPositionMs
+                val targetEpLabel = targetEpisodeData?.let { ep ->
+                    if (ep.season != null && ep.episode != null) {
+                        "S${ep.season}E${ep.episode}: "
+                    } else if (ep.episode != null) {
+                        "E${ep.episode}: "
                     } else {
-                        actualLaunchData.title
+                        ""
                     }
-
-                    val displayEpisodeId = targetEpisodeData?.data ?: actualLaunchData.history.episodeId
-                    val displayEpisodeNumber = targetEpisodeData?.episode ?: actualLaunchData.history.episode
-                    val displaySeasonNumber = targetEpisodeData?.season ?: actualLaunchData.history.season
-                    val episodes = uiState.episodes
-                    val provider = actualLaunchData.loadResponse?.apiName?.let { com.lagradost.cloudstream3.APIHolder.getApiFromNameNull(it) }
-                        ?: actualLaunchData.history.apiName.let { com.lagradost.cloudstream3.APIHolder.getApiFromNameNull(it) }
-
-                    val rawSeriesPoster = actualLaunchData.loadResponse?.posterUrl?.takeIf { it.isNotBlank() }
-                        ?: actualLaunchData.history.posterUrl?.takeIf { it.isNotBlank() }
-                        ?: actualLaunchData.loadResponse?.backgroundPosterUrl?.takeIf { it.isNotBlank() }
-                    val resolvedSeriesPosterUrl = rawSeriesPoster?.let { raw ->
-                        (provider?.fixUrlNull(raw) ?: raw).let { if (it.startsWith("//")) "https:$it" else it }
-                    }
-
-                    val rawBackdrop = actualLaunchData.enrichedBackdropUrl?.takeIf { it.isNotBlank() }
-                        ?: actualLaunchData.loadResponse?.backgroundPosterUrl?.takeIf { it.isNotBlank() }
-                        ?: actualLaunchData.loadResponse?.posterUrl?.takeIf { it.isNotBlank() }
-                        ?: actualLaunchData.history.posterUrl?.takeIf { it.isNotBlank() }
-                    val resolvedBackdropUrl = rawBackdrop?.let { raw ->
-                        (provider?.fixUrlNull(raw) ?: raw).let { if (it.startsWith("//")) "https:$it" else it }
-                    }
-                    val backdropCandidates = listOfNotNull(
-                        actualLaunchData.enrichedBackdropUrl,
-                        actualLaunchData.loadResponse?.backgroundPosterUrl,
-                        episodes.find { it.data == displayEpisodeId }?.posterUrl,
-                        actualLaunchData.loadResponse?.posterUrl,
-                        actualLaunchData.history.posterUrl,
-                    ).filter { it.isNotBlank() }.map { raw ->
-                        (provider?.fixUrlNull(raw) ?: raw).let { if (it.startsWith("//")) "https:$it" else it }
-                    }.distinct()
-
-                    val logoCandidates = remember(actualLaunchData.enrichedLogoUrl, actualLaunchData.loadResponse?.logoUrl, provider) {
-                        PlayerHandoffArtwork.logoSourcesFor(actualLaunchData)
-                    }
-
-                    val plot = targetEpisodeData?.description ?: actualLaunchData.loadResponse?.plot
-                    val year = uiState.launchData?.loadResponse?.year
-                    val tags = actualLaunchData.loadResponse?.tags
-                    val contentRating = actualLaunchData.loadResponse?.contentRating
-                    val rating = targetEpisodeData?.score?.toFloat(10)?.toDouble()
-                        ?: actualLaunchData.loadResponse?.score?.toFloat(10)?.toDouble()
-                    val cacheShowUrl = actualLaunchData.loadResponse?.url ?: actualLaunchData.history.showUrl
-                    val enrichedCacheState = remember(cacheShowUrl) {
-                        if (cacheShowUrl.isNotBlank()) com.lagradost.cloudstream3.desktop.ui.screens.details.EnrichedDetailsCache.get(cacheShowUrl) else null
-                    }
-                    val currentEpForRating = episodes.find { it.data == displayEpisodeId }
-                    val resolvedEpScore = currentEpForRating?.score?.toFloat(10)?.toDouble()?.takeIf { it > 0.0 }
-                    val epKey = (displaySeasonNumber ?: 1) to (displayEpisodeNumber ?: 0)
-                    val resolvedEpSource = enrichedCacheState?.episodeRatingSources?.get(epKey)
-                        ?: actualLaunchData.loadResponse?.let {
-                            com.lagradost.cloudstream3.desktop.metadata.EpisodeRatingCoordinator.snapshotFor(it)[epKey]
-                        }
-                    // Always use the start position from launchData — it is the canonical
-                    // source of truth set by the ViewModel. Falling back to playerState.positionMs
-                    val computedStartPos = actualLaunchData.startPositionMs
-                    val targetEpLabel = targetEpisodeData?.let { ep ->
-                        if (ep.season != null && ep.episode != null) {
-                            "S${ep.season}E${ep.episode}: "
-                        } else if (ep.episode != null) {
-                            "E${ep.episode}: "
+                } ?: ""
+                val displayLoadingStatus = when (phase) {
+                    is PlayerPhase.Probing -> {
+                        val qStr = if (phase.link.quality > 0) " (${com.lagradost.cloudstream3.desktop.player.QualityDataHelper.formatQuality(phase.link.quality)})" else ""
+                        if (phase.isInitial) {
+                            "${targetEpLabel}Connecting to ${phase.link.name}$qStr..."
+                        } else if (phase.isRetry) {
+                            "${targetEpLabel}Reconnecting..."
                         } else {
-                            ""
+                            "${targetEpLabel}Trying next source: ${phase.link.name}$qStr..."
                         }
-                    } ?: ""
-                    val displayLoadingStatus = when (phase) {
-                        is com.lagradost.cloudstream3.desktop.ui.screens.player.contract.PlayerPhase.Probing -> {
-                            val qStr = if (phase.link.quality > 0) " (${com.lagradost.cloudstream3.desktop.player.QualityDataHelper.formatQuality(phase.link.quality)})" else ""
-                            if (phase.isInitial) {
-                                "${targetEpLabel}Connecting to ${phase.link.name}$qStr..."
-                            } else if (phase.isRetry) {
-                                "${targetEpLabel}Reconnecting..."
-                            } else {
-                                "${targetEpLabel}Trying next source: ${phase.link.name}$qStr..."
-                            }
-                        }
-                        is com.lagradost.cloudstream3.desktop.ui.screens.player.contract.PlayerPhase.Scraping -> {
-                            "${targetEpLabel}Discovering available sources..."
-                        }
-                        else -> null
                     }
-
-                    val isMetadataLive = actualLaunchData.loadResponse?.type == com.lagradost.cloudstream3.TvType.Live
-                    val isRuntimeLive by playerState.isLiveStream.collectAsState()
-                    val effectiveIsLive = isMetadataLive || isRuntimeLive
-
-                    key(uiState.engineReloadNonce) {
-                        ComposeNativeWebPlayer(
-                            sessionRef = webViewSession,
-                            link = safeLink,
-                            reloadKey = uiState.reloadNonce,
-                        title = displayTitle,
-                        seriesPosterUrl = resolvedSeriesPosterUrl,
-                        plot = plot,
-                        year = year,
-                        tags = tags,
-                        contentRating = contentRating,
-                        rating = rating,
-                        imdbScore = enrichedCacheState?.enrichedImdbRating,
-                        tmdbScore = enrichedCacheState?.enrichedTmdbRating,
-                        anilistScore = enrichedCacheState?.enrichedAniListRating,
-                        episodeScore = resolvedEpScore,
-                        episodeRatingSource = resolvedEpSource,
-                        actors = actualLaunchData.enrichedActors ?: actualLaunchData.loadResponse?.actors ?: emptyList(),
-                        isAnime = actualLaunchData.loadResponse?.type == com.lagradost.cloudstream3.TvType.Anime ||
-                            actualLaunchData.loadResponse?.type == com.lagradost.cloudstream3.TvType.AnimeMovie ||
-                            (actualLaunchData.enrichedActors ?: actualLaunchData.loadResponse?.actors)?.any { it.voiceActor != null } == true,
-                        isLive = effectiveIsLive,
-                        subtitles = actualLaunchData.subtitles,
-                        isPresentationVisible = isPresentationVisible,
-                        isHandoffShieldActive = isHandoffShieldActive,
-                        onPresentationReady = onPresentationReady,
-                        onPresentationPainted = onPresentationPainted,
-                        startPositionMs = computedStartPos,
-                        shouldPauseForResume = false,
-                        links = currentDisplayLinks,
-                        currentLinkIndex = displayLinkIndex,
-                        episodes = episodes,
-                        currentEpisodeId = displayEpisodeId,
-                        currentEpisodeNumber = displayEpisodeNumber,
-                        currentSeasonNumber = displaySeasonNumber,
-                        parentId = actualLaunchData.history.parentId,
-                        providerName = actualLaunchData.loadResponse?.apiName ?: actualLaunchData.history.apiName,
-                        isLoading = isLoading || isLoadingNextEpisode,
-                        loadingStatusText = displayLoadingStatus,
-                        isProbing = !isExiting && (phase is com.lagradost.cloudstream3.desktop.ui.screens.player.contract.PlayerPhase.Scraping || phase is com.lagradost.cloudstream3.desktop.ui.screens.player.contract.PlayerPhase.Probing || phase is com.lagradost.cloudstream3.desktop.ui.screens.player.contract.PlayerPhase.Exhausted),
-                        isScraping = !isExiting && uiState.isScrapingLinks,
-                        failedLinks = uiFailedLinks,
-                        backdropUrl = resolvedBackdropUrl,
-                        backdropCandidates = backdropCandidates,
-                        logoUrl = logoCandidates.firstOrNull(),
-                        probingLogoCandidates = remember(initialLogoCandidates, actualLaunchData.history.showUrl, logoCandidates) {
-                            if (actualLaunchData.history.showUrl == launchData.history.showUrl) {
-                                (initialLogoCandidates + logoCandidates).distinct()
-                            } else PlayerHandoffArtwork.logoCandidatesFor(actualLaunchData)
-                        },
-                        probingShowKey = actualLaunchData.history.showUrl,
-                        probingShowTitle = actualLaunchData.history.showName,
-                        isExhausted = phase is com.lagradost.cloudstream3.desktop.ui.screens.player.contract.PlayerPhase.Exhausted,
-                        exhaustionReason = (phase as? com.lagradost.cloudstream3.desktop.ui.screens.player.contract.PlayerPhase.Exhausted)?.reason,
-                        exhaustionDiagnostics = (phase as? com.lagradost.cloudstream3.desktop.ui.screens.player.contract.PlayerPhase.Exhausted)?.diagnostics,
-                        onRetryPlayback = {
-                            viewModel.onEvent(PlayerUiEvent.OnRetryPlayback)
-                        },
-                        onLinkChange = { targetUrl ->
-                            com.lagradost.common.logging.AppLogger.i("EmbeddedVideoPlayer: onLinkChange -> $targetUrl")
-                            playerState.pause()
-                            isLoading = true
-                            viewModel.onEvent(PlayerUiEvent.OnLinkChange(targetUrl))
-                        },
-                        onEpisodeChange = { epId ->
-                            com.lagradost.common.logging.AppLogger.i("EmbeddedVideoPlayer: onEpisodeChange triggered -> new episodeId: $epId")
-                            playerState.pause()
-                            isLoading = true
-                            val targetEp = episodes.find { it.data == epId }
-                            if (targetEp != null) {
-                                viewModel.onEvent(PlayerUiEvent.OnLoadEpisode(targetEp))
-                            }
-                        },
-                        onNextEpisode = {
-                            isLoading = true
-                            viewModel.onEvent(PlayerUiEvent.OnLoadNextEpisode)
-                        },
-                        onCancelCountdown = {
-                            viewModel.onEvent(PlayerUiEvent.OnCancelCountdown)
-                        },
-                        onReplayEpisode = {
-                            com.lagradost.common.logging.AppLogger.i("EmbeddedVideoPlayer: onReplayEpisode triggered")
-                            playerState.pause()
-                            isLoading = true
-                            val currentEp = episodes.find { it.data == actualLaunchData.history.episodeId }
-                            if (currentEp != null) {
-                                viewModel.onEvent(PlayerUiEvent.OnLoadEpisode(currentEp))
-                            } else {
-                                playerState.reset()
-                                viewModel.onEvent(PlayerUiEvent.OnInit(actualLaunchData.copy(startPositionMs = 0L)))
-                            }
-                        },
-                        onPlaybackReady = {
-                            com.lagradost.common.logging.AppLogger.i("EmbeddedVideoPlayer: onPlaybackReady for link index $displayLinkIndex")
-                            isLoading = false
-                            viewModel.onEvent(PlayerUiEvent.OnPlaybackReady)
-
-                            val currentEp = episodes.find { it.data == actualLaunchData.history.episodeId }
-                            val epNum = currentEp?.episode ?: 1
-                            val seasonNum = currentEp?.season ?: 1
-                            val showTitle = actualLaunchData.history.showName.ifBlank { actualLaunchData.loadResponse?.name ?: actualLaunchData.title.orEmpty() }
-                            val isOffline = actualLaunchData.history.apiName in listOf("Offline", "Local")
-                            if (playerState.skipIntervals.value.isEmpty() && showTitle.isNotBlank() && !isOffline) {
-                                playerState.loadSkipIntervals(
-                                    title = showTitle,
-                                    episode = epNum,
-                                    season = seasonNum,
-                                    durationSeconds = playerState.durationMs.value / 1000.0,
-                                )
-                            }
-                        },
-                        onPositionChange = { posMs, durMs ->
-                            if (safeLink == null || isLoading || isLoadingNextEpisode) return@ComposeNativeWebPlayer
-                            playerState.updatePositionFromPlayer(posMs)
-                            playerState.updateDurationFromPlayer(durMs)
-                        },
-                        onCloseRequest = {
-                            onClose()
-                        },
-                        onSkipScraping = {
-                            viewModel.onEvent(PlayerUiEvent.OnCancelScraping)
-                        },
-                        onFinished = {
-                            isLoading = false
-                            viewModel.onEvent(PlayerUiEvent.OnPlaybackFinished)
-                        },
-                        onPlaybackError = { err ->
-                            com.lagradost.common.logging.AppLogger.e("EmbeddedVideoPlayer: Playback error — $err")
-                            val failedUrl = uiState.activeLink?.url
-                            if (failedUrl != null) {
-                                viewModel.onEvent(PlayerUiEvent.OnPlaybackError(failedUrl, reason = err))
-                            }
-                            isLoading = true
-                        },
-                        onFullscreenToggle = {
-                            fullscreenController?.toggle?.invoke()
-                        },
-                        onUserInteraction = { viewModel.onEvent(PlayerUiEvent.OnUserInteraction) },
-                        onSetSleepTimer = { mode -> viewModel.onEvent(PlayerUiEvent.OnSetSleepTimer(mode)) },
-                        onContinueFromInactivity = { viewModel.onEvent(PlayerUiEvent.OnContinueFromInactivity) },
-                        playerState = playerState,
-                        )
+                    is PlayerPhase.Scraping -> {
+                        "${targetEpLabel}Discovering available sources..."
                     }
-                } // end outer Box
-            } // end if (!error && !finished)
+                    else -> null
+                }
 
-            if (isFinished) {
-                com.lagradost.cloudstream3.desktop.ui.screens.player.components.VideoEndedOverlay(onClose = onClose)
+                val isMetadataLive = actualLaunchData.loadResponse?.type == com.lagradost.cloudstream3.TvType.Live
+                val isRuntimeLive by playerState.isLiveStream.collectAsState()
+                val effectiveIsLive = isMetadataLive || isRuntimeLive
+
+                key(uiState.engineReloadNonce) {
+                    ComposeNativeWebPlayer(
+                        sessionRef = webViewSession,
+                        link = safeLink,
+                        reloadKey = uiState.reloadNonce,
+                    title = displayTitle,
+                    seriesPosterUrl = resolvedSeriesPosterUrl,
+                    plot = plot,
+                    year = year,
+                    tags = tags,
+                    contentRating = contentRating,
+                    rating = rating,
+                    imdbScore = enrichedCacheState?.enrichedImdbRating,
+                    tmdbScore = enrichedCacheState?.enrichedTmdbRating,
+                    anilistScore = enrichedCacheState?.enrichedAniListRating,
+                    episodeScore = resolvedEpScore,
+                    episodeRatingSource = resolvedEpSource,
+                    actors = actualLaunchData.enrichedActors ?: actualLaunchData.loadResponse?.actors ?: emptyList(),
+                    isAnime = actualLaunchData.loadResponse?.type == com.lagradost.cloudstream3.TvType.Anime ||
+                        actualLaunchData.loadResponse?.type == com.lagradost.cloudstream3.TvType.AnimeMovie ||
+                        (actualLaunchData.enrichedActors ?: actualLaunchData.loadResponse?.actors)?.any { it.voiceActor != null } == true,
+                    isLive = effectiveIsLive,
+                    subtitles = actualLaunchData.subtitles,
+                    isPresentationVisible = isPresentationVisible,
+                    isHandoffShieldActive = isHandoffShieldActive,
+                    onPresentationReady = onPresentationReady,
+                    onPresentationPainted = onPresentationPainted,
+                    startPositionMs = computedStartPos,
+                    shouldPauseForResume = false,
+                    links = currentDisplayLinks,
+                    currentLinkIndex = displayLinkIndex,
+                    episodes = episodes,
+                    currentEpisodeId = displayEpisodeId,
+                    currentEpisodeNumber = displayEpisodeNumber,
+                    currentSeasonNumber = displaySeasonNumber,
+                    parentId = actualLaunchData.history.parentId,
+                    providerName = actualLaunchData.loadResponse?.apiName ?: actualLaunchData.history.apiName,
+                    isLoading = uiState.isLoadingPlayback,
+                    loadingStatusText = displayLoadingStatus,
+                    isProbing = !isExiting && (uiState.isProbingOverlay || exhaustedPhase != null),
+                    isScraping = !isExiting && uiState.isScrapingLinks,
+                    failedLinks = uiFailedLinks,
+                    backdropUrl = resolvedBackdropUrl,
+                    backdropCandidates = backdropCandidates,
+                    logoUrl = logoCandidates.firstOrNull(),
+                    probingLogoCandidates = remember(initialLogoCandidates, actualLaunchData.history.showUrl, logoCandidates) {
+                        if (actualLaunchData.history.showUrl == launchData.history.showUrl) {
+                            (initialLogoCandidates + logoCandidates).distinct()
+                        } else PlayerHandoffArtwork.logoCandidatesFor(actualLaunchData)
+                    },
+                    probingShowKey = actualLaunchData.history.showUrl,
+                    probingShowTitle = actualLaunchData.history.showName,
+                    isExhausted = exhaustedPhase != null,
+                    exhaustionReason = exhaustedPhase?.reason,
+                    exhaustionDiagnostics = exhaustedPhase?.diagnostics,
+                    onRetryPlayback = {
+                        viewModel.onEvent(PlayerUiEvent.OnRetryPlayback)
+                    },
+                    onLinkChange = { targetUrl ->
+                        viewModel.onEvent(PlayerUiEvent.OnLinkChange(targetUrl))
+                    },
+                    onEpisodeChange = { epId ->
+                        val targetEp = episodes.find { it.data == epId }
+                        if (targetEp != null) {
+                            viewModel.onEvent(PlayerUiEvent.OnLoadEpisode(targetEp))
+                        }
+                    },
+                    onNextEpisode = {
+                        viewModel.onEvent(PlayerUiEvent.OnLoadNextEpisode)
+                    },
+                    onCancelCountdown = {
+                        viewModel.onEvent(PlayerUiEvent.OnCancelCountdown)
+                    },
+                    onReplayEpisode = {
+                        viewModel.onEvent(PlayerUiEvent.OnReplayEpisode)
+                    },
+                    onPlaybackReady = {
+                        viewModel.onEvent(PlayerUiEvent.OnPlaybackReady)
+                    },
+                    onPositionChange = { posMs, durMs ->
+                        if (safeLink == null || uiState.isLoadingPlayback) return@ComposeNativeWebPlayer
+                        playerState.updatePositionFromPlayer(posMs)
+                        playerState.updateDurationFromPlayer(durMs)
+                    },
+                    onCloseRequest = {
+                        onClose()
+                    },
+                    onSkipScraping = {
+                        viewModel.onEvent(PlayerUiEvent.OnCancelScraping)
+                    },
+                    onFinished = {
+                        viewModel.onEvent(PlayerUiEvent.OnPlaybackFinished)
+                    },
+                    onPlaybackError = { err ->
+                        com.lagradost.common.logging.AppLogger.e("EmbeddedVideoPlayer: Playback error — $err")
+                        val failedUrl = uiState.activeLink?.url
+                        if (failedUrl != null) {
+                            viewModel.onEvent(PlayerUiEvent.OnPlaybackError(failedUrl, reason = err))
+                        }
+                    },
+                    onFullscreenToggle = {
+                        fullscreenController?.toggle?.invoke()
+                    },
+                    onUserInteraction = { viewModel.onEvent(PlayerUiEvent.OnUserInteraction) },
+                    onSetSleepTimer = { mode -> viewModel.onEvent(PlayerUiEvent.OnSetSleepTimer(mode)) },
+                    onContinueFromInactivity = { viewModel.onEvent(PlayerUiEvent.OnContinueFromInactivity) },
+                    playerState = playerState,
+                    )
+                }
             }
 
-            if (phase is com.lagradost.cloudstream3.desktop.ui.screens.player.contract.PlayerPhase.Exhausted) {
-                val exhaustedPhase = phase
+            if (exhaustedPhase != null) {
                 CloudstreamAlertDialog(
                     show = true,
                     onDismissRequest = { /* Require explicit Exit Player or Retry click so accidental scrim clicks don't close before reading */ },
@@ -478,6 +398,6 @@ internal fun EmbeddedVideoPlayer(
                     },
                 )
             }
-        } // end BoxWithConstraints
+        }
     } // end Column
 } // end EmbeddedVideoPlayer

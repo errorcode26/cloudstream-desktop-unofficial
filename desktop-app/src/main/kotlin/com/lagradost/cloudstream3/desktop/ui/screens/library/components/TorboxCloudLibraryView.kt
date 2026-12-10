@@ -33,7 +33,7 @@ import com.lagradost.common.storage.WatchHistory
 @Composable
 fun TorboxCloudLibraryView(
     onNavigate: (Config) -> Unit,
-    viewModel: TorboxCloudLibraryViewModel = androidx.compose.runtime.remember { TorboxCloudLibraryViewModel() },
+    viewModel: TorboxCloudLibraryViewModel,
     modifier: Modifier = Modifier,
 ) {
     val launchPlayer = LocalVideoPlayer.current

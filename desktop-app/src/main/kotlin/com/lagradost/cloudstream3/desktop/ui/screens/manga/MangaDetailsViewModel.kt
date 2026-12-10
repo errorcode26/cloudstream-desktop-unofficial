@@ -185,15 +185,15 @@ class MangaDetailsViewModel(
             }
             is MangaDetailsUiEvent.OnPauseChapterDownload -> {
                 val id = uiState.value.chapterDownloads[event.chapterUrl]?.id ?: return
-                pauseDownloadAction(id)
+                viewModelScope.launch(Dispatchers.IO) { pauseDownloadAction(id) }
             }
             is MangaDetailsUiEvent.OnResumeChapterDownload -> {
                 val id = uiState.value.chapterDownloads[event.chapterUrl]?.id ?: return
-                resumeDownloadAction(id)
+                viewModelScope.launch(Dispatchers.IO) { resumeDownloadAction(id) }
             }
             is MangaDetailsUiEvent.OnCancelChapterDownload -> {
                 val id = uiState.value.chapterDownloads[event.chapterUrl]?.id ?: return
-                cancelDownloadAction(id)
+                viewModelScope.launch(Dispatchers.IO) { cancelDownloadAction(id) }
             }
         }
     }

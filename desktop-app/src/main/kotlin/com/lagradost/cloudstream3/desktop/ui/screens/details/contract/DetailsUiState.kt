@@ -110,6 +110,7 @@ data class DetailsUiState(
     val response: LoadResponse? = null,
     val fakeData: LoadResponse? = null,
     val isLoading: Boolean = true,
+    val enableDownloadButtons: Boolean = true,
     val fetchFailed: Boolean = false,
     val watchHistory: Map<String, WatchHistory> = emptyMap(),
     val activeLinkData: Triple<MainAPI, String, WatchHistory>? = null,

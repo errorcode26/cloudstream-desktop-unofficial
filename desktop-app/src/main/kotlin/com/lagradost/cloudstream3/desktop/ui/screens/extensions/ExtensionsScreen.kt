@@ -45,9 +45,6 @@ import com.lagradost.cloudstream3.desktop.ui.screens.extensions.contract.Extensi
 import com.lagradost.cloudstream3.desktop.ui.screens.extensions.mihon.MihonExtensionsUiEvent
 import com.lagradost.cloudstream3.desktop.ui.screens.extensions.mihon.MihonExtensionsViewModel
 import com.lagradost.cloudstream3.desktop.ui.screens.settings.SettingsAddons
-import com.lagradost.common.storage.DesktopDataStore
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.launch
 
 internal data class ExtensionsRouteState(
     val ecosystemIndex: Int,
@@ -120,14 +117,6 @@ fun ComposeExtensionScreen(
     LaunchedEffect(viewModel.effectFlow) {
         viewModel.effectFlow.collect { effect ->
             when (effect) {
-                is ExtensionsUiEffect.ClearActiveProvider -> {
-                    kotlinx.coroutines.withContext(Dispatchers.IO) {
-                        DesktopDataStore.removeProfileKey("preferred_provider_name")
-                    }
-                    com.lagradost.common.logging.AppLogger.i(
-                        "ExtensionsScreen: cleared active provider '${effect.removedProviderName}' after plugin removal.",
-                    )
-                }
                 is ExtensionsUiEffect.ShowNotification -> {
                     com.lagradost.cloudstream3.desktop.ui.components.AppToastManager.showInfo(effect.message)
                 }
@@ -143,10 +132,6 @@ fun ComposeExtensionScreen(
         val dividerBottomPadding = if (isCompactHeight) 8.dp else 12.dp
         val bannerBottomPadding = if (isCompactHeight) 8.dp else 14.dp
         val isSyncingActiveTab = if (selectedEcosystem == 2) mihonUiState.isSyncingRepos else uiState.isSyncing
-        val scope = rememberCoroutineScope()
-        var isRecommendationDismissed by remember {
-            mutableStateOf(DesktopDataStore.getKey<Boolean>("extensions_profile_scope_banner_dismissed") == true)
-        }
 
         val actionBarContent: @Composable RowScope.() -> Unit = {
             if (uiState.activeProfileName.isNotBlank() && selectedEcosystem != 1 && !showUpdateHistory) {
@@ -334,7 +319,7 @@ fun ComposeExtensionScreen(
                     color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f),
                 )
 
-            if (!isRecommendationDismissed && !showUpdateHistory && (selectedEcosystem == 0 || selectedEcosystem == 2)) {
+            if (uiState.showProfileScopeBanner && !showUpdateHistory && (selectedEcosystem == 0 || selectedEcosystem == 2)) {
                 Surface(
                     shape = RoundedCornerShape(8.dp),
                     color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.30f),
@@ -359,12 +344,7 @@ fun ComposeExtensionScreen(
                             modifier = Modifier.weight(1f),
                         )
                         DesktopIconButton(
-                            onClick = {
-                                isRecommendationDismissed = true
-                                scope.launch(Dispatchers.IO) {
-                                    DesktopDataStore.setKey("extensions_profile_scope_banner_dismissed", true)
-                                }
-                            },
+                            onClick = { viewModel.onEvent(ExtensionsUiEvent.OnDismissProfileScopeBanner) },
                             modifier = Modifier.size(20.dp),
                         ) {
                             Icon(Icons.Default.Close, contentDescription = "Dismiss", modifier = Modifier.size(14.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f))

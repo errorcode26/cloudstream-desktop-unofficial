@@ -30,6 +30,7 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.onSubscription
 import kotlinx.coroutines.launch
 
 class DetailsViewModel(
@@ -115,6 +116,15 @@ class DetailsViewModel(
     private val fetchedEpisodeSeasons = java.util.concurrent.ConcurrentHashMap.newKeySet<Int>()
 
     init {
+        viewModelScope.launch(Dispatchers.IO) {
+            val preference = DesktopDataStore.PREF_ENABLE_DOWNLOAD_BUTTONS
+            DesktopDataStore.keyUpdates.onSubscription { emit(preference) }.collect { key ->
+                if (key == preference) {
+                    val enabled = DesktopDataStore.getKey<Boolean>(preference) ?: true
+                    updateState { copy(enableDownloadButtons = enabled) }
+                }
+            }
+        }
         viewModelScope.launch(Dispatchers.IO) {
             val autoPlay = DesktopDataStore.getKey<Boolean>(com.lagradost.cloudstream3.desktop.player.PlayerConfig.PREF_AUTO_PLAY) ?: true
             val isStacked = DesktopDataStore.getKey<Boolean>(PreferenceKeys.PREF_EPISODES_STACKED_VIEW) ?: false

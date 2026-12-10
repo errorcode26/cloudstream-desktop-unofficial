@@ -74,14 +74,14 @@ class AniListMatchAndSyncEngineTest {
             _accounts.value = _accounts.value + (idPrefix to accounts)
         }
 
-        override fun isAutoSyncEnabled(trackerId: String): Boolean = autoSync
+        override fun isAutoSyncEnabled(trackerId: String, profileId: Int?): Boolean = autoSync
 
-        override suspend fun setAutoSyncEnabled(enabled: Boolean, trackerId: String) {
+        override suspend fun setAutoSyncEnabled(enabled: Boolean, trackerId: String, profileId: Int?) {
             autoSync = enabled
             _settingsVersion.update { it + 1L }
         }
 
-        override fun getBindPolicy(trackerId: String): TrackerBindPolicy = bindPolicy
+        override fun getBindPolicy(trackerId: String, profileId: Int?): TrackerBindPolicy = bindPolicy
 
         override suspend fun setBindPolicy(policy: TrackerBindPolicy, trackerId: String) {
             bindPolicy = policy

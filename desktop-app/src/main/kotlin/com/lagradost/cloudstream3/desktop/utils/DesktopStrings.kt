@@ -1,5 +1,10 @@
 package com.lagradost.cloudstream3.desktop.utils
 
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
+
 object DesktopStrings {
     // Dock & Navigation
     const val HOME = "Home"
@@ -36,6 +41,7 @@ object DesktopStrings {
 
 object DeveloperModeManager {
     private const val KEY = "developer_mode_enabled"
+    private val ioScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     private val _isEnabled = androidx.compose.runtime.mutableStateOf(
         com.lagradost.common.storage.DesktopDataStore.getKey<Boolean>(KEY) ?: true,
@@ -44,7 +50,9 @@ object DeveloperModeManager {
 
     fun setEnabled(enabled: Boolean) {
         _isEnabled.value = enabled
-        com.lagradost.common.storage.DesktopDataStore.setKey(KEY, enabled)
+        ioScope.launch {
+            com.lagradost.common.storage.DesktopDataStore.setKey(KEY, enabled)
+        }
     }
 
     fun toggle() {

@@ -420,7 +420,9 @@ sprite.jpg#xywh=160,0,160,90
         }
     });
 
+    mockWindow.togglePanel('qualityServerPopover');
     const serversHtml = domElements.get('serversList').innerHTML;
+    mockWindow.closeAllPanels();
     if (!serversHtml.includes('class="srv-badge-img"') || !serversHtml.includes('torbox.png') || !serversHtml.includes('hevc.png')) {
         throw new Error('Server card failed to render graphic badge images: ' + serversHtml);
     }
@@ -616,7 +618,7 @@ sprite.jpg#xywh=160,0,160,90
         throw new Error('Initial probing wave progress mismatch on new aggregator session: ' + initialWavePct);
     }
 
-    const batch350 = Array.from({ length: 350 }, (_, i) => ({
+    const batch1000 = Array.from({ length: 1000 }, (_, i) => ({
         index: i,
         name: `[RD+] Aggregator Stream ${i} 1080p`,
         quality: 1080,
@@ -624,25 +626,54 @@ sprite.jpg#xywh=160,0,160,90
         url: `http://cdn.example.invalid/agg_${i}.mkv`,
         source: 'AggregatorAddon'
     }));
-    deliverMessage({
+    const chunkSize = 48;
+    const sourceChunkCount = Math.ceil(batch1000.length / chunkSize);
+    const beforeSourceTransfer = postMessagesSent.length;
+    const burstSnapshot = {
         type: 'metadata_update',
+        sequence: 1,
+        sourceChunkCount,
         value: {
             title: 'Aggregator Stress Series - S01E01 - Burst',
             isProbing: true,
             isScraping: true,
             currentLinkIndex: 0,
-            links: batch350,
+            links: [],
             episodes: [{ id: 'ep-agg', title: 'Burst', season: 1, episode: 1, isActive: true }]
         }
-    });
-    if (probingBadge.textContent !== '350 sources found') {
-        throw new Error('Source badge failed to track 350 aggregator sources: ' + probingBadge.textContent);
+    };
+    for (let chunkIndex = 0; chunkIndex < sourceChunkCount; chunkIndex++) {
+        deliverMessage({
+            type: 'metadata_source_chunk',
+            sequence: burstSnapshot.sequence,
+            chunkIndex,
+            links: batch1000.slice(chunkIndex * chunkSize, (chunkIndex + 1) * chunkSize),
+            failedLinks: []
+        });
+        if (chunkIndex === 0) deliverMessage(burstSnapshot);
+    }
+    if (mockWindow.lastMeta.links.length !== 0 ||
+        postMessagesSent.slice(beforeSourceTransfer).some(message => message.type === 'metadata_applied')) {
+        throw new Error('Partial source transfer changed the player before commit');
+    }
+    deliverMessage(burstSnapshot);
+    const transferAcks = postMessagesSent.slice(beforeSourceTransfer);
+    const chunkAcks = transferAcks.filter(message => message.type === 'metadata_source_chunk_applied');
+    if (chunkAcks.length !== sourceChunkCount ||
+        chunkAcks.some((message, idx) =>
+            !message.value || typeof message.value !== 'object' ||
+            message.value.sequence !== burstSnapshot.sequence || message.value.chunkIndex !== idx) ||
+        transferAcks.at(-1)?.type !== 'metadata_applied') {
+        throw new Error('Source chunks and the completed snapshot were not acknowledged with valid payloads in order');
+    }
+    if (probingBadge.textContent !== '1000 sources found') {
+        throw new Error('Source badge failed to track 1000 aggregator sources: ' + probingBadge.textContent);
     }
     if (probingListBeforeBurst.children.length !== 0) {
-        throw new Error('Collapsed probing list rebuilt 350 DOM cards unnecessarily: ' + probingListBeforeBurst.children.length);
+        throw new Error('Collapsed probing list rebuilt 1000 DOM cards unnecessarily: ' + probingListBeforeBurst.children.length);
     }
     if (domElements.get('serversList').innerHTML !== '') {
-        throw new Error('Closed servers panel rebuilt DOM eagerly during active 350-link scrape');
+        throw new Error('Closed servers panel rebuilt DOM eagerly during active 1000-link scrape');
     }
 
     deliverMessage({ type: 'state_update', positionMs: 0, durationMs: 0, bufferMs: 4000, isPlaying: false, isLoading: false });
@@ -660,7 +691,7 @@ sprite.jpg#xywh=160,0,160,90
             isScraping: true,
             currentLinkIndex: 1,
             failedLinks: [{ index: 0, reason: 'Timeout' }],
-            links: batch350,
+            links: batch1000,
             episodes: [{ id: 'ep-agg', title: 'Burst', season: 1, episode: 1, isActive: true }]
         }
     });
@@ -676,7 +707,7 @@ sprite.jpg#xywh=160,0,160,90
             isProbing: true,
             isScraping: true,
             currentLinkIndex: -1,
-            links: batch350,
+            links: batch1000,
             episodes: [{ id: 'ep-agg', title: 'Burst', season: 1, episode: 1, isActive: true }]
         }
     });
@@ -688,15 +719,21 @@ sprite.jpg#xywh=160,0,160,90
     // Expanding Source details renders deferred list on demand; opening Servers renders deferred server list
     const toggleDetailsBtn = domElements.get('probingToggleDetailsBtn');
     toggleDetailsBtn.click();
-    if (probingListBeforeBurst.children.length !== 350) {
-        throw new Error('Expanding probing details did not populate deferred 350 cards: ' + probingListBeforeBurst.children.length);
+    if (probingListBeforeBurst.children.length !== 48) {
+        throw new Error('Expanding probing details exceeded the page size: ' + probingListBeforeBurst.children.length);
     }
     toggleDetailsBtn.click();
 
     mockWindow.togglePanel('qualityServerPopover');
     const deferredServersHtml = domElements.get('serversList').innerHTML;
-    if (!deferredServersHtml.includes('Aggregator Stream 0') || !deferredServersHtml.includes('Aggregator Stream 349')) {
-        throw new Error('Opening qualityServerPopover did not render deferred aggregator streams');
+    if (!deferredServersHtml.includes('Aggregator Stream 0') || deferredServersHtml.includes('Aggregator Stream 999')) {
+        throw new Error('Opening qualityServerPopover did not render just the first source page');
+    }
+    for (let page = 1; page < Math.ceil(batch1000.length / 48); page++) {
+        domElements.get('serverSourceNext').click();
+    }
+    if (!domElements.get('serversList').innerHTML.includes('Aggregator Stream 999')) {
+        throw new Error('Later sources could not be reached through pagination');
     }
     mockWindow.closeAllPanels();
 

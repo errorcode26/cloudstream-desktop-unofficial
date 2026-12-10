@@ -47,5 +47,6 @@ sealed interface LibraryUiEvent : UiEvent {
     data class OnRequestRemoveTrackerEntry(val entry: UnifiedLibraryEntry) : LibraryUiEvent
     data object OnDismissRemoveTrackerConfirm : LibraryUiEvent
     data object OnConfirmRemoveTrackerEntry : LibraryUiEvent
+    data object OnOpenTrackerSettings : LibraryUiEvent
     data object OnDismissError : LibraryUiEvent
 }

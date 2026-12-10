@@ -2,12 +2,23 @@ package com.lagradost.cloudstream3.desktop.ui.screens.profile
 
 import com.lagradost.cloudstream3.desktop.profile.ProfileManager
 import com.lagradost.cloudstream3.desktop.ui.base.BaseMviViewModel
+import com.lagradost.cloudstream3.desktop.ui.screens.profile.contract.ProfilePinPrompt
 import com.lagradost.cloudstream3.desktop.ui.screens.profile.contract.ProfileUiEffect
 import com.lagradost.cloudstream3.desktop.ui.screens.profile.contract.ProfileUiEvent
 import com.lagradost.cloudstream3.desktop.ui.screens.profile.contract.ProfileUiState
+import com.lagradost.common.logging.AppLogger
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
-class ProfileViewModel : BaseMviViewModel<ProfileUiState, ProfileUiEvent, ProfileUiEffect>(ProfileUiState()) {
+class ProfileViewModel : BaseMviViewModel<ProfileUiState, ProfileUiEvent, ProfileUiEffect>(
+    ProfileUiState(
+        profiles = ProfileManager.profiles.value,
+        activeProfile = ProfileManager.activeProfile.value,
+        autoSignIn = ProfileManager.autoSignIn.value,
+    ),
+) {
 
     init {
         viewModelScope.launch {
@@ -35,30 +46,24 @@ class ProfileViewModel : BaseMviViewModel<ProfileUiState, ProfileUiEvent, Profil
             is ProfileUiEvent.OnToggleAutoSignIn -> {
                 ProfileManager.setAutoSignIn(event.enabled)
             }
-            is ProfileUiEvent.OnSelectProfile -> {
-                if (event.profile.hasPin) {
-                    updateState { copy(pinPromptProfile = event.profile, enteredPin = "", pinError = false) }
-                } else {
-                    ProfileManager.switchProfile(event.profile.id)
-                    sendEffect(ProfileUiEffect.NavigateHome)
+            is ProfileUiEvent.OnSelectProfile -> selectProfile(event.profileId)
+            ProfileUiEvent.OnDismissPinPrompt -> {
+                updateState {
+                    if (isSwitchingProfile || pinPrompt?.isAccepted == true) this else copy(pinPrompt = null)
                 }
             }
-            is ProfileUiEvent.OnOpenPinPrompt -> {
-                updateState { copy(pinPromptProfile = event.profile, enteredPin = "", pinError = false) }
-            }
-            is ProfileUiEvent.OnDismissPinPrompt -> {
-                updateState { copy(pinPromptProfile = null, enteredPin = "", pinError = false) }
-            }
             is ProfileUiEvent.OnVerifyPin -> {
-                val target = uiState.value.pinPromptProfile
-                if (target != null) {
-                    val success = ProfileManager.switchProfile(target.id, event.pin)
-                    if (success) {
-                        updateState { copy(pinPromptProfile = null, enteredPin = "", pinError = false) }
-                        sendEffect(ProfileUiEffect.NavigateHome)
-                    } else {
-                        updateState { copy(pinError = true) }
-                    }
+                val state = uiState.value
+                val prompt = state.pinPrompt ?: return
+                if (prompt.profileId == event.profileId && !prompt.isAccepted && !state.isSwitchingProfile) {
+                    switchProfile(prompt.profileId, event.pin)
+                }
+            }
+            is ProfileUiEvent.OnPinPromptFinished -> {
+                val prompt = uiState.value.pinPrompt ?: return
+                if (prompt.profileId == event.profileId && prompt.isAccepted) {
+                    updateState { copy(pinPrompt = null) }
+                    sendEffect(ProfileUiEffect.NavigateHome)
                 }
             }
             is ProfileUiEvent.OnOpenEdit -> {
@@ -70,45 +75,42 @@ class ProfileViewModel : BaseMviViewModel<ProfileUiState, ProfileUiEvent, Profil
             is ProfileUiEvent.OnDismissEdit -> {
                 updateState { copy(editingProfile = null, isCreatingNew = false) }
             }
-            is ProfileUiEvent.OnSaveProfile -> {
-                if (uiState.value.isCreatingNew) {
-                    val newProfile = ProfileManager.createProfile(
-                        name = event.name,
-                        avatarColorIndex = event.colorIndex,
-                        customAvatarPath = event.customAvatar,
-                        pinCode = event.pin,
-                        isKids = event.isKids,
+        }
+    }
+
+    private fun selectProfile(profileId: Int) {
+        val state = uiState.value
+        if (state.isSwitchingProfile || state.pinPrompt != null) return
+        val profile = ProfileManager.profiles.value.firstOrNull { it.id == profileId } ?: return
+        if (profile.hasPin) {
+            val length = profile.pinCode.orEmpty().trim().length.coerceIn(4, 6)
+            updateState { copy(pinPrompt = ProfilePinPrompt(profile.id, profile.name, length)) }
+        } else {
+            switchProfile(profile.id)
+        }
+    }
+
+    private fun switchProfile(profileId: Int, pin: String? = null) {
+        updateState { copy(isSwitchingProfile = true) }
+        viewModelScope.launch {
+            val result = runCatching {
+                withContext(Dispatchers.IO) { ProfileManager.switchProfile(profileId, pin) }
+            }.onFailure {
+                ensureActive()
+                AppLogger.w("Failed to switch profiles", it)
+            }
+            val switched = result.getOrDefault(false)
+            updateState {
+                val prompt = pinPrompt?.let {
+                    if (switched) it.copy(isAccepted = true)
+                    else it.copy(
+                        failedAttempts = it.failedAttempts + 1,
+                        errorMessage = if (result.isFailure) "Unable to switch profiles. Try again." else "Incorrect PIN. Try again.",
                     )
-                    if (event.autoSignIn) {
-                        ProfileManager.switchProfile(newProfile.id)
-                        ProfileManager.setAutoSignIn(true)
-                    }
-                } else {
-                    val editing = uiState.value.editingProfile
-                    if (editing != null) {
-                        ProfileManager.updateProfile(
-                            editing.copy(
-                                name = event.name,
-                                avatarColorIndex = event.colorIndex,
-                                customAvatarPath = event.customAvatar,
-                                pinCode = event.pin,
-                                isKids = event.isKids,
-                            ),
-                        )
-                        if (event.autoSignIn) {
-                            ProfileManager.switchProfile(editing.id)
-                            ProfileManager.setAutoSignIn(true)
-                        } else if (ProfileManager.activeProfileId == editing.id && ProfileManager.autoSignIn.value) {
-                            ProfileManager.setAutoSignIn(false)
-                        }
-                    }
                 }
-                updateState { copy(editingProfile = null, isCreatingNew = false) }
+                copy(isSwitchingProfile = false, pinPrompt = prompt)
             }
-            is ProfileUiEvent.OnDeleteProfile -> {
-                ProfileManager.deleteProfile(event.profileId)
-                updateState { copy(editingProfile = null, isCreatingNew = false) }
-            }
+            if (switched && pin == null) sendEffect(ProfileUiEffect.NavigateHome)
         }
     }
 }

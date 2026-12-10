@@ -47,6 +47,7 @@ import androidx.compose.ui.test.requestFocus
 import androidx.compose.ui.test.runComposeUiTest
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
+import coil3.asImage
 import com.lagradost.cloudstream3.desktop.ui.components.DesktopBackButton
 import com.lagradost.cloudstream3.desktop.ui.components.FocusLayerBoundary
 import com.lagradost.cloudstream3.desktop.ui.components.desktopDirectionalFocusNavigation
@@ -683,6 +684,43 @@ class ShellAndDetailsFocusNavigationTest {
         val candidates = PlayerHandoffArtwork.backdropCandidatesFor(video)
         assertTrue("https://cdn.example.invalid/ep1-still.jpg" in candidates)
         assertTrue("https://cdn.example.invalid/show-poster.jpg" in candidates)
+    }
+
+    @Test
+    fun renderHandoffShieldImageProducesExpectedImageWithAndWithoutArtwork() {
+        val backdropBmp = org.jetbrains.skia.Bitmap().apply {
+            allocN32Pixels(320, 480)
+            erase(0xFF406080.toInt())
+        }
+        val logoBmp = org.jetbrains.skia.Bitmap().apply {
+            allocN32Pixels(120, 40)
+            erase(0xFFFFFFFF.toInt())
+        }
+        val withArtwork = renderHandoffShieldImage(
+            width = 1973,
+            height = 1133,
+            title = "Fall 2: Deadpoint",
+            backdropImage = backdropBmp.asImage(),
+            logoImage = logoBmp.asImage(),
+            density = 1.25f,
+            fontScale = 1f,
+            playerZoom = 1f,
+        )
+        assertEquals(1973, withArtwork.width)
+        assertEquals(1133, withArtwork.height)
+
+        val titleOnly = renderHandoffShieldImage(
+            width = 800,
+            height = 450,
+            title = "Fallback Title",
+            backdropImage = null,
+            logoImage = null,
+            density = 1f,
+            fontScale = 1f,
+            playerZoom = 1f,
+        )
+        assertEquals(800, titleOnly.width)
+        assertEquals(450, titleOnly.height)
     }
 }
 

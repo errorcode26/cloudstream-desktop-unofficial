@@ -1,4 +1,5 @@
 #include "../include/player_bridge_common.h"
+#include "../include/player_webview_failure.h"
 
 // WebView2 globals
 ICoreWebView2Controller* g_webviewController = nullptr;
@@ -402,6 +403,7 @@ public:
 
         EventRegistrationToken token;
         g_webview->add_WebMessageReceived(new WebMessageReceivedHandler(), &token);
+        watchPlayerWebViewFailure(g_webview);
 
         EventRegistrationToken accelToken;
         g_webviewController->add_AcceleratorKeyPressed(new AcceleratorKeyPressedHandler(), &accelToken);
@@ -1049,6 +1051,7 @@ JNIEXPORT void JNICALL Java_com_lagradost_cloudstream3_desktop_player_webview_Na
     JNIEnv* env, jobject thiz, jstring message)
 {
     const jchar* chars = env->GetStringChars(message, NULL);
+    if (!chars) return;
     std::wstring wmessage = std::wstring((wchar_t*)chars, env->GetStringLength(message));
     env->ReleaseStringChars(message, chars);
 

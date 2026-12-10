@@ -5,6 +5,7 @@ import com.lagradost.cloudstream3.desktop.di.AppContainerHolder
 import com.lagradost.cloudstream3.desktop.domain.plugins.interactor.*
 import com.lagradost.cloudstream3.desktop.domain.plugins.repository.PluginRepository
 import com.lagradost.cloudstream3.desktop.repo.DesktopRepositoryManager
+import com.lagradost.cloudstream3.desktop.repo.ActiveProviderRepository
 import com.lagradost.cloudstream3.desktop.repo.PluginFileUtils
 import com.lagradost.cloudstream3.desktop.repo.SitePlugin
 import com.lagradost.cloudstream3.desktop.ui.base.BaseMviViewModel
@@ -26,6 +27,7 @@ import kotlinx.coroutines.withContext
 import java.io.File
 
 private val REPO_CLEAN_REGEX = Regex("[^a-zA-Z0-9.-]")
+private const val PROFILE_SCOPE_BANNER_DISMISSED = "extensions_profile_scope_banner_dismissed"
 
 data class LocalPlugin(
     val file: File,
@@ -83,6 +85,8 @@ class ExtensionsViewModel(
         }
         // Immediately populate both the Catalog and Installed tabs from local cache (0ms instant render)
         viewModelScope.launch(Dispatchers.IO) {
+            val dismissed = DesktopDataStore.getKey<Boolean>(PROFILE_SCOPE_BANNER_DISMISSED) == true
+            updateState { copy(showProfileScopeBanner = !dismissed) }
             loadPluginsFromManager()
             refreshInstalled()
         }
@@ -99,6 +103,12 @@ class ExtensionsViewModel(
             is ExtensionsUiEvent.OnFetchPlugins -> fetchPlugins()
             is ExtensionsUiEvent.OnLoadPluginsFromManager -> loadPluginsFromManager()
             is ExtensionsUiEvent.OnRefreshInstalled -> refreshInstalled()
+            is ExtensionsUiEvent.OnDismissProfileScopeBanner -> {
+                updateState { copy(showProfileScopeBanner = false) }
+                viewModelScope.launch(Dispatchers.IO) {
+                    DesktopDataStore.setKey(PROFILE_SCOPE_BANNER_DISMISSED, true)
+                }
+            }
             is ExtensionsUiEvent.OnInspectRepository -> inspectRepository(event.repoName)
             is ExtensionsUiEvent.OnSetBrowseRepoFilter -> updateState { copy(browseRepoFilter = event.repoNames) }
             is ExtensionsUiEvent.OnInstallPlugin -> installPlugins(listOf(event.repoName to event.plugin), singleDirectPrompt = true)
@@ -650,33 +660,45 @@ class ExtensionsViewModel(
     }
 
     private fun uninstallPlugins(plugins: List<LocalPlugin>) {
+        val profileId = DesktopDataStore.activeProfileId
         viewModelScope.launch(Dispatchers.IO) {
             updateState { copy(isUninstalling = true) }
             try {
+                val removedPaths = plugins.flatMap { listOf(it.file.absolutePath, it.file.canonicalPath) }.toSet()
+                val removedProviders = com.lagradost.cloudstream3.APIHolder.allProviders.filter { provider ->
+                    removedPaths.any { provider.sourcePlugin.equals(it, ignoreCase = true) }
+                }
                 for (plugin in plugins) {
                     try {
-                        val pluginProviders = com.lagradost.cloudstream3.APIHolder.allProviders
-                            .filter { p -> p.sourcePlugin?.equals(plugin.file.absolutePath, ignoreCase = true) == true || p.sourcePlugin?.equals(plugin.file.canonicalPath, ignoreCase = true) == true }
-                            .map { it.name }
-                        val activeKeys = com.lagradost.cloudstream3.desktop.repo.ActiveProviderRepository.activeProviderKeys.value
-                        val updatedKeys = activeKeys.filter { key -> !pluginProviders.any { p -> key.contains(p) } }
-                        if (updatedKeys.size != activeKeys.size) {
-                            com.lagradost.cloudstream3.desktop.repo.ActiveProviderRepository.setActiveProviders(updatedKeys)
-                        }
-
                         ExtensionLoader.removeTrusted(plugin.file, plugin.internalName, manifestName = plugin.name)
-                    } catch (e: Throwable) {
+                    } catch (e: Exception) {
+                        if (e is CancellationException) throw e
                         com.lagradost.common.logging.AppLogger.e("Error preparing uninstall for '${plugin.name}'", e)
                     }
                 }
 
                 // Unlink from current profile and run RefCount GC (deletes physical JAR only if refCount == 0)
-                DesktopRepositoryManager.uninstallPluginsFromActiveProfile(
+                val activeKeys = ActiveProviderRepository.activeProviderKeys.value
+                val removedKeys = activeKeys.filter { key ->
+                    removedProviders.any { ActiveProviderRepository.matchesKey(it, key) }
+                }.toSet()
+                val selected = DesktopDataStore.getProfileKey<String>(PreferenceKeys.PREF_SELECTED_PROVIDER, profileId)
+                val clearSelection = selected != null && removedProviders.any {
+                    ActiveProviderRepository.matchesKey(it, selected)
+                }
+                com.lagradost.cloudstream3.desktop.repo.ProfileExtensionStore.uninstallFromProfile(
+                    profileId = profileId,
                     internalNames = plugins.map { it.internalName },
-                    files = plugins.map { it.file },
+                    filePaths = plugins.map { it.file },
                 )
+                if (clearSelection && DesktopDataStore.getProfileKey<String>(PreferenceKeys.PREF_SELECTED_PROVIDER, profileId) == selected) {
+                    DesktopDataStore.removeProfileKey(PreferenceKeys.PREF_SELECTED_PROVIDER, profileId)
+                }
+                if (DesktopDataStore.activeProfileId == profileId && removedKeys.isNotEmpty()) {
+                    ActiveProviderRepository.setActiveProviders(ActiveProviderRepository.activeProviderKeys.value.filterNot(removedKeys::contains))
+                }
                 for (plugin in plugins) {
-                    com.lagradost.cloudstream3.desktop.repo.ProfileExtensionStore.clearQuarantineForProfile(plugin.file)
+                    com.lagradost.cloudstream3.desktop.repo.ProfileExtensionStore.clearQuarantineForProfile(plugin.file, profileId)
                     if (SandboxedPluginManager.isEnabled()) {
                         runCatching { SandboxedPluginManager.unloadPlugin(plugin.file) }
                     } else {
@@ -691,8 +713,7 @@ class ExtensionsViewModel(
             } finally {
                 refreshInstalled()
                 pluginRepo.incrementSyncGeneration()
-                val uninstalledPaths = plugins.map { it.file.absolutePath }.toSet()
-                updateState { copy(installedPlugins = installedPlugins.filter { it.file.absolutePath !in uninstalledPaths }, isUninstalling = false) }
+                updateState { copy(isUninstalling = false) }
             }
         }
     }

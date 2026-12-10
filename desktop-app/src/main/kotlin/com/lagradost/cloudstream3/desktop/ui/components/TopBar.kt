@@ -33,10 +33,9 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.lagradost.cloudstream3.desktop.profile.Profile
 import com.lagradost.cloudstream3.desktop.profile.ProfileAvatar
-import com.lagradost.cloudstream3.desktop.profile.ProfileManager
 import com.lagradost.cloudstream3.desktop.ui.navigation.Config
+import com.lagradost.cloudstream3.desktop.ui.screens.profile.contract.ProfileUiEvent
 import com.lagradost.cloudstream3.desktop.ui.theme.AppearanceConfig
 import com.lagradost.cloudstream3.desktop.ui.theme.ClockDisplayMode
 import com.lagradost.cloudstream3.desktop.ui.theme.LocalDesktopButtonShapes
@@ -563,26 +562,13 @@ private fun TopBarProfilePill(
     if (!showProfile) return
 
     val showProfileName by AppearanceConfig.topBarShowProfileName.collectAsState()
-    val profiles by ProfileManager.profiles.collectAsState()
-    val activeProfile by ProfileManager.activeProfile.collectAsState()
+    val profileViewModel = rememberProfileViewModel()
+    val profileState by profileViewModel.uiState.collectAsState()
+    val profiles = profileState.profiles
+    val activeProfile = profileState.activeProfile
 
     var showProfileFlyout by remember { mutableStateOf(false) }
-    var pinPromptProfile by remember { mutableStateOf<Profile?>(null) }
-    var enteredPin by remember { mutableStateOf("") }
-    var pinError by remember { mutableStateOf(false) }
-
-    // PIN prompt modal
-    PinCodeDialog(
-        show = pinPromptProfile != null,
-        profile = pinPromptProfile,
-        onDismiss = { pinPromptProfile = null },
-        onVerified = {
-            pinPromptProfile?.let { target ->
-                ProfileManager.switchProfile(target.id, target.pinCode ?: "")
-            }
-            pinPromptProfile = null
-        },
-    )
+    ProfilePinDialogHost(profileViewModel, profileState)
 
     val isLightMode = LocalDesktopTheme.current.isLightMode
     val buttonBg = if (isLightMode) Color.White.copy(alpha = 0.85f) else Color(0xFF1E1E24).copy(alpha = 0.50f)
@@ -737,11 +723,7 @@ private fun TopBarProfilePill(
                             .desktopInteractiveFocus(interactionSource = rowInteractionSource, shape = rowShape)
                             .clickable(interactionSource = rowInteractionSource, indication = null) {
                                 showProfileFlyout = false
-                                if (profile.hasPin) {
-                                    pinPromptProfile = profile
-                                } else {
-                                    ProfileManager.switchProfile(profile.id)
-                                }
+                                profileViewModel.onEvent(ProfileUiEvent.OnSelectProfile(profile.id))
                             },
                     ) {
                         Row(

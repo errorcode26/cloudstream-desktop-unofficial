@@ -38,6 +38,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.lagradost.cloudstream3.desktop.ui.PremiumIcons
+import com.lagradost.cloudstream3.desktop.ui.screens.profile.contract.ProfileUiEvent
 import com.lagradost.cloudstream3.desktop.ui.theme.AppearanceConfig
 import com.lagradost.cloudstream3.desktop.ui.theme.LocalDesktopButtonShapes
 
@@ -499,31 +500,21 @@ fun DockProfileAvatar(
     onOpenCreateProfile: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
-    val activeProfile by com.lagradost.cloudstream3.desktop.profile.ProfileManager.activeProfile.collectAsState()
-    val profiles by com.lagradost.cloudstream3.desktop.profile.ProfileManager.profiles.collectAsState()
+    val profileViewModel = rememberProfileViewModel()
+    val profileState by profileViewModel.uiState.collectAsState()
+    val activeProfile = profileState.activeProfile
+    val profiles = profileState.profiles
     val theme = LocalDesktopTheme.current
     val isLightMode = theme.isLightMode
 
     var showProfileFlyout by remember { mutableStateOf(false) }
-    var pinPromptProfile by remember { mutableStateOf<com.lagradost.cloudstream3.desktop.profile.Profile?>(null) }
 
     val interactionSource = remember { MutableInteractionSource() }
     val isHovered by interactionSource.collectIsHoveredAsState()
     val isFocused by interactionSource.collectIsKeyboardFocusedAsState()
     val isActiveVisual = isHovered || isFocused
 
-    // PIN prompt modal
-    PinCodeDialog(
-        show = pinPromptProfile != null,
-        profile = pinPromptProfile,
-        onDismiss = { pinPromptProfile = null },
-        onVerified = {
-            pinPromptProfile?.let { target ->
-                com.lagradost.cloudstream3.desktop.profile.ProfileManager.switchProfile(target.id, target.pinCode ?: "")
-            }
-            pinPromptProfile = null
-        },
-    )
+    ProfilePinDialogHost(profileViewModel, profileState)
 
     val dockItemShape = LocalDesktopButtonShapes.current.medium
 
@@ -741,11 +732,7 @@ fun DockProfileAvatar(
                             .desktopInteractiveFocus(interactionSource = rowInteractionSource, shape = rowShape)
                             .clickable(interactionSource = rowInteractionSource, indication = null) {
                                 showProfileFlyout = false
-                                if (profile.hasPin) {
-                                    pinPromptProfile = profile
-                                } else {
-                                    com.lagradost.cloudstream3.desktop.profile.ProfileManager.switchProfile(profile.id)
-                                }
+                                profileViewModel.onEvent(ProfileUiEvent.OnSelectProfile(profile.id))
                             },
                     ) {
                         Row(

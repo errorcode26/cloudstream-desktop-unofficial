@@ -63,6 +63,47 @@ class MihonCacheAndUiPersistenceTest {
     }
 
     @Test
+    fun `reader progress follows its opening profile and clear wins over queued saves`() = runBlocking {
+        val oldProfileProvider = DesktopDataStore.activeProfileProvider
+        val activeProfile = AtomicInteger(10)
+        DesktopDataStore.activeProfileProvider = activeProfile::get
+        try {
+            val submitFromFirstProfile = MangaLibraryStore.readerProgressSink()
+            val progress = MangaReadingProgress(
+                sourceId = 1,
+                mangaUrl = "/manga",
+                chapterUrl = "/chapter/1",
+                chapterName = "Chapter 1",
+                pageIndex = 4,
+                totalPages = 8,
+            )
+            activeProfile.set(11)
+            MangaLibraryStore.refreshForActiveProfile()
+            submitFromFirstProfile(progress)
+            MangaLibraryStore.flushReaderProgress()
+
+            assertTrue(MangaLibraryStore.progressMap.value.isEmpty())
+            val submitFromSecondProfile = MangaLibraryStore.readerProgressSink()
+            submitFromSecondProfile(progress.copy(pageIndex = 6))
+            MangaLibraryStore.clearProgress()
+            DesktopDataStore.awaitPendingIo()
+            DesktopDataStore.resetForTesting()
+            DesktopDataStore.init()
+            DesktopDataStore.activeProfileProvider = activeProfile::get
+            MangaLibraryStore.refreshForActiveProfile()
+            assertTrue(MangaLibraryStore.progressMap.value.isEmpty())
+
+            activeProfile.set(10)
+            MangaLibraryStore.refreshForActiveProfile()
+            assertEquals(4, MangaLibraryStore.getProgressForChapter(1, "/manga", "/chapter/1")?.pageIndex)
+        } finally {
+            MangaLibraryStore.flushReaderProgress()
+            DesktopDataStore.awaitPendingIo()
+            DesktopDataStore.activeProfileProvider = oldProfileProvider
+        }
+    }
+
+    @Test
     fun `MihonResponseCache serves quick back-forward navigation without duplicate requests and respects TTL and invalidation`() = runBlocking {
         val nowMs = AtomicLong(100_000L)
         MihonResponseCache.clockMillis = { nowMs.get() }

@@ -196,7 +196,7 @@ fun CloudstreamApp(rootComponent: RootComponent) {
             }
             PlayerPresentation.CoveringEntry -> {
                 // Keep SwingPanel offscreen until the layered native shield holds an opaque copy of the artwork.
-                withTimeoutOrNull(400) {
+                withTimeoutOrNull(600) {
                     returnCoverDrawn?.await()
                     withFrameNanos { }
                 }
@@ -205,9 +205,9 @@ fun CloudstreamApp(rootComponent: RootComponent) {
             PlayerPresentation.Revealing -> {
                 val targetSession = playerSession
                 // Keep DesktopPlayerShield over the HWND while SwingPanel moves onto (0,0) and WebView2 commits an on-screen frame.
-                withTimeoutOrNull(450) {
+                withTimeoutOrNull(550) {
                     snapshotFlow { entryPaintedSession == targetSession }.first { it }
-                    withFrameNanos { }
+                    repeat(2) { withFrameNanos { } }
                 }
                 returnCoverDrawn = null
                 playerPresentation = PlayerPresentation.Visible
