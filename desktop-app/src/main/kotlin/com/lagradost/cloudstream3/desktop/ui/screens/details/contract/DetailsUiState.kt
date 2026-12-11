@@ -5,6 +5,7 @@ import com.lagradost.cloudstream3.ActorData
 import com.lagradost.cloudstream3.LoadResponse
 import com.lagradost.cloudstream3.MainAPI
 import com.lagradost.cloudstream3.SearchResponse
+import com.lagradost.cloudstream3.TvType
 import com.lagradost.cloudstream3.desktop.metadata.RatingSource
 import com.lagradost.cloudstream3.desktop.tracking.MatchResolution
 import com.lagradost.cloudstream3.desktop.tracking.ReleaseBounds
@@ -108,6 +109,7 @@ data class ReviewData(
 data class DetailsUiState(
     val preloadedName: String? = null,
     val response: LoadResponse? = null,
+    val resolvedTvType: TvType? = null,
     val fakeData: LoadResponse? = null,
     val isLoading: Boolean = true,
     val enableDownloadButtons: Boolean = true,

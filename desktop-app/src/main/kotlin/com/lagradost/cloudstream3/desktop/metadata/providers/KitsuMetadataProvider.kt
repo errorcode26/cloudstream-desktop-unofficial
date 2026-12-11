@@ -9,6 +9,7 @@ import com.lagradost.cloudstream3.desktop.metadata.MetadataEnrichmentCallbacks
 import com.lagradost.cloudstream3.desktop.metadata.MetadataEnrichmentContext
 import com.lagradost.cloudstream3.desktop.metadata.MetadataMatch
 import com.lagradost.cloudstream3.desktop.metadata.MetadataProvider
+import com.lagradost.cloudstream3.desktop.metadata.canPromoteSingleEntryAnimeToMovie
 import com.lagradost.cloudstream3.desktop.utils.StringUtils
 import com.lagradost.cloudstream3.utils.AppUtils.tryParseJson
 import com.lagradost.common.logging.AppLogger
@@ -45,6 +46,7 @@ object KitsuMetadataProvider : MetadataProvider {
         @JsonProperty("synopsis") val synopsis: String?,
         @JsonProperty("averageRating") val averageRating: String?,
         @JsonProperty("startDate") val startDate: String?,
+        @JsonProperty("subtype") val subtype: String? = null,
         @JsonProperty("posterImage") val posterImage: KitsuImage?,
         @JsonProperty("coverImage") val coverImage: KitsuImage?,
     )
@@ -176,6 +178,11 @@ object KitsuMetadataProvider : MetadataProvider {
         val isKitsuPrimary = com.lagradost.cloudstream3.desktop.metadata.MetadataConfig.animePrimaryProvider.value == id
 
         withContext(Dispatchers.Main.immediate) {
+            if (rawKitsu?.attributes?.subtype?.equals("movie", ignoreCase = true) == true &&
+                loaded.canPromoteSingleEntryAnimeToMovie(context.rawUrl)
+            ) {
+                loaded.type = TvType.AnimeMovie
+            }
             val kitsuTitles = rawKitsu?.attributes?.titles
             val kitsuCanonical = rawKitsu?.attributes?.canonicalTitle
             val preferredTitle = when (com.lagradost.cloudstream3.desktop.metadata.MetadataConfig.animeTitleLanguage.value) {

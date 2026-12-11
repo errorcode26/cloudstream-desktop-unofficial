@@ -3,20 +3,23 @@ package com.lagradost.cloudstream3.desktop.ui.screens.details
 import com.lagradost.cloudstream3.Episode
 import com.lagradost.cloudstream3.MainAPI
 import com.lagradost.cloudstream3.MovieLoadResponse
+import com.lagradost.cloudstream3.Score
 import com.lagradost.cloudstream3.TvSeriesLoadResponse
 import com.lagradost.cloudstream3.TvType
+import com.lagradost.cloudstream3.desktop.metadata.EpisodeRatingCoordinator
+import com.lagradost.cloudstream3.desktop.metadata.RatingSource
 import com.lagradost.cloudstream3.desktop.ui.screens.details.contract.DetailsUiEffect
 import com.lagradost.cloudstream3.desktop.ui.screens.details.contract.DetailsUiEvent
 import com.lagradost.cloudstream3.desktop.ui.screens.details.contract.DetailsUiState
+import com.lagradost.cloudstream3.desktop.ui.screens.details.contract.EnrichmentPhase
+import com.lagradost.cloudstream3.newAnimeLoadResponse
 import com.lagradost.cloudstream3.newEpisode
 import com.lagradost.cloudstream3.newTvSeriesLoadResponse
-import com.lagradost.cloudstream3.Score
-import com.lagradost.cloudstream3.desktop.metadata.EpisodeRatingCoordinator
-import com.lagradost.cloudstream3.desktop.metadata.RatingSource
 import com.lagradost.common.storage.DesktopDataStore
 import com.lagradost.common.storage.WatchHistory
-import kotlinx.coroutines.launch
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import org.junit.jupiter.api.AfterEach
@@ -337,5 +340,106 @@ class DetailsViewModelTest {
         ).also { activeVm = it }
 
         assertEquals(RatingSource.TMDB, vm.uiState.value.episodeRatingSources[1 to 1])
+    }
+
+    @Test
+    fun `loadDetails holds loading state and buffers updates until FullyEnriched`() = runBlocking {
+        val updates = MutableSharedFlow<EnrichmentUpdate>(extraBufferCapacity = 16)
+        val rawResp = testApi.newAnimeLoadResponse("Anime Movie", "https://details.example.com/anime/1", TvType.Anime)
+        val vm = DetailsViewModel(
+            provider = testApi,
+            url = "https://details.example.com/anime/1",
+            enrichmentFlowProvider = { _, _, _, _, _, _ -> updates },
+            stabilizationTimeoutMs = 5_000L,
+        ).also { activeVm = it }
+
+        vm.onEvent(DetailsUiEvent.OnLoad)
+        kotlinx.coroutines.delay(50)
+
+        updates.emit(EnrichmentUpdate.RawData(rawResp))
+        updates.emit(EnrichmentUpdate.LogoLoaded("https://img.test/logo.png"))
+        updates.emit(EnrichmentUpdate.BackdropLoaded("https://img.test/backdrop.jpg"))
+        rawResp.type = TvType.AnimeMovie
+        updates.emit(
+            EnrichmentUpdate.MetadataLoaded(
+                tagline = "Settled Tagline",
+                status = "RELEASED",
+                studios = listOf("Studio A"),
+                collName = null,
+                collBg = null,
+                seasons = null,
+                episodes = 1,
+                seasonsMetadata = null,
+                lang = "ja",
+                relDate = null,
+                country = "JP",
+                collItems = emptyList(),
+                budget = null,
+                revenue = null,
+                networks = null,
+                year = 2024,
+                duration = 110,
+                tags = null,
+                actors = null,
+            ),
+        )
+        kotlinx.coroutines.delay(50)
+
+        assertTrue(vm.uiState.value.isLoading, "Screen must stay in LOADING while enrichment stabilizes")
+        assertNull(vm.uiState.value.response)
+        assertNull(vm.uiState.value.enrichedLogoUrl)
+
+        updates.emit(EnrichmentUpdate.FullyEnriched)
+        withTimeout(5_000) {
+            vm.uiState.first { !it.isLoading && it.response != null }
+        }
+
+        val finalState = vm.uiState.value
+        assertEquals(TvType.AnimeMovie, finalState.resolvedTvType)
+        assertEquals("https://img.test/logo.png", finalState.enrichedLogoUrl)
+        assertEquals("https://img.test/backdrop.jpg", finalState.enrichedBackdropUrl)
+        assertEquals("Settled Tagline", finalState.enrichedTagline)
+        assertEquals(EnrichmentPhase.Complete, finalState.enrichmentPhase)
+        assertFalse(finalState.isEnriching)
+        assertNull(finalState.selectedSeason)
+    }
+
+    @Test
+    fun `loadDetails reveals buffered state on stabilization deadline when enrichment stalls`() = runBlocking {
+        val updates = MutableSharedFlow<EnrichmentUpdate>(extraBufferCapacity = 16)
+        val rawResp = testApi.newTvSeriesLoadResponse(
+            "Slow Show",
+            "https://details.example.com/slow/1",
+            TvType.TvSeries,
+            listOf(testApi.newEpisode("ep1") { season = 1; episode = 1 }),
+        )
+        val vm = DetailsViewModel(
+            provider = testApi,
+            url = "https://details.example.com/slow/1",
+            enrichmentFlowProvider = { _, _, _, _, _, _ -> updates },
+            stabilizationTimeoutMs = 120L,
+        ).also { activeVm = it }
+
+        vm.onEvent(DetailsUiEvent.OnLoad)
+        kotlinx.coroutines.delay(40)
+        updates.emit(EnrichmentUpdate.RawData(rawResp))
+        updates.emit(EnrichmentUpdate.LogoLoaded("https://img.test/early-logo.png"))
+
+        withTimeout(5_000) {
+            vm.uiState.first { !it.isLoading && it.response != null }
+        }
+        assertTrue(vm.uiState.value.isEnriching)
+        assertEquals("https://img.test/early-logo.png", vm.uiState.value.enrichedLogoUrl)
+
+        updates.emit(EnrichmentUpdate.RatingsLoaded(tmdb = 8.7))
+        kotlinx.coroutines.delay(40)
+        assertNull(vm.uiState.value.enrichedTmdbRating, "Late updates remain buffered until FullyEnriched")
+
+        updates.emit(EnrichmentUpdate.FullyEnriched)
+        withTimeout(5_000) {
+            vm.uiState.first { !it.isEnriching }
+        }
+        assertEquals(8.7, vm.uiState.value.enrichedTmdbRating)
+        Unit
     }
 }

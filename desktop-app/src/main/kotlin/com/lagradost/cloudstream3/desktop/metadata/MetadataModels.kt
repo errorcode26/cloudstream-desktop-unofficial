@@ -3,10 +3,15 @@ package com.lagradost.cloudstream3.desktop.metadata
 import com.lagradost.cloudstream3.ActorData
 import com.lagradost.cloudstream3.AnimeLoadResponse
 import com.lagradost.cloudstream3.Episode
+import com.lagradost.cloudstream3.LiveStreamLoadResponse
 import com.lagradost.cloudstream3.LoadResponse
+import com.lagradost.cloudstream3.MovieLoadResponse
 import com.lagradost.cloudstream3.Score
 import com.lagradost.cloudstream3.SearchResponse
+import com.lagradost.cloudstream3.TorrentLoadResponse
+import com.lagradost.cloudstream3.TvSeriesLoadResponse
 import com.lagradost.cloudstream3.TvType
+import com.lagradost.cloudstream3.isMovieType
 import com.lagradost.cloudstream3.desktop.ui.screens.details.contract.ReviewData
 import com.lagradost.cloudstream3.desktop.ui.screens.details.contract.SeasonMetadata
 import com.lagradost.cloudstream3.desktop.ui.screens.details.contract.TrailerData
@@ -120,6 +125,61 @@ fun LoadResponse.isAnimeMedia(): Boolean =
         type == TvType.AnimeMovie ||
         type == TvType.OVA ||
         tags?.any { it.equals("anime", ignoreCase = true) } == true
+
+private val SERIES_TITLE_TOKEN_REGEX =
+    Regex("""(?i)\b(?:season|series|s\d{1,2}|episodes?|complete|all-episodes|web-series|tv-series)\b""")
+private val SERIES_URL_TOKEN_REGEX =
+    Regex("""(?i)\b(?:season|series|s\d{1,2}|episodes?|all-episodes|web-series|tv-series)\b""")
+private val SERIES_TYPE_JSON_REGEX =
+    Regex("""(?i)["']type["']\s*:\s*["'](?:tv|series|show)["']""")
+private val TITLE_SEASON_REGEXES = listOf(
+    Regex("""(?i)\b(?:season|series)\b\s*(\d+)"""),
+    Regex("""(?i)\bs(\d{1,2})\b"""),
+    Regex("""(?i)\bs(\d{1,2})e\d+"""),
+)
+
+fun LoadResponse.extractTitleSeason(): Int? =
+    TITLE_SEASON_REGEXES.firstNotNullOfOrNull { regex ->
+        regex.find(name)?.groupValues?.get(1)?.toIntOrNull()
+    }
+
+fun LoadResponse.hasSeriesIndicator(rawUrl: String? = null): Boolean {
+    val cleanUrl = rawUrl?.removePrefix("dummy_").orEmpty()
+    return extractTitleSeason() != null ||
+        SERIES_TITLE_TOKEN_REGEX.containsMatchIn(name) ||
+        (cleanUrl.isNotBlank() && SERIES_URL_TOKEN_REGEX.containsMatchIn(cleanUrl)) ||
+        (cleanUrl.isNotBlank() && SERIES_TYPE_JSON_REGEX.containsMatchIn(cleanUrl)) ||
+        SERIES_TYPE_JSON_REGEX.containsMatchIn(url)
+}
+
+fun LoadResponse.maxEpisodesPerBucket(): Int = when (this) {
+    is TvSeriesLoadResponse -> episodes.size
+    is AnimeLoadResponse -> episodes.values.maxOfOrNull { it.size } ?: 0
+    else -> 0
+}
+
+fun LoadResponse.canPromoteSingleEntryAnimeToMovie(rawUrl: String? = null): Boolean =
+    type == TvType.Anime &&
+        maxEpisodesPerBucket() <= 1 &&
+        !hasSeriesIndicator(rawUrl)
+
+fun LoadResponse.isMovieResponse(typeOverride: TvType? = null): Boolean {
+    val effectiveType = typeOverride ?: type
+    return when (this) {
+        is MovieLoadResponse,
+        is TorrentLoadResponse,
+        is LiveStreamLoadResponse -> true
+        is TvSeriesLoadResponse -> effectiveType.isMovieType() && episodes.size <= 1
+        is AnimeLoadResponse -> effectiveType.isMovieType() && episodes.values.all { it.size <= 1 }
+        else -> effectiveType.isMovieType()
+    }
+}
+
+fun LoadResponse.hasDistinctMultipleSeasons(): Boolean = when (this) {
+    is TvSeriesLoadResponse -> episodes.mapNotNull { it.season }.distinct().size > 1
+    is AnimeLoadResponse -> episodes.values.flatten().mapNotNull { it.season }.distinct().size > 1
+    else -> false
+}
 
 enum class RatingSource {
     IMDB,

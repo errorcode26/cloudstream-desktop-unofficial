@@ -5,6 +5,8 @@ import com.lagradost.cloudstream3.DubStatus
 import com.lagradost.cloudstream3.Episode
 import com.lagradost.cloudstream3.LoadResponse
 import com.lagradost.cloudstream3.TvSeriesLoadResponse
+import com.lagradost.cloudstream3.TvType
+import com.lagradost.cloudstream3.desktop.metadata.isMovieResponse
 import com.lagradost.cloudstream3.desktop.player.LanguagePriorityHelper
 import com.lagradost.common.storage.WatchHistory
 import com.lagradost.player.impl.PlayerLinkHandler
@@ -17,6 +19,30 @@ object EpisodeSectionState {
         } else {
             emptyList()
         }
+    }
+
+    fun resolvePrimaryEpisodes(
+        data: LoadResponse,
+        latestHistory: WatchHistory? = null,
+        resolvedTvType: TvType? = null,
+    ): List<Episode> {
+        val raw = when (data) {
+            is TvSeriesLoadResponse -> data.episodes
+            is AnimeLoadResponse -> {
+                if (data.isMovieResponse(resolvedTvType)) {
+                    val dubs = resolveDubStatuses(data)
+                    val preferredDub = resolveInitialDub(data, latestHistory, dubs)
+                    preferredDub?.let { data.episodes[it] }.orEmpty()
+                } else {
+                    data.episodes.values.flatten()
+                }
+            }
+            else -> emptyList()
+        }
+        return raw.sortedWith(
+            compareBy<Episode> { it.season ?: 1 }
+                .thenBy { it.episode ?: 1 },
+        )
     }
 
     fun resolveInitialDub(data: LoadResponse, latestHistory: WatchHistory?, dubStatuses: List<DubStatus>): DubStatus? {

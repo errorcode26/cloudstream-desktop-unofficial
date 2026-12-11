@@ -91,9 +91,7 @@ object MetadataPipeline {
             com.lagradost.cloudstream3.desktop.utils.ArchivePackFilter.sanitizeLoadResponse(loaded)
 
             // 1. Season adjustment from title if all episodes default to null or 1
-            val titleSeason = Regex("""(?i)\b(?:season|series)\b\s*(\d+)""").find(loaded.name)?.groupValues?.get(1)?.toIntOrNull()
-                ?: Regex("""(?i)\bs(\d{1,2})\b""").find(loaded.name)?.groupValues?.get(1)?.toIntOrNull()
-                ?: Regex("""(?i)\bs(\d{1,2})e\d+""").find(loaded.name)?.groupValues?.get(1)?.toIntOrNull()
+            val titleSeason = loaded.extractTitleSeason()
 
             val allEpisodes = when (loaded) {
                 is com.lagradost.cloudstream3.TvSeriesLoadResponse -> loaded.episodes
@@ -136,13 +134,11 @@ object MetadataPipeline {
                 } catch (e: Exception) { AppLogger.d("MetadataPipeline", "Year extraction from path segment skipped: ${e.message}") }
             }
 
-            // Ground-Truth Type Disambiguation: If loaded has multiple episodes, series response, or season/series tokens, enforce TvSeries
-            val hasSeriesPattern = Regex("""(?i)\b(?:season|series|s\d{1,2}|episodes?|complete|all-episodes|web-series|tv-series)\b""").containsMatchIn(loaded.name) ||
-                Regex("""(?i)\b(?:season|series|s\d{1,2}|episodes?|all-episodes|web-series|tv-series)\b""").containsMatchIn(urlClean) ||
-                Regex("""(?i)["']type["']\s*:\s*["'](?:tv|series|show)["']""").containsMatchIn(urlClean) ||
-                Regex("""(?i)["']type["']\s*:\s*["'](?:tv|series|show)["']""").containsMatchIn(loaded.url)
+            // Preserve multi-dub anime movies (1 Sub + 1 Dub) by checking max episodes per bucket rather than flattened size.
+            val hasSeriesPattern = loaded.hasSeriesIndicator(urlClean)
+            val maxEpisodesInBucket = loaded.maxEpisodesPerBucket()
             val isMovie = loaded.type == com.lagradost.cloudstream3.TvType.Movie || loaded.type == com.lagradost.cloudstream3.TvType.AnimeMovie
-            if (isMovie && (allEpisodes.size > 1 || titleSeason != null || hasSeriesPattern)) {
+            if (isMovie && (maxEpisodesInBucket > 1 || hasSeriesPattern)) {
                 loaded.type = if (loaded.type == com.lagradost.cloudstream3.TvType.AnimeMovie) com.lagradost.cloudstream3.TvType.Anime else com.lagradost.cloudstream3.TvType.TvSeries
             }
 
@@ -223,8 +219,10 @@ object MetadataPipeline {
                 ),
             )
 
+            val allowAnimeMovieFallback = loaded.canPromoteSingleEntryAnimeToMovie(urlClean)
+
             // 3. Resolve Media Identity (Stage 1 Resolvers with Canonical Identity Caching & Cross-Provider ID Aggregation)
-            val identityKey = "${cleanName.lowercase().trim()}_${loaded.year}_${loaded.type}_${directAnilistId}_${directMalId}_${directTmdbId}_${effectiveDirectImdbId}"
+            val identityKey = "${cleanName.lowercase().trim()}_${loaded.year}_${loaded.type}_${directAnilistId}_${directMalId}_${directTmdbId}_${effectiveDirectImdbId}_single=$allowAnimeMovieFallback"
             var activeMatch: MetadataMatch? = identityCache.getIfValid(identityKey)
 
             if (activeMatch == null) {
@@ -240,7 +238,17 @@ object MetadataPipeline {
                             val asyncList = sortedResolvers.map { resolver ->
                                 resolver to async(Dispatchers.IO) {
                                     try {
-                                        resolver.resolve(loaded.name, loaded.year, loaded.type, urlClean)
+                                        if (resolver === AniListMetadataProvider && allowAnimeMovieFallback) {
+                                            AniListMetadataProvider.resolve(
+                                                title = loaded.name,
+                                                year = loaded.year,
+                                                type = loaded.type,
+                                                rawUrl = urlClean,
+                                                allowAnimeMovieFallback = true,
+                                            )
+                                        } else {
+                                            resolver.resolve(loaded.name, loaded.year, loaded.type, urlClean)
+                                        }
                                     } catch (e: CancellationException) {
                                         throw e
                                     } catch (e: Exception) {

@@ -106,9 +106,9 @@ class HeroRepositoryImpl : HeroRepository {
                     Regex("""(?i)\b(?:season|series|s\d{1,2}|episodes?|all-episodes|web-series|tv-series)\b""").containsMatchIn(item.url) ||
                     Regex("""(?i)["']type["']\s*:\s*["'](?:tv|series|show)["']""").containsMatchIn(item.url)
                 val itemType = item.type
-                val isAnime = itemType == com.lagradost.cloudstream3.TvType.Anime || itemType == com.lagradost.cloudstream3.TvType.AnimeMovie
                 val actualType = when {
-                    isAnime -> com.lagradost.cloudstream3.TvType.Anime
+                    itemType == com.lagradost.cloudstream3.TvType.AnimeMovie -> com.lagradost.cloudstream3.TvType.AnimeMovie
+                    itemType == com.lagradost.cloudstream3.TvType.Anime -> com.lagradost.cloudstream3.TvType.Anime
                     isSeriesPattern -> com.lagradost.cloudstream3.TvType.TvSeries
                     itemType != null && itemType != com.lagradost.cloudstream3.TvType.Movie -> itemType
                     else -> com.lagradost.cloudstream3.TvType.Movie

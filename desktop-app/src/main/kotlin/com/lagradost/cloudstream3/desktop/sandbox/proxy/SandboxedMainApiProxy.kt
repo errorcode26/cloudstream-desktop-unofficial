@@ -127,7 +127,8 @@ class SandboxedMainApiProxy(
                 when {
                     typed.json.has("episodes") && typed.json.get("episodes").isObject -> com.lagradost.cloudstream3.AnimeLoadResponse::class.java
                     typed.json.has("episodes") && typed.json.get("episodes").isArray -> com.lagradost.cloudstream3.TvSeriesLoadResponse::class.java
-                    tvType == TvType.Anime || tvType == TvType.AnimeMovie || tvType == TvType.OVA -> com.lagradost.cloudstream3.AnimeLoadResponse::class.java
+                    tvType == TvType.AnimeMovie -> com.lagradost.cloudstream3.MovieLoadResponse::class.java
+                    tvType == TvType.Anime || tvType == TvType.OVA -> com.lagradost.cloudstream3.AnimeLoadResponse::class.java
                     tvType == TvType.TvSeries -> com.lagradost.cloudstream3.TvSeriesLoadResponse::class.java
                     tvType == TvType.Torrent -> com.lagradost.cloudstream3.TorrentLoadResponse::class.java
                     tvType == TvType.Live -> com.lagradost.cloudstream3.LiveStreamLoadResponse::class.java

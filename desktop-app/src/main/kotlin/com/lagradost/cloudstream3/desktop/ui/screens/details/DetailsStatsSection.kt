@@ -29,6 +29,7 @@ import com.lagradost.cloudstream3.AnimeLoadResponse
 import com.lagradost.cloudstream3.LoadResponse
 import com.lagradost.cloudstream3.TvSeriesLoadResponse
 import com.lagradost.cloudstream3.desktop.metadata.MetadataConfig
+import com.lagradost.cloudstream3.desktop.metadata.isMovieResponse
 import com.lagradost.cloudstream3.desktop.ui.components.collectIsKeyboardFocusedAsState
 import com.lagradost.cloudstream3.desktop.ui.components.desktopInteractiveFocus
 import com.lagradost.cloudstream3.desktop.ui.screens.details.contract.DetailsUiState
@@ -110,12 +111,7 @@ fun DetailsStatsSection(
         null
     }
 
-    val isTv = data.type == com.lagradost.cloudstream3.TvType.TvSeries ||
-        data.type == com.lagradost.cloudstream3.TvType.Anime ||
-        data.type == com.lagradost.cloudstream3.TvType.AsianDrama ||
-        data.type == com.lagradost.cloudstream3.TvType.Cartoon ||
-        data is TvSeriesLoadResponse ||
-        data is AnimeLoadResponse
+    val isTv = !data.isMovieResponse(uiState?.resolvedTvType)
 
     val detailRows = remember(data, uiState, budget, revenue, country, lang, relDate, status, cert, runtimeStr, seasons, episodes, isTv) {
         val list = mutableListOf<Pair<String, String>>()

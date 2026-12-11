@@ -13,9 +13,11 @@ import com.lagradost.cloudstream3.desktop.metadata.MetadataEnrichmentCallbacks
 import com.lagradost.cloudstream3.desktop.metadata.MetadataEnrichmentContext
 import com.lagradost.cloudstream3.desktop.metadata.MetadataMatch
 import com.lagradost.cloudstream3.desktop.metadata.MetadataProvider
+import com.lagradost.cloudstream3.desktop.metadata.canPromoteSingleEntryAnimeToMovie
 import com.lagradost.cloudstream3.desktop.ui.screens.details.contract.TrailerData
 import com.lagradost.cloudstream3.desktop.utils.StringUtils
 import com.lagradost.cloudstream3.desktop.utils.TitleUtils
+import com.lagradost.cloudstream3.isMovieType
 import com.lagradost.cloudstream3.newEpisode
 import com.lagradost.cloudstream3.utils.AppUtils.toJson
 import com.lagradost.cloudstream3.utils.AppUtils.tryParseJson
@@ -162,6 +164,14 @@ object AniListMetadataProvider : MetadataProvider {
         year: Int?,
         type: TvType,
         rawUrl: String?,
+    ): MetadataMatch? = resolve(title, year, type, rawUrl, allowAnimeMovieFallback = false)
+
+    internal suspend fun resolve(
+        title: String,
+        year: Int?,
+        type: TvType,
+        rawUrl: String?,
+        allowAnimeMovieFallback: Boolean,
     ): MetadataMatch? {
         val (cleanName, titleYear) = TitleUtils.cleanProviderTitle(title)
         val targetYear = year ?: titleYear
@@ -238,6 +248,7 @@ object AniListMetadataProvider : MetadataProvider {
                     candidateYear = media.seasonYear,
                     candidateFormat = media.format,
                     requestedType = type,
+                    allowAnimeMovieFallback = allowAnimeMovieFallback,
                 ) ?: continue
 
                 if (score > bestScore) {
@@ -271,12 +282,17 @@ object AniListMetadataProvider : MetadataProvider {
         }
     }
 
-    internal fun isFormatCompatible(candidateFormat: String?, requestedType: TvType): Boolean {
+    internal fun isFormatCompatible(
+        candidateFormat: String?,
+        requestedType: TvType,
+        allowAnimeMovieFallback: Boolean = false,
+    ): Boolean {
         val fmt = candidateFormat?.uppercase()?.trim() ?: return true
         return when (requestedType) {
             TvType.AnimeMovie -> fmt == "MOVIE" || fmt == "OVA" || fmt == "SPECIAL"
             TvType.OVA -> fmt in setOf("OVA", "SPECIAL", "ONA")
-            TvType.Anime, TvType.TvSeries, TvType.Cartoon, TvType.AsianDrama -> fmt != "MOVIE"
+            TvType.Anime -> allowAnimeMovieFallback || fmt != "MOVIE"
+            TvType.TvSeries, TvType.Cartoon, TvType.AsianDrama -> fmt != "MOVIE"
             else -> true
         }
     }
@@ -288,9 +304,11 @@ object AniListMetadataProvider : MetadataProvider {
         candidateYear: Int?,
         candidateFormat: String?,
         requestedType: TvType,
+        allowAnimeMovieFallback: Boolean = false,
     ): Double? {
-        if (!isFormatCompatible(candidateFormat, requestedType)) return null
-        val isTv = requestedType != TvType.AnimeMovie
+        if (!isFormatCompatible(candidateFormat, requestedType, allowAnimeMovieFallback)) return null
+        val isMovieCandidate = candidateFormat?.uppercase()?.trim() == "MOVIE"
+        val isTv = requestedType != TvType.AnimeMovie && !(allowAnimeMovieFallback && isMovieCandidate)
         if (canonicalYear != null && candidateYear != null) {
             val maxDiff = if (isTv) 1 else 2
             if (kotlin.math.abs(candidateYear - canonicalYear) > maxDiff) return null
@@ -313,7 +331,8 @@ object AniListMetadataProvider : MetadataProvider {
                 best = sim
             }
         }
-        return best.takeIf { it >= 0.75 }
+        val passed = best.takeIf { it >= 0.75 } ?: return null
+        return if (requestedType == TvType.Anime && isMovieCandidate) passed - 0.02 else passed
     }
 
     override suspend fun enrich(
@@ -324,7 +343,13 @@ object AniListMetadataProvider : MetadataProvider {
     ): Boolean {
         val anilistId = context.directAnilistId
             ?: match?.anilistId
-            ?: resolve(loaded.name, loaded.year, loaded.type, context.rawUrl)?.anilistId
+            ?: resolve(
+                loaded.name,
+                loaded.year,
+                loaded.type,
+                context.rawUrl,
+                allowAnimeMovieFallback = loaded.canPromoteSingleEntryAnimeToMovie(context.rawUrl),
+            )?.anilistId
             ?: return false
 
         val query = """
@@ -421,6 +446,12 @@ object AniListMetadataProvider : MetadataProvider {
             val media = parsed?.data?.media ?: return false
 
             withContext(Dispatchers.Main.immediate) {
+                if (media.format?.equals("MOVIE", ignoreCase = true) == true &&
+                    loaded.canPromoteSingleEntryAnimeToMovie(context.rawUrl)
+                ) {
+                    loaded.type = TvType.AnimeMovie
+                }
+
                 // Apply preferred anime title
                 val preferredTitle = when (com.lagradost.cloudstream3.desktop.metadata.MetadataConfig.animeTitleLanguage.value) {
                     "english" -> media.title?.english ?: loaded.name.takeIf { it.isNotBlank() } ?: media.title?.userPreferred ?: media.title?.romaji
@@ -522,7 +553,7 @@ object AniListMetadataProvider : MetadataProvider {
 
                 // Synthesize upcoming simulcast episode if nextAiringEpisode is available (if enabled)
                 val nextEp = media.nextAiringEpisode
-                if (com.lagradost.cloudstream3.desktop.metadata.MetadataConfig.animeSimulcast.value && nextEp != null && nextEp.episode != null && nextEp.airingAt != null) {
+                if (com.lagradost.cloudstream3.desktop.metadata.MetadataConfig.animeSimulcast.value && !loaded.type.isMovieType() && nextEp != null && nextEp.episode != null && nextEp.airingAt != null) {
                     val airEpochMs = nextEp.airingAt * 1000L
                     val dateIso = java.time.Instant.ofEpochMilli(airEpochMs).toString().substringBefore("T")
                     if (loaded is AnimeLoadResponse) {

@@ -56,6 +56,7 @@ import com.lagradost.cloudstream3.desktop.ui.components.WindowControlsPill
 import com.lagradost.cloudstream3.desktop.ui.components.desktopLazyColumnBoundaryScroll
 import com.lagradost.cloudstream3.desktop.ui.components.handleEscapeKey
 import com.lagradost.cloudstream3.desktop.ui.components.rememberDesktopVerticalBringIntoViewSpec
+import com.lagradost.cloudstream3.desktop.metadata.isMovieResponse
 import com.lagradost.cloudstream3.desktop.ui.navigation.Config
 import com.lagradost.cloudstream3.desktop.ui.screens.details.*
 import com.lagradost.cloudstream3.desktop.ui.screens.details.contract.DetailsUiEffect
@@ -187,13 +188,15 @@ fun ComposeDetailsScreen(
             val currentStage = remember(isLoading, response, fetchFailed) {
                 when {
                     fetchFailed && response == null -> com.lagradost.cloudstream3.desktop.ui.components.ScreenStage.ERROR
-                    response != null -> com.lagradost.cloudstream3.desktop.ui.components.ScreenStage.CONTENT
                     isLoading -> com.lagradost.cloudstream3.desktop.ui.components.ScreenStage.LOADING
+                    response != null -> com.lagradost.cloudstream3.desktop.ui.components.ScreenStage.CONTENT
                     else -> com.lagradost.cloudstream3.desktop.ui.components.ScreenStage.ERROR
                 }
             }
             val latestHistory = remember(showHistory) { showHistory.values.maxByOrNull { it.updateTime } }
-            val movieLike = remember(activeData) { activeData?.let(::resolveIsMovieLike) == true }
+            val movieLike = remember(activeData, uiState.resolvedTvType) {
+                activeData?.let { resolveIsMovieLike(it, uiState.resolvedTvType) } == true
+            }
             val availableSeasons = remember(activeData) { activeData?.let(::resolveAvailableSeasons).orEmpty() }
             val currentSeason = resolveCurrentSeason(availableSeasons, uiState.selectedSeason, latestHistory)
             Box(
@@ -517,6 +520,8 @@ private fun DetailsContent(
                 data = data,
                 provider = provider,
                 latestHistory = latestHistory,
+                isMovieLike = isMovieLike,
+                resolvedTvType = uiState?.resolvedTvType,
                 onPlay = onPlay,
             )
         }
@@ -528,6 +533,7 @@ private fun DetailsContent(
                     data = data,
                     provider = provider,
                     latestHistory = latestHistory,
+                    resolvedTvType = uiState?.resolvedTvType,
                     onDownload = onDownload,
                 )
             }
@@ -675,8 +681,7 @@ private fun DetailsContent(
                             item(key = "Info") {
                                 BoxWithConstraints(modifier = Modifier.animateItem().fillMaxWidth()) {
                                     val hPadding = if (maxWidth < 1100.dp) 24.dp else 64.dp
-                                    val isMovie = data.type == TvType.Movie || data.type == TvType.AnimeMovie
-                                    val sectionTitle = if (isMovie) "Movie Details" else "Show Details"
+                                    val sectionTitle = if (isMovieLike) "Movie Details" else "Show Details"
                                     Column(modifier = Modifier.fillMaxWidth().padding(top = 48.dp)) {
                                         Text(
                                             sectionTitle,
@@ -899,12 +904,10 @@ private fun DetailsContent(
     }
 }
 
-private fun resolveIsMovieLike(data: LoadResponse): Boolean =
-    data is com.lagradost.cloudstream3.MovieLoadResponse ||
-        data is com.lagradost.cloudstream3.TorrentLoadResponse ||
-        data is com.lagradost.cloudstream3.LiveStreamLoadResponse ||
-        (data is com.lagradost.cloudstream3.TvSeriesLoadResponse && data.episodes.size == 1 && data.type == com.lagradost.cloudstream3.TvType.Movie) ||
-        (data is com.lagradost.cloudstream3.AnimeLoadResponse && data.episodes.values.sumOf { it.size } == 1 && data.type == com.lagradost.cloudstream3.TvType.AnimeMovie)
+private fun resolveIsMovieLike(
+    data: LoadResponse,
+    resolvedTvType: TvType? = null,
+): Boolean = data.isMovieResponse(resolvedTvType)
 
 private fun resolveAvailableSeasons(data: LoadResponse): List<Int> {
     val rawList = when (data) {

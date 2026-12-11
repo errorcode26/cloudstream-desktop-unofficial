@@ -6,6 +6,7 @@ import com.lagradost.cloudstream3.LoadResponse
 import com.lagradost.cloudstream3.TvType
 import com.lagradost.cloudstream3.desktop.di.AppContainerHolder
 import com.lagradost.cloudstream3.desktop.domain.player.interactor.SavePlaybackProgress
+import com.lagradost.cloudstream3.desktop.metadata.isMovieResponse
 import com.lagradost.cloudstream3.desktop.player.PlaybackCompletionGuard
 import com.lagradost.cloudstream3.desktop.player.PlayerConfig
 import com.lagradost.cloudstream3.desktop.player.QualityDataHelper
@@ -771,12 +772,8 @@ class EmbeddedPlayerViewModel(
     private fun isMovieLaunch(data: VideoLaunchData): Boolean {
         val resp = data.loadResponse
         return when {
-            resp is com.lagradost.cloudstream3.MovieLoadResponse -> true
-            resp?.type == com.lagradost.cloudstream3.TvType.Movie ||
-                resp?.type == com.lagradost.cloudstream3.TvType.AnimeMovie -> true
-            resp is com.lagradost.cloudstream3.TvSeriesLoadResponse ||
-                resp is com.lagradost.cloudstream3.AnimeLoadResponse ||
-                data.episodes.size > 1 -> false
+            resp != null -> resp.isMovieResponse()
+            data.episodes.size > 1 -> false
             else -> data.history.episode == null
         }
     }

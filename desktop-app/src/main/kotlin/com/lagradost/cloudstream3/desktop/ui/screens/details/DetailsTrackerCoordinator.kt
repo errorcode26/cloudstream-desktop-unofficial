@@ -7,6 +7,7 @@ import com.lagradost.cloudstream3.MainAPI
 import com.lagradost.cloudstream3.TvSeriesLoadResponse
 import com.lagradost.cloudstream3.TvType
 import com.lagradost.cloudstream3.desktop.domain.tracking.repository.TrackingRepository
+import com.lagradost.cloudstream3.desktop.metadata.hasDistinctMultipleSeasons
 import com.lagradost.cloudstream3.desktop.tracking.BindMode
 import com.lagradost.cloudstream3.desktop.tracking.EpisodeSyncCheck
 import com.lagradost.cloudstream3.desktop.tracking.GuardDecision
@@ -186,11 +187,7 @@ class DetailsTrackerCoordinator(
 
         val hasMultiSeasons = (state.enrichedSeasonsCount ?: 0) > 1 ||
             state.enrichedSeasonsMetadata.size > 1 ||
-            when (resp) {
-                is TvSeriesLoadResponse -> resp.episodes.mapNotNull { it.season }.distinct().size > 1
-                is AnimeLoadResponse -> resp.episodes.keys.size > 1
-                else -> false
-            }
+            resp?.hasDistinctMultipleSeasons() == true
 
         val providersToRefresh = if (targetProviderId != null) {
             listOfNotNull(registry.get(targetProviderId))

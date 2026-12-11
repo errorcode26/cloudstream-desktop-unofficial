@@ -3,6 +3,7 @@ package com.lagradost.cloudstream3.desktop.ui.screens.details
 import com.fasterxml.jackson.core.type.TypeReference
 import com.lagradost.cloudstream3.*
 import com.lagradost.cloudstream3.desktop.domain.history.interactor.RemoveWatchHistory
+import com.lagradost.cloudstream3.desktop.metadata.isMovieResponse
 import com.lagradost.common.logging.AppLogger
 import com.lagradost.common.storage.DesktopDataStore
 import com.lagradost.common.storage.WatchHistory
@@ -138,7 +139,7 @@ internal object DetailsWatchCoordinator {
             } else {
                 null
             }
-        val isMovie = data is MovieLoadResponse
+        val isMovie = data.isMovieResponse()
         return WatchHistory(
             parentId = parentId,
             showName = data.name,
@@ -173,22 +174,14 @@ internal object DetailsWatchCoordinator {
         watchHistory: Map<String, WatchHistory>,
         targetEpisodeId: String? = null,
     ): Episode? {
-        val allEpisodes = when (resp) {
-            is TvSeriesLoadResponse -> resp.episodes
-            is AnimeLoadResponse -> resp.episodes.values.flatten()
-            else -> emptyList()
-        }
-        val sortedEpisodes = allEpisodes.sortedWith(
-            compareBy<Episode> { it.season ?: 1 }
-                .thenBy { it.episode ?: 1 },
-        )
+        val latestHistory = watchHistory.values.maxByOrNull { it.updateTime }
+        val sortedEpisodes = EpisodeSectionState.resolvePrimaryEpisodes(resp, latestHistory)
 
         if (targetEpisodeId != null) {
             val matchedEp = sortedEpisodes.find { it.data == targetEpisodeId }
             if (matchedEp != null) return matchedEp
         }
 
-        val latestHistory = watchHistory.values.maxByOrNull { it.updateTime }
         val isLatestCompleted = latestHistory != null && latestHistory.duration > 0 &&
             PlayerLinkHandler.isCompleted(latestHistory.position, latestHistory.duration)
 
@@ -298,7 +291,7 @@ internal object DetailsWatchCoordinator {
 
         val saved = candidateParentIds.firstNotNullOfOrNull { DesktopDataStore.getEpisodeWatched(it, ep.data) }
         val dur = if (saved != null && saved.duration > 0L) saved.duration else 60L
-        val isMovie = data is MovieLoadResponse
+        val isMovie = data.isMovieResponse()
         val history = WatchHistory(
             parentId = currentParentId,
             showName = data.name,
@@ -386,7 +379,7 @@ internal object DetailsWatchCoordinator {
                     DesktopDataStore.getEpisodeWatched(it, ep.data)
                 }
                 val dur = if (saved != null && saved.duration > 0L) saved.duration else 60L
-                val isMovie = data is MovieLoadResponse
+                val isMovie = data.isMovieResponse()
                 historiesToSave.add(
                     WatchHistory(
                         parentId = currentParentId,
@@ -463,7 +456,7 @@ internal object DetailsWatchCoordinator {
                 val backup = backupSeasonHistory[ep.data]
                 if (backup != null) {
                     val dur = if (backup.duration > 0L) backup.duration else 60L
-                    val isMovie = data is MovieLoadResponse
+                    val isMovie = data.isMovieResponse()
                     historiesToRestore.add(
                         WatchHistory(
                             parentId = currentParentId,

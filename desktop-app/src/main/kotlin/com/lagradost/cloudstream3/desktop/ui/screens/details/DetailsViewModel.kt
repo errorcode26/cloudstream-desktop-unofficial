@@ -12,7 +12,9 @@ import com.lagradost.cloudstream3.desktop.domain.tracking.repository.TrackingRep
 import com.lagradost.cloudstream3.desktop.metadata.EpisodeRatingCoordinator
 import com.lagradost.cloudstream3.desktop.metadata.MetadataConfig
 import com.lagradost.cloudstream3.desktop.metadata.RatingSource
+import com.lagradost.cloudstream3.desktop.metadata.hasDistinctMultipleSeasons
 import com.lagradost.cloudstream3.desktop.metadata.isAnimeMedia
+import com.lagradost.cloudstream3.desktop.metadata.isMovieResponse
 import com.lagradost.cloudstream3.desktop.metadata.mergeEpisodeRatingSources
 import com.lagradost.cloudstream3.desktop.metadata.providers.ImdbMetadataProvider
 import com.lagradost.cloudstream3.desktop.ui.base.BaseMviViewModel
@@ -32,6 +34,7 @@ import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.onSubscription
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.withLock
 
 class DetailsViewModel(
     val provider: MainAPI,
@@ -53,6 +56,9 @@ class DetailsViewModel(
     private val trackerSyncEngine: com.lagradost.cloudstream3.desktop.tracking.TrackerSyncEngine? = runCatching {
         AppContainerHolder.container.trackerSyncEngine
     }.getOrNull(),
+    private val enrichmentFlowProvider: (MainAPI, String, String?, String?, String?, com.lagradost.cloudstream3.desktop.metadata.CanonicalMediaSeed?) -> kotlinx.coroutines.flow.Flow<EnrichmentUpdate> =
+        { p, u, n, pos, bg, seed -> GetEnrichedDetailsUseCase(p, u, n, pos, bg, seed) },
+    private val stabilizationTimeoutMs: Long = 2_500L,
 ) : BaseMviViewModel<DetailsUiState, DetailsUiEvent, DetailsUiEffect>(
     initialState = cachedUiState?.copy(
         fetchFailed = false,
@@ -112,6 +118,8 @@ class DetailsViewModel(
 
     @Volatile
     private var hasUserToggledRightColumnPin = false
+
+    private var loadJob: Job? = null
 
     private val fetchedEpisodeSeasons = java.util.concurrent.ConcurrentHashMap.newKeySet<Int>()
 
@@ -284,9 +292,145 @@ class DetailsViewModel(
         loadDetails()
     }
 
+    private data class StagedEnrichmentBuffer(
+        val response: LoadResponse? = null,
+        val logoUrl: String? = null,
+        val backdropUrl: String? = null,
+        val screenshots: List<String>? = null,
+        val actors: List<ActorData>? = null,
+        val trailers: List<com.lagradost.cloudstream3.desktop.ui.screens.details.contract.TrailerData>? = null,
+        val reviews: List<com.lagradost.cloudstream3.desktop.ui.screens.details.contract.ReviewData>? = null,
+        val thumbnailBumps: Int = 0,
+        val episodeRatingSources: Map<Pair<Int, Int>, RatingSource> = emptyMap(),
+        val imdbRating: Double? = null,
+        val tmdbRating: Double? = null,
+        val aniListRating: Double? = null,
+        val tmdbId: Int? = null,
+        val imdbId: String? = null,
+        val aniListId: Int? = null,
+        val malId: Int? = null,
+        val tagline: String? = null,
+        val status: String? = null,
+        val studios: List<String> = emptyList(),
+        val productionCompanies: List<com.lagradost.cloudstream3.desktop.ui.screens.details.contract.ProductionCompany>? = null,
+        val networkCompanies: List<com.lagradost.cloudstream3.desktop.ui.screens.details.contract.ProductionCompany>? = null,
+        val collectionName: String? = null,
+        val collectionBackdrop: String? = null,
+        val seasonsCount: Int? = null,
+        val episodesCount: Int? = null,
+        val seasonsMetadata: List<com.lagradost.cloudstream3.desktop.ui.screens.details.contract.SeasonMetadata>? = null,
+        val originalLanguage: String? = null,
+        val releaseDate: String? = null,
+        val country: String? = null,
+        val collectionItems: List<SearchResponse> = emptyList(),
+        val budget: Long? = null,
+        val revenue: Long? = null,
+        val networks: List<String>? = null,
+        val year: Int? = null,
+        val duration: Int? = null,
+        val tags: List<String>? = null,
+        val metadataActors: List<ActorData>? = null,
+    )
+
+    private fun mergeCompanyLists(
+        existing: List<com.lagradost.cloudstream3.desktop.ui.screens.details.contract.ProductionCompany>,
+        incoming: List<com.lagradost.cloudstream3.desktop.ui.screens.details.contract.ProductionCompany>?,
+    ): List<com.lagradost.cloudstream3.desktop.ui.screens.details.contract.ProductionCompany> {
+        if (incoming == null) return existing
+        val merged = existing.toMutableList()
+        incoming.forEach { candidate ->
+            val idx = merged.indexOfFirst { it.name.trim().equals(candidate.name.trim(), ignoreCase = true) }
+            if (idx >= 0) {
+                if (merged[idx].logoUrl.isNullOrBlank() && !candidate.logoUrl.isNullOrBlank()) {
+                    merged[idx] = candidate
+                }
+            } else {
+                merged.add(candidate)
+            }
+        }
+        return merged
+    }
+
+    private fun foldEnrichmentUpdate(buf: StagedEnrichmentBuffer, update: EnrichmentUpdate): StagedEnrichmentBuffer {
+        return when (update) {
+            is EnrichmentUpdate.RawData -> {
+                val rawTmdbId = update.response.syncData["tmdb"]?.toIntOrNull()
+                val rawSources = EpisodeRatingCoordinator.snapshotFor(update.response)
+                buf.copy(
+                    response = update.response,
+                    tmdbId = buf.tmdbId ?: rawTmdbId,
+                    episodeRatingSources = mergeEpisodeRatingSources(buf.episodeRatingSources, rawSources),
+                )
+            }
+            is EnrichmentUpdate.LogoLoaded -> buf.copy(logoUrl = update.url)
+            is EnrichmentUpdate.BackdropLoaded -> buf.copy(backdropUrl = update.url)
+            is EnrichmentUpdate.ScreenshotsLoaded -> buf.copy(screenshots = update.urls)
+            is EnrichmentUpdate.ExtractedColor -> buf
+            is EnrichmentUpdate.ActorsLoaded -> {
+                val currentHasDualCast = buf.actors?.any { it.voiceActor != null } == true
+                val updateHasDualCast = update.actors.any { it.voiceActor != null }
+                val resolvedActors = if (currentHasDualCast && !updateHasDualCast) buf.actors else update.actors
+                buf.copy(actors = resolvedActors)
+            }
+            is EnrichmentUpdate.TrailersLoaded -> buf.copy(trailers = update.trailers)
+            is EnrichmentUpdate.ReviewsLoaded -> buf.copy(reviews = update.reviews)
+            is EnrichmentUpdate.EpisodeThumbnailsEnriched -> buf.copy(thumbnailBumps = buf.thumbnailBumps + 1)
+            is EnrichmentUpdate.EpisodeRatingSourcesLoaded -> {
+                if (update.sources.isEmpty()) {
+                    buf
+                } else {
+                    buf.copy(
+                        episodeRatingSources = mergeEpisodeRatingSources(buf.episodeRatingSources, update.sources),
+                        thumbnailBumps = buf.thumbnailBumps + 1,
+                    )
+                }
+            }
+            is EnrichmentUpdate.RatingsLoaded -> buf.copy(
+                imdbRating = update.imdb?.takeIf { it > 0.0 } ?: buf.imdbRating,
+                tmdbRating = update.tmdb?.takeIf { it > 0.0 } ?: buf.tmdbRating,
+                aniListRating = update.anilist?.takeIf { it > 0.0 } ?: buf.aniListRating,
+            )
+            is EnrichmentUpdate.IdentityResolved -> buf.copy(
+                tmdbId = update.tmdbId ?: buf.tmdbId,
+                imdbId = update.imdbId ?: buf.imdbId,
+                aniListId = update.anilistId ?: buf.aniListId,
+                malId = update.malId ?: buf.malId,
+            )
+            is EnrichmentUpdate.MetadataLoaded -> buf.copy(
+                tagline = update.tagline ?: buf.tagline,
+                status = update.status ?: buf.status,
+                studios = if (update.studios.isNotEmpty()) update.studios else buf.studios,
+                productionCompanies = update.productionCompanies ?: buf.productionCompanies,
+                networkCompanies = update.networkCompanies ?: buf.networkCompanies,
+                collectionName = update.collName ?: buf.collectionName,
+                collectionBackdrop = update.collBg ?: buf.collectionBackdrop,
+                seasonsCount = update.seasons ?: buf.seasonsCount,
+                episodesCount = update.episodes ?: buf.episodesCount,
+                seasonsMetadata = if (!update.seasonsMetadata.isNullOrEmpty()) update.seasonsMetadata else buf.seasonsMetadata,
+                originalLanguage = update.lang ?: buf.originalLanguage,
+                releaseDate = update.relDate ?: buf.releaseDate,
+                country = update.country ?: buf.country,
+                collectionItems = if (update.collItems.isNotEmpty()) update.collItems else buf.collectionItems,
+                budget = update.budget ?: buf.budget,
+                revenue = update.revenue ?: buf.revenue,
+                networks = if (!update.networks.isNullOrEmpty()) update.networks else buf.networks,
+                year = update.year ?: buf.year,
+                duration = update.duration ?: buf.duration,
+                tags = update.tags ?: buf.tags,
+                metadataActors = if (buf.metadataActors?.any { it.voiceActor != null } == true && update.actors?.none { it.voiceActor != null } == true) {
+                    buf.metadataActors
+                } else {
+                    update.actors ?: buf.metadataActors
+                },
+            )
+            is EnrichmentUpdate.FullyEnriched, is EnrichmentUpdate.Error -> buf
+        }
+    }
+
     private fun loadDetails() {
-        viewModelScope.launch(Dispatchers.IO) {
-            updateState { copy(fetchFailed = false, isLoading = true, error = null) }
+        loadJob?.cancel()
+        loadJob = viewModelScope.launch(Dispatchers.IO) {
+            updateState { copy(fetchFailed = false, isLoading = response == null, error = null) }
 
             if (uiState.value.response == null && uiState.value.fakeData == null) {
                 val fake = provider.newMovieLoadResponse(
@@ -301,249 +445,181 @@ class DetailsViewModel(
                 updateState { copy(fakeData = fake) }
             }
 
-            GetEnrichedDetailsUseCase(
-                provider = provider,
-                url = url,
-                preloadedName = preloadedName,
-                preloadedPoster = preloadedPoster,
-                preloadedBg = preloadedBg,
-                canonicalSeed = uiState.value.canonicalSeed ?: canonicalSeed,
-            ).collect { update ->
-                when (update) {
-                    is EnrichmentUpdate.RawData -> {
-                        val rawTmdbId = update.response.syncData["tmdb"]?.toIntOrNull()
-                        val isSeries = update.response is TvSeriesLoadResponse || update.response is AnimeLoadResponse
-                        val availableSeasons = when (val resp = update.response) {
-                            is TvSeriesLoadResponse -> resp.episodes.mapNotNull { it.season }.distinct().sorted()
-                            is AnimeLoadResponse -> resp.episodes.values.flatten().mapNotNull { it.season }.distinct().sorted()
-                            else -> emptyList()
-                        }.filter { it > 0 }
-                        val firstAvailableSeason = availableSeasons.firstOrNull() ?: 1
+            val bufferLock = kotlinx.coroutines.sync.Mutex()
+            var buffer = StagedEnrichmentBuffer()
+            var hasRevealed = uiState.value.response != null && !uiState.value.isLoading
+            var deadlineJob: Job? = null
 
-                        val autoTarget = DetailsWatchCoordinator.determineAutoPlayTarget(provider, update.response, uiState.value.watchHistory)
-                        val latestHistorySeason = autoTarget?.season ?: uiState.value.watchHistory.values.maxByOrNull { it.updateTime }?.season
+            fun flushLocked(isComplete: Boolean) {
+                val snap = buffer
+                val existingResp = uiState.value.response
+                val effectiveResp = snap.response ?: existingResp
+                if (effectiveResp == null && !hasRevealed) return
 
-                        val resolvedSeason = if (isSeries) {
-                            if (uiState.value.hasUserSelectedSeason && uiState.value.selectedSeason != null && uiState.value.selectedSeason in availableSeasons) {
-                                uiState.value.selectedSeason
-                            } else {
-                                initialSeason?.takeIf { it in availableSeasons }
-                                    ?: latestHistorySeason?.takeIf { it in availableSeasons }
-                                    ?: firstAvailableSeason
+                var resolvedSeasonToFetch: Int? = null
+                updateState {
+                    val liveResp = snap.response ?: response
+                    val isSeries = liveResp?.let { !it.isMovieResponse() } ?: false
+                    val availableSeasons = when (liveResp) {
+                        is TvSeriesLoadResponse -> liveResp.episodes.mapNotNull { it.season }.distinct().sorted()
+                        is AnimeLoadResponse -> liveResp.episodes.values.flatten().mapNotNull { it.season }.distinct().sorted()
+                        else -> emptyList()
+                    }.filter { it > 0 }
+                    val firstAvailableSeason = availableSeasons.firstOrNull() ?: 1
+
+                    val resolvedSeason = if (isSeries) {
+                        if (hasUserSelectedSeason && selectedSeason != null && selectedSeason in availableSeasons) {
+                            selectedSeason
+                        } else {
+                            val autoTarget = DetailsWatchCoordinator.determineAutoPlayTarget(provider, liveResp, watchHistory)
+                            val latestHistorySeason = autoTarget?.season ?: watchHistory.values.maxByOrNull { it.updateTime }?.season
+                            initialSeason?.takeIf { it in availableSeasons }
+                                ?: latestHistorySeason?.takeIf { it in availableSeasons }
+                                ?: selectedSeason?.takeIf { it in availableSeasons }
+                                ?: firstAvailableSeason
+                        }
+                    } else {
+                        null
+                    }
+                    resolvedSeasonToFetch = resolvedSeason
+
+                    val mergedProd = mergeCompanyLists(enrichedProductionCompanies, snap.productionCompanies)
+                    val mergedNet = mergeCompanyLists(enrichedNetworksList, snap.networkCompanies)
+
+                    val liveHasDualCast = enrichedActors?.any { it.voiceActor != null } == true
+                    val candidateActors = snap.actors ?: snap.metadataActors
+                    val resolvedActors = if (candidateActors == null) {
+                        enrichedActors
+                    } else if (liveHasDualCast && candidateActors.none { it.voiceActor != null }) {
+                        enrichedActors
+                    } else {
+                        candidateActors
+                    }
+
+                    val resolvedTmdbId = snap.tmdbId ?: tmdbId ?: liveResp?.syncData?.get("tmdb")?.toIntOrNull()
+                    copy(
+                        response = liveResp,
+                        resolvedTvType = liveResp?.type ?: resolvedTvType,
+                        isLoading = false,
+                        fakeData = if (liveResp != null) null else fakeData,
+                        isEnriching = !isComplete,
+                        enrichmentPhase = if (isComplete) {
+                            com.lagradost.cloudstream3.desktop.ui.screens.details.contract.EnrichmentPhase.Complete
+                        } else {
+                            com.lagradost.cloudstream3.desktop.ui.screens.details.contract.EnrichmentPhase.InProgress
+                        },
+                        enrichedLogoUrl = snap.logoUrl ?: enrichedLogoUrl ?: liveResp?.logoUrl,
+                        enrichedBackdropUrl = snap.backdropUrl ?: enrichedBackdropUrl ?: liveResp?.backgroundPosterUrl,
+                        screenshots = snap.screenshots ?: screenshots,
+                        enrichedActors = resolvedActors,
+                        enrichedTrailers = snap.trailers ?: enrichedTrailers,
+                        enrichedTrailerUrl = snap.trailers?.firstOrNull()?.url ?: enrichedTrailerUrl,
+                        enrichedReviews = snap.reviews ?: enrichedReviews,
+                        episodeThumbnailVersion = episodeThumbnailVersion + snap.thumbnailBumps,
+                        episodeRatingSources = if (snap.episodeRatingSources.isNotEmpty()) {
+                            mergeEpisodeRatingSources(episodeRatingSources, snap.episodeRatingSources)
+                        } else {
+                            episodeRatingSources
+                        },
+                        enrichedImdbRating = snap.imdbRating ?: enrichedImdbRating,
+                        enrichedTmdbRating = snap.tmdbRating ?: enrichedTmdbRating,
+                        enrichedAniListRating = snap.aniListRating ?: enrichedAniListRating,
+                        tmdbId = resolvedTmdbId,
+                        imdbId = snap.imdbId ?: imdbId,
+                        anilistId = snap.aniListId ?: anilistId,
+                        malId = snap.malId ?: malId,
+                        enrichedTagline = snap.tagline ?: enrichedTagline,
+                        enrichedStatus = snap.status ?: enrichedStatus,
+                        enrichedStudios = if (snap.studios.isNotEmpty()) snap.studios else enrichedStudios,
+                        enrichedProductionCompanies = mergedProd,
+                        enrichedNetworksList = mergedNet,
+                        enrichedCollectionName = snap.collectionName ?: enrichedCollectionName,
+                        enrichedCollectionBackdrop = snap.collectionBackdrop ?: enrichedCollectionBackdrop,
+                        enrichedSeasonsCount = snap.seasonsCount ?: enrichedSeasonsCount,
+                        enrichedEpisodesCount = snap.episodesCount ?: enrichedEpisodesCount,
+                        enrichedSeasonsMetadata = snap.seasonsMetadata ?: enrichedSeasonsMetadata,
+                        enrichedOriginalLanguage = snap.originalLanguage ?: enrichedOriginalLanguage,
+                        enrichedReleaseDate = snap.releaseDate ?: enrichedReleaseDate,
+                        enrichedCountry = snap.country ?: enrichedCountry,
+                        enrichedCollectionItems = if (snap.collectionItems.isNotEmpty()) snap.collectionItems else enrichedCollectionItems,
+                        enrichedBudget = snap.budget ?: enrichedBudget,
+                        enrichedRevenue = snap.revenue ?: enrichedRevenue,
+                        enrichedNetworks = snap.networks ?: enrichedNetworks,
+                        enrichedYear = snap.year ?: enrichedYear,
+                        enrichedDuration = snap.duration ?: enrichedDuration,
+                        enrichedTags = snap.tags ?: enrichedTags,
+                        selectedSeason = resolvedSeason,
+                    )
+                }
+                hasRevealed = true
+                buffer = StagedEnrichmentBuffer()
+                cacheEnrichedState(uiState.value)
+
+                val targetSeason = resolvedSeasonToFetch
+                if (targetSeason != null && targetSeason > 0) {
+                    loadSeasonCredits(targetSeason)
+                    if (isComplete) {
+                        loadMissingSeasonEpisodes(targetSeason)
+                    }
+                }
+                trackerCoordinator.refreshAll()
+            }
+
+            try {
+                enrichmentFlowProvider(
+                    provider,
+                    url,
+                    preloadedName,
+                    preloadedPoster,
+                    preloadedBg,
+                    uiState.value.canonicalSeed ?: canonicalSeed,
+                ).collect { update ->
+                    when (update) {
+                        is EnrichmentUpdate.RawData -> {
+                            bufferLock.withLock {
+                                buffer = foldEnrichmentUpdate(buffer, update)
+                                if (!hasRevealed && deadlineJob == null && stabilizationTimeoutMs > 0L) {
+                                    val streamScope = this@launch
+                                    deadlineJob = streamScope.launch {
+                                        kotlinx.coroutines.delay(stabilizationTimeoutMs)
+                                        bufferLock.withLock {
+                                            if (!hasRevealed) {
+                                                flushLocked(isComplete = false)
+                                            }
+                                        }
+                                    }
+                                } else if (!hasRevealed && stabilizationTimeoutMs <= 0L) {
+                                    flushLocked(isComplete = false)
+                                }
                             }
-                        } else {
-                            null
                         }
-
-                        updateState {
-                            val coordinatorSources = EpisodeRatingCoordinator.snapshotFor(update.response)
-                            copy(
-                                response = update.response,
-                                isLoading = false,
-                                fakeData = null,
-                                enrichedLogoUrl = enrichedLogoUrl ?: update.response.logoUrl,
-                                enrichedBackdropUrl = enrichedBackdropUrl ?: update.response.backgroundPosterUrl,
-                                episodeRatingSources = mergeEpisodeRatingSources(episodeRatingSources, coordinatorSources),
-                                isEnriching = true,
-                                enrichmentPhase = com.lagradost.cloudstream3.desktop.ui.screens.details.contract.EnrichmentPhase.InProgress,
-                                tmdbId = rawTmdbId ?: tmdbId,
-                                selectedSeason = resolvedSeason,
-                            )
+                        is EnrichmentUpdate.FullyEnriched -> {
+                            deadlineJob?.cancel()
+                            bufferLock.withLock {
+                                flushLocked(isComplete = true)
+                            }
                         }
-                        val targetSeason = resolvedSeason ?: uiState.value.selectedSeason
-                        val currentTmdb = rawTmdbId ?: uiState.value.tmdbId
-                        if (targetSeason != null && targetSeason > 0 && currentTmdb != null) {
-                            loadSeasonCredits(targetSeason)
-                        }
-                        trackerCoordinator.refreshAll()
-                    }
-                    is EnrichmentUpdate.LogoLoaded -> {
-                        updateState { copy(enrichedLogoUrl = update.url) }
-                        cacheEnrichedState(uiState.value)
-                    }
-                    is EnrichmentUpdate.BackdropLoaded -> {
-                        updateState { copy(enrichedBackdropUrl = update.url) }
-                        cacheEnrichedState(uiState.value)
-                    }
-                    is EnrichmentUpdate.ScreenshotsLoaded -> {
-                        updateState { copy(screenshots = update.urls) }
-                    }
-                    is EnrichmentUpdate.ExtractedColor -> {
-                        // Ignored, color extraction removed
-                    }
-                    is EnrichmentUpdate.ActorsLoaded -> {
-                        val currentActors = uiState.value.enrichedActors
-                        val currentHasDualCast = currentActors?.any { it.voiceActor != null } == true
-                        val updateHasDualCast = update.actors.any { it.voiceActor != null }
-                        val resolvedActors = if (currentHasDualCast && !updateHasDualCast) {
-                            currentActors
-                        } else {
-                            update.actors
-                        }
-                        updateState { copy(enrichedActors = resolvedActors) }
-                        cacheEnrichedState(uiState.value)
-                    }
-                    is EnrichmentUpdate.TrailersLoaded -> {
-                        updateState { copy(enrichedTrailers = update.trailers, enrichedTrailerUrl = update.trailers.firstOrNull()?.url) }
-                    }
-                    is EnrichmentUpdate.ReviewsLoaded -> {
-                        updateState { copy(enrichedReviews = update.reviews) }
-                    }
-                    is EnrichmentUpdate.EpisodeThumbnailsEnriched -> {
-                        updateState { copy(episodeThumbnailVersion = episodeThumbnailVersion + 1) }
-                    }
-                    is EnrichmentUpdate.EpisodeRatingSourcesLoaded -> {
-                        if (update.sources.isNotEmpty()) {
+                        is EnrichmentUpdate.Error -> {
+                            deadlineJob?.cancel()
+                            AppLogger.e("DetailsViewModel", "Error loading details: ${update.message}")
                             updateState {
                                 copy(
-                                    episodeRatingSources = mergeEpisodeRatingSources(episodeRatingSources, update.sources),
-                                    episodeThumbnailVersion = episodeThumbnailVersion + 1,
+                                    fetchFailed = true,
+                                    isLoading = false,
+                                    isEnriching = false,
+                                    error = update.message,
                                 )
                             }
-                            cacheEnrichedState(uiState.value)
                         }
-                    }
-                    is EnrichmentUpdate.RatingsLoaded -> {
-                        updateState {
-                            copy(
-                                enrichedImdbRating = update.imdb?.takeIf { it > 0.0 } ?: enrichedImdbRating,
-                                enrichedTmdbRating = update.tmdb?.takeIf { it > 0.0 } ?: enrichedTmdbRating,
-                                enrichedAniListRating = update.anilist?.takeIf { it > 0.0 } ?: enrichedAniListRating,
-                            )
-                        }
-                    }
-                    is EnrichmentUpdate.IdentityResolved -> {
-                        updateState {
-                            copy(
-                                tmdbId = update.tmdbId ?: tmdbId,
-                                imdbId = update.imdbId ?: imdbId,
-                                anilistId = update.anilistId ?: anilistId,
-                                malId = update.malId ?: malId,
-                            )
-                        }
-                        cacheEnrichedState(uiState.value)
-                        trackerCoordinator.refreshAll()
-                    }
-                    is EnrichmentUpdate.MetadataLoaded -> {
-                        val currentProd = uiState.value.enrichedProductionCompanies
-                        val mergedProdCompanies = if (update.productionCompanies != null) {
-                            val current = currentProd.toMutableList()
-                            update.productionCompanies.forEach { newComp ->
-                                val existingIdx = current.indexOfFirst { it.name.trim().equals(newComp.name.trim(), ignoreCase = true) }
-                                if (existingIdx >= 0) {
-                                    val existing = current[existingIdx]
-                                    if (existing.logoUrl.isNullOrBlank() && !newComp.logoUrl.isNullOrBlank()) {
-                                        current[existingIdx] = newComp
-                                    }
-                                } else {
-                                    current.add(newComp)
-                                }
+                        else -> {
+                            bufferLock.withLock {
+                                buffer = foldEnrichmentUpdate(buffer, update)
                             }
-                            current
-                        } else {
-                            currentProd
-                        }
-
-                        val currentNet = uiState.value.enrichedNetworksList
-                        val mergedNetCompanies = if (update.networkCompanies != null) {
-                            val current = currentNet.toMutableList()
-                            update.networkCompanies.forEach { newComp ->
-                                val existingIdx = current.indexOfFirst { it.name.trim().equals(newComp.name.trim(), ignoreCase = true) }
-                                if (existingIdx >= 0) {
-                                    val existing = current[existingIdx]
-                                    if (existing.logoUrl.isNullOrBlank() && !newComp.logoUrl.isNullOrBlank()) {
-                                        current[existingIdx] = newComp
-                                    }
-                                } else {
-                                    current.add(newComp)
-                                }
-                            }
-                            current
-                        } else {
-                            currentNet
-                        }
-
-                        updateState {
-                            copy(
-                                enrichedTagline = update.tagline ?: enrichedTagline,
-                                enrichedStatus = update.status ?: enrichedStatus,
-                                enrichedStudios = if (update.studios.isNotEmpty()) update.studios else enrichedStudios,
-                                enrichedProductionCompanies = mergedProdCompanies,
-                                enrichedNetworksList = mergedNetCompanies,
-                                enrichedCollectionName = update.collName ?: enrichedCollectionName,
-                                enrichedCollectionBackdrop = update.collBg ?: enrichedCollectionBackdrop,
-                                enrichedSeasonsCount = update.seasons ?: enrichedSeasonsCount,
-                                enrichedEpisodesCount = update.episodes ?: enrichedEpisodesCount,
-                                enrichedSeasonsMetadata = if (!update.seasonsMetadata.isNullOrEmpty()) update.seasonsMetadata else enrichedSeasonsMetadata,
-                                enrichedOriginalLanguage = update.lang ?: enrichedOriginalLanguage,
-                                enrichedReleaseDate = update.relDate ?: enrichedReleaseDate,
-                                enrichedCountry = update.country ?: enrichedCountry,
-                                enrichedCollectionItems = if (update.collItems.isNotEmpty()) update.collItems else enrichedCollectionItems,
-                                enrichedBudget = update.budget ?: enrichedBudget,
-                                enrichedRevenue = update.revenue ?: enrichedRevenue,
-                                enrichedNetworks = if (!update.networks.isNullOrEmpty()) update.networks else enrichedNetworks,
-                                enrichedYear = update.year ?: enrichedYear,
-                                enrichedDuration = update.duration ?: enrichedDuration,
-                                enrichedTags = update.tags ?: enrichedTags,
-                                enrichedActors = if (enrichedActors?.any { it.voiceActor != null } == true && update.actors?.none { it.voiceActor != null } == true) {
-                                    enrichedActors
-                                } else {
-                                    update.actors ?: enrichedActors
-                                },
-                            )
-                        }
-                        cacheEnrichedState(uiState.value)
-                    }
-                    is EnrichmentUpdate.FullyEnriched -> {
-                        val resolvedTmdbId = uiState.value.tmdbId ?: uiState.value.response?.syncData?.get("tmdb")?.toIntOrNull()
-                        updateState {
-                            copy(
-                                isEnriching = false,
-                                enrichmentPhase = com.lagradost.cloudstream3.desktop.ui.screens.details.contract.EnrichmentPhase.Complete,
-                                tmdbId = resolvedTmdbId ?: tmdbId,
-                            )
-                        }
-                        cacheEnrichedState(uiState.value)
-                        val isSeries = uiState.value.response?.let { it is TvSeriesLoadResponse || it is AnimeLoadResponse } ?: false
-                        val currentAvailableSeasons = when (val resp = uiState.value.response) {
-                            is TvSeriesLoadResponse -> resp.episodes.mapNotNull { it.season }.distinct().sorted()
-                            is AnimeLoadResponse -> resp.episodes.values.flatten().mapNotNull { it.season }.distinct().sorted()
-                            else -> emptyList()
-                        }.filter { it > 0 }
-                        val currentSeason = if (isSeries) {
-                            if (uiState.value.hasUserSelectedSeason && uiState.value.selectedSeason in currentAvailableSeasons) {
-                                uiState.value.selectedSeason
-                            } else {
-                                val autoTarget = uiState.value.response?.let { DetailsWatchCoordinator.determineAutoPlayTarget(provider, it, uiState.value.watchHistory) }
-                                val latestSeason = autoTarget?.season ?: uiState.value.watchHistory.values.maxByOrNull { it.updateTime }?.season
-                                latestSeason?.takeIf { it in currentAvailableSeasons }
-                                    ?: uiState.value.selectedSeason?.takeIf { it in currentAvailableSeasons }
-                                    ?: currentAvailableSeasons.firstOrNull()
-                                    ?: 1
-                            }
-                        } else {
-                            null
-                        }
-                        if (currentSeason != null && currentSeason > 0) {
-                            if (uiState.value.selectedSeason != currentSeason) {
-                                updateState { copy(selectedSeason = currentSeason) }
-                            }
-                            loadSeasonCredits(currentSeason)
-                            loadMissingSeasonEpisodes(currentSeason)
-                        }
-                        trackerCoordinator.refreshAll()
-                    }
-                    is EnrichmentUpdate.Error -> {
-                        AppLogger.e("DetailsViewModel", "Error loading details: ${update.message}")
-                        updateState {
-                            copy(
-                                fetchFailed = true,
-                                isLoading = false,
-                                error = update.message,
-                            )
                         }
                     }
                 }
+            } finally {
+                deadlineJob?.cancel()
             }
         }
     }
@@ -762,7 +838,7 @@ class DetailsViewModel(
             val currentParentId = DesktopDataStore.watchHistoryId(effectiveApiName, data.url)
             val saved = updatedMap[ep.data] ?: updatedMap.values.find { ep.matchesHistory(it) }
             val dur = if (saved != null && saved.duration > 0L) saved.duration else 60L
-            val isMovie = data is MovieLoadResponse
+            val isMovie = data.isMovieResponse(uiState.value.resolvedTvType)
             val newHist = WatchHistory(
                 parentId = currentParentId,
                 showName = data.name,
@@ -844,7 +920,7 @@ class DetailsViewModel(
         if (isWatched) {
             val effectiveApiName = DetailsWatchCoordinator.resolveEffectiveApiName(provider.name, data, url)
             val currentParentId = DesktopDataStore.watchHistoryId(effectiveApiName, data.url)
-            val isMovie = data is MovieLoadResponse
+            val isMovie = data.isMovieResponse(uiState.value.resolvedTvType)
             targetEpisodes.forEach { ep ->
                 val saved = updatedMap[ep.data] ?: updatedMap.values.find { ep.matchesHistory(it) }
                 val dur = if (saved != null && saved.duration > 0L) saved.duration else 60L
@@ -906,11 +982,7 @@ class DetailsViewModel(
         val seasonNum = (ep.season ?: stateSnapshot.selectedSeason ?: 1).coerceAtLeast(1)
         val hasMultiSeasons = (stateSnapshot.enrichedSeasonsCount ?: 0) > 1 ||
             stateSnapshot.enrichedSeasonsMetadata.size > 1 ||
-            when (data) {
-                is TvSeriesLoadResponse -> data.episodes.mapNotNull { it.season }.distinct().size > 1
-                is AnimeLoadResponse -> data.episodes.keys.size > 1
-                else -> false
-            }
+            data.hasDistinctMultipleSeasons()
         val effectiveUrl = data.url.takeIf { it.isNotBlank() } ?: url
         val effectiveApiName = data.apiName.takeIf { it.isNotBlank() } ?: provider.name
 
@@ -979,7 +1051,7 @@ class DetailsViewModel(
             val hasAnimeDualCast = uiState.value.enrichedActors?.any { it.voiceActor != null } == true
             val effectiveActors = if (hasAnimeDualCast) uiState.value.enrichedActors else (seasonCast ?: uiState.value.enrichedActors ?: response?.actors)
 
-            val isMovie = response is MovieLoadResponse
+            val isMovie = response?.isMovieResponse(uiState.value.resolvedTvType) == true
             val candidateKeys = buildList {
                 data.second.takeIf { it.isNotBlank() }?.let { add(it) }
                 linkHistory.episodeId?.takeIf { it.isNotBlank() }?.let { add(it) }
@@ -995,11 +1067,7 @@ class DetailsViewModel(
             val stateSnapshot = uiState.value
             val hasMultipleSeasons = (stateSnapshot.enrichedSeasonsCount ?: 0) > 1 ||
                 stateSnapshot.enrichedSeasonsMetadata.size > 1 ||
-                when (response) {
-                    is TvSeriesLoadResponse -> response.episodes.mapNotNull { it.season }.distinct().size > 1
-                    is AnimeLoadResponse -> response.episodes.keys.size > 1
-                    else -> false
-                }
+                response?.hasDistinctMultipleSeasons() == true
 
             sendEffect(
                 DetailsUiEffect.NavigateToPlayer(
@@ -1050,6 +1118,7 @@ class DetailsViewModel(
                 fetchFailed = false,
                 error = null,
                 response = null,
+                resolvedTvType = null,
                 fakeData = null,
                 isEnriching = false,
                 enrichmentPhase = com.lagradost.cloudstream3.desktop.ui.screens.details.contract.EnrichmentPhase.Idle,
@@ -1108,11 +1177,7 @@ class DetailsViewModel(
         val snapshot = uiState.value
         val hasMultipleSeasons = (snapshot.enrichedSeasonsCount ?: 0) > 1 ||
             snapshot.enrichedSeasonsMetadata.size > 1 ||
-            when (val resp = snapshot.response) {
-                is TvSeriesLoadResponse -> resp.episodes.mapNotNull { it.season }.distinct().size > 1
-                is AnimeLoadResponse -> resp.episodes.keys.size > 1
-                else -> false
-            }
+            snapshot.response?.hasDistinctMultipleSeasons() == true
 
         sendEffect(
             DetailsUiEffect.OpenLinks(

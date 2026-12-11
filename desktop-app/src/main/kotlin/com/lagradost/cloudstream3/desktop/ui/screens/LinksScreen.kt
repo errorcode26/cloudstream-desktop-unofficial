@@ -38,6 +38,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.blur
+import com.lagradost.cloudstream3.desktop.metadata.isMovieResponse
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.draw.shadow
@@ -386,10 +387,8 @@ fun LinksSidePanel(
 
     LaunchedEffect(dataUrl) {
         val showTitle = history.showName.takeIf { it.isNotBlank() } ?: loadResponse?.name
-        val isSeries = loadResponse?.type == com.lagradost.cloudstream3.TvType.TvSeries ||
-            loadResponse is TvSeriesLoadResponse ||
-            history.season != null ||
-            history.episode != null
+        val isSeries = loadResponse?.let { !it.isMovieResponse() }
+            ?: (history.season != null || history.episode != null)
         viewModel.onEvent(
             LinksUiEvent.OnScrape(
                 provider = provider,
@@ -498,10 +497,8 @@ fun LinksSidePanel(
                     streamCount = links.size,
                     onRefresh = {
                         val showTitle = history.showName.takeIf { it.isNotBlank() } ?: loadResponse?.name
-                        val isSeries = loadResponse?.type == com.lagradost.cloudstream3.TvType.TvSeries ||
-                            loadResponse is TvSeriesLoadResponse ||
-                            history.season != null ||
-                            history.episode != null
+                        val isSeries = loadResponse?.let { !it.isMovieResponse() }
+                            ?: (history.season != null || history.episode != null)
                         viewModel.onEvent(
                             LinksUiEvent.OnScrape(
                                 provider = provider,

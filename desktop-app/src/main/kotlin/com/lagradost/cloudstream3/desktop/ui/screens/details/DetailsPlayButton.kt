@@ -26,6 +26,8 @@ import com.lagradost.cloudstream3.desktop.ui.components.HeroSecondaryButton
 import com.lagradost.cloudstream3.desktop.ui.components.LocalDesktopTheme
 import com.lagradost.cloudstream3.LoadResponse
 import com.lagradost.cloudstream3.MainAPI
+import com.lagradost.cloudstream3.TvType
+import com.lagradost.cloudstream3.desktop.metadata.isMovieResponse
 import com.lagradost.cloudstream3.desktop.ui.PremiumIcons
 import com.lagradost.cloudstream3.newEpisode
 import com.lagradost.common.storage.WatchHistory
@@ -38,17 +40,11 @@ fun DetailsPlayButton(
     data: LoadResponse,
     provider: MainAPI,
     latestHistory: WatchHistory? = null,
+    isMovieLike: Boolean = data.isMovieResponse(),
+    resolvedTvType: TvType? = null,
     onPlay: (com.lagradost.cloudstream3.Episode) -> Unit,
 ) {
-    val allEpisodes = when (data) {
-        is com.lagradost.cloudstream3.TvSeriesLoadResponse -> data.episodes
-        is com.lagradost.cloudstream3.AnimeLoadResponse -> data.episodes.values.flatten()
-        else -> emptyList()
-    }
-    val sortedEpisodes = allEpisodes.sortedWith(
-        compareBy<com.lagradost.cloudstream3.Episode> { it.season ?: 1 }
-            .thenBy { it.episode ?: 1 },
-    )
+    val sortedEpisodes = EpisodeSectionState.resolvePrimaryEpisodes(data, latestHistory, resolvedTvType)
 
     val isLatestCompleted = latestHistory != null && latestHistory.duration > 0 &&
         PlayerLinkHandler.isCompleted(latestHistory.position, latestHistory.duration)
@@ -125,11 +121,13 @@ fun DetailsPlayButton(
 
     val isUnavailable = targetActionEp == null
 
-    val buttonLabel = remember(data, latestHistory, targetEp, isLatestCompleted, isUnavailable) {
+    val buttonLabel = remember(data, latestHistory, targetEp, isLatestCompleted, isUnavailable, isMovieLike) {
         if (isUnavailable) {
             "Unavailable on ${provider.name}"
         } else if (latestHistory != null && !isLatestCompleted && latestHistory.position > 0) {
-            if (targetEp?.season == 0 && targetEp.episode != null) {
+            if (isMovieLike) {
+                "Resume"
+            } else if (targetEp?.season == 0 && targetEp.episode != null) {
                 "Resume Special E${targetEp.episode}"
             } else if (targetEp?.season != null && targetEp.episode != null) {
                 "Resume S${targetEp.season} E${targetEp.episode}"
@@ -139,7 +137,9 @@ fun DetailsPlayButton(
                 "Resume"
             }
         } else {
-            if (targetEp?.season != null && targetEp.episode != null) {
+            if (isMovieLike) {
+                "Play"
+            } else if (targetEp?.season != null && targetEp.episode != null) {
                 if (targetEp.season == 0) {
                     "Play Special E${targetEp.episode}"
                 } else {
@@ -225,20 +225,11 @@ fun DetailsDownloadButton(
     data: LoadResponse,
     provider: MainAPI,
     latestHistory: WatchHistory? = null,
+    resolvedTvType: TvType? = null,
     onDownload: (com.lagradost.cloudstream3.Episode) -> Unit,
 ) {
-    val allEpisodes = remember(data) {
-        when (data) {
-            is com.lagradost.cloudstream3.TvSeriesLoadResponse -> data.episodes
-            is com.lagradost.cloudstream3.AnimeLoadResponse -> data.episodes.values.flatten()
-            else -> emptyList()
-        }
-    }
-    val sortedEpisodes = remember(allEpisodes) {
-        allEpisodes.sortedWith(
-            compareBy<com.lagradost.cloudstream3.Episode> { it.season ?: 1 }
-                .thenBy { it.episode ?: 1 },
-        )
+    val sortedEpisodes = remember(data, latestHistory, resolvedTvType) {
+        EpisodeSectionState.resolvePrimaryEpisodes(data, latestHistory, resolvedTvType)
     }
     val targetEp = remember(sortedEpisodes, latestHistory) {
         if (latestHistory != null && sortedEpisodes.isNotEmpty()) {
