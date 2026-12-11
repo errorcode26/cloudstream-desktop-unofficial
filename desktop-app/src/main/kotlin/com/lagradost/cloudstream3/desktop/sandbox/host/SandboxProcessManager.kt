@@ -303,7 +303,7 @@ class SandboxProcessManager(
                     val line = reader.readWorkerLine(SandboxResourceLimits.MESSAGE_BYTES) ?: break
                     val trimmed = line.trim()
                     if (!trimmed.startsWith("{") || !trimmed.endsWith("}")) {
-                        logger.debug("Ignoring non-JSON worker message ({} characters)", trimmed.length)
+                        logNonJsonWorkerStdoutLine("Sandbox:Worker", trimmed, logger)
                         continue
                     }
 

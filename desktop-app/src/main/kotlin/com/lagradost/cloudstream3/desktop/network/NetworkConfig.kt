@@ -397,6 +397,11 @@ object NetworkConfig {
             .cookieJar(cookieJar)
             .connectionPool(okhttp3.ConnectionPool(50, 90, TimeUnit.SECONDS))
             .eventListenerFactory(LeakSafeEventListener.FACTORY)
+            .apply {
+                if (com.lagradost.common.platform.PlatformPaths.currentOS == com.lagradost.common.platform.PlatformPaths.OS.WINDOWS) {
+                    socketFactory(com.lagradost.common.net.CancelSafeSocketFactory)
+                }
+            }
 
         // Apply DoH Provider
         when (provider) {
@@ -656,6 +661,11 @@ object NetworkConfig {
                     .connectTimeout(4, TimeUnit.SECONDS)
                     .readTimeout(4, TimeUnit.SECONDS)
                     .dns(okhttp3.Dns.SYSTEM)
+                    .apply {
+                        if (com.lagradost.common.platform.PlatformPaths.currentOS == com.lagradost.common.platform.PlatformPaths.OS.WINDOWS) {
+                            socketFactory(com.lagradost.common.net.CancelSafeSocketFactory)
+                        }
+                    }
                     .build()
 
                 val resolver: okhttp3.Dns = when (provider) {

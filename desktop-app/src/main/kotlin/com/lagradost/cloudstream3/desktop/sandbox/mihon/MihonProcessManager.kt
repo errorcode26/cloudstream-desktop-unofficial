@@ -8,6 +8,7 @@ import com.lagradost.cloudstream3.desktop.platform.sandbox.SandboxedWorkerLaunch
 import com.lagradost.cloudstream3.desktop.sandbox.host.SandboxSecurityPolicy
 import com.lagradost.cloudstream3.desktop.sandbox.host.SandboxStderrLevel
 import com.lagradost.cloudstream3.desktop.sandbox.host.classifyWorkerStderrLine
+import com.lagradost.cloudstream3.desktop.sandbox.host.logNonJsonWorkerStdoutLine
 import com.lagradost.cloudstream3.desktop.sandbox.host.solveForWorker
 import com.lagradost.cloudstream3.desktop.sandbox.host.verificationTarget
 import com.lagradost.common.logging.AppLogger
@@ -275,7 +276,10 @@ class MihonProcessManager(
                 while (isActive) {
                     val line = reader.readUtf8Line() ?: break
                     val trimmed = line.trim()
-                    if (!trimmed.startsWith("{") || !trimmed.endsWith("}")) continue
+                    if (!trimmed.startsWith("{") || !trimmed.endsWith("}")) {
+                        logNonJsonWorkerStdoutLine("Mihon:Worker", trimmed, logger)
+                        continue
+                    }
 
                     when (val inbound = MihonProtocolSerializer.parseHostInbound(trimmed)) {
                         is MihonProtocolSerializer.HostInboundMessage.Callback -> {

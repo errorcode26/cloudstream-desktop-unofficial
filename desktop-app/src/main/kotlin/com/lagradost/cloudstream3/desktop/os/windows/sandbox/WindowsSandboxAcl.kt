@@ -19,6 +19,7 @@ import java.io.File
 object WindowsSandboxAcl {
 
     private val logger = LoggerFactory.getLogger(WindowsSandboxAcl::class.java)
+    private val aclWriteLock = Any()
 
     // Security Information flags
     private const val DACL_SECURITY_INFORMATION = 0x00000004
@@ -184,72 +185,74 @@ object WindowsSandboxAcl {
         val pOldDaclRef = PointerByReference()
 
         try {
-            val getResult = Advapi32Acl.INSTANCE.GetNamedSecurityInfoW(
-                pathStr,
-                SE_FILE_OBJECT,
-                DACL_SECURITY_INFORMATION,
-                null,
-                null,
-                pOldDaclRef,
-                null,
-                pSecDescRef
-            )
-
-            if (getResult != 0) {
-                logger.warn("GetNamedSecurityInfoW returned $getResult for '${target.absolutePath}'. Will create fresh DACL.")
-            }
-
-            val ea = EXPLICIT_ACCESS_W().apply {
-                grfAccessPermissions = if (readOnly) {
-                    if (allowExecute) FILE_GENERIC_READ or FILE_GENERIC_EXECUTE else FILE_GENERIC_READ
-                } else {
-                    if (allowExecute) FILE_ALL_ACCESS else FILE_DATA_READ_WRITE
-                }
-                grfAccessMode = SET_ACCESS
-                grfInheritance = if (target.isDirectory) SUB_CONTAINERS_AND_OBJECTS_INHERIT else 0
-                Trustee.TrusteeForm = TRUSTEE_IS_SID
-                Trustee.TrusteeType = TRUSTEE_IS_UNKNOWN
-                Trustee.ptstrName = pSid
-            }
-            ea.write()
-
-            val pNewDaclRef = PointerByReference()
-            val aclResult = Advapi32Acl.INSTANCE.SetEntriesInAclW(
-                1,
-                ea.pointer,
-                pOldDaclRef.value,
-                pNewDaclRef
-            )
-
-            if (aclResult != 0 || pNewDaclRef.value == null) {
-                logger.error("SetEntriesInAclW failed with error code $aclResult")
-                return false
-            }
-
-            try {
-                val setResult = Advapi32Acl.INSTANCE.SetNamedSecurityInfoW(
+            synchronized(aclWriteLock) {
+                val getResult = Advapi32Acl.INSTANCE.GetNamedSecurityInfoW(
                     pathStr,
                     SE_FILE_OBJECT,
                     DACL_SECURITY_INFORMATION,
                     null,
                     null,
-                    pNewDaclRef.value,
-                    null
+                    pOldDaclRef,
+                    null,
+                    pSecDescRef
                 )
 
-                if (setResult != 0) {
-                    if (setResult == 5) {
-                        logger.debug("SetNamedSecurityInfoW returned ACCESS_DENIED (5) for '${target.absolutePath}'. Assuming default system permissions.")
+                if (getResult != 0) {
+                    logger.warn("GetNamedSecurityInfoW returned $getResult for '${target.absolutePath}'. Will create fresh DACL.")
+                }
+
+                val ea = EXPLICIT_ACCESS_W().apply {
+                    grfAccessPermissions = if (readOnly) {
+                        if (allowExecute) FILE_GENERIC_READ or FILE_GENERIC_EXECUTE else FILE_GENERIC_READ
                     } else {
-                        logger.error("SetNamedSecurityInfoW failed with error code $setResult for '${target.absolutePath}'")
+                        if (allowExecute) FILE_ALL_ACCESS else FILE_DATA_READ_WRITE
                     }
+                    grfAccessMode = SET_ACCESS
+                    grfInheritance = if (target.isDirectory) SUB_CONTAINERS_AND_OBJECTS_INHERIT else 0
+                    Trustee.TrusteeForm = TRUSTEE_IS_SID
+                    Trustee.TrusteeType = TRUSTEE_IS_UNKNOWN
+                    Trustee.ptstrName = pSid
+                }
+                ea.write()
+
+                val pNewDaclRef = PointerByReference()
+                val aclResult = Advapi32Acl.INSTANCE.SetEntriesInAclW(
+                    1,
+                    ea.pointer,
+                    pOldDaclRef.value,
+                    pNewDaclRef
+                )
+
+                if (aclResult != 0 || pNewDaclRef.value == null) {
+                    logger.error("SetEntriesInAclW failed with error code $aclResult")
                     return false
                 }
 
-                logger.info("Successfully granted AppContainer ACL to '${target.absolutePath}' for SID $sidString")
-                return true
-            } finally {
-                Kernel32.INSTANCE.LocalFree(pNewDaclRef.value)
+                try {
+                    val setResult = Advapi32Acl.INSTANCE.SetNamedSecurityInfoW(
+                        pathStr,
+                        SE_FILE_OBJECT,
+                        DACL_SECURITY_INFORMATION,
+                        null,
+                        null,
+                        pNewDaclRef.value,
+                        null
+                    )
+
+                    if (setResult != 0) {
+                        if (setResult == 5) {
+                            logger.debug("SetNamedSecurityInfoW returned ACCESS_DENIED (5) for '${target.absolutePath}'. Assuming default system permissions.")
+                        } else {
+                            logger.error("SetNamedSecurityInfoW failed with error code $setResult for '${target.absolutePath}'")
+                        }
+                        return false
+                    }
+
+                    logger.info("Successfully granted AppContainer ACL to '${target.absolutePath}' for SID $sidString")
+                    return true
+                } finally {
+                    Kernel32.INSTANCE.LocalFree(pNewDaclRef.value)
+                }
             }
         } finally {
             if (pSecDescRef.value != null) {
