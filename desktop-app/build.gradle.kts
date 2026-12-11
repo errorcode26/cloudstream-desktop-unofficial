@@ -111,6 +111,15 @@ dependencies {
     implementation(libs.sqldelight.coroutines.extensions)
 }
 
+val buildOsName = System.getProperty("os.name").lowercase()
+val isWindowsHost = buildOsName.contains("win")
+val isLinuxHost = buildOsName.contains("nux") || buildOsName.contains("nix")
+val hostResourceOsDir = when {
+    isWindowsHost -> "windows"
+    buildOsName.contains("mac") -> "macos"
+    else -> "linux"
+}
+
 // Single Source of Truth for application versioning
 val resolvedAppVersion: String = (project.findProperty("APP_VERSION") ?: rootProject.findProperty("APP_VERSION"))
     ?.toString()?.trim()?.takeIf { it.isNotBlank() }
@@ -146,7 +155,7 @@ compose.desktop {
                 "-Djava.security.manager=allow",
                 "-Djava.net.preferIPv6Addresses=true",
                 "-Djava.library.path=\$APPDIR/resources/jni",
-                "-Djna.library.path=\$APPDIR/resources/mpv;\$APPDIR/resources/jni",
+                "-Djna.library.path=\$APPDIR/resources/mpv${File.pathSeparator}\$APPDIR/resources/jni",
                 "-Dcloudstream.version=$resolvedAppVersion",
                 "-Dfile.encoding=UTF-8",
             )
@@ -156,39 +165,56 @@ compose.desktop {
         }
 
         nativeDistributions {
-            targetFormats(org.jetbrains.compose.desktop.application.dsl.TargetFormat.Msi)
+            val targetDistFormats = when {
+                isWindowsHost -> arrayOf(org.jetbrains.compose.desktop.application.dsl.TargetFormat.Msi)
+                isLinuxHost -> arrayOf(
+                    org.jetbrains.compose.desktop.application.dsl.TargetFormat.Deb,
+                    org.jetbrains.compose.desktop.application.dsl.TargetFormat.AppImage,
+                )
+                else -> arrayOf(org.jetbrains.compose.desktop.application.dsl.TargetFormat.Dmg)
+            }
+            targetFormats(*targetDistFormats)
             packageName = "CloudStream-Desktop"
             // jpackage STRICTLY requires version to be numeric (e.g. 0.1.5). Strip any -beta or -pre-alpha suffixes.
             packageVersion = msiSemver
             description = "CloudStream Desktop Client"
             vendor = "CloudStream"
             copyright = "Copyright (C) CloudStream"
-            licenseFile.set(project.file("../installer/LICENSE.rtf"))
+            if (isWindowsHost) {
+                licenseFile.set(project.file("../installer/LICENSE.rtf"))
+            }
             includeAllModules = false
-            modules(
-                "java.base",
-                "java.desktop",
-                "java.instrument",
-                "java.logging",
-                "java.management",
-                "java.naming",
-                "java.net.http",
-                "java.prefs",
-                "java.scripting",
-                "java.sql",
-                "java.xml",
-                "jdk.dynalink",
-                "jdk.unsupported", // Required by JNA & Coroutines Unsafe
-                "jdk.crypto.ec", // Required for HTTPS
-                "jdk.crypto.cryptoki",
-                "jdk.crypto.mscapi", // Required on Windows for some HTTPS cert verifications
-                "jdk.management",
-                "jdk.charsets", // Required to decode some foreign websites
-                "jdk.zipfs", // Required by dex2jar for JAR generation
-                "java.compiler", // Required by Rhino JS compiler
-                "jdk.compiler", // Required by Rhino JS compiler
-                "jdk.localedata", // Required by Rhino JS Date functions
-            )
+            val requiredModules = buildList {
+                addAll(
+                    listOf(
+                        "java.base",
+                        "java.desktop",
+                        "java.instrument",
+                        "java.logging",
+                        "java.management",
+                        "java.naming",
+                        "java.net.http",
+                        "java.prefs",
+                        "java.scripting",
+                        "java.sql",
+                        "java.xml",
+                        "jdk.dynalink",
+                        "jdk.unsupported", // Required by JNA & Coroutines Unsafe
+                        "jdk.crypto.ec", // Required for HTTPS
+                        "jdk.crypto.cryptoki",
+                        "jdk.management",
+                        "jdk.charsets", // Required to decode some foreign websites
+                        "jdk.zipfs", // Required by dex2jar for JAR generation
+                        "java.compiler", // Required by Rhino JS compiler
+                        "jdk.compiler", // Required by Rhino JS compiler
+                        "jdk.localedata", // Required by Rhino JS Date functions
+                    ),
+                )
+                if (isWindowsHost) {
+                    add("jdk.crypto.mscapi") // Required on Windows for some HTTPS cert verifications
+                }
+            }
+            modules(*requiredModules.toTypedArray())
             appResourcesRootDir.set(project.layout.projectDirectory.dir("appResources"))
 
             windows {
@@ -199,6 +225,13 @@ compose.desktop {
                 perUserInstall = false // Installs machine-wide in Program Files matching Inno Setup
                 msiPackageVersion = msiSemver
             }
+
+            linux {
+                iconFile.set(project.file("src/main/resources/app_icon.png"))
+                packageName = "cloudstream-desktop"
+                debMaintainer = "cloudstream-desktop"
+                menuGroup = "AudioVideo;Video"
+            }
         }
     }
 }
@@ -206,14 +239,8 @@ compose.desktop {
 tasks.matching { it.name == "run" }.configureEach {
     dependsOn(":mihon-worker:syncWorkerLibs")
     val runTask = this as JavaExec
-    val osName = System.getProperty("os.name").lowercase()
-    val osResDir = when {
-        osName.contains("win") -> "windows"
-        osName.contains("mac") -> "macos"
-        else -> "linux"
-    }
-    val mpvDir = project.file("appResources/$osResDir/mpv").absolutePath
-    val jniDir = project.file("appResources/$osResDir/jni").absolutePath
+    val mpvDir = project.file("appResources/$hostResourceOsDir/mpv").absolutePath
+    val jniDir = project.file("appResources/$hostResourceOsDir/jni").absolutePath
     runTask.jvmArgs(
         "-Xms64m",
         "-Xmx512m",
@@ -339,6 +366,7 @@ tasks.named<org.gradle.language.jvm.tasks.ProcessResources>("processResources") 
 }
 
 fun injectWorkerExecutables(runtimeBinDir: File) {
+    if (!isWindowsHost) return
     if (!runtimeBinDir.exists()) runtimeBinDir.mkdirs()
     val javaHome = org.gradle.internal.jvm.Jvm.current().javaHome
     val srcJavawExe = File(javaHome, "bin/javaw.exe").takeIf { it.exists() }
@@ -565,13 +593,15 @@ fun configureVerifiedMsiTask(taskName: String, distTaskName: String, distSubdir:
     }
 }
 
-configureVerifiedMsiTask("packageMsi", "createDistributable", "main")
-configureVerifiedMsiTask("packageReleaseMsi", "createReleaseDistributable", "main-release")
+if (isWindowsHost) {
+    configureVerifiedMsiTask("packageMsi", "createDistributable", "main")
+    configureVerifiedMsiTask("packageReleaseMsi", "createReleaseDistributable", "main-release")
+}
 
 fun configureDesktopTestEnvironment(testTask: Test) {
     testTask.dependsOn(":mihon-worker:syncWorkerLibs")
-    val jniDir = project.file("appResources/windows/jni").absolutePath
-    val mpvDir = project.file("appResources/windows/mpv").absolutePath
+    val jniDir = project.file("appResources/$hostResourceOsDir/jni").absolutePath
+    val mpvDir = project.file("appResources/$hostResourceOsDir/mpv").absolutePath
     val existingJavaLibPath = System.getProperty("java.library.path")?.takeIf { it.isNotBlank() }
     val combinedJavaLibPath = listOfNotNull(jniDir, existingJavaLibPath).joinToString(File.pathSeparator)
     testTask.systemProperty("mihon.worker.libs.dir", mihonWorkerLibsDir.get().asFile.absolutePath)
@@ -619,16 +649,24 @@ fun registerDistributableSmokeTask(taskName: String, distTaskName: String, distS
 
         doLast {
             val distRoot = project.file("build/compose/binaries/$distSubdir/app/CloudStream-Desktop")
-            val exeFile = File(distRoot, "CloudStream-Desktop.exe")
+            val exeFile = if (isWindowsHost) {
+                File(distRoot, "CloudStream-Desktop.exe")
+            } else {
+                File(distRoot, "bin/CloudStream-Desktop")
+            }
             if (!exeFile.isFile) {
                 throw GradleException("Packaged launcher missing at ${exeFile.absolutePath}")
             }
-            val requiredFiles = listOf(
-                "runtime/bin/CloudStream-Worker.exe",
-                "runtime/bin/java.exe",
-                "app/resources/jni/player_bridge.dll",
-                "app/resources/jni/WebView2Loader.dll",
-            )
+            val requiredFiles = if (isWindowsHost) {
+                listOf(
+                    "runtime/bin/CloudStream-Worker.exe",
+                    "runtime/bin/java.exe",
+                    "app/resources/jni/player_bridge.dll",
+                    "app/resources/jni/WebView2Loader.dll",
+                )
+            } else {
+                listOf("runtime/bin/java")
+            }
             for (rel in requiredFiles) {
                 val f = File(distRoot, rel)
                 if (!f.exists()) {
@@ -641,10 +679,12 @@ fun registerDistributableSmokeTask(taskName: String, distTaskName: String, distS
                 throw GradleException("Missing packaged mihon-worker-libs JARs under ${workerLibsDir.absolutePath}")
             }
 
-            val mpvDll = File(distRoot, "app/resources/mpv/libmpv-2.dll")
             val requireMpv = project.findProperty("requireMpv")?.toString()?.equals("true", ignoreCase = true) == true
-            if (requireMpv && !mpvDll.isFile) {
-                throw GradleException("libmpv-2.dll missing from packaged distributable at ${mpvDll.absolutePath}")
+            if (isWindowsHost && requireMpv) {
+                val mpvDll = File(distRoot, "app/resources/mpv/libmpv-2.dll")
+                if (!mpvDll.isFile) {
+                    throw GradleException("libmpv-2.dll missing from packaged distributable at ${mpvDll.absolutePath}")
+                }
             }
 
             val smokeDataDir = project.layout.buildDirectory.dir("tmp/distributable-smoke-data-$distSubdir").get().asFile

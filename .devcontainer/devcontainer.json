@@ -1,0 +1,24 @@
+{
+  "name": "CloudStream Desktop (Linux Build & Smoke Test)",
+  "image": "mcr.microsoft.com/devcontainers/base:ubuntu-24.04",
+  "features": {
+    "ghcr.io/devcontainers/features/java:1": {
+      "version": "21",
+      "jdkDistro": "tem",
+      "installGradle": "false"
+    }
+  },
+  "hostRequirements": {
+    "cpus": 4,
+    "memory": "8gb"
+  },
+  "postCreateCommand": "git submodule update --init --recursive && chmod +x gradlew && sudo apt-get update && sudo apt-get install -y --no-install-recommends xvfb libmpv2 libx11-6 libxext6 libxrender1 libxtst6 libxi6 libxkbcommon0 libfreetype6 libfontconfig1 libgl1 dpkg-dev fakeroot binutils",
+  "customizations": {
+    "vscode": {
+      "extensions": [
+        "fwcd.kotlin",
+        "vscjava.vscode-gradle"
+      ]
+    }
+  }
+}
