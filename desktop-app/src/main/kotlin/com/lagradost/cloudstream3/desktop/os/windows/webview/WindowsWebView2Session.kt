@@ -1,6 +1,8 @@
-package com.lagradost.cloudstream3.desktop.network.webview
+package com.lagradost.cloudstream3.desktop.os.windows.webview
 
 import com.fasterxml.jackson.module.kotlin.jacksonObjectMapper
+import com.lagradost.cloudstream3.desktop.network.webview.BrowserFetchResult
+import com.lagradost.cloudstream3.desktop.platform.browser.EmbeddedBrowserSession
 import com.lagradost.common.logging.AppLogger
 import com.sun.jna.Native
 import com.sun.jna.Pointer
@@ -28,7 +30,7 @@ import kotlin.math.max
 class WindowsWebView2Session(
     private val initialWidth: Int = 1280,
     private val initialHeight: Int = 720,
-) {
+) : EmbeddedBrowserSession {
     companion object {
         private const val TAG = "WindowsWebView2Session"
 
@@ -56,10 +58,11 @@ class WindowsWebView2Session(
         private set
 
     val isReady: Boolean get() = state == State.READY
+    override val isClosed: Boolean get() = state == State.CLOSED
 
     private val pending = ArrayList<(Pointer) -> Unit>()
 
-    @Volatile var currentUrl: String? = null
+    @Volatile override var currentUrl: String? = null
         private set
 
     @Volatile private var screenParent: WinDef.HWND? = null
@@ -186,7 +189,7 @@ class WindowsWebView2Session(
         navHandler.releaseOwn()
     }
 
-    fun navigate(url: String, headers: Map<String, String> = emptyMap()) {
+    override fun navigate(url: String, headers: Map<String, String>) {
         withCore { c ->
             val env2 = rt.environment2
             val c2 = core2
@@ -206,7 +209,7 @@ class WindowsWebView2Session(
         }
     }
 
-    fun reload() {
+    override fun reload() {
         withCore { c ->
             WindowsCom.call(c, 27) // Reload
         }
@@ -238,7 +241,7 @@ class WindowsWebView2Session(
         }
     }
 
-    suspend fun evaluateJs(expression: String, timeoutMs: Long = 30_000L): String? {
+    override suspend fun evaluateJs(expression: String, timeoutMs: Long): String? {
         val deferred = CompletableDeferred<String?>()
         val mapper = jacksonObjectMapper()
         val params = mapper.writeValueAsString(
@@ -391,12 +394,12 @@ class WindowsWebView2Session(
         }
     }
 
-    suspend fun awaitOriginAndFetch(
+    override suspend fun awaitOriginAndFetch(
         url: String,
-        method: String = "GET",
-        headers: Map<String, String> = emptyMap(),
-        body: String? = null,
-        timeoutMs: Long = 10_000L,
+        method: String,
+        headers: Map<String, String>,
+        body: String?,
+        timeoutMs: Long,
     ): BrowserFetchResult? {
         val targetUri = try {
             java.net.URI(url)
@@ -470,7 +473,7 @@ class WindowsWebView2Session(
     }
 
     /** Creates or returns an AWT Canvas that mounts this session into Compose Desktop */
-    fun createCanvas(): Canvas {
+    override fun createCanvas(): Canvas {
         return activeCanvas ?: SessionCanvas().also { activeCanvas = it }
     }
 
@@ -508,7 +511,7 @@ class WindowsWebView2Session(
         override fun update(g: Graphics?) {}
     }
 
-    fun close() {
+    override fun close() {
         rt.post {
             if (state == State.CLOSED) return@post
             sessionScope.cancel()

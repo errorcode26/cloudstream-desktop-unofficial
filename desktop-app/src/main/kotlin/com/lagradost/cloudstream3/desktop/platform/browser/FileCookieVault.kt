@@ -1,31 +1,56 @@
-package com.lagradost.cloudstream3.desktop.network.vault
+package com.lagradost.cloudstream3.desktop.platform.browser
 
 import com.fasterxml.jackson.annotation.JsonIgnore
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties
 import com.fasterxml.jackson.databind.DeserializationFeature
 import com.fasterxml.jackson.module.kotlin.jacksonObjectMapper
 import com.fasterxml.jackson.module.kotlin.readValue
+import com.lagradost.cloudstream3.desktop.network.DesktopCookieJar
 import com.lagradost.common.logging.AppLogger
 import com.lagradost.common.platform.PlatformPaths
-import com.sun.jna.Platform
-import com.sun.jna.platform.win32.Crypt32Util
 import okhttp3.Cookie
-import okhttp3.HttpUrl
 import java.io.File
 import java.nio.charset.StandardCharsets
+import java.nio.file.Files
+import java.nio.file.attribute.PosixFilePermission
+import java.util.EnumSet
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 
-/**
- * Persistent cookie storage encrypted at rest using Windows DPAPI (CryptProtectData).
- * Ties credential and clearance storage directly to the Windows user profile.
- */
-object WindowsCookieVault {
-    private const val TAG = "WindowsCookieVault"
-    private val mapper = jacksonObjectMapper().apply {
-        configure(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES, false)
+internal interface CookieByteProtector {
+    fun protect(plainBytes: ByteArray): ByteArray
+    fun unprotect(storedBytes: ByteArray): ByteArray
+    fun applyFilePermissions(file: File) = Unit
+}
+
+internal object PosixOwnerOnlyCookieProtector : CookieByteProtector {
+    private val ownerOnly = EnumSet.of(
+        PosixFilePermission.OWNER_READ,
+        PosixFilePermission.OWNER_WRITE,
+    )
+
+    override fun protect(plainBytes: ByteArray): ByteArray = plainBytes
+
+    override fun unprotect(storedBytes: ByteArray): ByteArray = storedBytes
+
+    override fun applyFilePermissions(file: File) {
+        runCatching {
+            Files.setPosixFilePermissions(file.toPath(), ownerOnly)
+        }
+    }
+}
+
+internal class FileCookieVault(
+    private val protector: CookieByteProtector,
+    private val vaultFileProvider: () -> File = { File(PlatformPaths.appDataDir, "network/cookies.vault") },
+) : SecureCookieVaultBackend {
+    companion object {
+        private const val TAG = "FileCookieVault"
+        private val mapper = jacksonObjectMapper().apply {
+            configure(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES, false)
+        }
     }
 
     @JsonIgnoreProperties(ignoreUnknown = true)
@@ -56,74 +81,65 @@ object WindowsCookieVault {
         }
 
         companion object {
-            fun fromOkHttpCookie(cookie: Cookie): VaultEntry {
-                return VaultEntry(
-                    name = cookie.name,
-                    value = cookie.value,
-                    domain = cookie.domain,
-                    path = cookie.path,
-                    expiresAt = cookie.expiresAt,
-                    secure = cookie.secure,
-                    httpOnly = cookie.httpOnly,
-                    hostOnly = cookie.hostOnly,
-                )
-            }
+            fun fromOkHttpCookie(cookie: Cookie): VaultEntry = VaultEntry(
+                name = cookie.name,
+                value = cookie.value,
+                domain = cookie.domain,
+                path = cookie.path,
+                expiresAt = if (cookie.persistent) cookie.expiresAt else -1L,
+                secure = cookie.secure,
+                httpOnly = cookie.httpOnly,
+                hostOnly = cookie.hostOnly,
+            )
         }
     }
 
-    private val vaultFile: File
-        get() = File(PlatformPaths.appDataDir, "network/cookies.vault")
-
     private val cache = ConcurrentHashMap<String, VaultEntry>()
     private val isLoaded = AtomicBoolean(false)
+    private val isWritePending = AtomicBoolean(false)
     private val writeScheduler = Executors.newSingleThreadScheduledExecutor { r ->
         Thread(r, "cookie-vault-worker").apply { isDaemon = true }
     }
-    private val isWritePending = AtomicBoolean(false)
 
-    fun initialize(): List<Cookie> {
+    override fun initialize(): List<Cookie> {
         ensureLoaded()
         return getAllUnexpired()
     }
 
     private fun ensureLoaded() {
         if (!isLoaded.compareAndSet(false, true)) return
-        val file = vaultFile
+        val file = vaultFileProvider()
         if (!file.exists() || !file.isFile || file.length() == 0L) return
 
         try {
             val rawBytes = file.readBytes()
-            val decryptedBytes = if (Platform.isWindows()) {
-                Crypt32Util.cryptUnprotectData(rawBytes)
-            } else {
-                rawBytes
-            }
+            val decryptedBytes = protector.unprotect(rawBytes)
             val json = String(decryptedBytes, StandardCharsets.UTF_8)
             val entries: List<VaultEntry> = mapper.readValue(json)
             val now = System.currentTimeMillis()
             var expiredCount = 0
 
             entries.forEach { entry ->
-                if (!entry.isExpired(now) && !com.lagradost.cloudstream3.desktop.network.webview.WindowsWebView2Runtime.isBloatCookie(entry.name)) {
+                if (!entry.isExpired(now) && !DesktopCookieJar.isBloatCookie(entry.name)) {
                     cache[entry.storageKey] = entry
                 } else {
                     expiredCount++
                 }
             }
 
-            AppLogger.i("$TAG: Restored ${cache.size} cookies from secure vault ($expiredCount pruned).")
+            AppLogger.i("$TAG: Restored ${cache.size} cookies from vault ($expiredCount pruned).")
         } catch (e: Exception) {
-            AppLogger.w("$TAG: Failed to read secure cookie vault: ${e.message}")
+            AppLogger.w("$TAG: Failed to read cookie vault: ${e.message}")
         }
     }
 
-    fun saveCookies(cookies: Collection<Cookie>) {
+    override fun saveCookies(cookies: Collection<Cookie>) {
         ensureLoaded()
         if (cookies.isEmpty()) return
         var changed = false
 
         cookies.forEach { cookie ->
-            if (com.lagradost.cloudstream3.desktop.network.webview.WindowsWebView2Runtime.isBloatCookie(cookie.name)) return@forEach
+            if (DesktopCookieJar.isBloatCookie(cookie.name)) return@forEach
             val entry = VaultEntry.fromOkHttpCookie(cookie)
             if (!entry.isExpired()) {
                 cache[entry.storageKey] = entry
@@ -136,19 +152,13 @@ object WindowsCookieVault {
         }
     }
 
-    fun getAllUnexpired(): List<Cookie> {
+    override fun getAllUnexpired(): List<Cookie> {
         ensureLoaded()
         val now = System.currentTimeMillis()
         return cache.values.filter { !it.isExpired(now) }.map { it.toOkHttpCookie() }
     }
 
-    fun getCookiesForUrl(url: HttpUrl): List<Cookie> {
-        ensureLoaded()
-        val all = getAllUnexpired()
-        return all.filter { it.matches(url) }
-    }
-
-    fun getClearanceCookie(host: String): Cookie? {
+    override fun getClearanceCookie(host: String): Cookie? {
         ensureLoaded()
         val cleanHost = host.lowercase().trim().trimStart('.')
         val now = System.currentTimeMillis()
@@ -158,7 +168,7 @@ object WindowsCookieVault {
             ?.toOkHttpCookie()
     }
 
-    fun getCookieMapForHost(host: String): Map<String, String> {
+    override fun getCookieMapForHost(host: String): Map<String, String> {
         ensureLoaded()
         val cleanHost = host.lowercase().trim().trimStart('.')
         val now = System.currentTimeMillis()
@@ -173,26 +183,7 @@ object WindowsCookieVault {
         return result
     }
 
-    fun getUnexpiredForHost(host: String): List<Cookie> {
-        ensureLoaded()
-        val cleanHost = host.lowercase().trim().trimStart('.')
-        val now = System.currentTimeMillis()
-        return cache.values
-            .filter { !it.isExpired(now) }
-            .filter {
-                val cd = it.domain.trimStart('.').lowercase()
-                cleanHost == cd || cleanHost.endsWith(".$cd") || cd.endsWith(".$cleanHost")
-            }
-            .map { it.toOkHttpCookie() }
-    }
-
-    fun clearAll() {
-        ensureLoaded()
-        cache.clear()
-        persistToDisk()
-    }
-
-    fun removeForHost(host: String) {
+    override fun removeForHost(host: String) {
         ensureLoaded()
         val cleanHost = host.lowercase().trim().trimStart('.')
         val removed = cache.keys.filter { key ->
@@ -202,43 +193,50 @@ object WindowsCookieVault {
         }
         if (removed.isNotEmpty()) {
             removed.forEach { cache.remove(it) }
-            persistToDisk()
+            persistToDiskNow()
         }
+    }
+
+    override fun clearAll() {
+        ensureLoaded()
+        cache.clear()
+        persistToDiskNow()
+    }
+
+    internal fun flushNow() {
+        persistToDiskNow()
     }
 
     private fun schedulePersist() {
         if (!isWritePending.compareAndSet(false, true)) return
         writeScheduler.schedule({
             isWritePending.set(false)
-            persistToDisk()
+            persistToDiskNow()
         }, 1, TimeUnit.SECONDS)
     }
 
-    private fun persistToDisk() {
+    private fun persistToDiskNow() {
         try {
             val now = System.currentTimeMillis()
             val validEntries = cache.values.filter { !it.isExpired(now) }
             val json = mapper.writeValueAsString(validEntries)
             val jsonBytes = json.toByteArray(StandardCharsets.UTF_8)
+            val protectedBytes = protector.protect(jsonBytes)
 
-            val protectedBytes = if (Platform.isWindows()) {
-                Crypt32Util.cryptProtectData(jsonBytes)
-            } else {
-                jsonBytes
-            }
-
-            val target = vaultFile
+            val target = vaultFileProvider()
             target.parentFile?.mkdirs()
             val tempFile = File(target.parentFile, "${target.name}.tmp")
             tempFile.writeBytes(protectedBytes)
+            protector.applyFilePermissions(tempFile)
 
             if (!tempFile.renameTo(target)) {
                 target.delete()
                 tempFile.renameTo(target)
             }
-            AppLogger.d("$TAG: Persisted ${validEntries.size} cookies to encrypted vault.")
+            protector.applyFilePermissions(target)
+            AppLogger.d("$TAG: Persisted ${validEntries.size} cookies to vault.")
         } catch (e: Exception) {
-            AppLogger.e("$TAG: Failed to encrypt and persist cookies to vault: ${e.message}")
+            AppLogger.e("$TAG: Failed to persist cookies to vault: ${e.message}")
         }
     }
 }

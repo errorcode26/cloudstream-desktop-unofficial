@@ -1,7 +1,7 @@
 package com.lagradost.cloudstream3.desktop.sandbox
 
-import com.lagradost.cloudstream3.desktop.sandbox.windows.JobKernel32
-import com.lagradost.cloudstream3.desktop.sandbox.windows.WindowsJobObject
+import com.lagradost.cloudstream3.desktop.os.windows.sandbox.JobKernel32
+import com.lagradost.cloudstream3.desktop.os.windows.sandbox.WindowsJobObject
 import com.sun.jna.Pointer
 import com.sun.jna.WString
 import com.sun.jna.platform.win32.WinNT

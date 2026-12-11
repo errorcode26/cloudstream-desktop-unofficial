@@ -1,4 +1,4 @@
-package com.lagradost.cloudstream3.desktop.sandbox.windows
+package com.lagradost.cloudstream3.desktop.os.windows.sandbox
 
 import com.sun.jna.Native
 import com.sun.jna.Pointer

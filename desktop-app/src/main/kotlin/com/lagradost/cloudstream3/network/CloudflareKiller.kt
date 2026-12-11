@@ -104,7 +104,7 @@ class CloudflareKiller(private val cookieJar: CookieJar? = null) : Interceptor {
         val host = request.url.host.lowercase()
         val isStatic = isStaticAsset(request.url)
 
-        val hasWv2 = !isWorker && com.lagradost.cloudstream3.desktop.network.webview.WindowsWebView2Runtime.isAvailable &&
+        val hasWv2 = !isWorker && com.lagradost.cloudstream3.desktop.platform.browser.DesktopBrowserBackends.browser.isAvailable &&
             com.lagradost.cloudstream3.desktop.network.webview.EmbeddedVerificationState.getSessionForHost(host) != null
         val hasActiveProxy = hasWv2
 
@@ -319,16 +319,20 @@ class CloudflareKiller(private val cookieJar: CookieJar? = null) : Interceptor {
                         return@synchronized true
                     }
 
-                    if (com.lagradost.cloudstream3.desktop.network.webview.WindowsWebView2Runtime.isAvailable) {
+                    if (com.lagradost.cloudstream3.desktop.platform.browser.DesktopBrowserBackends.browser.isAvailable) {
                         solveWithEmbeddedWebView(request.url.toString(), host, request.headers.toMap())
                     } else {
-                        AppLogger.w("$TAG: Cloudflare challenge for $host cannot be solved; embedded WebView2 is unavailable.")
+                        AppLogger.w("$TAG: Cloudflare challenge for $host cannot be solved; embedded WebView is unavailable.")
                         false
                     }
                 }
 
                 val rawClearance = getClearance(request.url)
-                val solvedClearance = rawClearance ?: HostClearance(request.url.host, emptyList(), com.lagradost.cloudstream3.desktop.network.webview.WindowsWebView2Runtime.userAgent)
+                val solvedClearance = rawClearance ?: HostClearance(
+                    request.url.host,
+                    emptyList(),
+                    com.lagradost.cloudstream3.desktop.platform.browser.DesktopBrowserBackends.browser.userAgent ?: com.lagradost.cloudstream3.USER_AGENT,
+                )
 
                 if (solved) {
                     AppLogger.i("$TAG: Successfully cleared challenge gate for $host. Retrying request.")
@@ -379,7 +383,7 @@ class CloudflareKiller(private val cookieJar: CookieJar? = null) : Interceptor {
                     }
                     AppLogger.w("$TAG: OkHttp retry rejected (HTTP ${retryResponse.code}). TLS fingerprint mismatch confirmed for $host.")
 
-                    val wv2Session = if (com.lagradost.cloudstream3.desktop.network.webview.WindowsWebView2Runtime.isAvailable) {
+                    val wv2Session = if (com.lagradost.cloudstream3.desktop.platform.browser.DesktopBrowserBackends.browser.isAvailable) {
                         com.lagradost.cloudstream3.desktop.network.webview.EmbeddedVerificationState.getSessionForHost(host)
                     } else {
                         null

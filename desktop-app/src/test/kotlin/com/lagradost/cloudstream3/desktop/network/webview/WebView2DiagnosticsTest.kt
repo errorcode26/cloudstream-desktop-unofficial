@@ -1,5 +1,8 @@
 package com.lagradost.cloudstream3.desktop.network.webview
 
+import com.lagradost.cloudstream3.desktop.os.windows.webview.WebView2ProcessDiagnostics
+import com.lagradost.cloudstream3.desktop.os.windows.webview.WebView2ProcessInfo
+import com.lagradost.cloudstream3.desktop.platform.browser.WebView2Profile
 import com.lagradost.cloudstream3.desktop.player.webview.PlayerWebViewTimings
 import org.junit.jupiter.api.Test
 import kotlin.test.assertEquals

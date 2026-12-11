@@ -64,7 +64,7 @@ object DesktopCfDialogInterceptor {
                 }
 
                 CoroutineScope(Dispatchers.IO).launch {
-                    val solved = if (com.lagradost.cloudstream3.desktop.network.webview.WindowsWebView2Runtime.isAvailable) {
+                    val solved = if (com.lagradost.cloudstream3.desktop.platform.browser.DesktopBrowserBackends.browser.isAvailable) {
                         CloudflareKiller.solveWithEmbeddedWebView(targetUrl, host)
                     } else {
                         false

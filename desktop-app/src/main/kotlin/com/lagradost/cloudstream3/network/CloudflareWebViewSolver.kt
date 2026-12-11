@@ -54,7 +54,7 @@ object CloudflareWebViewSolver {
             AppLogger.w("$TAG: Cloudflare solve requested for $hostName, but browser solver is disabled in Settings.")
             return false
         }
-        if (!com.lagradost.cloudstream3.desktop.network.webview.WindowsWebView2Runtime.isAvailable ||
+        if (!com.lagradost.cloudstream3.desktop.platform.browser.DesktopBrowserBackends.browser.isAvailable ||
             com.lagradost.cloudstream3.desktop.ui.GlobalPlayerState.isPlaybackActive.value
         ) {
             if (com.lagradost.cloudstream3.desktop.ui.GlobalPlayerState.isPlaybackActive.value) {
@@ -84,7 +84,7 @@ object CloudflareWebViewSolver {
 
         ClearanceStateManager.unmarkFailed(hostName)
 
-        val session = com.lagradost.cloudstream3.desktop.network.webview.WindowsWebView2Session()
+        val session = com.lagradost.cloudstream3.desktop.platform.browser.DesktopBrowserBackends.browser.createSession()
         val active = com.lagradost.cloudstream3.desktop.network.webview.EmbeddedVerificationState.startSession(
             session = session,
             targetUrl = targetUrl,
@@ -194,7 +194,7 @@ object CloudflareWebViewSolver {
                 put("Referer", "${request.url.scheme}://${request.url.host}/")
             }
         }
-        val wv2Session = if (com.lagradost.cloudstream3.desktop.network.webview.WindowsWebView2Runtime.isAvailable) {
+        val wv2Session = if (com.lagradost.cloudstream3.desktop.platform.browser.DesktopBrowserBackends.browser.isAvailable) {
             com.lagradost.cloudstream3.desktop.network.webview.EmbeddedVerificationState.getOrCreateSessionForHost(host)
         } else {
             null

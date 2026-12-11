@@ -1,6 +1,6 @@
-package com.lagradost.cloudstream3.desktop.network.webview
+package com.lagradost.cloudstream3.desktop.os.windows.webview
 
-import com.lagradost.cloudstream3.desktop.network.vault.WindowsCookieVault
+import com.lagradost.cloudstream3.desktop.platform.browser.DesktopBrowserBackends
 import com.lagradost.cloudstream3.network.CloudflareKiller
 import com.lagradost.common.logging.AppLogger
 import com.sun.jna.Library
@@ -499,7 +499,7 @@ object WindowsWebView2Runtime {
 
     private fun syncCookies() = readBrowserCookies("", { !isBloatCookie(it) }) { cookies ->
         if (cookies.isEmpty()) return@readBrowserCookies
-        WindowsCookieVault.saveCookies(cookies)
+        DesktopBrowserBackends.cookieVault.saveCookies(cookies)
         val cookiesByDomain = cookies.groupBy { it.domain }
         for ((domain, domainCookies) in cookiesByDomain) {
             val clearanceCookie = domainCookies.firstOrNull { it.name == "cf_clearance" } ?: continue

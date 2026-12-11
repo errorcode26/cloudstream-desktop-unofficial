@@ -206,6 +206,14 @@ compose.desktop {
 tasks.matching { it.name == "run" }.configureEach {
     dependsOn(":mihon-worker:syncWorkerLibs")
     val runTask = this as JavaExec
+    val osName = System.getProperty("os.name").lowercase()
+    val osResDir = when {
+        osName.contains("win") -> "windows"
+        osName.contains("mac") -> "macos"
+        else -> "linux"
+    }
+    val mpvDir = project.file("appResources/$osResDir/mpv").absolutePath
+    val jniDir = project.file("appResources/$osResDir/jni").absolutePath
     runTask.jvmArgs(
         "-Xms64m",
         "-Xmx512m",
@@ -215,8 +223,8 @@ tasks.matching { it.name == "run" }.configureEach {
         "-XX:MinHeapFreeRatio=20",
         "-XX:MaxHeapFreeRatio=40",
         "-XX:CICompilerCount=2",
-        "-Djna.library.path=${project.file("appResources/windows/mpv").absolutePath};${project.file("appResources/windows/jni").absolutePath}",
-        "-Djava.library.path=${project.file("appResources/windows/jni").absolutePath}",
+        "-Djna.library.path=$mpvDir${File.pathSeparator}$jniDir",
+        "-Djava.library.path=$jniDir",
         "-Dmihon.worker.libs.dir=${mihonWorkerLibsDir.get().asFile.absolutePath}",
         "-Dcloudstream.version=$resolvedAppVersion",
         "-Dfile.encoding=UTF-8",

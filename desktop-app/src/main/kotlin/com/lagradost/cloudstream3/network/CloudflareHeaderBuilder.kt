@@ -50,9 +50,9 @@ object CloudflareHeaderBuilder {
                 "\"Not(A:Brand\";v=\"99\", \"Google Chrome\";v=\"$version\", \"Chromium\";v=\"$version\""
             }
 
-            val platform = when {
-                System.getProperty("os.name", "").lowercase().contains("mac") -> "\"macOS\""
-                System.getProperty("os.name", "").lowercase().contains("linux") -> "\"Linux\""
+            val platform = when (com.lagradost.common.platform.PlatformPaths.currentOS) {
+                com.lagradost.common.platform.PlatformPaths.OS.MACOS -> "\"macOS\""
+                com.lagradost.common.platform.PlatformPaths.OS.LINUX -> "\"Linux\""
                 else -> "\"Windows\""
             }
             builder.header("sec-ch-ua", brand)

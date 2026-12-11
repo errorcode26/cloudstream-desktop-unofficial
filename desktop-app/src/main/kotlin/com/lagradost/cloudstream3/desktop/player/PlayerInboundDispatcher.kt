@@ -1,12 +1,12 @@
 package com.lagradost.cloudstream3.desktop.player
 
 import com.fasterxml.jackson.module.kotlin.jacksonObjectMapper
+import com.lagradost.cloudstream3.desktop.platform.DesktopPlatformWindow
 import com.lagradost.cloudstream3.desktop.player.ipc.PlayerInboundEvent
 import com.lagradost.cloudstream3.desktop.player.webview.NativePlayerBridge
 import com.lagradost.cloudstream3.desktop.ui.screens.player.PlayerState
 import com.lagradost.common.logging.AppLogger
 import com.lagradost.common.storage.DesktopDataStore
-import com.sun.jna.Pointer
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -346,41 +346,12 @@ class PlayerInboundDispatcher(
             }
             is PlayerInboundEvent.StartWindowDrag -> {
                 if (window != null) {
-                    val hwnd = com.sun.jna.Native.getComponentID(window)
-                    val hWin = com.sun.jna.platform.win32.WinDef.HWND(Pointer(hwnd))
-                    com.lagradost.cloudstream3.desktop.init.ExtUser32.INSTANCE.ReleaseCapture()
-                    com.sun.jna.platform.win32.User32.INSTANCE.PostMessage(
-                        hWin,
-                        0x0112,
-                        com.sun.jna.platform.win32.WinDef.WPARAM(0xF012),
-                        com.sun.jna.platform.win32.WinDef.LPARAM(0),
-                    )
+                    DesktopPlatformWindow.backend.beginWindowDrag(window)
                 }
             }
             is PlayerInboundEvent.StartWindowResize -> {
                 if (window != null) {
-                    val hwnd = com.sun.jna.Native.getComponentID(window)
-                    val hWin = com.sun.jna.platform.win32.WinDef.HWND(Pointer(hwnd))
-                    com.lagradost.cloudstream3.desktop.init.ExtUser32.INSTANCE.ReleaseCapture()
-
-                    val hitTest = when (event.direction) {
-                        "left" -> 1
-                        "right" -> 2
-                        "top" -> 3
-                        "top-left" -> 4
-                        "top-right" -> 5
-                        "bottom" -> 6
-                        "bottom-left" -> 7
-                        "bottom-right" -> 8
-                        else -> 8
-                    }
-
-                    com.sun.jna.platform.win32.User32.INSTANCE.PostMessage(
-                        hWin,
-                        0x0112,
-                        com.sun.jna.platform.win32.WinDef.WPARAM((0xF000 + hitTest).toLong()),
-                        com.sun.jna.platform.win32.WinDef.LPARAM(0),
-                    )
+                    DesktopPlatformWindow.backend.beginWindowResize(window, event.direction)
                 }
             }
             is PlayerInboundEvent.ToggleFullscreen -> {

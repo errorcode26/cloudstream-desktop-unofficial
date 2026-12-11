@@ -1,14 +1,15 @@
 package com.lagradost.cloudstream3.desktop.sandbox.mihon
 
+import com.lagradost.cloudstream3.desktop.platform.sandbox.DesktopSandboxBackends
+import com.lagradost.cloudstream3.desktop.platform.sandbox.SandboxDirectoryGrant
+import com.lagradost.cloudstream3.desktop.platform.sandbox.SandboxedProcessHandle
+import com.lagradost.cloudstream3.desktop.platform.sandbox.SandboxedWorkerBackend
+import com.lagradost.cloudstream3.desktop.platform.sandbox.SandboxedWorkerLaunchSpec
 import com.lagradost.cloudstream3.desktop.sandbox.host.SandboxSecurityPolicy
 import com.lagradost.cloudstream3.desktop.sandbox.host.SandboxStderrLevel
 import com.lagradost.cloudstream3.desktop.sandbox.host.classifyWorkerStderrLine
 import com.lagradost.cloudstream3.desktop.sandbox.host.solveForWorker
 import com.lagradost.cloudstream3.desktop.sandbox.host.verificationTarget
-import com.lagradost.cloudstream3.desktop.sandbox.windows.WindowsAppContainerApi
-import com.lagradost.cloudstream3.desktop.sandbox.windows.WindowsAppContainerLauncher
-import com.lagradost.cloudstream3.desktop.sandbox.windows.WindowsJobObject
-import com.lagradost.cloudstream3.desktop.sandbox.windows.WindowsSandboxAcl
 import com.lagradost.common.logging.AppLogger
 import com.lagradost.common.platform.PlatformPaths
 import com.lagradost.common.storage.DesktopDataStore
@@ -46,18 +47,18 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicLong
 
 /**
- * Manages the isolated Mihon worker process inside its own Windows AppContainer
- * and Win32 Job Object using a dedicated, non-conflicting mihon-worker-libs classpath.
+ * Manages the isolated Mihon worker process inside its platform sandbox
+ * using a dedicated, non-conflicting mihon-worker-libs classpath.
  */
 class MihonProcessManager(
     val containerName: String = "Mihon.PluginWorker.Sandbox.v1",
     val memoryLimitBytes: Long = 3072L * 1024L * 1024L,
     private val scope: CoroutineScope,
     private val onPostLaunch: suspend () -> Unit = {},
+    private val backend: SandboxedWorkerBackend = DesktopSandboxBackends.default,
 ) : Closeable {
 
     companion object {
-        private val grantedSids = ConcurrentHashMap.newKeySet<String>()
         private const val WORKER_MAIN_CLASS = "com.lagradost.mihon.worker.MihonWorkerMain"
     }
 
@@ -74,9 +75,7 @@ class MihonProcessManager(
     private val lastSolveAttempts = LinkedHashMap<String, Long>()
 
     @Volatile
-    private var currentJobObject: WindowsJobObject? = null
-    @Volatile
-    private var currentProcess: WindowsAppContainerLauncher.SandboxedProcess? = null
+    private var currentProcess: SandboxedProcessHandle? = null
     @Volatile
     private var processWriter: BufferedWriter? = null
     @Volatile
@@ -157,29 +156,6 @@ class MihonProcessManager(
         )
     }
 
-    private fun resolveWorkerJavaExecutable(): File {
-        val javaHome = File(System.getProperty("java.home"))
-        val candidates = mutableListOf<File>()
-        candidates.add(File(javaHome, "bin/CloudStream-Worker.exe"))
-        candidates.add(File(javaHome, "CloudStream-Worker.exe"))
-        candidates.add(File(javaHome, "bin/javaw.exe"))
-        candidates.add(File(javaHome, "bin/java.exe"))
-        javaHome.parentFile?.let { appRoot ->
-            candidates.add(File(appRoot, "runtime/bin/CloudStream-Worker.exe"))
-            candidates.add(File(appRoot, "runtime/bin/javaw.exe"))
-            candidates.add(File(appRoot, "runtime/bin/java.exe"))
-        }
-        System.getenv("JAVA_HOME")?.let { envHome ->
-            candidates.add(File(envHome, "bin/CloudStream-Worker.exe"))
-            candidates.add(File(envHome, "bin/javaw.exe"))
-            candidates.add(File(envHome, "bin/java.exe"))
-        }
-        return candidates.firstOrNull { it.isFile && it.exists() } ?: run {
-            isHostAvailable = false
-            throw FileNotFoundException("Sandbox worker executable not found in ${candidates.size} locations")
-        }
-    }
-
     private fun mihonSandboxDir(): File = File(PlatformPaths.sandboxDir, "mihon").apply {
         if (!exists()) mkdirs()
     }
@@ -187,13 +163,6 @@ class MihonProcessManager(
     private fun launchWorkerInternal() {
         logger.info("Initializing Mihon sandboxed extension worker in container '$containerName'...")
         AppLogger.i("Mihon:Sandbox", "Initializing sandboxed Mihon worker in container '$containerName'...")
-
-        val sid = WindowsAppContainerApi.getOrCreateAppContainer(
-            containerName = containerName,
-            displayName = "Mihon Extension Sandbox",
-            description = "Sandboxed low-privilege runtime for Mihon manga extensions",
-            capabilities = listOf(WindowsAppContainerApi.CAPABILITY_INTERNET_CLIENT),
-        ) ?: throw IOException("Failed to obtain AppContainer SID for '$containerName'")
 
         val workerLibsDir = resolveWorkerLibsDir()
         val mihonRoot = mihonSandboxDir()
@@ -204,62 +173,57 @@ class MihonProcessManager(
         }
         val workerCompatDir = File(mihonRoot, "profile_${DesktopDataStore.activeProfileId}").apply { mkdirs() }
         val extensionsDir = File(PlatformPaths.appDataDir, "extensions").apply { mkdirs() }
+        val javaHome = File(System.getProperty("java.home"))
 
-        if (grantedSids.add(sid)) {
-            WindowsSandboxAcl.grantFolderAccess(workerLibsDir, sid, readOnly = true, allowExecute = true)
-            WindowsSandboxAcl.grantFolderAccess(extensionsDir, sid, readOnly = true, allowExecute = true)
-            WindowsSandboxAcl.grantFolderAccess(mihonRoot, sid, readOnly = false, allowExecute = false)
-
-            val javaHome = File(System.getProperty("java.home"))
+        val grants = buildList {
+            add(SandboxDirectoryGrant(workerLibsDir, readOnly = true, allowExecute = true))
+            add(SandboxDirectoryGrant(extensionsDir, readOnly = true, allowExecute = true))
+            add(SandboxDirectoryGrant(mihonRoot, readOnly = false, allowExecute = false))
             if (javaHome.exists()) {
-                WindowsSandboxAcl.grantFolderAccess(javaHome, sid, readOnly = true, allowExecute = true)
+                add(SandboxDirectoryGrant(javaHome, readOnly = true, allowExecute = true))
             }
-        }
-        // Native compression codecs and extension cache temp files require traverse + temp access in worker dirs.
-        WindowsSandboxAcl.grantFolderAccess(workerTmp, sid, readOnly = false, allowExecute = true)
-        WindowsSandboxAcl.grantFolderAccess(workerCompatDir, sid, readOnly = false, allowExecute = true)
-
-        val javaExeFile = resolveWorkerJavaExecutable()
-        javaExeFile.parentFile?.let { exeDir ->
-            val exeRoot = exeDir.parentFile
-            if (exeRoot != null && exeRoot.exists()) {
-                runCatching { WindowsSandboxAcl.grantJvmRuntimeAccess(exeRoot, sid) }
-            } else {
-                runCatching { WindowsSandboxAcl.grantFolderAccess(exeDir, sid, readOnly = true, allowExecute = true) }
-            }
+            add(SandboxDirectoryGrant(workerTmp, readOnly = false, allowExecute = true))
+            add(SandboxDirectoryGrant(workerCompatDir, readOnly = false, allowExecute = true))
         }
 
-        val job = WindowsJobObject(
-            jobName = "CS3_MihonWorker_Job_${System.currentTimeMillis()}",
+        val spec = SandboxedWorkerLaunchSpec(
+            containerName = containerName,
+            displayName = "Mihon Extension Sandbox",
+            description = "Sandboxed low-privilege runtime for Mihon manga extensions",
             memoryLimitBytes = memoryLimitBytes,
+            workingDir = mihonRoot,
+            jvmArgs = listOf(
+                "-Djava.awt.headless=true",
+                "-Dmihon.sandbox.worker=true",
+                "-Dmihon.compat.dir=\"${workerCompatDir.absolutePath}\"",
+                "-Djava.io.tmpdir=\"${workerTmp.absolutePath}\"",
+                "-Djna.tmpdir=\"${workerTmp.absolutePath}\"",
+                "-Djava.util.prefs.PreferencesFactory=com.lagradost.mihon.worker.NoOpPreferencesFactory",
+                "-XX:+DisableAttachMechanism",
+                "-Djdk.attach.allowAttachSelf=false",
+                "-XX:TieredStopAtLevel=1",
+                "-Xss1m",
+                "-Xms32m",
+                "-Xmx512m",
+                "-XX:MaxMetaspaceSize=256m",
+                "-XX:ReservedCodeCacheSize=64m",
+                "-XX:+UseSerialGC",
+                "-XX:MinHeapFreeRatio=10",
+                "-XX:MaxHeapFreeRatio=20",
+                "-XX:+ExitOnOutOfMemoryError",
+            ),
+            classpath = "${workerLibsDir.absolutePath}${File.separator}*",
+            mainClass = WORKER_MAIN_CLASS,
+            readWriteTempDir = workerTmp,
+            sandboxHomeDir = mihonRoot,
+            grants = grants,
         )
 
-        val classpathArg = "${workerLibsDir.absolutePath}${File.separator}*"
-        val commandLine = "\"${javaExeFile.absolutePath}\" " +
-            "-Djava.awt.headless=true " +
-            "-Dmihon.sandbox.worker=true " +
-            "-Dmihon.compat.dir=\"${workerCompatDir.absolutePath}\" " +
-            "-Djava.io.tmpdir=\"${workerTmp.absolutePath}\" " +
-            "-Djna.tmpdir=\"${workerTmp.absolutePath}\" " +
-            "-Djava.util.prefs.PreferencesFactory=com.lagradost.mihon.worker.NoOpPreferencesFactory " +
-            "-XX:+DisableAttachMechanism -Djdk.attach.allowAttachSelf=false " +
-            "-XX:TieredStopAtLevel=1 -Xss1m -Xms32m -Xmx512m -XX:MaxMetaspaceSize=256m -XX:ReservedCodeCacheSize=64m -XX:+UseSerialGC -XX:MinHeapFreeRatio=10 -XX:MaxHeapFreeRatio=20 -XX:+ExitOnOutOfMemoryError " +
-            "-cp \"$classpathArg\" " +
-            WORKER_MAIN_CLASS
-
         val process = try {
-            WindowsAppContainerLauncher.launch(
-                commandLine = commandLine,
-                containerName = containerName,
-                workingDir = mihonRoot,
-                capabilities = listOf(WindowsAppContainerApi.CAPABILITY_INTERNET_CLIENT),
-                jobObject = job,
-                sandboxHomeDir = mihonRoot,
-                tempDir = workerTmp,
-            )
-        } catch (t: Throwable) {
-            runCatching { job.close() }
-            throw t
+            backend.launch(spec)
+        } catch (e: FileNotFoundException) {
+            isHostAvailable = false
+            throw e
         }
 
         val generation = workerGeneration.incrementAndGet()
@@ -277,7 +241,6 @@ class MihonProcessManager(
 
         synchronized(processStateLock) {
             this.currentProcess = process
-            this.currentJobObject = job
             this.processWriter = writer
             this.currentCallbackJob = callbackJob
         }
@@ -337,7 +300,7 @@ class MihonProcessManager(
                 logger.warn("Mihon worker stdout stream closed: ${t.message}")
             } finally {
                 callbackJob.cancel()
-                handleWorkerTermination(process, job, generation, stderrJob, stderrTail)
+                handleWorkerTermination(process, generation, stderrJob, stderrTail)
             }
         }
 
@@ -412,8 +375,7 @@ class MihonProcessManager(
     }
 
     private suspend fun handleWorkerTermination(
-        terminatedProcess: WindowsAppContainerLauncher.SandboxedProcess,
-        terminatedJob: WindowsJobObject,
+        terminatedProcess: SandboxedProcessHandle,
         terminatedGeneration: Long,
         stderrJob: Job,
         stderrTail: List<String>,
@@ -422,7 +384,6 @@ class MihonProcessManager(
             if (currentProcess === terminatedProcess) {
                 currentProcess = null
                 processWriter = null
-                currentJobObject = null
                 currentCallbackJob = null
                 true
             } else {
@@ -457,7 +418,6 @@ class MihonProcessManager(
         }
         failPendingForGeneration(terminatedGeneration, reason)
         runCatching { terminatedProcess.close() }
-        runCatching { terminatedJob.close() }
     }
 
     private fun failPendingForGeneration(
@@ -569,20 +529,17 @@ class MihonProcessManager(
     }
 
     fun recycleWorker(expectedGeneration: Long? = null) {
-        var oldProc: WindowsAppContainerLauncher.SandboxedProcess? = null
-        var oldJob: WindowsJobObject? = null
+        var oldProc: SandboxedProcessHandle? = null
         var oldGen = 0L
         var oldStartup: Deferred<Unit>? = null
         synchronized(processStateLock) {
             val currentGen = workerGeneration.get()
             if (expectedGeneration != null && currentGen != expectedGeneration) return
             oldProc = currentProcess
-            oldJob = currentJobObject
             oldGen = currentGen
             oldStartup = activeStartupJob
             currentProcess = null
             processWriter = null
-            currentJobObject = null
             activeStartupJob = null
             currentCallbackJob?.cancel()
             currentCallbackJob = null
@@ -592,7 +549,6 @@ class MihonProcessManager(
             failPendingForGeneration(oldGen, "Mihon worker recycled (exit: $lastExitCode)")
         }
         runCatching { oldProc?.destroy() }
-        runCatching { oldJob?.close() }
     }
 
     override fun close() {

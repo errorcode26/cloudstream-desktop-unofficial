@@ -654,22 +654,7 @@ private fun DownloadedItemCard(
             onDeleteShow = onDeleteShow,
             onOpenInExplorer = {
                 scope.launch(Dispatchers.IO) {
-                    try {
-                        val file = task.file
-                        if (file.exists()) {
-                            if (System.getProperty("os.name").lowercase().contains("win")) {
-                                Runtime.getRuntime().exec(arrayOf("explorer.exe", "/select,", file.absolutePath))
-                            } else {
-                                Desktop.getDesktop().open(file.parentFile ?: file)
-                            }
-                        }
-                    } catch (e: Exception) {
-                        try {
-                            Desktop.getDesktop().open(task.file.parentFile ?: task.file)
-                        } catch (err: Exception) {
-                            com.lagradost.common.logging.AppLogger.e("DownloadsScreen: Failed to open file in explorer: ${task.file.name}", err)
-                        }
-                    }
+                    com.lagradost.cloudstream3.desktop.platform.DesktopPlatformHost.services.revealFileInFileManager(task.file)
                 }
             },
         )

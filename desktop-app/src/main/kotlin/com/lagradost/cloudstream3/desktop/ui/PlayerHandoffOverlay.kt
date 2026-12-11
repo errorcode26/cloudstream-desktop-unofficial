@@ -59,7 +59,7 @@ import com.lagradost.cloudstream3.APIHolder
 import com.lagradost.cloudstream3.fixUrlNull
 import org.jetbrains.skia.ImageFilter
 import com.lagradost.cloudstream3.desktop.utils.ImageUtils
-import com.lagradost.cloudstream3.desktop.player.DesktopPlayerShield
+import com.lagradost.cloudstream3.desktop.platform.DesktopPlatformWindow
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlin.math.hypot
@@ -79,7 +79,7 @@ import java.io.File
 import java.net.URI
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
-import javax.swing.JWindow
+import java.awt.Window
 import javax.swing.RootPaneContainer
 
 private fun artworkModel(uri: String): Any =
@@ -204,9 +204,9 @@ internal fun BoxScope.PlayerHandoffOverlay(
     if (artwork == null || (!preparing && !playerVisible && returnCoverDrawn == null && !isFading)) return
     val context = LocalPlatformContext.current
     val owner = LocalComposeWindow.current
-    val useNativeShield = owner != null && System.getProperty("os.name").startsWith("Windows")
+    val useNativeShield = owner != null && DesktopPlatformWindow.backend.supportsOverlayShield
     val holdNativeShield = useNativeShield && returnCoverDrawn != null
-    val nativeShield = remember(holdNativeShield, owner) { arrayOfNulls<JWindow>(1) }
+    val nativeShield = remember(holdNativeShield, owner) { arrayOfNulls<Window>(1) }
     DisposableEffect(nativeShield) {
         onDispose { nativeShield[0]?.dispose() }
     }
@@ -277,7 +277,7 @@ internal fun BoxScope.PlayerHandoffOverlay(
                         playerZoom = playerZoom,
                     )
                 }
-                nativeShield[0] = DesktopPlayerShield.show(owner, image)
+                nativeShield[0] = DesktopPlatformWindow.backend.showOverlayShield(owner, image)
             }
             returnCoverDrawn.complete(Unit)
         }

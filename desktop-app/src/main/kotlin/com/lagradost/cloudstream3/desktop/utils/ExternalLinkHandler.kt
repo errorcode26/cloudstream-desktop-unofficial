@@ -21,6 +21,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.lagradost.cloudstream3.desktop.platform.DesktopPlatformHost
 import com.lagradost.cloudstream3.desktop.ui.components.CloudstreamAlertDialog
 import com.lagradost.cloudstream3.desktop.ui.components.DesktopButton
 import com.lagradost.cloudstream3.desktop.ui.components.DesktopOutlinedButton
@@ -81,20 +82,7 @@ object ExternalLinkHandler {
         }
         if (awtOk) return true
 
-        if (System.getProperty("os.name").lowercase().contains("win")) {
-            val clipOk = try {
-                val proc = ProcessBuilder("clip.exe").start()
-                proc.outputStream.use { out ->
-                    out.write(text.toByteArray(java.nio.charset.StandardCharsets.UTF_16LE))
-                }
-                proc.waitFor() == 0
-            } catch (e: Throwable) {
-                AppLogger.e("ExternalLinkHandler", "Failed to copy to clipboard via clip.exe: ${e.message}")
-                false
-            }
-            if (clipOk) return true
-        }
-        return false
+        return DesktopPlatformHost.services.copyToClipboardFallback(text)
     }
 
     fun launchSystemBrowser(url: String): Boolean {
@@ -103,12 +91,7 @@ object ExternalLinkHandler {
                 if (Desktop.isDesktopSupported() && Desktop.getDesktop().isSupported(Desktop.Action.BROWSE)) {
                     Desktop.getDesktop().browse(URI.create(url))
                 } else {
-                    val os = System.getProperty("os.name").lowercase()
-                    when {
-                        os.contains("win") -> Runtime.getRuntime().exec(arrayOf("rundll32", "url.dll,FileProtocolHandler", url))
-                        os.contains("mac") -> Runtime.getRuntime().exec(arrayOf("open", url))
-                        os.contains("nix") || os.contains("nux") -> Runtime.getRuntime().exec(arrayOf("xdg-open", url))
-                    }
+                    DesktopPlatformHost.services.openExternalUrlFallback(url)
                 }
             } catch (e: Exception) {
                 AppLogger.e("ExternalLinkHandler", "Failed to open link '$url' in browser: ${e.message}")

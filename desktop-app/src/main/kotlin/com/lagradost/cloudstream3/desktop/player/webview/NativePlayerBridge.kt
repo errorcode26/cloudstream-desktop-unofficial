@@ -1,10 +1,7 @@
 package com.lagradost.cloudstream3.desktop.player.webview
 
+import com.lagradost.cloudstream3.desktop.platform.player.DesktopPlayerNativeHost
 import com.lagradost.common.logging.AppLogger
-import com.sun.jna.Pointer
-import com.sun.jna.platform.win32.User32
-import com.sun.jna.platform.win32.WinDef.HWND
-import com.sun.jna.platform.win32.WinUser
 import java.util.concurrent.Executors
 
 object NativePlayerBridge {
@@ -25,25 +22,7 @@ object NativePlayerBridge {
     internal fun newSession() = lifecycle.Session()
 
     init {
-        try {
-            val resourcesDir = System.getProperty("compose.application.resources.dir")
-
-            // Try absolute paths first (Release mode / AppImage)
-            val webviewDll = if (resourcesDir != null) java.io.File(resourcesDir, "jni/WebView2Loader.dll") else null
-            val playerDll = if (resourcesDir != null) java.io.File(resourcesDir, "jni/player_bridge.dll") else null
-
-            if (webviewDll?.exists() == true && playerDll?.exists() == true) {
-                System.load(webviewDll.absolutePath)
-                System.load(playerDll.absolutePath)
-            } else {
-                // Fallback to java.library.path (Dev mode)
-                System.loadLibrary("WebView2Loader")
-                System.loadLibrary("player_bridge")
-            }
-            AppLogger.i("Successfully loaded player_bridge native library")
-        } catch (e: Throwable) {
-            AppLogger.e("Failed to load player_bridge native library: ${e.message}")
-        }
+        DesktopPlayerNativeHost.current.loadNativeLibraries()
     }
 
     /**
@@ -59,11 +38,7 @@ object NativePlayerBridge {
     external fun resizeWebView(width: Int, height: Int)
 
     internal fun hidePlaybackWindow(window: Long) {
-        if (window == 0L) return
-        // The native container can be detached from the AWT canvas in fullscreen.
-        val flags = WinUser.SWP_HIDEWINDOW or WinUser.SWP_ASYNCWINDOWPOS or WinUser.SWP_NOACTIVATE or
-            WinUser.SWP_NOMOVE or WinUser.SWP_NOSIZE or WinUser.SWP_NOZORDER
-        User32.INSTANCE.SetWindowPos(HWND(Pointer(window)), null, 0, 0, 0, 0, flags)
+        DesktopPlayerNativeHost.current.hidePlaybackWindow(window)
     }
 
     /**

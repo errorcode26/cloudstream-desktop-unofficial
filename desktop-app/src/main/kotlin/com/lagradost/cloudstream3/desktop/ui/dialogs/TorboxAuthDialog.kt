@@ -49,8 +49,7 @@ import com.lagradost.cloudstream3.desktop.debrid.torbox.TorboxApiClient
 import com.lagradost.cloudstream3.desktop.debrid.torbox.TorboxDeviceAuthData
 import com.lagradost.cloudstream3.desktop.ui.components.DesktopBadgePill
 import com.lagradost.cloudstream3.desktop.debrid.torbox.TorboxTokenResult
-import com.lagradost.cloudstream3.desktop.network.webview.WindowsWebView2Runtime
-import com.lagradost.cloudstream3.desktop.network.webview.WindowsWebView2Session
+import com.lagradost.cloudstream3.desktop.platform.browser.DesktopBrowserBackends
 import com.lagradost.cloudstream3.desktop.ui.components.CloudstreamCustomDialog
 import com.lagradost.common.logging.AppLogger
 import kotlinx.coroutines.delay
@@ -72,7 +71,7 @@ fun TorboxAuthDialog(
     // Check if Edge WebView2 is available
     val isWebViewAvailable = remember {
         try {
-            WindowsWebView2Runtime.isAvailable
+            DesktopBrowserBackends.browser.isAvailable
         } catch (_: Throwable) {
             false
         }
@@ -81,7 +80,7 @@ fun TorboxAuthDialog(
     val session = remember(isWebViewAvailable) {
         if (isWebViewAvailable) {
             try {
-                WindowsWebView2Session(1280, 720).apply {
+                DesktopBrowserBackends.browser.createSession(1280, 720).apply {
                     navigate(auth.verificationUrl)
                 }
             } catch (e: Throwable) {

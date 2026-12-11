@@ -1,14 +1,15 @@
 package com.lagradost.cloudstream3.desktop.sandbox.host
 
+import com.lagradost.cloudstream3.desktop.platform.sandbox.DesktopSandboxBackends
+import com.lagradost.cloudstream3.desktop.platform.sandbox.SandboxDirectoryGrant
+import com.lagradost.cloudstream3.desktop.platform.sandbox.SandboxedProcessHandle
+import com.lagradost.cloudstream3.desktop.platform.sandbox.SandboxedWorkerBackend
+import com.lagradost.cloudstream3.desktop.platform.sandbox.SandboxedWorkerLaunchSpec
 import com.lagradost.cloudstream3.desktop.sandbox.protocol.WorkerCallbackRequest
 import com.lagradost.cloudstream3.desktop.sandbox.protocol.WorkerCallbackResponse
 import com.lagradost.cloudstream3.desktop.sandbox.protocol.WorkerProtocolSerializer
 import com.lagradost.cloudstream3.desktop.sandbox.protocol.WorkerRequest
 import com.lagradost.cloudstream3.desktop.sandbox.protocol.WorkerResponse
-import com.lagradost.cloudstream3.desktop.sandbox.windows.WindowsAppContainerApi
-import com.lagradost.cloudstream3.desktop.sandbox.windows.WindowsAppContainerLauncher
-import com.lagradost.cloudstream3.desktop.sandbox.windows.WindowsJobObject
-import com.lagradost.cloudstream3.desktop.sandbox.windows.WindowsSandboxAcl
 import com.lagradost.common.platform.PlatformPaths
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
@@ -41,11 +42,8 @@ class SandboxProcessManager(
     val memoryLimitBytes: Long = 3072L * 1024L * 1024L,
     private val scope: CoroutineScope,
     private val createCallbackHandler: ((WorkerCallbackResponse) -> Unit) -> SandboxHostCallbackHandler,
+    private val backend: SandboxedWorkerBackend = DesktopSandboxBackends.default,
 ) : Closeable {
-
-    companion object {
-        private val grantedSids = ConcurrentHashMap.newKeySet<String>()
-    }
 
     private data class PendingWorkerRequest(
         val generation: Long,
@@ -62,9 +60,7 @@ class SandboxProcessManager(
     private var currentCallbackJob: Job? = null
 
     @Volatile
-    private var currentJobObject: WindowsJobObject? = null
-    @Volatile
-    private var currentProcess: WindowsAppContainerLauncher.SandboxedProcess? = null
+    private var currentProcess: SandboxedProcessHandle? = null
     @Volatile
     private var processWriter: BufferedWriter? = null
     @Volatile
@@ -119,164 +115,22 @@ class SandboxProcessManager(
         logger.info("Initializing sandboxed extension worker in container '$containerName' (3 GB Cap)...")
         com.lagradost.common.logging.AppLogger.i("Sandbox:Process", "Initializing sandboxed extension worker in container '$containerName' (3 GB Cap)...")
 
-        val sid = WindowsAppContainerApi.getOrCreateAppContainer(
-            containerName = containerName,
-            displayName = "CloudStream Extension Sandbox",
-            description = "Sandboxed low-privilege runtime for CloudStream plugins",
-            capabilities = listOf(
-                WindowsAppContainerApi.CAPABILITY_INTERNET_CLIENT
-            )
-        ) ?: throw IOException("Failed to obtain AppContainer SID for '$containerName'")
-
-        if (grantedSids.add(sid)) {
-            val extensionsDir = PlatformPaths.extensionsDir
-            if (!extensionsDir.exists()) extensionsDir.mkdirs()
-            WindowsSandboxAcl.grantFolderAccess(extensionsDir, sid, readOnly = true, allowExecute = true)
-
-            val sandboxDir = PlatformPaths.sandboxDir
-            if (!sandboxDir.exists()) sandboxDir.mkdirs()
-            WindowsSandboxAcl.grantFolderAccess(sandboxDir, sid, readOnly = false, allowExecute = false)
-
-            val sandboxTmp = File(sandboxDir, "tmp")
-            if (!sandboxTmp.exists()) sandboxTmp.mkdirs()
-            WindowsSandboxAcl.grantFolderAccess(sandboxTmp, sid, readOnly = false, allowExecute = false)
-
-            val pluginCacheDir = PlatformPaths.pluginCacheDir
-            if (!pluginCacheDir.exists()) pluginCacheDir.mkdirs()
-            WindowsSandboxAcl.grantFolderAccess(pluginCacheDir, sid, readOnly = false, allowExecute = false)
-
-            val topRoots = mutableSetOf<File>()
-
-            val gradleCache = File(System.getProperty("user.home"), ".gradle/caches")
-            if (gradleCache.exists()) {
-                val aclMarker = File(PlatformPaths.sandboxDir, ".gradle_acl_${sid.hashCode()}")
-                if (!aclMarker.exists()) {
-                    topRoots.add(gradleCache)
-                    try {
-                        aclMarker.createNewFile()
-                    } catch (_: Throwable) {}
-                }
-            }
-
-            val javaHome = File(System.getProperty("java.home"))
-            if (javaHome.exists()) topRoots.add(javaHome)
-
-            for (root in topRoots) {
-                try {
-                    WindowsSandboxAcl.grantFolderAccess(root, sid, readOnly = true, allowExecute = true)
-                } catch (t: Throwable) {
-                    logger.warn("Failed granting ACL to root ${root.absolutePath}: ${t.message}")
-                }
-            }
-
-            val classpath = SandboxSecurityPolicy.pruneWorkerClasspath(System.getProperty("java.class.path") ?: "")
-            val classpathEntries = classpath.split(File.pathSeparator).filter { it.isNotBlank() }
-            val extraRoots = mutableSetOf<String>()
-
-            for (entry in classpathEntries) {
-                val file = File(entry)
-                val absPath = file.absolutePath
-                val alreadyCovered = topRoots.any { root ->
-                    absPath.startsWith(root.absolutePath, ignoreCase = true)
-                }
-                if (!alreadyCovered) {
-                    val parent = (if (file.isDirectory) file else file.parentFile)?.absolutePath ?: continue
-                    if (extraRoots.add(parent)) {
-                        try {
-                            WindowsSandboxAcl.grantFolderAccess(File(parent), sid, readOnly = true, allowExecute = true)
-                        } catch (t: Throwable) {
-                            logger.debug("Failed granting external classpath ACL to $parent: ${t.message}")
-                        }
-                    }
-                }
-            }
-        }
-
-        val javaHome = File(System.getProperty("java.home"))
-        val candidateFiles = mutableListOf<File>()
-
-        candidateFiles.add(File(javaHome, "bin/CloudStream-Worker.exe"))
-        candidateFiles.add(File(javaHome, "CloudStream-Worker.exe"))
-        candidateFiles.add(File(javaHome, "bin/javaw.exe"))
-        candidateFiles.add(File(javaHome, "javaw.exe"))
-        candidateFiles.add(File(javaHome, "bin/java.exe"))
-        candidateFiles.add(File(javaHome, "java.exe"))
-
-        javaHome.parentFile?.let { appRoot ->
-            candidateFiles.add(File(appRoot, "runtime/bin/CloudStream-Worker.exe"))
-            candidateFiles.add(File(appRoot, "runtime/bin/javaw.exe"))
-            candidateFiles.add(File(appRoot, "runtime/bin/java.exe"))
-            candidateFiles.add(File(appRoot, "bin/CloudStream-Worker.exe"))
-        }
-
-        try {
-            val codeSource = SandboxedPluginHost::class.java.protectionDomain?.codeSource?.location
-            if (codeSource != null) {
-                val loc = File(codeSource.toURI())
-                val appBase = if (loc.isDirectory) loc else loc.parentFile
-                appBase?.parentFile?.let { installRoot ->
-                    candidateFiles.add(File(installRoot, "runtime/bin/CloudStream-Worker.exe"))
-                    candidateFiles.add(File(installRoot, "runtime/bin/javaw.exe"))
-                    candidateFiles.add(File(installRoot, "runtime/bin/java.exe"))
-                }
-            }
-        } catch (e: Throwable) { logger.debug("CodeSource worker candidate lookup note: ${e.message}") }
-
-        System.getenv("JAVA_HOME")?.let { envHome ->
-            candidateFiles.add(File(envHome, "bin/CloudStream-Worker.exe"))
-            candidateFiles.add(File(envHome, "bin/javaw.exe"))
-            candidateFiles.add(File(envHome, "bin/java.exe"))
-        }
-
-        val javaExeFile = candidateFiles.firstOrNull { it.isFile && it.exists() }
-        if (javaExeFile == null) {
-            isHostAvailable = false
-            val checkedPaths = candidateFiles.joinToString("; ") { it.absolutePath }
-            val runtimeContents = try {
-                File(javaHome, "bin").listFiles()?.joinToString { it.name } ?: "none"
-            } catch (e: Throwable) { logger.debug("Runtime bin contents lookup note: ${e.message}"); "unreadable" }
-            logger.error("Sandbox worker executable not found. Checked: [$checkedPaths]. runtime/bin contents: [$runtimeContents]")
-            throw java.io.FileNotFoundException(
-                "Sandbox worker executable not found at ${File(javaHome, "bin/CloudStream-Worker.exe").absolutePath}. " +
-                "Checked ${candidateFiles.size} candidate locations."
-            )
-        }
-
-        val exeDir = javaExeFile.parentFile
-        if (exeDir != null && exeDir.exists()) {
-            try {
-                val exeRoot = exeDir.parentFile
-                if (exeRoot != null && exeRoot.exists()) {
-                    WindowsSandboxAcl.grantJvmRuntimeAccess(exeRoot, sid)
-                } else {
-                    WindowsSandboxAcl.grantFolderAccess(exeDir, sid, readOnly = true, allowExecute = true)
-                }
-            } catch (t: Throwable) {
-                logger.debug("Granting ACL for worker binary dir ${exeDir.absolutePath}: ${t.message}")
-            }
-        }
-        val javaExe = javaExeFile.absolutePath
-
-        val job = WindowsJobObject(
-            jobName = "CS3_PluginWorker_Job_${System.currentTimeMillis()}",
-            memoryLimitBytes = memoryLimitBytes
-        )
-
-        val sandboxTmp = File(PlatformPaths.sandboxDir, "tmp").apply {
-            try {
+        val extensionsDir = PlatformPaths.extensionsDir.apply { if (!exists()) mkdirs() }
+        val sandboxDir = PlatformPaths.sandboxDir.apply { if (!exists()) mkdirs() }
+        val sandboxTmp = File(sandboxDir, "tmp").apply {
+            runCatching {
                 if (exists()) {
                     listFiles()?.forEach { file ->
-                        try { file.deleteRecursively() } catch (t: Throwable) {
-                            logger.debug("Failed cleaning sandbox tmp file ${file.name}: ${t.message}")
-                        }
+                        runCatching { file.deleteRecursively() }
+                            .onFailure { t -> logger.debug("Failed cleaning sandbox tmp file ${file.name}: ${t.message}") }
                     }
                 } else {
                     mkdirs()
                 }
-            } catch (t: Throwable) {
-                logger.debug("Failed preparing sandbox tmp dir: ${t.message}")
-            }
+            }.onFailure { t -> logger.debug("Failed preparing sandbox tmp dir: ${t.message}") }
         }
+        val pluginCacheDir = PlatformPaths.pluginCacheDir.apply { if (!exists()) mkdirs() }
+
         var classpath = System.getProperty("java.class.path") ?: ""
         if (classpath.isBlank() || !classpath.contains(File.pathSeparator)) {
             try {
@@ -299,32 +153,50 @@ class SandboxProcessManager(
             }
         }
         val workerClasspath = SandboxSecurityPolicy.pruneWorkerClasspath(classpath)
-        val commandLine = "\"$javaExe\" " +
-            "-Djava.awt.headless=true " +
-            "-Dlogback.configurationFile=logback-worker.xml " +
-            "-Dcloudstream.sandbox.worker=true " +
-            "-Dcloudstream.data.dir=\"${PlatformPaths.appDataDir.absolutePath}\" " +
-            "-Djava.io.tmpdir=\"${sandboxTmp.absolutePath}\" " +
-            "-Djna.tmpdir=\"${sandboxTmp.absolutePath}\" " +
-            "-Djava.util.prefs.PreferencesFactory=com.lagradost.cloudstream3.desktop.sandbox.worker.NoOpPreferencesFactory " +
-            "-XX:+DisableAttachMechanism -Djdk.attach.allowAttachSelf=false " +
-            "-XX:TieredStopAtLevel=1 -Xss1m -Xms32m -Xmx512m -XX:MaxMetaspaceSize=256m -XX:ReservedCodeCacheSize=64m -XX:+UseSerialGC -XX:MinHeapFreeRatio=10 -XX:MaxHeapFreeRatio=20 -XX:+ExitOnOutOfMemoryError " +
-            "-cp \"$workerClasspath\" " +
-            "com.lagradost.cloudstream3.desktop.sandbox.worker.PluginWorkerMain"
+        val spec = SandboxedWorkerLaunchSpec(
+            containerName = containerName,
+            displayName = "CloudStream Extension Sandbox",
+            description = "Sandboxed low-privilege runtime for CloudStream plugins",
+            memoryLimitBytes = memoryLimitBytes,
+            workingDir = sandboxDir,
+            jvmArgs = listOf(
+                "-Djava.awt.headless=true",
+                "-Dlogback.configurationFile=logback-worker.xml",
+                "-Dcloudstream.sandbox.worker=true",
+                "-Dcloudstream.data.dir=\"${PlatformPaths.appDataDir.absolutePath}\"",
+                "-Djava.io.tmpdir=\"${sandboxTmp.absolutePath}\"",
+                "-Djna.tmpdir=\"${sandboxTmp.absolutePath}\"",
+                "-Djava.util.prefs.PreferencesFactory=com.lagradost.cloudstream3.desktop.sandbox.worker.NoOpPreferencesFactory",
+                "-XX:+DisableAttachMechanism",
+                "-Djdk.attach.allowAttachSelf=false",
+                "-XX:TieredStopAtLevel=1",
+                "-Xss1m",
+                "-Xms32m",
+                "-Xmx512m",
+                "-XX:MaxMetaspaceSize=256m",
+                "-XX:ReservedCodeCacheSize=64m",
+                "-XX:+UseSerialGC",
+                "-XX:MinHeapFreeRatio=10",
+                "-XX:MaxHeapFreeRatio=20",
+                "-XX:+ExitOnOutOfMemoryError",
+            ),
+            classpath = workerClasspath,
+            mainClass = "com.lagradost.cloudstream3.desktop.sandbox.worker.PluginWorkerMain",
+            grants = listOf(
+                SandboxDirectoryGrant(extensionsDir, readOnly = true, allowExecute = true),
+                SandboxDirectoryGrant(sandboxDir, readOnly = false, allowExecute = false),
+                SandboxDirectoryGrant(sandboxTmp, readOnly = false, allowExecute = false),
+                SandboxDirectoryGrant(pluginCacheDir, readOnly = false, allowExecute = false),
+            ),
+            grantClasspathParents = true,
+            anchorClass = SandboxedPluginHost::class.java,
+        )
 
         val process = try {
-            WindowsAppContainerLauncher.launch(
-                commandLine = commandLine,
-                containerName = containerName,
-                workingDir = PlatformPaths.sandboxDir,
-                capabilities = listOf(
-                    WindowsAppContainerApi.CAPABILITY_INTERNET_CLIENT
-                ),
-                jobObject = job
-            )
-        } catch (t: Throwable) {
-            try { job.close() } catch (_: Throwable) {}
-            throw t
+            backend.launch(spec)
+        } catch (e: java.io.FileNotFoundException) {
+            isHostAvailable = false
+            throw e
         }
 
         val generation = workerGeneration.incrementAndGet()
@@ -343,7 +215,6 @@ class SandboxProcessManager(
         val handler = createCallbackHandler(reply)
         synchronized(processStateLock) {
             this.currentProcess = process
-            this.currentJobObject = job
             this.processWriter = writer
             this.currentCallbackJob = callbackJob
         }
@@ -473,7 +344,7 @@ class SandboxProcessManager(
                 logger.warn("Worker stdout reader stream closed: ${e.message}")
             } finally {
                 callbackJob.cancel()
-                handleWorkerTermination(process, job, generation, stderrJob)
+                handleWorkerTermination(process, generation, stderrJob)
             }
         }
 
@@ -493,8 +364,7 @@ class SandboxProcessManager(
     }
 
     private suspend fun handleWorkerTermination(
-        terminatedProcess: WindowsAppContainerLauncher.SandboxedProcess,
-        terminatedJob: WindowsJobObject,
+        terminatedProcess: SandboxedProcessHandle,
         terminatedGeneration: Long,
         stderrJob: Job,
     ) {
@@ -502,7 +372,6 @@ class SandboxProcessManager(
             if (currentProcess === terminatedProcess) {
                 currentProcess = null
                 processWriter = null
-                currentJobObject = null
                 currentCallbackJob = null
                 true
             } else {
@@ -537,7 +406,6 @@ class SandboxProcessManager(
         )
 
         try { terminatedProcess.close() } catch (_: Throwable) {}
-        try { terminatedJob.close() } catch (_: Throwable) {}
 
         scope.launch(Dispatchers.IO) {
             try {
@@ -688,8 +556,7 @@ class SandboxProcessManager(
     }
 
     fun recycleWorker(expectedGeneration: Long? = null) {
-        var oldProc: WindowsAppContainerLauncher.SandboxedProcess? = null
-        var oldJob: WindowsJobObject? = null
+        var oldProc: SandboxedProcessHandle? = null
         var oldGen: Long = 0L
         var oldStartup: Deferred<Unit>? = null
         synchronized(processStateLock) {
@@ -698,12 +565,10 @@ class SandboxProcessManager(
                 return
             }
             oldProc = currentProcess
-            oldJob = currentJobObject
             oldGen = currentGen
             oldStartup = activeStartupJob
             currentProcess = null
             processWriter = null
-            currentJobObject = null
             activeStartupJob = null
             currentCallbackJob?.cancel()
             currentCallbackJob = null
@@ -720,9 +585,6 @@ class SandboxProcessManager(
         } catch (t: Throwable) {
             logger.debug("Worker process destroy: ${t.message}")
         }
-        try {
-            oldJob?.close()
-        } catch (_: Throwable) {}
     }
 
     override fun close() {

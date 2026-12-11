@@ -1,10 +1,9 @@
 package com.lagradost.cloudstream3.desktop.player
 
+import com.lagradost.cloudstream3.desktop.platform.player.DesktopPlayerNativeHost
+import com.lagradost.cloudstream3.desktop.platform.player.TrickplayRenderSurface
 import com.lagradost.common.logging.AppLogger
 import com.sun.jna.Pointer
-import com.sun.jna.platform.win32.User32
-import com.sun.jna.platform.win32.WinDef
-import com.sun.jna.platform.win32.WinUser
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.channels.Channel
@@ -21,7 +20,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 
 class DesktopTrickplayEngine(private val scope: CoroutineScope) {
     private var shadowHandle: Pointer? = null
-    private var headlessHwnd: WinDef.HWND? = null
+    private var headlessSurface: TrickplayRenderSurface? = null
     private val isRunning = AtomicBoolean(false)
     private val isFileLoaded = AtomicBoolean(false)
     private val seekSignal = Channel<Unit>(Channel.CONFLATED)
@@ -49,42 +48,9 @@ class DesktopTrickplayEngine(private val scope: CoroutineScope) {
         } ?: return
 
         try {
-            // Headless and low-overhead configuration with active video pipeline
-            if (com.lagradost.common.platform.PlatformPaths.currentOS == com.lagradost.common.platform.PlatformPaths.OS.WINDOWS) {
-                try {
-                    val createdHwnd = User32.INSTANCE.CreateWindowEx(
-                        0,
-                        "STATIC",
-                        "cs3_trickplay_headless",
-                        WinUser.WS_POPUP,
-                        -32000,
-                        -32000,
-                        160,
-                        90,
-                        null,
-                        null,
-                        null,
-                        null,
-                    )
-                    headlessHwnd = createdHwnd
-                    if (createdHwnd != null) {
-                        val widVal = Pointer.nativeValue(createdHwnd.pointer)
-                        lib.mpv_set_option_string(handle, "wid", widVal.toString())
-                        lib.mpv_set_option_string(handle, "vo", "gpu")
-                        lib.mpv_set_option_string(handle, "gpu-api", "d3d11")
-                    } else {
-                        lib.mpv_set_option_string(handle, "vo", "gpu")
-                        lib.mpv_set_option_string(handle, "force-window", "no")
-                    }
-                } catch (e: Throwable) {
-                    AppLogger.w("DesktopTrickplayEngine", "Headless HWND creation fallback: ${e.message}")
-                    lib.mpv_set_option_string(handle, "vo", "gpu")
-                    lib.mpv_set_option_string(handle, "force-window", "no")
-                }
-            } else {
-                lib.mpv_set_option_string(handle, "vo", "gpu")
-                lib.mpv_set_option_string(handle, "force-window", "no")
-            }
+            val surface = DesktopPlayerNativeHost.current.createTrickplaySurface()
+            headlessSurface = surface
+            surface.configureMpv { key, value -> lib.mpv_set_option_string(handle, key, value) }
 
             lib.mpv_set_option_string(handle, "ao", "null")
             lib.mpv_set_option_string(handle, "audio", "no")
@@ -275,13 +241,9 @@ class DesktopTrickplayEngine(private val scope: CoroutineScope) {
                 AppLogger.e("DesktopTrickplayEngine", "Error terminating shadow MPV: ${e.message}")
             }
         }
-        val h = headlessHwnd
-        headlessHwnd = null
-        if (h != null) {
-            try {
-                User32.INSTANCE.DestroyWindow(h)
-            } catch (_: Throwable) {}
-        }
+        val surface = headlessSurface
+        headlessSurface = null
+        surface?.close()
         synchronized(lruCache) {
             lruCache.clear()
         }

@@ -1,5 +1,7 @@
 package com.lagradost.cloudstream3.desktop.network.webview
 
+import com.lagradost.cloudstream3.desktop.platform.browser.DesktopBrowserBackends
+import com.lagradost.cloudstream3.desktop.platform.browser.EmbeddedBrowserSession
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -8,7 +10,7 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.atomic.AtomicBoolean
 
 data class ActiveVerificationSession(
-    val session: WindowsWebView2Session,
+    val session: EmbeddedBrowserSession,
     val targetUrl: String,
     val hostName: String,
     val isDialogVisible: Boolean = false,
@@ -21,9 +23,9 @@ object EmbeddedVerificationState {
     private val _activeSession = MutableStateFlow<ActiveVerificationSession?>(null)
     val activeSession: StateFlow<ActiveVerificationSession?> = _activeSession.asStateFlow()
 
-    private val activeSessionsByHost = ConcurrentHashMap<String, WindowsWebView2Session>()
+    private val activeSessionsByHost = ConcurrentHashMap<String, EmbeddedBrowserSession>()
 
-    fun getSessionForHost(host: String): WindowsWebView2Session? {
+    fun getSessionForHost(host: String): EmbeddedBrowserSession? {
         val cleanHost = host.lowercase().trim()
         if (cleanHost.isBlank()) return null
         activeSessionsByHost[cleanHost]?.let { return it }
@@ -39,16 +41,16 @@ object EmbeddedVerificationState {
         }?.value
     }
 
-    fun getOrCreateSessionForHost(host: String): WindowsWebView2Session? {
+    fun getOrCreateSessionForHost(host: String): EmbeddedBrowserSession? {
         val cleanHost = host.lowercase().trim()
         if (cleanHost.isBlank()) return null
         val existing = getSessionForHost(cleanHost)
-        if (existing != null && existing.state != WindowsWebView2Session.State.CLOSED) {
+        if (existing != null && !existing.isClosed) {
             return existing
         }
-        if (!WindowsWebView2Runtime.isAvailable) return null
+        if (!DesktopBrowserBackends.browser.isAvailable) return null
 
-        val session = WindowsWebView2Session()
+        val session = DesktopBrowserBackends.browser.createSession()
         activeSessionsByHost[cleanHost] = session
         val apex = com.lagradost.cloudstream3.network.CloudflareKiller.getApexDomain(cleanHost)
         if (apex.isNotBlank() && apex != cleanHost) {
@@ -72,7 +74,7 @@ object EmbeddedVerificationState {
     }
 
     fun startSession(
-        session: WindowsWebView2Session,
+        session: EmbeddedBrowserSession,
         targetUrl: String,
         hostName: String,
     ): ActiveVerificationSession {
@@ -125,7 +127,7 @@ object EmbeddedVerificationState {
         _activeSession.value = null
     }
 
-    fun closeSessionSafely(session: com.lagradost.cloudstream3.desktop.network.webview.WindowsWebView2Session) {
+    fun closeSessionSafely(session: EmbeddedBrowserSession) {
         javax.swing.SwingUtilities.invokeLater {
             session.close()
         }

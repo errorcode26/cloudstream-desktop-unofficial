@@ -1,6 +1,6 @@
 package com.lagradost.cloudstream3.desktop.sandbox.host
 
-import com.lagradost.cloudstream3.desktop.network.webview.WindowsWebView2Runtime
+import com.lagradost.cloudstream3.desktop.platform.browser.DesktopBrowserBackends
 import com.lagradost.cloudstream3.desktop.sandbox.protocol.SerializableCookie
 import com.lagradost.cloudstream3.desktop.sandbox.protocol.WorkerCallbackResponse
 import com.lagradost.cloudstream3.network.CloudflareKiller
@@ -21,8 +21,8 @@ internal suspend fun solveForWorker(
     target: HttpUrl,
     headers: Map<String, String>,
     verify: (String, String, Map<String, String>) -> Boolean = CloudflareKiller.Companion::solveWithEmbeddedWebView,
-    cookiesForUrl: suspend (HttpUrl) -> List<Cookie> = WindowsWebView2Runtime::clearanceCookiesForUrl,
-    userAgent: () -> String? = { WindowsWebView2Runtime.userAgent },
+    cookiesForUrl: suspend (HttpUrl) -> List<Cookie> = { url -> DesktopBrowserBackends.browser.clearanceCookiesForUrl(url) },
+    userAgent: () -> String? = { DesktopBrowserBackends.browser.userAgent },
 ): WorkerCallbackResponse {
     if (!runInterruptible { verify(target.toString(), target.host, headers) }) {
         return WorkerCallbackResponse(callbackId, success = false, error = "Verification failed.")

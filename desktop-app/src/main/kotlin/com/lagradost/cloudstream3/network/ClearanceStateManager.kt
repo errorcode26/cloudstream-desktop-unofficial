@@ -56,9 +56,9 @@ object ClearanceStateManager {
         }?.value
         if (suffixMatch != null) return suffixMatch
 
-        val vaultCookie = com.lagradost.cloudstream3.desktop.network.vault.WindowsCookieVault.getClearanceCookie(clean)
+        val vaultCookie = com.lagradost.cloudstream3.desktop.platform.browser.DesktopBrowserBackends.cookieVault.getClearanceCookie(clean)
         if (vaultCookie != null) {
-            val allVault = com.lagradost.cloudstream3.desktop.network.vault.WindowsCookieVault.getAllUnexpired()
+            val allVault = com.lagradost.cloudstream3.desktop.platform.browser.DesktopBrowserBackends.cookieVault.getAllUnexpired()
                 .filter { clean == it.domain.trimStart('.') || clean.endsWith(".${it.domain.trimStart('.')}") }
             val restored = HostClearance(
                 host = clean,
@@ -99,7 +99,7 @@ object ClearanceStateManager {
             }
         }
 
-        val allVault = com.lagradost.cloudstream3.desktop.network.vault.WindowsCookieVault.getAllUnexpired()
+        val allVault = com.lagradost.cloudstream3.desktop.platform.browser.DesktopBrowserBackends.cookieVault.getAllUnexpired()
         for (token in hostParts) {
             val vaultMatch = allVault.firstOrNull { it.domain.contains(token) }
             if (vaultMatch != null) {
@@ -283,7 +283,7 @@ object ClearanceStateManager {
             ?: com.lagradost.cloudstream3.desktop.network.DesktopCookieJar.activeInstance
         jar?.saveCookies(finalCookies)
         if (!isWorker) {
-            com.lagradost.cloudstream3.desktop.network.vault.WindowsCookieVault.saveCookies(finalCookies)
+            com.lagradost.cloudstream3.desktop.platform.browser.DesktopBrowserBackends.cookieVault.saveCookies(finalCookies)
         }
     }
 
@@ -299,7 +299,7 @@ object ClearanceStateManager {
         }
         if (!isWorker) {
             try {
-                val vaultCookies = com.lagradost.cloudstream3.desktop.network.vault.WindowsCookieVault.getAllUnexpired()
+                val vaultCookies = com.lagradost.cloudstream3.desktop.platform.browser.DesktopBrowserBackends.cookieVault.getAllUnexpired()
                 for (cookie in vaultCookies) {
                     val domainKey = cookie.domain.trimStart('.').lowercase()
                     val list = jarCookies.getOrPut(domainKey) { mutableListOf() } as? MutableList<Cookie>
@@ -324,12 +324,12 @@ object ClearanceStateManager {
             ?: com.lagradost.cloudstream3.desktop.network.DesktopCookieJar.activeInstance
         jar?.removeCookiesForDomain(clean)
         if (!isWorker) {
-            com.lagradost.cloudstream3.desktop.network.vault.WindowsCookieVault.removeForHost(clean)
-            if (com.lagradost.cloudstream3.desktop.network.webview.WindowsWebView2Runtime.isAvailable) {
-                com.lagradost.cloudstream3.desktop.network.webview.WindowsWebView2Runtime.clearBrowserCookies(clean)
+            com.lagradost.cloudstream3.desktop.platform.browser.DesktopBrowserBackends.cookieVault.removeForHost(clean)
+            if (com.lagradost.cloudstream3.desktop.platform.browser.DesktopBrowserBackends.browser.isAvailable) {
+                com.lagradost.cloudstream3.desktop.platform.browser.DesktopBrowserBackends.browser.clearBrowserCookies(clean)
             }
         }
-        if (com.lagradost.cloudstream3.desktop.network.webview.WindowsWebView2Runtime.isAvailable) {
+        if (com.lagradost.cloudstream3.desktop.platform.browser.DesktopBrowserBackends.browser.isAvailable) {
             com.lagradost.cloudstream3.desktop.network.webview.EmbeddedVerificationState.closeSession(clean)
         }
     }
@@ -343,12 +343,12 @@ object ClearanceStateManager {
             ?: com.lagradost.cloudstream3.desktop.network.DesktopCookieJar.activeInstance
         jar?.removeAll()
         if (!isWorker) {
-            com.lagradost.cloudstream3.desktop.network.vault.WindowsCookieVault.clearAll()
-            if (com.lagradost.cloudstream3.desktop.network.webview.WindowsWebView2Runtime.isAvailable) {
-                com.lagradost.cloudstream3.desktop.network.webview.WindowsWebView2Runtime.clearBrowserCookies(null)
+            com.lagradost.cloudstream3.desktop.platform.browser.DesktopBrowserBackends.cookieVault.clearAll()
+            if (com.lagradost.cloudstream3.desktop.platform.browser.DesktopBrowserBackends.browser.isAvailable) {
+                com.lagradost.cloudstream3.desktop.platform.browser.DesktopBrowserBackends.browser.clearBrowserCookies(null)
             }
         }
-        if (com.lagradost.cloudstream3.desktop.network.webview.WindowsWebView2Runtime.isAvailable) {
+        if (com.lagradost.cloudstream3.desktop.platform.browser.DesktopBrowserBackends.browser.isAvailable) {
             com.lagradost.cloudstream3.desktop.network.webview.EmbeddedVerificationState.closeAllSessions()
         }
     }

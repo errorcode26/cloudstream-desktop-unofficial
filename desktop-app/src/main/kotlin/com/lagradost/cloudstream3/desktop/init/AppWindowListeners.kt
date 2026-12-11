@@ -13,6 +13,7 @@ import androidx.compose.ui.input.key.isShiftPressed
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.window.FrameWindowScope
+import com.lagradost.cloudstream3.desktop.platform.DesktopPlatformWindow
 import com.lagradost.cloudstream3.desktop.ui.FullscreenController
 import java.awt.Color
 import java.awt.Window
@@ -56,12 +57,12 @@ fun rememberFullscreenHelper(): FullscreenHelperState {
                         savedContentPxBeforeFullscreen?.let { saved ->
                             controller.contentAreaPx = saved
                         }
-                        exitWindowsFullscreen(w)
+                        DesktopPlatformWindow.backend.exitFullscreen(w)
                         controller.isFullscreen = false
                     } else {
                         val pane = w.contentPane
                         savedContentPxBeforeFullscreen = Pair(pane.width, pane.height)
-                        enterWindowsFullscreen(w)
+                        DesktopPlatformWindow.backend.enterFullscreen(w)
                         controller.isFullscreen = true
                     }
                 }
@@ -221,14 +222,14 @@ fun FrameWindowScope.setupWindowBackgroundAndListeners(fullscreenController: Ful
         window.rootPane.background = black
         window.contentPane.background = black
         (window.contentPane as? JComponent)?.isOpaque = true
-        setWindowsDarkMode(window)
+        DesktopPlatformWindow.backend.applyDarkWindowChrome(window)
     }
 
     DisposableEffect(Unit) {
         onDispose {
             val w = window as? JFrame
             if (w != null && fullscreenController.isFullscreen) {
-                exitWindowsFullscreen(w)
+                DesktopPlatformWindow.backend.exitFullscreen(w)
             }
         }
     }

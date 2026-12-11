@@ -1,15 +1,13 @@
 package com.lagradost.cloudstream3.desktop.sandbox
 
-import com.lagradost.cloudstream3.desktop.network.webview.WebView2ProcessDiagnostics
-import com.lagradost.cloudstream3.desktop.network.webview.WebView2ProcessReport
+import com.lagradost.cloudstream3.desktop.platform.browser.WebView2ProcessReport
 import com.lagradost.cloudstream3.desktop.player.webview.PlayerWebViewTiming
 import com.lagradost.cloudstream3.desktop.player.webview.PlayerWebViewTimings
+import com.lagradost.cloudstream3.desktop.platform.browser.DesktopBrowserBackends
+import com.lagradost.cloudstream3.desktop.platform.sandbox.DesktopSandboxBackends
+import com.lagradost.cloudstream3.desktop.platform.sandbox.ProcessMemorySnapshot
 import com.lagradost.cloudstream3.desktop.sandbox.protocol.JvmMemorySnapshot
 import com.lagradost.cloudstream3.desktop.sandbox.protocol.MemoryPoolSnapshot
-import com.lagradost.cloudstream3.desktop.sandbox.windows.ProcessMemorySnapshot
-import com.lagradost.cloudstream3.desktop.sandbox.windows.WindowsProcessMemory
-import com.sun.jna.Platform
-import com.sun.jna.platform.win32.Kernel32
 import java.time.Instant
 import java.util.Locale
 
@@ -45,12 +43,10 @@ data class JvmMemoryReport(
             return JvmMemoryReport(
                 capturedAt = Instant.now(),
                 desktopPid = desktop.pid(),
-                desktopProcess = if (Platform.isWindows()) {
-                    WindowsProcessMemory.capture(Kernel32.INSTANCE.GetCurrentProcess())
-                } else null,
+                desktopProcess = DesktopSandboxBackends.default.captureCurrentProcessMemory(),
                 desktopJvm = JvmMemorySnapshot.capture(),
                 worker = SandboxedPluginManager.captureWorkerMemory(),
-                webView2 = WebView2ProcessDiagnostics.capture(desktop),
+                webView2 = DesktopBrowserBackends.browser.captureProcessReport(desktop),
                 playerWebViewTiming = PlayerWebViewTimings.capture(),
             )
         }

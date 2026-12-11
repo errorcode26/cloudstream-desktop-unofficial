@@ -1,5 +1,6 @@
-package com.lagradost.cloudstream3.desktop.sandbox.windows
+package com.lagradost.cloudstream3.desktop.os.windows.sandbox
 
+import com.lagradost.cloudstream3.desktop.platform.sandbox.ProcessMemorySnapshot
 import com.lagradost.common.logging.AppLogger
 import com.sun.jna.Memory
 import com.sun.jna.Native

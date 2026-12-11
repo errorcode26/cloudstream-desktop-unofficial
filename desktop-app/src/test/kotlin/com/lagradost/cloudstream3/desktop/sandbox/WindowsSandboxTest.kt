@@ -1,9 +1,9 @@
 package com.lagradost.cloudstream3.desktop.sandbox
 
-import com.lagradost.cloudstream3.desktop.sandbox.windows.WindowsAppContainerApi
-import com.lagradost.cloudstream3.desktop.sandbox.windows.WindowsAppContainerLauncher
-import com.lagradost.cloudstream3.desktop.sandbox.windows.WindowsJobObject
-import com.lagradost.cloudstream3.desktop.sandbox.windows.WindowsSandboxAcl
+import com.lagradost.cloudstream3.desktop.os.windows.sandbox.WindowsAppContainerApi
+import com.lagradost.cloudstream3.desktop.os.windows.sandbox.WindowsAppContainerLauncher
+import com.lagradost.cloudstream3.desktop.os.windows.sandbox.WindowsJobObject
+import com.lagradost.cloudstream3.desktop.os.windows.sandbox.WindowsSandboxAcl
 import org.junit.jupiter.api.Assumptions.assumeTrue
 import org.junit.jupiter.api.Test
 import java.io.File

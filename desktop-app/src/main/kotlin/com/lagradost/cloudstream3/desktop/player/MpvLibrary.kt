@@ -102,19 +102,52 @@ interface MpvLibrary : Library {
             }
         }
 
-        val instanceOrNull: MpvLibrary? by lazy {
-            val candidateDirs = listOfNotNull(
-                java.io.File("appResources/windows/mpv"),
-                java.io.File("desktop-app/appResources/windows/mpv"),
-                System.getProperty("user.dir")?.let { java.io.File(it, "desktop-app/appResources/windows/mpv") },
-                System.getProperty("user.dir")?.let { java.io.File(it, "appResources/windows/mpv") },
-                System.getProperty("compose.application.resources.dir")?.let { java.io.File(it, "windows/mpv") },
-                System.getProperty("compose.application.resources.dir")?.let { java.io.File(it, "mpv") },
-            ).filter { it.isDirectory }
+        private fun osResourceFolder(): String = when (com.lagradost.common.platform.PlatformPaths.currentOS) {
+            com.lagradost.common.platform.PlatformPaths.OS.WINDOWS -> "windows"
+            com.lagradost.common.platform.PlatformPaths.OS.MACOS -> "macos"
+            com.lagradost.common.platform.PlatformPaths.OS.LINUX -> "linux"
+            else -> "windows"
+        }
 
+        private fun libraryFileNames(): List<String> = when (com.lagradost.common.platform.PlatformPaths.currentOS) {
+            com.lagradost.common.platform.PlatformPaths.OS.WINDOWS -> listOf("libmpv-2.dll", "mpv-2.dll", "mpv-1.dll")
+            com.lagradost.common.platform.PlatformPaths.OS.MACOS -> listOf("libmpv.dylib", "libmpv.2.dylib")
+            else -> listOf("libmpv.so.2", "libmpv.so.1", "libmpv.so")
+        }
+
+        fun candidateSearchDirs(): List<java.io.File> {
+            val osDir = osResourceFolder()
+            val resDir = System.getProperty("compose.application.resources.dir")
+            val userDir = System.getProperty("user.dir")
+            return listOfNotNull(
+                resDir?.let { java.io.File(it, "$osDir/mpv") },
+                resDir?.let { java.io.File(it, "mpv") },
+                java.io.File("appResources/$osDir/mpv"),
+                java.io.File("desktop-app/appResources/$osDir/mpv"),
+                java.io.File("appResources/mpv"),
+                java.io.File("desktop-app/appResources/mpv"),
+                java.io.File("desktop-app/mpv"),
+                java.io.File("mpv"),
+                userDir?.let { java.io.File(it, "desktop-app/appResources/$osDir/mpv") },
+                userDir?.let { java.io.File(it, "appResources/$osDir/mpv") },
+            ).filter { it.isDirectory }.distinctBy { it.absolutePath }
+        }
+
+        fun findLibraryFile(): java.io.File? {
+            val names = libraryFileNames()
+            for (dir in candidateSearchDirs()) {
+                for (name in names) {
+                    val f = java.io.File(dir, name)
+                    if (f.isFile && f.exists()) return f.absoluteFile
+                }
+            }
+            return null
+        }
+
+        val instanceOrNull: MpvLibrary? by lazy {
+            val candidateDirs = candidateSearchDirs()
             val targets = listOf("libmpv-2", "mpv-2", "mpv-1", "mpv", "libmpv", "libmpv.so.1", "libmpv.so.2", "mpv-3.dll")
 
-            // Register search paths with JNA
             for (dir in candidateDirs) {
                 for (target in targets) {
                     try {
@@ -124,17 +157,10 @@ interface MpvLibrary : Library {
             }
 
             var loaded: MpvLibrary? = null
-
-            // Direct file probe first
+            val names = libraryFileNames()
             for (dir in candidateDirs) {
-                val directFiles = listOf(
-                    java.io.File(dir, "libmpv-2.dll"),
-                    java.io.File(dir, "mpv-2.dll"),
-                    java.io.File(dir, "mpv-1.dll"),
-                    java.io.File(dir, "libmpv.so.2"),
-                    java.io.File(dir, "libmpv.dylib"),
-                )
-                for (f in directFiles) {
+                for (name in names) {
+                    val f = java.io.File(dir, name)
                     if (f.isFile && f.exists()) {
                         try {
                             loaded = com.sun.jna.Native.load(f.absolutePath, MpvLibrary::class.java) as MpvLibrary

@@ -4,7 +4,7 @@ import com.lagradost.cloudstream3.TvType
 import com.lagradost.cloudstream3.desktop.sandbox.host.SandboxedPluginHost
 import com.lagradost.cloudstream3.desktop.sandbox.protocol.SandboxedProviderMetadata
 import com.lagradost.cloudstream3.desktop.sandbox.proxy.SandboxedMainApiProxy
-import com.lagradost.cloudstream3.desktop.sandbox.windows.WindowsAppContainerApi
+import com.lagradost.cloudstream3.desktop.os.windows.sandbox.WindowsAppContainerApi
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeoutOrNull
 import org.junit.jupiter.api.Assumptions.assumeTrue

@@ -595,11 +595,11 @@ object NetworkConfig {
 
                     // Inject unexpired clearance cookies from persistent vault, origin host, or matched clearance
                     val originCookies = if (!originHost.isNullOrBlank()) {
-                        com.lagradost.cloudstream3.desktop.network.vault.WindowsCookieVault.getCookieMapForHost(originHost)
+                        com.lagradost.cloudstream3.desktop.platform.browser.DesktopBrowserBackends.cookieVault.getCookieMapForHost(originHost)
                     } else {
                         emptyMap()
                     }
-                    val vaultCookies = com.lagradost.cloudstream3.desktop.network.vault.WindowsCookieVault.getCookieMapForHost(host)
+                    val vaultCookies = com.lagradost.cloudstream3.desktop.platform.browser.DesktopBrowserBackends.cookieVault.getCookieMapForHost(host)
                     val clearanceCookies = clearance?.cookies?.associate { it.name to it.value } ?: emptyMap()
                     val allResolvedCookies = originCookies + vaultCookies + clearanceCookies
 

@@ -18,7 +18,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.lagradost.cloudstream3.desktop.network.webview.WindowsWebView2Runtime
+import com.lagradost.cloudstream3.desktop.platform.browser.DesktopBrowserBackends
 import com.lagradost.common.logging.AppLogger
 import com.lagradost.common.platform.PlatformPaths
 import kotlinx.coroutines.Dispatchers
@@ -48,7 +48,7 @@ fun WebView2SetupDialog() {
     var isInstalling by remember { mutableStateOf(false) }
     var installError by remember { mutableStateOf<String?>(null) }
     var showConfirmation by remember { mutableStateOf(false) }
-    var isDetected by remember { mutableStateOf(WindowsWebView2Runtime.isAvailable) }
+    var isDetected by remember { mutableStateOf(DesktopBrowserBackends.browser.isAvailable) }
 
     // If already detected, do not display
     if (isDetected) return
@@ -56,7 +56,7 @@ fun WebView2SetupDialog() {
     fun verifyRuntime() {
         isChecking = true
         scope.launch(Dispatchers.IO) {
-            val available = WindowsWebView2Runtime.isAvailable
+            val available = DesktopBrowserBackends.browser.isAvailable
             withContext(Dispatchers.Main) {
                 isDetected = available
                 isChecking = false
@@ -73,7 +73,7 @@ fun WebView2SetupDialog() {
         installError = null
         scope.launch(Dispatchers.IO) {
             val success = runWebView2Installer()
-            val available = WindowsWebView2Runtime.isAvailable
+            val available = DesktopBrowserBackends.browser.isAvailable
             withContext(Dispatchers.Main) {
                 isInstalling = false
                 isDetected = available
@@ -274,7 +274,7 @@ private fun runWebView2Installer(): Boolean {
         val exitCode = process.exitValue()
         AppLogger.i("WebView2Setup: Installer finished with code $exitCode")
         try { tempInstaller.delete() } catch (e: Throwable) { AppLogger.d("WebView2SetupDialog", "Installer temp file delete note: ${e.message}") }
-        exitCode == 0 || WindowsWebView2Runtime.isAvailable
+        exitCode == 0 || DesktopBrowserBackends.browser.isAvailable
     } catch (e: Throwable) {
         AppLogger.e("WebView2Setup: Failed to run installer", e)
         try { tempInstaller.delete() } catch (e: Throwable) { AppLogger.d("WebView2SetupDialog", "Installer temp file delete note: ${e.message}") }

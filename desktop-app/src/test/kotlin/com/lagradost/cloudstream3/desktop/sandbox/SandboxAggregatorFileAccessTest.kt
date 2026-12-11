@@ -1,10 +1,10 @@
 package com.lagradost.cloudstream3.desktop.sandbox
 
 import com.synthetic.test.SyntheticAggregatorApi
-import com.lagradost.cloudstream3.desktop.sandbox.windows.WindowsAppContainerApi
-import com.lagradost.cloudstream3.desktop.sandbox.windows.WindowsAppContainerLauncher
-import com.lagradost.cloudstream3.desktop.sandbox.windows.WindowsJobObject
-import com.lagradost.cloudstream3.desktop.sandbox.windows.WindowsSandboxAcl
+import com.lagradost.cloudstream3.desktop.os.windows.sandbox.WindowsAppContainerApi
+import com.lagradost.cloudstream3.desktop.os.windows.sandbox.WindowsAppContainerLauncher
+import com.lagradost.cloudstream3.desktop.os.windows.sandbox.WindowsJobObject
+import com.lagradost.cloudstream3.desktop.os.windows.sandbox.WindowsSandboxAcl
 import com.lagradost.common.platform.PlatformPaths
 import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.Assumptions.assumeTrue

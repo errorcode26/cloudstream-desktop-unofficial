@@ -591,10 +591,9 @@ fun BaseMpvPlayer(
 
             private fun initializePlayer(wid: Long, width: Int, height: Int) {
                 if (engine.isHandleValid()) return
-                val isWindows = System.getProperty("os.name").lowercase().contains("win")
-                val mpvExe = resolveMpvExecutable(isWindows)
+                val mpvExe = MpvLibrary.findLibraryFile()
                 if (mpvExe == null) {
-                    currentOnPlaybackError("MPV executable not found.")
+                    currentOnPlaybackError("MPV library not found.")
                     return
                 }
                 val mpvDir = mpvExe.parentFile
@@ -841,28 +840,6 @@ private fun configureStreamCache(
     engine.setPropertyString("demuxer-seekable-cache", "yes")
     engine.setPropertyString("hr-seek", "default")
     engine.setPropertyString("hr-seek-framedrop", "yes")
-}
-
-private fun resolveMpvExecutable(isWindows: Boolean): File? {
-    val names = if (isWindows) listOf("libmpv-2.dll") else listOf("libmpv.so", "libmpv.dylib")
-
-    val resDir = System.getProperty("compose.application.resources.dir")
-
-    val candidates = listOfNotNull(
-        resDir?.let { File(it, "mpv") },
-        File("mpv"),
-        File("2_cloudstream_desktop/mpv"),
-        File("desktop-app/mpv"),
-        File("desktop-app/appResources/mpv"),
-        File("desktop-app/appResources/windows/mpv"),
-    )
-    for (base in candidates) {
-        for (name in names) {
-            val f = File(base, name)
-            if (f.isFile) return f.absoluteFile
-        }
-    }
-    return null
 }
 
 private fun awtKeyToMpv(e: KeyEvent): String? {

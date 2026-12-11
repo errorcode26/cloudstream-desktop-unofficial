@@ -1,7 +1,10 @@
-package com.lagradost.cloudstream3.desktop.network.webview
+package com.lagradost.cloudstream3.desktop.os.windows.webview
 
-import com.lagradost.cloudstream3.desktop.sandbox.windows.ProcessMemorySnapshot
-import com.lagradost.cloudstream3.desktop.sandbox.windows.WindowsProcessMemory
+import com.lagradost.cloudstream3.desktop.os.windows.sandbox.WindowsProcessMemory
+import com.lagradost.cloudstream3.desktop.platform.browser.WebView2ProcessReport
+import com.lagradost.cloudstream3.desktop.platform.browser.WebView2Profile
+import com.lagradost.cloudstream3.desktop.platform.browser.WebView2ProfileSample
+import com.lagradost.cloudstream3.desktop.platform.sandbox.ProcessMemorySnapshot
 import com.sun.jna.Platform
 import com.sun.jna.platform.win32.COM.WbemcliUtil.WmiQuery
 import com.sun.jna.platform.win32.Kernel32
@@ -11,22 +14,6 @@ import com.sun.jna.platform.win32.WinNT
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import java.util.Locale
-
-enum class WebView2Profile(val label: String) {
-    PLAYER("Player controls / trailer"),
-    BROWSER("Browser tasks"),
-    UNKNOWN("Unknown profile"),
-}
-
-data class WebView2ProfileSample(
-    val profile: WebView2Profile,
-    val processCount: Int,
-    val memorySampleCount: Int,
-    val memory: ProcessMemorySnapshot?,
-    val cpuPercentOfOneCore: Double?,
-)
-
-data class WebView2ProcessReport(val profiles: List<WebView2ProfileSample>)
 
 internal data class WebView2ProcessInfo(val pid: Long, val parentPid: Long?, val commandLine: String?)
 

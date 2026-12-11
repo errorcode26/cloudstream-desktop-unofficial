@@ -57,9 +57,8 @@ object SandboxedPluginManager : Closeable {
     @Volatile
     private var activeHost: SandboxedPluginHost? = null
 
-    fun isSupported(): Boolean {
-        return System.getProperty("os.name").lowercase().contains("windows")
-    }
+    fun isSupported(): Boolean =
+        com.lagradost.cloudstream3.desktop.platform.sandbox.DesktopSandboxBackends.default.isSupported
 
     /**
      * AppContainer sandboxing is mandatory on supported platforms. The former

@@ -44,6 +44,7 @@ import com.arkivanov.decompose.extensions.compose.stack.animation.fade
 import com.arkivanov.decompose.extensions.compose.stack.animation.plus
 import com.arkivanov.decompose.extensions.compose.stack.animation.stackAnimation
 import com.arkivanov.decompose.extensions.compose.subscribeAsState
+import com.lagradost.cloudstream3.desktop.platform.DesktopPlatformWindow
 import com.lagradost.cloudstream3.desktop.ui.components.FocusLayerBoundary
 import com.lagradost.cloudstream3.desktop.ui.components.RootFocusCoordinator
 import com.lagradost.cloudstream3.desktop.ui.components.desktopDirectionalFocusNavigation
@@ -173,7 +174,7 @@ fun CloudstreamApp(rootComponent: RootComponent) {
             AppLogger.i("Player:Handoff", "Session $playerSession loading screen ready in ${transitionElapsedMs()} ms.")
             val useEntryShield = composeOwner != null &&
                 composeOwner.isShowing &&
-                System.getProperty("os.name").startsWith("Windows")
+                DesktopPlatformWindow.backend.supportsOverlayShield
             if (useEntryShield) {
                 returnCoverDrawn = CompletableDeferred()
                 playerPresentation = PlayerPresentation.CoveringEntry

@@ -16,7 +16,7 @@ class SandboxSecurityAuditTest {
         }
 
         // Delete any existing profile to test pristine capability creation
-        com.lagradost.cloudstream3.desktop.sandbox.windows.WindowsAppContainerApi.deleteAppContainer("CloudStream.SecurityAudit.Test")
+        com.lagradost.cloudstream3.desktop.os.windows.sandbox.WindowsAppContainerApi.deleteAppContainer("CloudStream.SecurityAudit.Test")
 
         val host = SandboxedPluginHost(containerName = "CloudStream.SecurityAudit.Test")
         try {

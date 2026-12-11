@@ -1,13 +1,12 @@
-package com.lagradost.cloudstream3.desktop.sandbox.windows
+package com.lagradost.cloudstream3.desktop.os.windows.sandbox
 
+import com.lagradost.cloudstream3.desktop.platform.sandbox.ProcessMemorySnapshot
 import com.sun.jna.Native
 import com.sun.jna.Platform
 import com.sun.jna.Structure
 import com.sun.jna.platform.win32.BaseTSD.SIZE_T
 import com.sun.jna.platform.win32.WinNT.HANDLE
 import com.sun.jna.win32.StdCallLibrary
-
-data class ProcessMemorySnapshot(val workingSetBytes: Long, val privateCommitBytes: Long)
 
 internal object WindowsProcessMemory {
     interface Psapi : StdCallLibrary {

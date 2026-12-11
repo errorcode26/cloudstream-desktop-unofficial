@@ -1,4 +1,4 @@
-package com.lagradost.cloudstream3.desktop.network.webview
+package com.lagradost.cloudstream3.desktop.os.windows.webview
 
 import com.lagradost.common.logging.AppLogger
 import com.sun.jna.Callback

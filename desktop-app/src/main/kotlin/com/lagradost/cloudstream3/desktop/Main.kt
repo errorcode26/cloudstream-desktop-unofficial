@@ -42,7 +42,7 @@ import com.lagradost.cloudstream3.desktop.ui.components.DesktopAwtInputModeEffec
 import com.lagradost.cloudstream3.desktop.ui.components.desktopTrackInputMode
 import com.lagradost.cloudstream3.desktop.init.initProxy
 import com.lagradost.cloudstream3.desktop.init.initSecurity
-import com.lagradost.cloudstream3.desktop.init.initWindowsEnvironment
+import com.lagradost.cloudstream3.desktop.platform.DesktopPlatformWindow
 import com.lagradost.cloudstream3.desktop.init.launchAutoUpdater
 import com.lagradost.cloudstream3.desktop.init.launchPeriodicPluginUpdater
 import com.lagradost.cloudstream3.desktop.init.rememberFullscreenHelper
@@ -150,7 +150,7 @@ fun main(args: Array<String> = emptyArray()) {
     // Archive previous session logs BEFORE Logback initializes and opens app.log for the new run.
     com.lagradost.cloudstream3.desktop.init.CrashRecoveryManager.checkPreviousSession()
     initCrashHandler()
-    initWindowsEnvironment()
+    DesktopPlatformWindow.backend.initEnvironment()
 
     // Disable Java's global URLConnection jar caching to prevent permanent file locks on Windows
     try {
@@ -319,7 +319,7 @@ fun main(args: Array<String> = emptyArray()) {
             onKeyEvent = fullscreenHelper.onKeyEvent,
         ) {
             LaunchedEffect(isPipMode) {
-                com.lagradost.cloudstream3.desktop.init.setNativePipMode(window, isPipMode)
+                DesktopPlatformWindow.backend.setNativePipMode(window, isPipMode)
             }
 
             window.minimumSize = if (isPipMode) java.awt.Dimension(280, 180) else java.awt.Dimension(980, 640)

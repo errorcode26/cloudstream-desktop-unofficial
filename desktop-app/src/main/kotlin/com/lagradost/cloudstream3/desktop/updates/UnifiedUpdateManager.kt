@@ -895,35 +895,8 @@ object UnifiedUpdateManager {
         } catch (t: Throwable) {
             AppLogger.w("UnifiedUpdateManager: Failed to unload plugins during update shutdown", t)
         }
-        try {
-            if (file.name.endsWith(".msi", ignoreCase = true)) {
-                try {
-                    ProcessBuilder("msiexec.exe", "/i", file.absolutePath).start()
-                } catch (e: Exception) {
-                    AppLogger.e("msiexec primary launch failed, falling back to desktop open", e)
-                    Desktop.getDesktop().open(file)
-                }
-            } else if (Desktop.isDesktopSupported() && Desktop.getDesktop().isSupported(Desktop.Action.OPEN)) {
-                Desktop.getDesktop().open(file)
-            } else {
-                ProcessBuilder(
-                    "powershell.exe",
-                    "-NoProfile",
-                    "-WindowStyle", "Hidden",
-                    "-Command",
-                    "Start-Process",
-                    "\"${file.absolutePath}\"",
-                    "-Verb", "RunAs",
-                ).start()
-            }
-        } catch (e: Exception) {
-            AppLogger.e("UnifiedUpdateManager primary launch failed, trying cmd start fallback", e)
-            try {
-                ProcessBuilder("cmd.exe", "/c", "start", "\"\"", "\"${file.absolutePath}\"").start()
-            } catch (e2: Exception) {
-                AppLogger.e("UnifiedUpdateManager cmd start fallback failed", e2)
-                return
-            }
+        if (!com.lagradost.cloudstream3.desktop.platform.DesktopPlatformHost.services.launchInstaller(file)) {
+            return
         }
 
         CoroutineScope(Dispatchers.Default).launch {

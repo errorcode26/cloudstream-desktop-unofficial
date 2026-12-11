@@ -20,7 +20,7 @@ import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
  */
 fun initNetwork() {
     // Initialize persistent DPAPI cookie vault and restore unexpired session/clearance cookies
-    val restoredCookies = com.lagradost.cloudstream3.desktop.network.vault.WindowsCookieVault.initialize()
+    val restoredCookies = com.lagradost.cloudstream3.desktop.platform.browser.DesktopBrowserBackends.cookieVault.initialize()
 
     // Initialize global NiceHttp clients
     NetworkConfig.updateGlobalNetworkClients()
@@ -157,7 +157,7 @@ fun initNetwork() {
             }
 
             try {
-                if (com.lagradost.cloudstream3.desktop.network.webview.WindowsWebView2Runtime.isAvailable && host.isNotBlank()) {
+                if (com.lagradost.cloudstream3.desktop.platform.browser.DesktopBrowserBackends.browser.isAvailable && host.isNotBlank()) {
                     CloudflareKiller.solveWithEmbeddedWebView(url, host)
                 } else {
                     AppLogger.w("WebView.loadUrlHandler: Embedded WebView2 is unavailable; external browser is disabled.")
@@ -208,7 +208,7 @@ fun initNetwork() {
             }
             if (cookie != null) {
                 app.baseClient.cookieJar.saveFromResponse(httpUrl, listOf(cookie))
-                com.lagradost.cloudstream3.desktop.network.vault.WindowsCookieVault.saveCookies(listOf(cookie))
+                com.lagradost.cloudstream3.desktop.platform.browser.DesktopBrowserBackends.cookieVault.saveCookies(listOf(cookie))
             }
         }
     }

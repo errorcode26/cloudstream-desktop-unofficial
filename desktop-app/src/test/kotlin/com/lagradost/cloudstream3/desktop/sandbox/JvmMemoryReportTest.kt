@@ -1,15 +1,15 @@
 package com.lagradost.cloudstream3.desktop.sandbox
 
-import com.lagradost.cloudstream3.desktop.network.webview.WebView2ProcessReport
-import com.lagradost.cloudstream3.desktop.network.webview.WebView2Profile
-import com.lagradost.cloudstream3.desktop.network.webview.WebView2ProfileSample
+import com.lagradost.cloudstream3.desktop.platform.browser.WebView2ProcessReport
+import com.lagradost.cloudstream3.desktop.platform.browser.WebView2Profile
+import com.lagradost.cloudstream3.desktop.platform.browser.WebView2ProfileSample
 import com.lagradost.cloudstream3.desktop.player.webview.PlayerWebViewTiming
 import com.lagradost.cloudstream3.desktop.sandbox.host.SandboxedPluginHost
 import com.lagradost.cloudstream3.desktop.sandbox.protocol.JvmMemorySnapshot
 import com.lagradost.cloudstream3.desktop.sandbox.protocol.WorkerProtocolSerializer
 import com.lagradost.cloudstream3.desktop.sandbox.protocol.WorkerRequest
 import com.lagradost.cloudstream3.desktop.sandbox.worker.PluginWorkerMain
-import com.lagradost.cloudstream3.desktop.sandbox.windows.ProcessMemorySnapshot
+import com.lagradost.cloudstream3.desktop.platform.sandbox.ProcessMemorySnapshot
 import com.sun.jna.Platform
 import kotlinx.coroutines.runBlocking
 import org.junit.jupiter.api.Test
