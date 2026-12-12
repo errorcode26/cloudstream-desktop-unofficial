@@ -146,6 +146,11 @@ internal object LinuxSandboxBackend : SandboxedWorkerBackend {
         command += listOf("--net-guard", "1")
 
         addSystemRuntimeGrants(command, javaHome)
+        binaries.preload.parentFile?.let { jniDir ->
+            if (jniDir.exists()) {
+                command += listOf("--rx", jniDir.absolutePath)
+            }
+        }
         addSpecGrants(command, spec)
 
         command += "--"

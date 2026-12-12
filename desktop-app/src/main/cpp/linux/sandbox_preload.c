@@ -170,4 +170,5 @@ __attribute__((constructor)) static void cs3_sandbox_preload_init(void) {
 
     unsetenv("LD_PRELOAD");
     install_seccomp_filter();
+    setenv("CS3_SANDBOX_SECCOMP_OK", "1", 1);
 }

@@ -163,7 +163,7 @@ int main(int argc, char **argv) {
         return 2;
     }
 
-    PathGrant *grants = calloc((size_t)argc, sizeof(PathGrant));
+    PathGrant *grants = calloc((size_t)argc + 2, sizeof(PathGrant));
     if (!grants) return 2;
     size_t grant_count = 0;
 
@@ -213,6 +213,10 @@ int main(int argc, char **argv) {
         fprintf(stderr, "cs3-sandbox-launcher: Missing worker command after '--'\n");
         free(grants);
         return 2;
+    }
+
+    if (preload_path && *preload_path) {
+        grants[grant_count++] = (PathGrant){preload_path, true, true};
     }
 
     // Kill worker immediately if host JVM dies unexpectedly.

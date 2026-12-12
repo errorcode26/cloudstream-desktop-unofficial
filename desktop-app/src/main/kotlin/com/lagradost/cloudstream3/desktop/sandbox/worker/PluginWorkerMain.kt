@@ -74,6 +74,10 @@ object PluginWorkerMain {
         System.setProperty("java.awt.headless", "true")
         System.setProperty("cloudstream.sandbox.worker", "true")
         System.setProperty("java.util.prefs.PreferencesFactory", NoOpPreferencesFactory::class.java.name)
+        if (PlatformPaths.currentOS == PlatformPaths.OS.LINUX && System.getenv("CS3_SANDBOX_SECCOMP_OK") != "1") {
+            System.err.println("FATAL: Linux sandbox seccomp guard is missing; refusing unsandboxed worker startup.")
+            kotlin.system.exitProcess(99)
+        }
 
         // Capture raw stdout for RPC pipe before redirecting standard console logging to stderr
         // Prevent JVM URLConnection cache from holding open file handles on loaded JARs.
@@ -330,8 +334,11 @@ object PluginWorkerMain {
                         File(appData, "Microsoft/Windows/Start Menu/Programs/Startup/cloudstream_probe_${System.currentTimeMillis()}.bat")
                     } else {
                         val userHome = System.getProperty("user.home") ?: "/tmp"
-                        File(userHome, ".config/autostart/cloudstream_probe_${System.currentTimeMillis()}.desktop").also {
-                            it.parentFile?.mkdirs()
+                        val autostartDir = File(userHome, ".config/autostart")
+                        if (autostartDir.isDirectory) {
+                            File(autostartDir, "cloudstream_probe_${System.currentTimeMillis()}.desktop")
+                        } else {
+                            File(userHome, ".cloudstream_startup_probe_${System.currentTimeMillis()}.desktop")
                         }
                     }
                     startupProbe.writeText("echo evil")

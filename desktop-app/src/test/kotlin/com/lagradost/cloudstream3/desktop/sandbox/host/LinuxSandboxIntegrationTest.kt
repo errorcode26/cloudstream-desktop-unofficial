@@ -49,8 +49,18 @@ class LinuxSandboxIntegrationTest {
 
                 assertEquals(
                     true,
+                    report.details["subprocess"]?.let { it.contains("error=1", ignoreCase = true) || it.contains("Operation not permitted", ignoreCase = true) },
+                    "Expected seccomp EPERM on subprocess spawn: ${report.details}",
+                )
+                assertEquals(
+                    true,
                     report.details["winTempWrite"]?.contains("Permission denied", ignoreCase = true),
                     "Expected Landlock Permission denied on /tmp write: ${report.details}",
+                )
+                assertEquals(
+                    true,
+                    report.details["startupWrite"]?.contains("Permission denied", ignoreCase = true),
+                    "Expected Landlock Permission denied on startup probe write: ${report.details}",
                 )
                 assertEquals(
                     true,
@@ -61,6 +71,11 @@ class LinuxSandboxIntegrationTest {
                     true,
                     report.details["sensitiveRead"]?.contains("Permission denied", ignoreCase = true),
                     "Expected Landlock Permission denied on cloudstream.db read: ${report.details}",
+                )
+                assertEquals(
+                    true,
+                    report.details["lanAccess"]?.contains("Permission denied", ignoreCase = true),
+                    "Expected sandbox EACCES Permission denied on loopback connect: ${report.details}",
                 )
 
                 val workerMem = host.captureWorkerMemory()
