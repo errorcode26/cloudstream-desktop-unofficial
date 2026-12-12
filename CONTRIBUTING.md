@@ -6,7 +6,7 @@ Thank you for considering contributing to **CloudStream Desktop** (`errorcode26/
 
 ## Project Scope & Ground Rules
 
-- **Desktop-first scope:** This fork targets **Windows desktop** (`x64`). Do **not** open pull requests adding Android, mobile, or browser-hosted targets; upstream Android development belongs in [`recloudstream/cloudstream`](https://github.com/recloudstream/cloudstream).
+- **Desktop-first scope:** This fork targets **Windows (`x64`)** and **Linux (`x86_64`, Experimental)** desktops. Do **not** open pull requests adding Android, mobile, or browser-hosted targets; upstream Android development belongs in [`recloudstream/cloudstream`](https://github.com/recloudstream/cloudstream).
 - **Discuss larger changes first:** Open a GitHub Issue or discuss on [Discord](https://discord.gg/cgy9GZcdAH) before starting large refactors or new subsystems to avoid duplicate effort.
 - **Scoped commits & PRs:** Keep one logical change per pull request, matching existing formatting rules.
 - **Keep secrets & local files untracked:** Never commit `local.properties`, API keys, OAuth secrets, `.env` files, personal paths, database files, downloaded plugins, or build logs.
@@ -19,10 +19,7 @@ There is no separate Contributor License Agreement. All contributions are licens
 
 - **`main`** is the protected release trunk (version tags `v*` on `main` trigger [release builds](.github/workflows/release.yml)).
 - **`dev`** (or feature branches branched from `main`) is used for active development and verification.
-- Pull requests targeting `dev` or `main` are validated by [GitHub Actions CI](.github/workflows/ci.yml) on `windows-latest` with JDK 21:
-  ```bash
-  ./gradlew :common:test :plugin-runtime:test :player-abstraction:test :desktop-app:test :desktop-app:assemble jacocoTestReport --no-daemon --no-build-cache
-  ```
+- Pull requests and pushes to `dev`, `main`, or `linux-test` are validated by [GitHub Actions CI](.github/workflows/ci.yml) across **Windows (`windows-latest`)** and **Linux (`ubuntu-24.04`)** with JDK 21 (`ubuntu-24.04` runs on all branches; `windows-latest` runs on `main`/`dev` and manual `workflow_dispatch`).
 - Changes that break existing compilation, Spotless formatting checks, or unit tests will not be merged without clear justification.
 
 ---
@@ -49,10 +46,24 @@ Before opening a new bug report:
 
 ### Prerequisites
 
+#### Windows (`x64`)
 - **Windows 10 / 11 (64-bit)**
 - **JDK 21+** (Eclipse Temurin 21 recommended)
 - **Git** (with submodule support)
 - **Microsoft Edge WebView2 Runtime** ([download](https://developer.microsoft.com/en-us/microsoft-edge/webview2/))
+
+#### Linux (`x86_64`, Experimental — X11 / XWayland)
+- **JDK 21+** (Eclipse Temurin 21 recommended, with JNI headers)
+- **Git** (with submodule support)
+- **System `libmpv` & X11/GTK3/WebKitGTK 4.1 toolchain** (Ubuntu/Debian example matching `.devcontainer/devcontainer.json`):
+  ```bash
+  sudo apt-get update && sudo apt-get install -y --no-install-recommends \
+    xvfb libmpv2 libmpv-dev libgtk-3-dev libwebkit2gtk-4.1-dev \
+    libx11-6 libx11-dev libxext6 libxext-dev libxcomposite1 libxcomposite-dev \
+    libxrender1 libxtst6 libxi6 libxkbcommon0 libfreetype6 libfontconfig1 libgl1 \
+    pkg-config g++ dpkg-dev fakeroot binutils
+  ```
+- Optional sandbox helpers (`LinuxSandboxBackend` uses these when present and falls back cleanly to kernel Landlock + seccomp + `LD_PRELOAD`): `systemd-run --user --scope`, `bwrap`, `pasta`.
 
 ### 1. Clone With Submodules
 
@@ -69,15 +80,15 @@ If already cloned without `--recursive`:
 git submodule update --init --recursive
 ```
 
-### 2. Download Native MPV Binary
+### 2. Native MPV Binary
 
-`libmpv-2.dll` exceeds GitHub's single-file limit and is fetched externally (see [.gitignore](.gitignore) and [launch.bat](launch.bat)):
-
-1. Download `mpv-dev-x86_64-*.7z` from [`shinchiro/mpv-winbuild-cmake` releases](https://github.com/shinchiro/mpv-winbuild-cmake/releases).
-2. Extract `libmpv-2.dll` into:
-   ```text
-   desktop-app/appResources/windows/mpv/libmpv-2.dll
-   ```
+- **Windows (`x64`):** `libmpv-2.dll` exceeds GitHub's single-file limit and is fetched externally (see [.gitignore](.gitignore), [launch.bat](launch.bat), and [.github/scripts/fetch-libmpv.ps1](.github/scripts/fetch-libmpv.ps1)):
+  1. Download `mpv-dev-x86_64-*.7z` from [`shinchiro/mpv-winbuild-cmake` releases](https://github.com/shinchiro/mpv-winbuild-cmake/releases) (or run `pwsh -File .github/scripts/fetch-libmpv.ps1`).
+  2. Extract `libmpv-2.dll` into:
+     ```text
+     desktop-app/appResources/windows/mpv/libmpv-2.dll
+     ```
+- **Linux (`x86_64`):** Uses the system `libmpv` shared library (`libmpv.so.2` via `libmpv2` / `libmpv-dev`) rather than bundling `libmpv` inside the repository.
 
 ### 3. Optional Build Credentials (`local.properties`)
 
@@ -96,14 +107,31 @@ Users can also supply or override personal tracker/TMDB credentials inside the a
 
 ### 4. Run, Test & Build
 
-Use the helper launcher on Windows:
+Use the platform helper launchers:
 
 ```bat
-.\launch.bat dev      # Run with Dev Studio & Live LogCat (F12)
-.\launch.bat release  # Launch compiled executable
-.\launch.bat build    # Build standalone distributable directory
-.\launch.bat test     # Run unit tests across common, plugin-runtime, player-abstraction, desktop-app
-.\launch.bat safemode # Start with third-party plugins bypassed
+.\launch.bat setup    # Windows: init submodules + fetch/verify libmpv-2.dll (requires 7z)
+.\launch.bat dev      # Windows: run with Dev Studio & Live LogCat (F12)
+.\launch.bat smoke    # Windows: run --smoke-test --require-mpv
+.\launch.bat release  # Windows: launch compiled executable
+.\launch.bat build    # Windows: build standalone distributable directory
+.\launch.bat package  # Windows: package MSI + portable ZIP
+.\launch.bat test     # Windows: run unit + privacy tests across modules
+.\launch.bat natives  # Windows: rebuild player_bridge.dll via build_jni.ps1
+.\launch.bat safemode # Windows: start with third-party plugins bypassed
+```
+
+```bash
+./launch.sh setup     # Linux: install OS packages + init submodules (-y skips prompt)
+./launch.sh deps      # Linux: check JDK 21+, headers, libmpv, and packaging tools
+./launch.sh dev       # Linux: compile natives + run with Dev Studio
+./launch.sh release   # Linux: launch compiled distributable binary
+./launch.sh build     # Linux: build standalone distributable (createDistributable)
+./launch.sh package   # Linux: package .deb and AppImage binaries
+./launch.sh smoke     # Linux: run --smoke-test --require-mpv (auto xvfb-run when headless)
+./launch.sh natives   # Linux: rebuild libplayer_bridge.so & sandbox binaries
+./launch.sh test      # Linux: run unit + privacy tests across modules
+./launch.sh safemode  # Linux: start with third-party plugins bypassed
 ```
 
 Or invoke Gradle directly:
@@ -111,7 +139,7 @@ Or invoke Gradle directly:
 ```bat
 .\gradlew.bat :desktop-app:run --args="--dev"
 .\gradlew.bat :common:test :plugin-runtime:test :player-abstraction:test :desktop-app:test --no-daemon
-.\gradlew.bat :desktop-app:assemble --no-daemon
+.\gradlew.bat :desktop-app:assemble :desktop-app:verifyTrackedAssetsAndPrivacy --no-daemon
 .\gradlew.bat spotlessCheck --no-daemon
 ```
 
@@ -123,20 +151,32 @@ Packaging targets (used for standalone / installer builds):
 .\gradlew.bat :desktop-app:packagePortableZip
 ```
 
-Native-tagged player tests (require `libmpv-2.dll` present) are excluded by default and can be executed explicitly with:
+```bash
+./gradlew :desktop-app:createDistributable
+./gradlew :desktop-app:packageDeb :desktop-app:packageAppImage
+./gradlew :desktop-app:run --args="--smoke-test --require-mpv"
+```
+
+Native-tagged player tests (require `libmpv-2.dll` on Windows or `libmpv.so.2` on Linux) are excluded by default and can be executed explicitly with:
 
 ```bat
-.\gradlew.bat :desktop-app:test -Dtags=native --no-daemon
+.\gradlew.bat :desktop-app:nativeTest --no-daemon
 ```
 
-### 5. Rebuilding the C++ Native Bridge (`player_bridge.dll`)
+### 5. Rebuilding the C/C++ Native Bridges
 
-A pre-compiled DLL is tracked in `desktop-app/appResources/windows/jni/`. To recompile `desktop-app/src/main/cpp/player_bridge.cpp` locally (requires Visual Studio C++ / MSVC build tools and JDK headers):
+- **Windows (`player_bridge.dll`):** Pre-compiled binaries live in `desktop-app/appResources/windows/jni/`. To recompile `common/mpv_core.cpp`, `windows/surface_win32.cpp`, and `windows/webview_win32.cpp` locally (requires MinGW-w64 `g++` in `PATH` and `JAVA_HOME`):
 
-```powershell
-cd desktop-app\src\main\cpp
-.\build_jni.ps1
-```
+  ```powershell
+  .\desktop-app\src\main\cpp\build_jni.ps1
+  ```
+
+- **Linux (`libplayer_bridge.so`, `cs3-sandbox-launcher`, `libcs3_linux_sandbox.so`):** Automatically compiled by Gradle (`buildLinuxPlayerBridge`, `buildLinuxSandboxNatives`) during `:desktop-app:run`, `:desktop-app:test`, and `:desktop-app:createDistributable`, or directly via:
+
+  ```bash
+  ./desktop-app/src/main/cpp/build_jni.sh
+  ./desktop-app/src/main/cpp/linux/build_sandbox.sh
+  ```
 
 ---
 
