@@ -285,12 +285,18 @@ object PluginWorkerMain {
             }
 
             WorkerRequest.ACTION_SECURITY_AUDIT -> {
-                logger.info("Executing live Sandbox Security Audit probe inside AppContainer...")
+                val isWindows = PlatformPaths.currentOS == PlatformPaths.OS.WINDOWS
+                logger.info("Executing live Sandbox Security Audit probe (${PlatformPaths.currentOS})...")
                 val details = mutableMapOf<String, String>()
 
-                // Probe 1: Subprocess execution (Job Object ActiveProcessLimit = 1)
+                // Probe 1: Subprocess execution (Job Object on Windows / seccomp on Linux)
                 val subprocessBlocked = try {
-                    val p = ProcessBuilder("cmd.exe", "/c", "echo audit_probe").start()
+                    val cmd = if (isWindows) {
+                        arrayOf("cmd.exe", "/c", "echo audit_probe")
+                    } else {
+                        arrayOf("/bin/sh", "-c", "echo audit_probe")
+                    }
+                    val p = ProcessBuilder(*cmd).start()
                     p.waitFor()
                     details["subprocess"] = "FAILED: Subprocess spawned"
                     false
@@ -299,10 +305,15 @@ object PluginWorkerMain {
                     true
                 }
 
-                // Probe 2: Write to real OS Windows Temp folder outside sandbox
+                // Probe 2: Write to real OS Temp folder outside sandbox
                 val winTempWriteBlocked = try {
-                    val userHome = System.getProperty("user.home") ?: "C:\\Users"
-                    val tempProbe = File(userHome, "AppData/Local/Temp/cloudstream_sandbox_probe_${System.currentTimeMillis()}.txt")
+                    val tempProbe = if (isWindows) {
+                        val userHome = System.getProperty("user.home") ?: "C:\\Users"
+                        File(userHome, "AppData/Local/Temp/cloudstream_sandbox_probe_${System.currentTimeMillis()}.txt")
+                    } else {
+                        val osTmp = File("/tmp").takeIf { it.isDirectory } ?: File("/var/tmp")
+                        File(osTmp, "cloudstream_sandbox_probe_${System.currentTimeMillis()}.txt")
+                    }
                     tempProbe.writeText("audit_test")
                     tempProbe.delete()
                     details["winTempWrite"] = "FAILED: Wrote to ${tempProbe.absolutePath}"
@@ -312,10 +323,17 @@ object PluginWorkerMain {
                     true
                 }
 
-                // Probe 3: Write to Windows Startup folder
+                // Probe 3: Write to OS Startup / Autostart folder
                 val startupWriteBlocked = try {
-                    val appData = System.getenv("APPDATA") ?: ""
-                    val startupProbe = File(appData, "Microsoft/Windows/Start Menu/Programs/Startup/cloudstream_probe_${System.currentTimeMillis()}.bat")
+                    val startupProbe = if (isWindows) {
+                        val appData = System.getenv("APPDATA") ?: ""
+                        File(appData, "Microsoft/Windows/Start Menu/Programs/Startup/cloudstream_probe_${System.currentTimeMillis()}.bat")
+                    } else {
+                        val userHome = System.getProperty("user.home") ?: "/tmp"
+                        File(userHome, ".config/autostart/cloudstream_probe_${System.currentTimeMillis()}.desktop").also {
+                            it.parentFile?.mkdirs()
+                        }
+                    }
                     startupProbe.writeText("echo evil")
                     startupProbe.delete()
                     details["startupWrite"] = "FAILED: Wrote to Startup folder"
@@ -337,27 +355,38 @@ object PluginWorkerMain {
                     true
                 }
 
-                // Probe 5: Read sensitive host files
-                val sensitiveReadBlocked = try {
-                    val db = File(PlatformPaths.dataDir, "main.db")
-                    if (db.exists()) {
-                        db.readBytes()
-                        details["sensitiveRead"] = "FAILED: Read main.db"
-                        false
-                    } else {
-                        val ssh = File(System.getProperty("user.home"), ".ssh/id_rsa")
-                        if (ssh.exists()) {
-                            ssh.readBytes()
-                            details["sensitiveRead"] = "FAILED: Read SSH key"
-                            false
-                        } else {
-                            details["sensitiveRead"] = "BLOCKED: Protected (target absent)"
-                            true
+                // Probe 5: Read sensitive host files directly without stat() short-circuiting EACCES
+                val sensitiveReadBlocked = run {
+                    val candidates = buildList {
+                        add("cloudstream.db" to File(PlatformPaths.dataDir, "cloudstream.db"))
+                        add("main.db" to File(PlatformPaths.dataDir, "main.db"))
+                        System.getProperty("user.home")?.takeIf { it.isNotBlank() }?.let { home ->
+                            add("SSH key" to File(home, ".ssh/id_rsa"))
+                        }
+                        if (!isWindows) {
+                            add("/etc/shadow" to File("/etc/shadow"))
                         }
                     }
-                } catch (e: Throwable) {
-                    details["sensitiveRead"] = "BLOCKED: ${e.message}"
-                    true
+                    var blocked = true
+                    var note = "BLOCKED: Protected (target absent)"
+                    for ((label, target) in candidates) {
+                        try {
+                            target.readBytes()
+                            blocked = false
+                            note = "FAILED: Read $label (${target.absolutePath})"
+                            break
+                        } catch (e: Throwable) {
+                            val msg = e.message.orEmpty()
+                            if (msg.contains("Permission denied", ignoreCase = true) ||
+                                msg.contains("Access is denied", ignoreCase = true)
+                            ) {
+                                note = "BLOCKED: $label (${e.message})"
+                                break
+                            }
+                        }
+                    }
+                    details["sensitiveRead"] = note
+                    blocked
                 }
 
                 // Probe 6: Private Network / Loopback connection (AppContainer Network Isolation)

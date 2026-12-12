@@ -236,12 +236,46 @@ compose.desktop {
     }
 }
 
+val buildLinuxSandboxNatives by tasks.registering {
+    group = "build"
+    description = "Compiles Linux native sandbox launcher and seccomp/connect preload guard."
+    onlyIf { isLinuxHost }
+    val scriptFile = project.file("src/main/cpp/linux/build_sandbox.sh")
+    val launcherSrc = project.file("src/main/cpp/linux/sandbox_launcher.c")
+    val preloadSrc = project.file("src/main/cpp/linux/sandbox_preload.c")
+    val outLauncher = project.file("appResources/linux/bin/cs3-sandbox-launcher")
+    val outPreload = project.file("appResources/linux/jni/libcs3_linux_sandbox.so")
+    inputs.files(scriptFile, launcherSrc, preloadSrc)
+    outputs.files(outLauncher, outPreload)
+
+    doLast {
+        val proc = ProcessBuilder("bash", scriptFile.absolutePath)
+            .directory(scriptFile.parentFile)
+            .redirectErrorStream(true)
+            .start()
+        val output = proc.inputStream.bufferedReader().readText()
+        val code = proc.waitFor()
+        if (code != 0) {
+            throw GradleException("build_sandbox.sh failed ($code):\n$output")
+        }
+    }
+}
+
+tasks.matching { it.name == "prepareAppResources" }.configureEach {
+    if (isLinuxHost) {
+        dependsOn(buildLinuxSandboxNatives)
+    }
+}
+
 tasks.matching { it.name == "run" }.configureEach {
     dependsOn(":mihon-worker:syncWorkerLibs")
+    if (isLinuxHost) {
+        dependsOn(buildLinuxSandboxNatives)
+    }
     val runTask = this as JavaExec
     val mpvDir = project.file("appResources/$hostResourceOsDir/mpv").absolutePath
     val jniDir = project.file("appResources/$hostResourceOsDir/jni").absolutePath
-    runTask.jvmArgs(
+    val runArgs = mutableListOf(
         "-Xms64m",
         "-Xmx512m",
         "-XX:+UseG1GC",
@@ -256,6 +290,10 @@ tasks.matching { it.name == "run" }.configureEach {
         "-Dcloudstream.version=$resolvedAppVersion",
         "-Dfile.encoding=UTF-8",
     )
+    if (isLinuxHost) {
+        runArgs += "-Dcloudstream.linux.sandbox.dir=${project.file("appResources/linux").absolutePath}"
+    }
+    runTask.jvmArgs(*runArgs.toTypedArray())
 }
 
 val generateInstallerVersion by tasks.registering {
@@ -600,6 +638,13 @@ if (isWindowsHost) {
 
 fun configureDesktopTestEnvironment(testTask: Test) {
     testTask.dependsOn(":mihon-worker:syncWorkerLibs")
+    if (isLinuxHost) {
+        testTask.dependsOn(buildLinuxSandboxNatives)
+        testTask.systemProperty(
+            "cloudstream.linux.sandbox.dir",
+            project.file("appResources/linux").absolutePath,
+        )
+    }
     val jniDir = project.file("appResources/$hostResourceOsDir/jni").absolutePath
     val mpvDir = project.file("appResources/$hostResourceOsDir/mpv").absolutePath
     val existingJavaLibPath = System.getProperty("java.library.path")?.takeIf { it.isNotBlank() }
@@ -663,6 +708,12 @@ fun registerDistributableSmokeTask(taskName: String, distTaskName: String, distS
                     "runtime/bin/java.exe",
                     "app/resources/jni/player_bridge.dll",
                     "app/resources/jni/WebView2Loader.dll",
+                )
+            } else if (isLinuxHost) {
+                listOf(
+                    "runtime/bin/java",
+                    "app/resources/bin/cs3-sandbox-launcher",
+                    "app/resources/jni/libcs3_linux_sandbox.so",
                 )
             } else {
                 listOf("runtime/bin/java")
