@@ -2,7 +2,7 @@
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-APP_LINUX_DIR="$SCRIPT_DIR/../../../appResources/linux"
+APP_LINUX_DIR="$SCRIPT_DIR/../../../../appResources/linux"
 BIN_DIR="$APP_LINUX_DIR/bin"
 JNI_DIR="$APP_LINUX_DIR/jni"
 
