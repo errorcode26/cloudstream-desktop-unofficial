@@ -251,6 +251,9 @@ val buildLinuxSandboxNatives by tasks.registering {
     doLast {
         val proc = ProcessBuilder("bash", scriptFile.absolutePath)
             .directory(scriptFile.parentFile)
+            .apply {
+                environment()["JAVA_HOME"] = org.gradle.internal.jvm.Jvm.current().javaHome.absolutePath
+            }
             .redirectErrorStream(true)
             .start()
         val output = proc.inputStream.bufferedReader().readText()

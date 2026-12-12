@@ -141,7 +141,6 @@ internal object LinuxSandboxBackend : SandboxedWorkerBackend {
         spec.readWriteTempDir?.let { command += listOf("--tmp", it.absolutePath) }
         val homeDir = spec.sandboxHomeDir ?: spec.readWriteTempDir
         homeDir?.let { command += listOf("--home", it.absolutePath) }
-        buildLdLibraryPath(javaHome)?.let { command += listOf("--ld-library-path", it) }
         command += "--net-bind-deny"
         command += listOf("--net-guard", "1")
 
@@ -156,6 +155,7 @@ internal object LinuxSandboxBackend : SandboxedWorkerBackend {
         command += "--"
         command += javaExe.absolutePath
         command += "-XX:+PerfDisableSharedMem"
+        command += "-Dcloudstream.linux.sandbox.preload=${binaries.preload.absolutePath}"
         for (rawArg in spec.jvmArgs) {
             command += stripWrappingKeyQuotes(rawArg)
         }
@@ -292,15 +292,6 @@ internal object LinuxSandboxBackend : SandboxedWorkerBackend {
         grant.readOnly -> "--ro"
         grant.allowExecute -> "--rwx"
         else -> "--rw"
-    }
-
-    private fun buildLdLibraryPath(javaHome: File): String? {
-        val dirs = listOf(
-            File(javaHome, "lib"),
-            File(javaHome, "lib/server"),
-            File(javaHome, "lib/jli"),
-        ).filter { it.isDirectory }.map { it.absolutePath }
-        return dirs.takeIf { it.isNotEmpty() }?.joinToString(File.pathSeparator)
     }
 
     private fun findNativeBinaries(): NativeBinaries? {

@@ -74,9 +74,13 @@ object PluginWorkerMain {
         System.setProperty("java.awt.headless", "true")
         System.setProperty("cloudstream.sandbox.worker", "true")
         System.setProperty("java.util.prefs.PreferencesFactory", NoOpPreferencesFactory::class.java.name)
-        if (PlatformPaths.currentOS == PlatformPaths.OS.LINUX && System.getenv("CS3_SANDBOX_SECCOMP_OK") != "1") {
-            System.err.println("FATAL: Linux sandbox seccomp guard is missing; refusing unsandboxed worker startup.")
-            kotlin.system.exitProcess(99)
+        if (PlatformPaths.currentOS == PlatformPaths.OS.LINUX) {
+            try {
+                LinuxSandboxGuard.lockdownOrFail()
+            } catch (t: Throwable) {
+                System.err.println("FATAL: Linux sandbox seccomp guard failed (${t.message}); refusing unsandboxed worker startup.")
+                kotlin.system.exitProcess(99)
+            }
         }
 
         // Capture raw stdout for RPC pipe before redirecting standard console logging to stderr

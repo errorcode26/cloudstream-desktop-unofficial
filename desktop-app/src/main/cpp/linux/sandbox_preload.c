@@ -2,6 +2,7 @@
 #include <arpa/inet.h>
 #include <dlfcn.h>
 #include <errno.h>
+#include <jni.h>
 #include <linux/audit.h>
 #include <linux/filter.h>
 #include <linux/seccomp.h>
@@ -29,7 +30,9 @@
 #define __NR_clone3 435
 #endif
 
+static int g_sandbox_active = 0;
 static int g_net_guard_enabled = 0;
+static volatile int g_seccomp_installed = 0;
 static int (*g_real_connect)(int, const struct sockaddr *, socklen_t) = NULL;
 
 static int is_blocked_ipv4(const uint8_t b[4]) {
@@ -102,7 +105,11 @@ int connect(int sockfd, const struct sockaddr *addr, socklen_t addrlen) {
     BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, (uint32_t)(nr_val), 0, 1), \
     BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ERRNO | (EPERM & 0x0000ffff))
 
-static void install_seccomp_filter(void) {
+static int install_seccomp_filter(void) {
+    if (__sync_val_compare_and_swap(&g_seccomp_installed, 0, 1) != 0) {
+        return 0;
+    }
+
     struct sock_filter filter[] = {
         // Reject foreign syscall ABIs (e.g. 32-bit int 0x80 compat on x86_64).
         BPF_STMT(BPF_LD | BPF_W | BPF_ABS, (uint32_t)offsetof(struct seccomp_data, arch)),
@@ -147,13 +154,39 @@ static void install_seccomp_filter(void) {
 
     if (prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) != 0) {
         fprintf(stderr, "cs3-sandbox-preload: PR_SET_NO_NEW_PRIVS failed (errno=%d)\n", errno);
-        _exit(11);
+        return -1;
     }
 
     if (syscall(SYS_seccomp, SECCOMP_SET_MODE_FILTER, SECCOMP_FILTER_FLAG_TSYNC, &prog) != 0) {
         fprintf(stderr, "cs3-sandbox-preload: seccomp TSYNC filter failed (errno=%d)\n", errno);
-        _exit(12);
+        return -1;
     }
+    return 0;
+}
+
+static jboolean activate_seccomp_from_jni(void) {
+    if (!g_sandbox_active) {
+        const char *active = getenv("CS3_SANDBOX_ACTIVE");
+        if (!active || strcmp(active, "1") != 0) {
+            return JNI_FALSE;
+        }
+        g_sandbox_active = 1;
+    }
+    return install_seccomp_filter() == 0 ? JNI_TRUE : JNI_FALSE;
+}
+
+JNIEXPORT jboolean JNICALL
+Java_com_lagradost_cloudstream3_desktop_sandbox_worker_LinuxSandboxGuard_installSeccompFilter(JNIEnv *env, jclass clazz) {
+    (void)env;
+    (void)clazz;
+    return activate_seccomp_from_jni();
+}
+
+JNIEXPORT jboolean JNICALL
+Java_com_lagradost_mihon_worker_LinuxSandboxGuard_installSeccompFilter(JNIEnv *env, jclass clazz) {
+    (void)env;
+    (void)clazz;
+    return activate_seccomp_from_jni();
 }
 
 __attribute__((constructor)) static void cs3_sandbox_preload_init(void) {
@@ -161,14 +194,10 @@ __attribute__((constructor)) static void cs3_sandbox_preload_init(void) {
     if (!active || strcmp(active, "1") != 0) {
         return;
     }
-
+    g_sandbox_active = 1;
     g_real_connect = (int (*)(int, const struct sockaddr *, socklen_t))dlsym(RTLD_NEXT, "connect");
     const char *net_guard = getenv("CS3_SANDBOX_NET_GUARD");
     if (net_guard && strcmp(net_guard, "1") == 0) {
         g_net_guard_enabled = 1;
     }
-
-    unsetenv("LD_PRELOAD");
-    install_seccomp_filter();
-    setenv("CS3_SANDBOX_SECCOMP_OK", "1", 1);
 }

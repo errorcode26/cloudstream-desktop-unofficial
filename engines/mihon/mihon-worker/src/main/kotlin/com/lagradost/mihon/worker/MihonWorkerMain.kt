@@ -42,9 +42,13 @@ object MihonWorkerMain {
         System.setProperty("mihon.sandbox.worker", "true")
         System.setProperty("java.util.prefs.PreferencesFactory", NoOpPreferencesFactory::class.java.name)
         val osName = System.getProperty("os.name", "").lowercase()
-        if ((osName.contains("nux") || osName.contains("nix")) && System.getenv("CS3_SANDBOX_SECCOMP_OK") != "1") {
-            System.err.println("FATAL: Linux sandbox seccomp guard is missing; refusing unsandboxed Mihon worker startup.")
-            kotlin.system.exitProcess(99)
+        if (osName.contains("nux") || osName.contains("nix")) {
+            try {
+                LinuxSandboxGuard.lockdownOrFail()
+            } catch (t: Throwable) {
+                System.err.println("FATAL: Linux sandbox seccomp guard failed (${t.message}); refusing unsandboxed Mihon worker startup.")
+                kotlin.system.exitProcess(99)
+            }
         }
         runCatching { URLConnection.setDefaultUseCaches("jar", false) }
 

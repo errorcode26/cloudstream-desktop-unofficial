@@ -14,6 +14,8 @@ gcc -std=c11 -O2 -Wall -Wextra \
 chmod +x "$BIN_DIR/cs3-sandbox-launcher"
 
 gcc -std=c11 -shared -fPIC -O2 -Wall -Wextra \
+    -I"$JAVA_HOME/include" \
+    -I"$JAVA_HOME/include/linux" \
     -o "$JNI_DIR/libcs3_linux_sandbox.so" \
     "$SCRIPT_DIR/sandbox_preload.c" \
     -ldl
