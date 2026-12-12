@@ -611,7 +611,7 @@ object DesktopDownloadManager {
                     if (!liveTaskIds.contains(file.name)) {
                         if (file.isDirectory) {
                             reclaimedBytes += runCatching {
-                                file.walkTopDown().sumOf { it.length() }
+                                file.walkTopDown().filter { it.isFile }.sumOf { it.length() }
                             }.getOrDefault(0L)
                             runCatching {
                                 if (file.exists() && file.isDirectory) {
@@ -636,7 +636,7 @@ object DesktopDownloadManager {
                             file.delete()
                         } else if (file.isDirectory && file.name.endsWith(".segments", ignoreCase = true)) {
                             reclaimedBytes += runCatching {
-                                file.walkTopDown().sumOf { it.length() }
+                                file.walkTopDown().filter { it.isFile }.sumOf { it.length() }
                             }.getOrDefault(0L)
                             runCatching {
                                 if (file.exists() && file.isDirectory) {

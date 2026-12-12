@@ -11,12 +11,12 @@ class SandboxSecurityPolicyTest {
     @Test
     fun `pruneWorkerClasspath strips compose and ui libraries`() {
         val mockClasspath = listOf(
-            "C:/lib/kotlin-stdlib-1.9.22.jar",
-            "C:/lib/compose-ui-desktop-1.6.0.jar",
-            "C:/lib/skiko-awt-0.7.85.jar",
-            "C:/lib/okhttp-4.12.0.jar",
-            "C:/lib/haze-desktop-0.5.0.jar",
-            "C:/lib/jackson-databind-2.16.1.jar"
+            "/opt/lib/kotlin-stdlib-1.9.22.jar",
+            "/opt/lib/compose-ui-desktop-1.6.0.jar",
+            "/opt/lib/skiko-awt-0.7.85.jar",
+            "/opt/lib/okhttp-4.12.0.jar",
+            "/opt/lib/haze-desktop-0.5.0.jar",
+            "/opt/lib/jackson-databind-2.16.1.jar"
         ).joinToString(File.pathSeparator)
 
         val pruned = SandboxSecurityPolicy.pruneWorkerClasspath(mockClasspath)

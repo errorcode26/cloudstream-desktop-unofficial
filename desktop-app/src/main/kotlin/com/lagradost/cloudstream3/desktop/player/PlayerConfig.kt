@@ -83,6 +83,13 @@ object PlayerConfig {
         return sanitizeAmbientBlurRadius(DesktopDataStore.getKey<String>(PREF_AMBIENT_BLUR_RADIUS))
     }
 
+    fun defaultGpuApi(): String =
+        if (com.lagradost.common.platform.PlatformPaths.currentOS == com.lagradost.common.platform.PlatformPaths.OS.WINDOWS) {
+            "d3d11"
+        } else {
+            "auto"
+        }
+
     fun resolveEffectiveVoDriver(): String {
         if (isAmbientModeEnabled()) return "gpu-next"
         return DesktopDataStore.getKey<String>(PREF_VO_DRIVER) ?: "gpu"
@@ -197,7 +204,7 @@ object PlayerConfig {
         val hwdec = DesktopDataStore.getKey<String>(PREF_HWDEC) ?: "auto-safe"
         lib.mpv_set_option_string(handle, "hwdec", hwdec)
 
-        val gpuApi = DesktopDataStore.getKey<String>(PREF_GPU_API) ?: "d3d11"
+        val gpuApi = DesktopDataStore.getKey<String>(PREF_GPU_API) ?: defaultGpuApi()
         lib.mpv_set_option_string(handle, "gpu-api", gpuApi)
 
         // Native Language Track Priorities (slang / alang)
@@ -386,7 +393,7 @@ object PlayerConfig {
 
     fun applyPreInitOptions(handle: Pointer, lib: MpvLibrary) {
         lib.mpv_set_option_string(handle, "vo", resolveEffectiveVoDriver())
-        val gpuApi = DesktopDataStore.getKey<String>(PREF_GPU_API) ?: "d3d11"
+        val gpuApi = DesktopDataStore.getKey<String>(PREF_GPU_API) ?: defaultGpuApi()
         lib.mpv_set_option_string(handle, "gpu-api", gpuApi)
 
         val delaySec = DesktopDataStore.getKey<Float>(PREF_AUDIO_DELAY) ?: 0f

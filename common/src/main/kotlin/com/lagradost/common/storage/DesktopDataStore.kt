@@ -59,6 +59,7 @@ object DesktopDataStore {
 
     @PublishedApi
     internal val dbLock = java.util.concurrent.locks.ReentrantLock()
+    private val keyWriteLock = Any()
 
     @PublishedApi
     internal inline fun <T> withDbLock(block: () -> T): T {
@@ -223,16 +224,18 @@ object DesktopDataStore {
             keyUpdates.tryEmit(key)
             return
         }
-        if (rawKeyCache[key] == json) return
-        rawKeyCache[key] = json
-        keyUpdates.tryEmit(key)
-        ioScope.launch {
-            try {
-                withDbLock {
-                    DatabaseFactory.database.cloudstreamDBQueries.insertKeyValue(key, json)
+        synchronized(keyWriteLock) {
+            if (rawKeyCache[key] == json) return
+            rawKeyCache[key] = json
+            keyUpdates.tryEmit(key)
+            ioScope.launch {
+                try {
+                    withDbLock {
+                        DatabaseFactory.database.cloudstreamDBQueries.insertKeyValue(key, json)
+                    }
+                } catch (e: Exception) {
+                    AppLogger.e("Failed to persist raw key $key to SQLite", e)
                 }
-            } catch (e: Exception) {
-                AppLogger.e("Failed to persist raw key $key to SQLite", e)
             }
         }
     }
@@ -252,21 +255,23 @@ object DesktopDataStore {
         }
         try {
             val json = mapper.writeValueAsString(value)
-            if (rawKeyCache[key] == json) return
-            rawKeyCache[key] = json
-            keyUpdates.tryEmit(key)
-            val override = onPersistKeyOverride
-            if (override != null) {
-                override.invoke(key, json)
-                return
-            }
-            ioScope.launch {
-                try {
-                    withDbLock {
-                        DatabaseFactory.database.cloudstreamDBQueries.insertKeyValue(key, json)
+            synchronized(keyWriteLock) {
+                if (rawKeyCache[key] == json) return
+                rawKeyCache[key] = json
+                keyUpdates.tryEmit(key)
+                val override = onPersistKeyOverride
+                if (override != null) {
+                    override.invoke(key, json)
+                    return
+                }
+                ioScope.launch {
+                    try {
+                        withDbLock {
+                            DatabaseFactory.database.cloudstreamDBQueries.insertKeyValue(key, json)
+                        }
+                    } catch (e: Exception) {
+                        AppLogger.e("Failed to persist key $key to SQLite", e)
                     }
-                } catch (e: Exception) {
-                    AppLogger.e("Failed to persist key $key to SQLite", e)
                 }
             }
         } catch (e: Exception) {
@@ -363,20 +368,22 @@ object DesktopDataStore {
             onRemoveKeyOverride?.invoke(key)
             return
         }
-        rawKeyCache.remove(key)
-        keyUpdates.tryEmit(key)
-        val override = onRemoveKeyOverride
-        if (override != null) {
-            override.invoke(key)
-            return
-        }
-        ioScope.launch {
-            try {
-                withDbLock {
-                    DatabaseFactory.database.cloudstreamDBQueries.deleteKeyValue(key)
+        synchronized(keyWriteLock) {
+            rawKeyCache.remove(key)
+            keyUpdates.tryEmit(key)
+            val override = onRemoveKeyOverride
+            if (override != null) {
+                override.invoke(key)
+                return
+            }
+            ioScope.launch {
+                try {
+                    withDbLock {
+                        DatabaseFactory.database.cloudstreamDBQueries.deleteKeyValue(key)
+                    }
+                } catch (e: Exception) {
+                    AppLogger.e("Failed to delete key $key from SQLite", e)
                 }
-            } catch (e: Exception) {
-                AppLogger.e("Failed to delete key $key from SQLite", e)
             }
         }
     }

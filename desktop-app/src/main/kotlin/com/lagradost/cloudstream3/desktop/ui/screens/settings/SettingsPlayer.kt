@@ -32,7 +32,7 @@ fun SettingsPlayerHubScreen(
 
     // Live state computations for dynamic badges
     val hwdec = uiState.stringSettings[PlayerConfig.PREF_HWDEC] ?: "auto-safe"
-    val gpuApi = uiState.stringSettings[PlayerConfig.PREF_GPU_API] ?: "d3d11"
+    val gpuApi = uiState.stringSettings[PlayerConfig.PREF_GPU_API] ?: PlayerConfig.defaultGpuApi()
     val voDriver = uiState.stringSettings[PlayerConfig.PREF_VO_DRIVER] ?: "gpu"
     val ambientMode = uiState.booleanSettings[PlayerConfig.PREF_AMBIENT_MODE] ?: false
     val hwdecBadge = when {
@@ -155,18 +155,27 @@ fun SettingsPlayerRenderingScreen(viewModel: SettingsViewModel) {
 
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
 
+            val isWindows = com.lagradost.common.platform.PlatformPaths.currentOS == com.lagradost.common.platform.PlatformPaths.OS.WINDOWS
+            val gpuApiOptions = if (isWindows) {
+                listOf(
+                    "d3d11" to "Direct3D 11 (Recommended / Fast)",
+                    "opengl" to "OpenGL (Fallback for older GPUs)",
+                    "auto" to "Auto (System Negotiated)",
+                )
+            } else {
+                listOf(
+                    "auto" to "Auto (System Negotiated)",
+                    "opengl" to "OpenGL",
+                )
+            }
             MviSettingsDropdown(
                 key = PlayerConfig.PREF_GPU_API,
                 label = "Graphics Rendering API",
                 subtitle = "Low-level graphics pipeline (switch to OpenGL if you experience black screens on fullscreen)",
-                options = listOf(
-                    "d3d11" to "Direct3D 11 (Recommended / Fast)",
-                    "opengl" to "OpenGL (Fallback for older GPUs)",
-                    "auto" to "Auto (System Negotiated)",
-                ),
+                options = gpuApiOptions,
                 uiState = uiState,
                 onEvent = viewModel::onEvent,
-                defaultValue = "d3d11",
+                defaultValue = PlayerConfig.defaultGpuApi(),
             )
 
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))

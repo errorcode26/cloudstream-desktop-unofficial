@@ -223,7 +223,6 @@ object ProfileManager {
         if (wasActive) {
             val nextProfile = _profiles.value.first()
             _activeProfile.value = nextProfile
-            DesktopDataStore.setKey(PREF_ACTIVE_ID, nextProfile.id)
             DesktopDataStore.syncActiveProfileTrustCache(nextProfile.id)
             com.lagradost.cloudstream3.desktop.repo.DesktopRepositoryManager.refreshForActiveProfile()
             com.lagradost.cloudstream3.desktop.repo.mihon.MihonRepositoryManager.refreshStateFlows(nextProfile.id)
@@ -258,7 +257,6 @@ object ProfileManager {
             return false
         }
         _activeProfile.value = target
-        DesktopDataStore.setKey(PREF_ACTIVE_ID, target.id)
         DesktopDataStore.syncActiveProfileTrustCache(target.id)
         com.lagradost.cloudstream3.desktop.repo.DesktopRepositoryManager.refreshForActiveProfile()
         com.lagradost.cloudstream3.desktop.repo.mihon.MihonRepositoryManager.refreshStateFlows(target.id)
@@ -269,6 +267,7 @@ object ProfileManager {
         com.lagradost.cloudstream3.desktop.ui.theme.AppearanceConfig.reloadFromDataStore()
         com.lagradost.cloudstream3.desktop.metadata.MetadataConfig.reloadFromDataStore()
         com.lagradost.cloudstream3.syncproviders.AccountManager.reloadFromDataStore()
+        saveProfilesInternal()
         launchTrackedIo {
             com.lagradost.cloudstream3.desktop.init.reloadPluginsForActiveProfile()
         }

@@ -592,16 +592,18 @@ fun BaseMpvPlayer(
             private fun initializePlayer(wid: Long, width: Int, height: Int) {
                 if (engine.isHandleValid()) return
                 val mpvExe = MpvLibrary.findLibraryFile()
-                if (mpvExe == null) {
+                if (mpvExe == null && !MpvLibrary.isAvailable) {
                     currentOnPlaybackError("MPV library not found.")
                     return
                 }
-                val mpvDir = mpvExe.parentFile
-                System.setProperty("jna.library.path", mpvDir.absolutePath)
+                if (mpvExe != null) {
+                    val mpvDir = mpvExe.parentFile
+                    System.setProperty("jna.library.path", mpvDir.absolutePath)
 
-                val targets = listOf("libmpv-2", "mpv-2", "mpv-1", "mpv", "libmpv", "mpv-3.dll")
-                targets.forEach { target ->
-                    com.sun.jna.NativeLibrary.addSearchPath(target, mpvDir.absolutePath)
+                    val targets = listOf("libmpv-2", "mpv-2", "mpv-1", "mpv", "libmpv", "mpv-3.dll")
+                    targets.forEach { target ->
+                        com.sun.jna.NativeLibrary.addSearchPath(target, mpvDir.absolutePath)
+                    }
                 }
 
                 val handle = engine.createAndInitialize(

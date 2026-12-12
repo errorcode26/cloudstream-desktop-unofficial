@@ -1,1 +1,3 @@
 com.lagradost.cloudstream3.desktop.os.windows.WindowsPlatformBackendProvider
+com.lagradost.cloudstream3.desktop.os.linux.LinuxPlatformBackendProvider
+

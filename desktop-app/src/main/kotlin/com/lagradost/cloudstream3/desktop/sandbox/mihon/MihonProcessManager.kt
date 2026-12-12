@@ -87,7 +87,7 @@ class MihonProcessManager(
     private var lastExitCode: String = "none"
 
     @Volatile
-    var isHostAvailable: Boolean = true
+    var isHostAvailable: Boolean = backend.isSupported
         private set
 
     fun isAlive(): Boolean = currentProcess?.isAlive() == true
@@ -162,6 +162,10 @@ class MihonProcessManager(
     }
 
     private fun launchWorkerInternal() {
+        if (!backend.isSupported) {
+            isHostAvailable = false
+            throw IOException("Sandboxed Mihon worker backend is not supported on ${PlatformPaths.currentOS}")
+        }
         logger.info("Initializing Mihon sandboxed extension worker in container '$containerName'...")
         AppLogger.i("Mihon:Sandbox", "Initializing sandboxed Mihon worker in container '$containerName'...")
 
