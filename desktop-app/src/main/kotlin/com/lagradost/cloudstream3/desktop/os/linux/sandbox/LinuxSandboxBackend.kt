@@ -42,8 +42,14 @@ internal object LinuxSandboxBackend : SandboxedWorkerBackend {
         val bwrap = File("/usr/bin/bwrap").takeIf { it.isFile && it.canExecute() } ?: return@lazy false
         probeCommand(
             bwrap.absolutePath,
-            "--ro-bind", "/", "/",
+            "--bind", "/", "/",
+            "--dev", "/dev",
+            "--proc", "/proc",
+            "--cap-drop", "ALL",
+            "--new-session",
             "--unshare-pid",
+            "--unshare-ipc",
+            "--unshare-uts",
             "--die-with-parent",
             "/bin/true",
         )
@@ -126,7 +132,11 @@ internal object LinuxSandboxBackend : SandboxedWorkerBackend {
         if (bwrapUserNsSupported) {
             command += listOf(
                 "/usr/bin/bwrap",
-                "--dev-bind", "/", "/",
+                "--bind", "/", "/",
+                "--dev", "/dev",
+                "--proc", "/proc",
+                "--cap-drop", "ALL",
+                "--new-session",
                 "--unshare-pid",
                 "--unshare-ipc",
                 "--unshare-uts",
@@ -254,9 +264,17 @@ internal object LinuxSandboxBackend : SandboxedWorkerBackend {
             }
         }
 
+        val extensionsPath = runCatching { PlatformPaths.extensionsDir.canonicalPath }.getOrNull()
         for (grant in spec.grants) {
             if (!grant.directory.exists()) grant.directory.mkdirs()
-            appendGrant(grantFlag(grant), grant.directory)
+            val isExtensionArchiveDir = extensionsPath != null &&
+                runCatching { grant.directory.canonicalPath == extensionsPath }.getOrDefault(false)
+            val effectiveGrant = if (isExtensionArchiveDir && grant.readOnly) {
+                grant.copy(allowExecute = false)
+            } else {
+                grant
+            }
+            appendGrant(grantFlag(effectiveGrant), grant.directory)
         }
 
         spec.readWriteTempDir?.let { tempDir ->
@@ -272,7 +290,7 @@ internal object LinuxSandboxBackend : SandboxedWorkerBackend {
             val gradleCache = File(System.getProperty("user.home"), ".gradle/caches")
             val gradleCachePrefix = gradleCache.absolutePath
             if (gradleCache.isDirectory) {
-                appendGrant("--rx", gradleCache)
+                appendGrant("--ro", gradleCache)
             }
             val entries = spec.classpath.split(File.pathSeparator).filter { it.isNotBlank() }
             for (entry in entries) {
@@ -282,7 +300,7 @@ internal object LinuxSandboxBackend : SandboxedWorkerBackend {
                     continue
                 }
                 val target = if (f.isDirectory) f else f.parentFile ?: f
-                appendGrant("--rx", target)
+                appendGrant("--ro", target)
             }
         }
     }

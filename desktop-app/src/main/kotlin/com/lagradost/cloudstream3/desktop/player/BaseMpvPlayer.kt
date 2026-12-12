@@ -783,14 +783,23 @@ fun BaseMpvPlayer(
 
             override fun removeNotify() {
                 windowPreparation?.cancel()
-                currentOnVideoWindowClosing?.invoke()
+                val isLinux = com.lagradost.common.platform.PlatformPaths.currentOS == com.lagradost.common.platform.PlatformPaths.OS.LINUX
+                if (isLinux) {
+                    com.lagradost.cloudstream3.desktop.platform.player.DesktopPlayerNativeHost.current.hidePlaybackWindow(0L)
+                } else {
+                    currentOnVideoWindowClosing?.invoke()
+                }
                 val focusManager = java.awt.KeyboardFocusManager.getCurrentKeyboardFocusManager()
                 this.keyDispatcher?.let {
                     focusManager.removeKeyEventDispatcher(it)
                 }
                 isEngineReady = false
                 playerState?.detachEngine()
-                engine.destroy()
+                if (isLinux) {
+                    engine.destroy { currentOnVideoWindowClosing?.invoke() }
+                } else {
+                    engine.destroy()
+                }
                 super.removeNotify()
             }
         }.apply {
@@ -808,11 +817,17 @@ fun BaseMpvPlayer(
 
     DisposableEffect(Unit) {
         onDispose {
-            currentOnVideoWindowClosing?.invoke()
+            val isLinux = com.lagradost.common.platform.PlatformPaths.currentOS == com.lagradost.common.platform.PlatformPaths.OS.LINUX
             videoCanvas.isVisible = false
             isEngineReady = false
             playerState?.detachEngine()
-            engine.destroy()
+            if (isLinux) {
+                com.lagradost.cloudstream3.desktop.platform.player.DesktopPlayerNativeHost.current.hidePlaybackWindow(0L)
+                engine.destroy { currentOnVideoWindowClosing?.invoke() }
+            } else {
+                currentOnVideoWindowClosing?.invoke()
+                engine.destroy()
+            }
         }
     }
 

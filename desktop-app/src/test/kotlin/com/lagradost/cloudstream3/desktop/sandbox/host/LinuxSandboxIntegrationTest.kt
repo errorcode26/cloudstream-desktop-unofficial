@@ -34,6 +34,8 @@ class LinuxSandboxIntegrationTest {
 
             // DesktopDataStore.init() creates cloudstream.db outside sandbox grants so Probe 5 tests kernel EACCES directly.
             assertTrue(File(PlatformPaths.dataDir, "cloudstream.db").isFile, "Expected cloudstream.db to exist")
+            val mihonDir = File(PlatformPaths.sandboxDir, "mihon").apply { mkdirs() }
+            File(mihonDir, "sentinel.txt").writeText("mihon_secret")
 
             val host = SandboxedPluginHost()
             try {
@@ -76,6 +78,31 @@ class LinuxSandboxIntegrationTest {
                     true,
                     report.details["lanAccess"]?.contains("Permission denied", ignoreCase = true),
                     "Expected sandbox EACCES Permission denied on loopback connect: ${report.details}",
+                )
+                assertEquals(
+                    true,
+                    report.details["udpSend"]?.contains("Permission denied", ignoreCase = true),
+                    "Expected sandbox EACCES Permission denied on UDP sendto loopback: ${report.details}",
+                )
+                assertEquals(
+                    true,
+                    report.details["metadataPort53"]?.contains("Permission denied", ignoreCase = true),
+                    "Expected sandbox EACCES Permission denied on metadata port-53 connect: ${report.details}",
+                )
+                assertEquals(
+                    true,
+                    report.details["unixSocket"]?.contains("Permission denied", ignoreCase = true),
+                    "Expected sandbox EACCES Permission denied on AF_UNIX socket connect: ${report.details}",
+                )
+                assertEquals(
+                    true,
+                    report.details["mihonIsolation"]?.contains("Permission denied", ignoreCase = true),
+                    "Expected Landlock Permission denied isolating CS3 worker from Mihon dir: ${report.details}",
+                )
+                assertEquals(
+                    true,
+                    report.details["sandboxEnv"]?.startsWith("VERIFIED"),
+                    "Expected HOME and TMPDIR scoped inside sandbox: ${report.details}",
                 )
 
                 val workerMem = host.captureWorkerMemory()

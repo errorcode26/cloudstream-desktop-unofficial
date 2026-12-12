@@ -47,11 +47,9 @@ object CloudflareWebViewSolver {
     private val verificationSession = VerificationSingleFlight()
 
     internal fun solveWithEmbeddedWebView(targetUrl: String, hostName: String, headers: Map<String, String> = emptyMap()): Boolean {
-        val isBypassAllowed = com.lagradost.common.storage.DesktopDataStore.getKey<Boolean>(
-            com.lagradost.common.storage.DesktopDataStore.PREF_ALLOW_CF_BYPASS,
-        ) ?: false
+        val isBypassAllowed = CloudflareKiller.isBypassEnabled()
         if (!isBypassAllowed) {
-            AppLogger.w("$TAG: Cloudflare solve requested for $hostName, but browser solver is disabled in Settings.")
+            AppLogger.w("$TAG: Cloudflare solve requested for $hostName, but browser solver is unavailable or disabled in Settings.")
             return false
         }
         if (!com.lagradost.cloudstream3.desktop.platform.browser.DesktopBrowserBackends.browser.isAvailable ||

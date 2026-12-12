@@ -117,6 +117,8 @@ class SandboxProcessManager(
 
         val extensionsDir = PlatformPaths.extensionsDir.apply { if (!exists()) mkdirs() }
         val sandboxDir = PlatformPaths.sandboxDir.apply { if (!exists()) mkdirs() }
+        val cs3SandboxHome = File(sandboxDir, "cs3").apply { if (!exists()) mkdirs() }
+        val sandboxNetworkDir = File(sandboxDir, "network").apply { if (!exists()) mkdirs() }
         val sandboxTmp = File(sandboxDir, "tmp").apply {
             runCatching {
                 if (exists()) {
@@ -158,7 +160,7 @@ class SandboxProcessManager(
             displayName = "CloudStream Extension Sandbox",
             description = "Sandboxed low-privilege runtime for CloudStream plugins",
             memoryLimitBytes = memoryLimitBytes,
-            workingDir = sandboxDir,
+            workingDir = cs3SandboxHome,
             jvmArgs = listOf(
                 "-Djava.awt.headless=true",
                 "-Dlogback.configurationFile=logback-worker.xml",
@@ -182,10 +184,13 @@ class SandboxProcessManager(
             ),
             classpath = workerClasspath,
             mainClass = "com.lagradost.cloudstream3.desktop.sandbox.worker.PluginWorkerMain",
+            readWriteTempDir = sandboxTmp,
+            sandboxHomeDir = cs3SandboxHome,
             grants = listOf(
                 SandboxDirectoryGrant(extensionsDir, readOnly = true, allowExecute = true),
-                SandboxDirectoryGrant(sandboxDir, readOnly = false, allowExecute = false),
-                SandboxDirectoryGrant(sandboxTmp, readOnly = false, allowExecute = false),
+                SandboxDirectoryGrant(cs3SandboxHome, readOnly = false, allowExecute = false),
+                SandboxDirectoryGrant(sandboxNetworkDir, readOnly = false, allowExecute = false),
+                SandboxDirectoryGrant(sandboxTmp, readOnly = false, allowExecute = true),
                 SandboxDirectoryGrant(pluginCacheDir, readOnly = false, allowExecute = false),
             ),
             grantClasspathParents = true,

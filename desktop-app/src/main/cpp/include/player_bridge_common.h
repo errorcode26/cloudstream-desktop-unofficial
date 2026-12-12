@@ -66,6 +66,8 @@ typedef enum mpv_format {
 typedef int  (*mpv_get_property_fn)(mpv_handle *ctx, const char *name, mpv_format format, void *data);
 typedef char*(*mpv_get_property_string_fn)(mpv_handle *ctx, const char *name);
 typedef void (*mpv_free_fn)(void *data);
+typedef int  (*mpv_command_fn)(mpv_handle *ctx, const char **args);
+typedef int  (*mpv_command_async_fn)(mpv_handle *ctx, uint64_t reply_userdata, const char **args);
 typedef int  (*mpv_command_string_fn)(mpv_handle *ctx, const char *args);
 typedef int  (*mpv_set_property_string_fn)(mpv_handle *ctx, const char *name, const char *data);
 }
@@ -83,10 +85,24 @@ extern bool        g_statsVisible;
 extern mpv_get_property_fn        g_mpv_get_property;
 extern mpv_get_property_string_fn g_mpv_get_property_string;
 extern mpv_free_fn                g_mpv_free;
+extern mpv_command_fn             g_mpv_command;
+extern mpv_command_async_fn       g_mpv_command_async;
 extern mpv_command_string_fn      g_mpv_command_string;
 extern mpv_set_property_string_fn g_mpv_set_property_string;
 
 // Forward declarations
 void dispatchPlayerEvent(const std::wstring& message);
+void dispatchPlayerEventUtf8(const std::string& message);
+bool handleCommonMpvWebMessage(
+    const std::string& jsonUtf8,
+    bool* outUiReady,
+    const std::function<void()>& onUiReadyShow);
+std::string buildMpvSyncPayloads(
+    bool* outShouldDismissProbing,
+    std::string* outStatsJson);
 void postUiTask(std::function<void()> task);
 void processUiTasks();
+#ifndef _WIN32
+void onMpvSyncStarted();
+void onMpvSyncStopped();
+#endif

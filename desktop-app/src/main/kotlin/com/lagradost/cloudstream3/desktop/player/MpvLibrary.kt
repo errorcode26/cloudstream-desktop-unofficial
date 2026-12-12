@@ -18,6 +18,7 @@ interface MpvLibrary : Library {
     fun mpv_command(ctx: Pointer, args: Array<String?>): Int
     fun mpv_observe_property(ctx: Pointer, reply_userdata: Long, name: String, format: Int): Int
     fun mpv_wait_event(ctx: Pointer, timeout: Double): Pointer?
+    fun mpv_wakeup(ctx: Pointer)
     fun mpv_request_log_messages(ctx: Pointer, min_level: String): Int
     fun mpv_free(data: Pointer)
     fun mpv_terminate_destroy(handle: Pointer)

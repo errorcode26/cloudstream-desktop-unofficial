@@ -1,6 +1,7 @@
 package com.lagradost.cloudstream3.desktop.player
 
 import com.lagradost.cloudstream3.SubtitleFile
+import com.lagradost.cloudstream3.desktop.platform.player.DesktopPlayerNativeHost
 import com.lagradost.cloudstream3.desktop.player.webview.NativePlayerBridge
 import com.lagradost.cloudstream3.desktop.player.ytdl.DesktopYtDlpBinary
 import com.lagradost.cloudstream3.desktop.ui.screens.player.PlayerState
@@ -12,6 +13,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeoutOrNull
 import java.util.Locale
 import java.util.concurrent.atomic.AtomicBoolean
 
@@ -33,6 +36,9 @@ class DesktopMpvEngine(
     @Volatile
     private var mpvHandle: Pointer? = null
     private val isDestroyed = AtomicBoolean(false)
+    private val destroyCallbacks = mutableListOf<() -> Unit>()
+    @Volatile
+    private var destroyCompleted = false
 
     private fun isEffectiveLive(): Boolean = isLive || (playerState?._isLiveStream?.value == true)
 
@@ -105,8 +111,146 @@ class DesktopMpvEngine(
     ): Pointer? {
         if (isDestroyed.get()) return null
 
+        val lib = try {
+            MpvLibrary.INSTANCE
+        } catch (e: Throwable) {
+            AppLogger.e("DesktopMpvEngine", "Exception loading libmpv: ${e.message}", e)
+            destroy()
+            onPlaybackError("MPV Engine error: ${e.message}")
+            return null
+        }
+
+        val isLinux = com.lagradost.common.platform.PlatformPaths.currentOS == com.lagradost.common.platform.PlatformPaths.OS.LINUX
+        if (!isLinux) {
+            return initializeSingleHandle(lib, canvasWid, width, height, null, onPreInit, onPostInit)
+        }
+
+        val attempts = PlayerConfig.resolveLinuxGpuInitAttempts()
+        var lastInitCode = -1
+        for ((idx, attempt) in attempts.withIndex()) {
+            if (isDestroyed.get()) return null
+            val (handle, initCode) = tryCreateAndInitLinuxHandle(lib, canvasWid, width, height, attempt, onPreInit)
+            if (handle != null && initCode >= 0) {
+                mpvHandle = handle
+                return finishInitialization(lib, handle, onPostInit)
+            }
+            lastInitCode = initCode
+            AppLogger.w(
+                "DesktopMpvEngine",
+                "Linux MPV init attempt ${idx + 1}/${attempts.size} (${attempt.label}) failed (code=$initCode); trying fallback.",
+            )
+        }
+
+        destroy()
+        onPlaybackError("MPV initialization failed (code $lastInitCode).")
+        return null
+    }
+
+    private fun configureCommonMpvOptions(
+        lib: MpvLibrary,
+        handle: Pointer,
+        canvasWid: Long,
+    ) {
+        // Disable native UI since we draw our own Compose / WebView UI
+        lib.mpv_set_option_string(handle, "osc", "no")
+        lib.mpv_set_option_string(handle, "osd-level", "0")
+        lib.mpv_set_option_string(handle, "osd-bar", "no")
+
+        // Apply user preferences (including VO driver, scalers, tone-mapping, and shaders)
+        PlayerConfig.applyMpvSettings(handle, lib)
+
+        lib.mpv_set_option_string(handle, "wid", canvasWid.toString())
+        lib.mpv_set_option_string(handle, "input-default-bindings", "no")
+        lib.mpv_set_option_string(handle, "input-vo-keyboard", "no")
+        lib.mpv_set_option_string(handle, "save-position-on-quit", "no")
+        lib.mpv_set_option_string(handle, "resume-playback", "no")
+        lib.mpv_set_option_string(handle, "keep-open", "yes")
+
+        val ytdlBinary = DesktopYtDlpBinary()
+        if (ytdlBinary.isInstalled()) {
+            val binaryPath = ytdlBinary.getBinaryFile().absolutePath.replace("\\", "/")
+            lib.mpv_set_option_string(handle, "ytdl", "yes")
+            lib.mpv_set_option_string(handle, "script-opts", "ytdl_hook-ytdl_path=$binaryPath")
+            AppLogger.i("DesktopMpvEngine", "Embedded yt-dlp hook enabled: $binaryPath")
+        } else {
+            lib.mpv_set_option_string(handle, "ytdl", "no")
+        }
+        lib.mpv_set_option_string(handle, "idle", "yes")
+    }
+
+    private fun tryCreateAndInitLinuxHandle(
+        lib: MpvLibrary,
+        canvasWid: Long,
+        width: Int,
+        height: Int,
+        attempt: PlayerConfig.LinuxGpuInitAttempt,
+        onPreInit: ((handle: Pointer, wid: Long, w: Int, h: Int) -> Unit)?,
+    ): Pair<Pointer?, Int> {
+        val handle = try {
+            lib.mpv_create()
+        } catch (e: Throwable) {
+            AppLogger.e("DesktopMpvEngine", "mpv_create failed (${attempt.label}): ${e.message}", e)
+            null
+        } ?: return null to -1
+
+        mpvHandle = handle
+        return try {
+            DesktopPlayerNativeHost.current.onBeforeMpvInit()
+            configureCommonMpvOptions(lib, handle, canvasWid)
+            lib.mpv_set_option_string(handle, "input-cursor", "no")
+            onPreInit?.invoke(handle, canvasWid, width, height)
+            lib.mpv_set_option_string(handle, "vo", attempt.vo)
+            if (attempt.vo != "x11") {
+                lib.mpv_set_option_string(handle, "gpu-api", attempt.gpuApi)
+                lib.mpv_set_option_string(handle, "gpu-context", attempt.gpuContext)
+                attempt.gpuHwdecInterop?.let { interop ->
+                    lib.mpv_set_option_string(handle, "gpu-hwdec-interop", interop)
+                }
+            }
+            lib.mpv_set_option_string(handle, "hwdec", attempt.hwdec)
+
+            AppLogger.i(
+                "DesktopMpvEngine",
+                "Initializing Linux MPV (${attempt.label}: vo=${attempt.vo}, gpu-context=${attempt.gpuContext}, hwdec=${attempt.hwdec})",
+            )
+            val checkSwRenderer = attempt.vo != "x11" && isLinuxSoftwareFallbackAllowed()
+            if (checkSwRenderer) {
+                lib.mpv_request_log_messages(handle, "v")
+            }
+            val initCode = lib.mpv_initialize(handle)
+            if (initCode < 0) {
+                mpvHandle = null
+                runCatching { lib.mpv_terminate_destroy(handle) }
+                runCatching { DesktopPlayerNativeHost.current.onMpvDestroyed() }
+                null to initCode
+            } else if (checkSwRenderer && detectSoftwareGlRenderer(lib, handle, attempt.label)) {
+                mpvHandle = null
+                runCatching { lib.mpv_terminate_destroy(handle) }
+                runCatching { DesktopPlayerNativeHost.current.onMpvDestroyed() }
+                null to -1
+            } else {
+                runCatching { DesktopPlayerNativeHost.current.onAfterMpvInit() }
+                handle to initCode
+            }
+        } catch (e: Throwable) {
+            AppLogger.e("DesktopMpvEngine", "Exception during Linux MPV attempt (${attempt.label}): ${e.message}", e)
+            mpvHandle = null
+            runCatching { lib.mpv_terminate_destroy(handle) }
+            runCatching { DesktopPlayerNativeHost.current.onMpvDestroyed() }
+            null to -1
+        }
+    }
+
+    private fun initializeSingleHandle(
+        lib: MpvLibrary,
+        canvasWid: Long,
+        width: Int,
+        height: Int,
+        attempt: PlayerConfig.LinuxGpuInitAttempt?,
+        onPreInit: ((handle: Pointer, wid: Long, w: Int, h: Int) -> Unit)?,
+        onPostInit: ((handle: Pointer) -> Unit)?,
+    ): Pointer? {
         try {
-            val lib = MpvLibrary.INSTANCE
             val handle = lib.mpv_create() ?: run {
                 AppLogger.e("DesktopMpvEngine", "Failed to create MPV instance (mpv_create returned null)")
                 onPlaybackError("Failed to initialize MPV Engine.")
@@ -114,32 +258,7 @@ class DesktopMpvEngine(
             }
             mpvHandle = handle
 
-            // Disable native UI since we draw our own Compose / WebView UI
-            lib.mpv_set_option_string(handle, "osc", "no")
-            lib.mpv_set_option_string(handle, "osd-level", "0")
-            lib.mpv_set_option_string(handle, "osd-bar", "no")
-
-            // Apply user preferences (including VO driver, scalers, tone-mapping, and shaders)
-            PlayerConfig.applyMpvSettings(handle, lib)
-
-            lib.mpv_set_option_string(handle, "wid", canvasWid.toString())
-            lib.mpv_set_option_string(handle, "input-default-bindings", "no")
-            lib.mpv_set_option_string(handle, "input-vo-keyboard", "no")
-            lib.mpv_set_option_string(handle, "save-position-on-quit", "no")
-            lib.mpv_set_option_string(handle, "resume-playback", "no")
-            lib.mpv_set_option_string(handle, "keep-open", "yes")
-
-            val ytdlBinary = DesktopYtDlpBinary()
-            if (ytdlBinary.isInstalled()) {
-                val binaryPath = ytdlBinary.getBinaryFile().absolutePath.replace("\\", "/")
-                lib.mpv_set_option_string(handle, "ytdl", "yes")
-                lib.mpv_set_option_string(handle, "script-opts", "ytdl_hook-ytdl_path=$binaryPath")
-                AppLogger.i("DesktopMpvEngine", "Embedded yt-dlp hook enabled: $binaryPath")
-            } else {
-                lib.mpv_set_option_string(handle, "ytdl", "no")
-            }
-            lib.mpv_set_option_string(handle, "idle", "yes")
-
+            configureCommonMpvOptions(lib, handle, canvasWid)
             onPreInit?.invoke(handle, canvasWid, width, height)
 
             AppLogger.i("DesktopMpvEngine", "Initializing embedded MPV Engine")
@@ -151,21 +270,29 @@ class DesktopMpvEngine(
                 return null
             }
 
-            lib.mpv_request_log_messages(handle, "info")
-            onPostInit?.invoke(handle)
-
-            val actualVo = MpvLibrary.getPropertyString(handle, "current-vo")
-            val actualHwdec = MpvLibrary.getPropertyString(handle, "hwdec-current")
-            AppLogger.i("DesktopMpvEngine", "MPV Engine initialized successfully: vo=$actualVo, hwdec=$actualHwdec")
-
-            eventLoop.start(handle)
-            return handle
+            return finishInitialization(lib, handle, onPostInit)
         } catch (e: Throwable) {
             AppLogger.e("DesktopMpvEngine", "Exception during MPV creation: ${e.message}", e)
             destroy()
             onPlaybackError("MPV Engine error: ${e.message}")
             return null
         }
+    }
+
+    private fun finishInitialization(
+        lib: MpvLibrary,
+        handle: Pointer,
+        onPostInit: ((handle: Pointer) -> Unit)?,
+    ): Pointer {
+        lib.mpv_request_log_messages(handle, "info")
+        onPostInit?.invoke(handle)
+
+        val actualVo = MpvLibrary.getPropertyString(handle, "current-vo")
+        val actualHwdec = MpvLibrary.getPropertyString(handle, "hwdec-current")
+        AppLogger.i("DesktopMpvEngine", "MPV Engine initialized successfully: vo=$actualVo, hwdec=$actualHwdec")
+
+        eventLoop.start(handle)
+        return handle
     }
 
     fun executeCommand(command: String): Int {
@@ -409,31 +536,108 @@ class DesktopMpvEngine(
         }
     }
 
-    fun destroy() {
-        if (!isDestroyed.compareAndSet(false, true)) return
+    private fun isLinuxSoftwareFallbackAllowed(): Boolean {
+        if (!System.getenv("CS3_MPV_GPU_CONTEXT").isNullOrBlank()) return false
+        val prefVo = DesktopDataStore.getKey<String>(PlayerConfig.PREF_VO_DRIVER)
+        return prefVo.isNullOrBlank() || prefVo == "gpu"
+    }
+
+    private fun detectSoftwareGlRenderer(lib: MpvLibrary, handle: Pointer, attemptLabel: String): Boolean {
+        repeat(96) {
+            val evPtr = lib.mpv_wait_event(handle, 0.0) ?: return false
+            val ev = MpvLibrary.MpvEvent(evPtr)
+            if (ev.event_id == 0) return false
+            if (ev.event_id == 2 && ev.data != null) {
+                val msg = MpvLibrary.MpvEventLogMessage(ev.data).text.orEmpty()
+                val isSoftware = msg.contains("Detected suspected software renderer", ignoreCase = true) ||
+                    (msg.contains("GL_RENDERER", ignoreCase = true) && (
+                        msg.contains("llvmpipe", ignoreCase = true) ||
+                            msg.contains("softpipe", ignoreCase = true) ||
+                            msg.contains("swrast", ignoreCase = true)
+                        ))
+                if (isSoftware) {
+                    AppLogger.w(
+                        "DesktopMpvEngine",
+                        "Linux software GL detected during $attemptLabel (${msg.trim()}); advancing fallback ladder.",
+                    )
+                    return true
+                }
+            }
+        }
+        return false
+    }
+
+    private fun markDestroyCompletedAndFlush() {
+        synchronized(destroyCallbacks) {
+            destroyCompleted = true
+        }
+        flushDestroyCallbacks()
+    }
+
+    private fun flushDestroyCallbacks() {
+        val pending = synchronized(destroyCallbacks) {
+            if (destroyCallbacks.isEmpty()) return
+            destroyCallbacks.toList().also { destroyCallbacks.clear() }
+        }
+        pending.forEach { cb ->
+            runCatching { cb() }.onFailure { t ->
+                AppLogger.w("DesktopMpvEngine", "Post-destroy callback failed: ${t.message}")
+            }
+        }
+    }
+
+    fun destroy(onDestroyed: (() -> Unit)? = null) {
+        if (onDestroyed != null) {
+            synchronized(destroyCallbacks) {
+                if (!destroyCompleted) {
+                    destroyCallbacks.add(onDestroyed)
+                } else {
+                    runCatching { onDestroyed() }
+                }
+            }
+        }
+        if (!isDestroyed.compareAndSet(false, true)) {
+            if (destroyCompleted) flushDestroyCallbacks()
+            return
+        }
 
         val handle = mpvHandle
         mpvHandle = null
-        eventLoop.stop()
+        val eventJob = eventLoop.cancelAndDetachJob()
 
-        if (handle != null) {
-            Thread({
-                try {
-                    NativePlayerBridge.stopMpvSync(Pointer.nativeValue(handle))
-                } catch (e: Throwable) {
-                    AppLogger.w("DesktopMpvEngine", "Error stopping WebView sync: ${e.message}")
-                }
-                try {
-                    AppLogger.i("DesktopMpvEngine", "Terminating native MPV instance off EDT...")
-                    MpvLibrary.INSTANCE.mpv_command_string(handle, "stop")
-                    MpvLibrary.INSTANCE.mpv_terminate_destroy(handle)
-                } catch (e: Throwable) {
-                    AppLogger.w("DesktopMpvEngine", "Error during MPV destroy: ${e.message}")
-                }
-            }, "cs3-mpv-destroy").apply {
-                isDaemon = true
-                start()
+        if (handle == null) {
+            markDestroyCompletedAndFlush()
+            return
+        }
+
+        Thread({
+            try {
+                NativePlayerBridge.stopMpvSync(Pointer.nativeValue(handle))
+            } catch (e: Throwable) {
+                AppLogger.w("DesktopMpvEngine", "Error stopping WebView sync: ${e.message}")
             }
+            // Wait for MpvEventLoop to leave mpv_wait_event before mpv_terminate_destroy destroys libmpv queues.
+            runCatching { MpvLibrary.INSTANCE.mpv_wakeup(handle) }
+            runCatching {
+                runBlocking {
+                    withTimeoutOrNull(1500L) {
+                        eventJob?.join()
+                    }
+                }
+            }
+            try {
+                AppLogger.i("DesktopMpvEngine", "Terminating native MPV instance off EDT...")
+                MpvLibrary.INSTANCE.mpv_command_string(handle, "stop")
+                MpvLibrary.INSTANCE.mpv_terminate_destroy(handle)
+            } catch (e: Throwable) {
+                AppLogger.w("DesktopMpvEngine", "Error during MPV destroy: ${e.message}")
+            } finally {
+                runCatching { DesktopPlayerNativeHost.current.onMpvDestroyed() }
+                markDestroyCompletedAndFlush()
+            }
+        }, "cs3-mpv-destroy").apply {
+            isDaemon = true
+            start()
         }
     }
 }

@@ -18,4 +18,4 @@ gcc -std=c11 -shared -fPIC -O2 -Wall -Wextra \
     -I"$JAVA_HOME/include/linux" \
     -o "$JNI_DIR/libcs3_linux_sandbox.so" \
     "$SCRIPT_DIR/sandbox_preload.c" \
-    -ldl
+    -ldl -lpthread

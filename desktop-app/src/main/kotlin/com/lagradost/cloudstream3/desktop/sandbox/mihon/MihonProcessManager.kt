@@ -181,14 +181,14 @@ class MihonProcessManager(
         val javaHome = File(System.getProperty("java.home"))
 
         val grants = buildList {
-            add(SandboxDirectoryGrant(workerLibsDir, readOnly = true, allowExecute = true))
-            add(SandboxDirectoryGrant(extensionsDir, readOnly = true, allowExecute = true))
+            add(SandboxDirectoryGrant(workerLibsDir, readOnly = true, allowExecute = false))
+            add(SandboxDirectoryGrant(extensionsDir, readOnly = true, allowExecute = false))
             add(SandboxDirectoryGrant(mihonRoot, readOnly = false, allowExecute = false))
             if (javaHome.exists()) {
                 add(SandboxDirectoryGrant(javaHome, readOnly = true, allowExecute = true))
             }
             add(SandboxDirectoryGrant(workerTmp, readOnly = false, allowExecute = true))
-            add(SandboxDirectoryGrant(workerCompatDir, readOnly = false, allowExecute = true))
+            add(SandboxDirectoryGrant(workerCompatDir, readOnly = false, allowExecute = false))
         }
 
         val spec = SandboxedWorkerLaunchSpec(
@@ -345,9 +345,10 @@ class MihonProcessManager(
             return
         }
 
-        val isBypassAllowed = DesktopDataStore.getKey<Boolean>(DesktopDataStore.PREF_ALLOW_CF_BYPASS) ?: false
-        if (!isBypassAllowed) {
-            reply(MihonWorkerCallbackResponse(cbReq.callbackId, success = false, error = "WebView solver disabled in Settings"))
+        val solverSupported = com.lagradost.cloudstream3.network.CloudflareKiller.isSolverSupported
+        if (!com.lagradost.cloudstream3.network.CloudflareKiller.isBypassEnabled()) {
+            val reason = if (!solverSupported) "Cloudflare solver is not available on this platform" else "WebView solver disabled in Settings"
+            reply(MihonWorkerCallbackResponse(cbReq.callbackId, success = false, error = reason))
             return
         }
 

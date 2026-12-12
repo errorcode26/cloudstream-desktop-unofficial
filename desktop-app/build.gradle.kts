@@ -264,9 +264,38 @@ val buildLinuxSandboxNatives by tasks.registering {
     }
 }
 
+val buildLinuxPlayerBridge by tasks.registering {
+    group = "build"
+    description = "Compiles Linux native WebKitGTK + X11 + mpv player bridge (libplayer_bridge.so)."
+    onlyIf { isLinuxHost }
+    val scriptFile = project.file("src/main/cpp/build_jni.sh")
+    val commonSrc = project.file("src/main/cpp/common/mpv_core.cpp")
+    val commonHdr = project.file("src/main/cpp/include/player_bridge_common.h")
+    val linuxSrc = project.file("src/main/cpp/linux/surface_linux.cpp")
+    val outSo = project.file("appResources/linux/jni/libplayer_bridge.so")
+    inputs.files(scriptFile, commonSrc, commonHdr, linuxSrc)
+    outputs.file(outSo)
+
+    doLast {
+        val proc = ProcessBuilder("bash", scriptFile.absolutePath)
+            .directory(scriptFile.parentFile)
+            .apply {
+                environment()["JAVA_HOME"] = org.gradle.internal.jvm.Jvm.current().javaHome.absolutePath
+            }
+            .redirectErrorStream(true)
+            .start()
+        val output = proc.inputStream.bufferedReader().readText()
+        val code = proc.waitFor()
+        if (code != 0) {
+            throw GradleException("build_jni.sh failed ($code):\n$output")
+        }
+    }
+}
+
 tasks.matching { it.name == "prepareAppResources" }.configureEach {
     if (isLinuxHost) {
         dependsOn(buildLinuxSandboxNatives)
+        dependsOn(buildLinuxPlayerBridge)
     }
 }
 
@@ -274,6 +303,7 @@ tasks.matching { it.name == "run" }.configureEach {
     dependsOn(":mihon-worker:syncWorkerLibs")
     if (isLinuxHost) {
         dependsOn(buildLinuxSandboxNatives)
+        dependsOn(buildLinuxPlayerBridge)
     }
     val runTask = this as JavaExec
     val mpvDir = project.file("appResources/$hostResourceOsDir/mpv").absolutePath

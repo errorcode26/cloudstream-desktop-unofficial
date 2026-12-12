@@ -67,16 +67,24 @@ fun SettingsNetwork(viewModel: SettingsViewModel) {
             )
             Spacer(modifier = Modifier.height(16.dp))
 
+            val cfSolverSupported = com.lagradost.cloudstream3.network.CloudflareKiller.isSolverSupported
+
             MviSettingsToggle(
                 key = DesktopDataStore.PREF_ALLOW_CF_BYPASS,
                 label = "Experimental Cloudflare Solver",
-                subtitle = "Resolves Cloudflare Turnstile challenges using the embedded in-app WebView2 engine when required by a source.",
+                subtitle = if (cfSolverSupported) {
+                    "Resolves Cloudflare Turnstile challenges using the embedded in-app WebView2 engine when required by a source."
+                } else {
+                    "Unavailable on Linux — Cloudflare clearance is planned for a future release."
+                },
                 uiState = uiState,
                 onEvent = viewModel::onEvent,
                 defaultValue = false,
+                enabled = cfSolverSupported,
+                checkedOverride = if (cfSolverSupported) null else false,
             )
 
-            val cfEnabled = uiState.booleanSettings[DesktopDataStore.PREF_ALLOW_CF_BYPASS] ?: false
+            val cfEnabled = cfSolverSupported && (uiState.booleanSettings[DesktopDataStore.PREF_ALLOW_CF_BYPASS] ?: false)
 
             if (cfEnabled) {
                 Spacer(modifier = Modifier.height(14.dp))

@@ -6,9 +6,11 @@ import com.lagradost.common.logging.AppLogger
 import com.sun.jna.Pointer
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -21,6 +23,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 class DesktopTrickplayEngine(private val scope: CoroutineScope) {
     private var shadowHandle: Pointer? = null
     private var headlessSurface: TrickplayRenderSurface? = null
+    private var eventJob: Job? = null
     private val isRunning = AtomicBoolean(false)
     private val isFileLoaded = AtomicBoolean(false)
     private val seekSignal = Channel<Unit>(Channel.CONFLATED)
@@ -48,6 +51,7 @@ class DesktopTrickplayEngine(private val scope: CoroutineScope) {
         } ?: return
 
         try {
+            DesktopPlayerNativeHost.current.onBeforeMpvInit()
             val surface = DesktopPlayerNativeHost.current.createTrickplaySurface()
             headlessSurface = surface
             surface.configureMpv { key, value -> lib.mpv_set_option_string(handle, key, value) }
@@ -74,9 +78,12 @@ class DesktopTrickplayEngine(private val scope: CoroutineScope) {
             val initCode = lib.mpv_initialize(handle)
             if (initCode < 0) {
                 AppLogger.e("DesktopTrickplayEngine", "Failed to initialize shadow MPV instance: code $initCode")
-                lib.mpv_terminate_destroy(handle)
+                runCatching { lib.mpv_terminate_destroy(handle) }
+                runCatching { DesktopPlayerNativeHost.current.onMpvDestroyed() }
+                headlessSurface?.let { s -> headlessSurface = null; runCatching { s.close() } }
                 return
             }
+            runCatching { DesktopPlayerNativeHost.current.onAfterMpvInit() }
 
             headers?.forEach { (k, v) ->
                 if (k.equals("user-agent", ignoreCase = true)) {
@@ -95,7 +102,7 @@ class DesktopTrickplayEngine(private val scope: CoroutineScope) {
             isFileLoaded.set(false)
 
             // Start event listener loop
-            scope.launch(Dispatchers.IO) {
+            eventJob = scope.launch(Dispatchers.IO) {
                 while (isRunning.get()) {
                     val eventPtr = lib.mpv_wait_event(handle, 0.05) ?: continue
                     val event = MpvLibrary.MpvEvent(eventPtr)
@@ -122,9 +129,17 @@ class DesktopTrickplayEngine(private val scope: CoroutineScope) {
             AppLogger.i("DesktopTrickplayEngine", "Shadow MPV loading stream (res=$loadRes): $safeUrl")
         } catch (e: Throwable) {
             AppLogger.e("DesktopTrickplayEngine", "Exception starting shadow MPV: ${e.message}", e)
-            try {
-                lib.mpv_terminate_destroy(handle)
-            } catch (_: Throwable) {}
+            isRunning.set(false)
+            shadowHandle = null
+            val job = eventJob
+            eventJob = null
+            job?.cancel()
+            seekSignal.trySend(Unit)
+            runCatching { lib.mpv_wakeup(handle) }
+            runCatching { runBlocking { withTimeoutOrNull(1000L) { job?.join() } } }
+            runCatching { lib.mpv_terminate_destroy(handle) }
+            runCatching { DesktopPlayerNativeHost.current.onMpvDestroyed() }
+            headlessSurface?.let { s -> headlessSurface = null; runCatching { s.close() } }
         }
     }
 
@@ -231,18 +246,33 @@ class DesktopTrickplayEngine(private val scope: CoroutineScope) {
     fun stop() {
         isRunning.set(false)
         isFileLoaded.set(false)
+        val job = eventJob
+        eventJob = null
+        job?.cancel()
+        seekSignal.trySend(Unit)
         val handle = shadowHandle
         shadowHandle = null
+        val surface = headlessSurface
+        headlessSurface = null
         if (handle != null) {
+            runCatching { MpvLibrary.instanceOrNull?.mpv_wakeup(handle) }
+            runCatching {
+                runBlocking {
+                    withTimeoutOrNull(1500L) {
+                        job?.join()
+                        engineLock.withLock {}
+                    }
+                }
+            }
             try {
                 MpvLibrary.instanceOrNull?.mpv_terminate_destroy(handle)
                 AppLogger.i("DesktopTrickplayEngine", "Shadow MPV instance terminated cleanly")
             } catch (e: Throwable) {
                 AppLogger.e("DesktopTrickplayEngine", "Error terminating shadow MPV: ${e.message}")
+            } finally {
+                runCatching { DesktopPlayerNativeHost.current.onMpvDestroyed() }
             }
         }
-        val surface = headlessSurface
-        headlessSurface = null
         surface?.close()
         synchronized(lruCache) {
             lruCache.clear()

@@ -207,6 +207,12 @@ object PlayerConfig {
         val gpuApi = DesktopDataStore.getKey<String>(PREF_GPU_API) ?: defaultGpuApi()
         lib.mpv_set_option_string(handle, "gpu-api", gpuApi)
 
+        if (com.lagradost.common.platform.PlatformPaths.currentOS == com.lagradost.common.platform.PlatformPaths.OS.LINUX) {
+            // Keep video window mapped immediately on Linux so HTML overlay composites during buffering.
+            lib.mpv_set_option_string(handle, "force-window", "immediate")
+            lib.mpv_set_option_string(handle, "target-colorspace-hint", "yes")
+        }
+
         // Native Language Track Priorities (slang / alang)
         val subEnabled = DesktopDataStore.getKey<Boolean>(PREF_SUB_ENABLED)
             ?: (DesktopDataStore.getKey<String>(PREF_PREFERRED_SUB_LANG) != "off")
@@ -392,9 +398,11 @@ object PlayerConfig {
     }
 
     fun applyPreInitOptions(handle: Pointer, lib: MpvLibrary) {
-        lib.mpv_set_option_string(handle, "vo", resolveEffectiveVoDriver())
-        val gpuApi = DesktopDataStore.getKey<String>(PREF_GPU_API) ?: defaultGpuApi()
-        lib.mpv_set_option_string(handle, "gpu-api", gpuApi)
+        if (com.lagradost.common.platform.PlatformPaths.currentOS != com.lagradost.common.platform.PlatformPaths.OS.LINUX) {
+            lib.mpv_set_option_string(handle, "vo", resolveEffectiveVoDriver())
+            val gpuApi = DesktopDataStore.getKey<String>(PREF_GPU_API) ?: defaultGpuApi()
+            lib.mpv_set_option_string(handle, "gpu-api", gpuApi)
+        }
 
         val delaySec = DesktopDataStore.getKey<Float>(PREF_AUDIO_DELAY) ?: 0f
         lib.mpv_set_option_string(handle, "audio-delay", delaySec.toString())
@@ -402,6 +410,92 @@ object PlayerConfig {
         val audioMax = DesktopDataStore.getKey<Boolean>(PREF_AUDIO_VOLUME_MAX) ?: false
         if (audioMax) {
             lib.mpv_set_option_string(handle, "volume-max", "200")
+        }
+    }
+
+    data class LinuxGpuInitAttempt(
+        val label: String,
+        val vo: String,
+        val gpuApi: String,
+        val gpuContext: String,
+        val hwdec: String,
+        val gpuHwdecInterop: String? = null,
+    )
+
+    fun resolveLinuxGpuInitAttempts(): List<LinuxGpuInitAttempt> {
+        val envContext = System.getenv("CS3_MPV_GPU_CONTEXT")?.trim()?.takeIf { it.isNotBlank() }
+        val envHwdec = System.getenv("CS3_MPV_HWDEC")?.trim()?.takeIf { it.isNotBlank() }
+        val userHwdec = envHwdec ?: (DesktopDataStore.getKey<String>(PREF_HWDEC) ?: "auto-safe")
+        val userGpuApi = DesktopDataStore.getKey<String>(PREF_GPU_API) ?: defaultGpuApi()
+        val vo = resolveEffectiveVoDriver()
+
+        if (envContext != null) {
+            val api = when (envContext) {
+                "x11vk", "waylandvk" -> "vulkan"
+                "x11egl", "x11", "wayland" -> "opengl"
+                else -> userGpuApi
+            }
+            return listOf(
+                LinuxGpuInitAttempt(
+                    label = "env($envContext)",
+                    vo = vo,
+                    gpuApi = api,
+                    gpuContext = envContext,
+                    hwdec = userHwdec,
+                    gpuHwdecInterop = if (envContext == "x11egl" && userHwdec != "no") "auto" else null,
+                ),
+                LinuxGpuInitAttempt("x11-shm", "x11", "none", "none", "no"),
+            )
+        }
+
+        return when (userGpuApi) {
+            "vulkan" -> listOf(
+                LinuxGpuInitAttempt(
+                    label = "vulkan-x11vk",
+                    vo = vo,
+                    gpuApi = "vulkan",
+                    gpuContext = "x11vk",
+                    hwdec = if (userHwdec == "no") "no" else "nvdec-copy",
+                ),
+                LinuxGpuInitAttempt("x11-shm", "x11", "none", "none", "no"),
+            )
+            "opengl" -> listOf(
+                LinuxGpuInitAttempt(
+                    label = "opengl-x11egl",
+                    vo = vo,
+                    gpuApi = "opengl",
+                    gpuContext = "x11egl",
+                    hwdec = userHwdec,
+                    gpuHwdecInterop = if (userHwdec != "no") "auto" else null,
+                ),
+                LinuxGpuInitAttempt("x11-shm", "x11", "none", "none", "no"),
+            )
+            else -> listOf(
+                // Mesa Intel/AMD: zero-copy VAAPI via EGL dmabuf.
+                LinuxGpuInitAttempt(
+                    label = "auto-x11egl",
+                    vo = vo,
+                    gpuApi = "opengl",
+                    gpuContext = "x11egl",
+                    hwdec = if (userHwdec == "auto-safe") "auto" else userHwdec,
+                    gpuHwdecInterop = if (userHwdec != "no") "auto" else null,
+                ),
+                // NVIDIA proprietary drivers reject EGL on foreign AWT XIDs; fall back to x11vk + copy-back NVDEC.
+                LinuxGpuInitAttempt(
+                    label = "nvidia-x11vk",
+                    vo = vo,
+                    gpuApi = "vulkan",
+                    gpuContext = "x11vk",
+                    hwdec = if (userHwdec == "no") "no" else "nvdec-copy",
+                ),
+                LinuxGpuInitAttempt(
+                    label = "x11-shm",
+                    vo = "x11",
+                    gpuApi = "none",
+                    gpuContext = "none",
+                    hwdec = "no",
+                ),
+            )
         }
     }
 

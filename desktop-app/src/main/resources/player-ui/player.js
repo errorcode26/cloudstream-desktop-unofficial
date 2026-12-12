@@ -5087,6 +5087,7 @@
         evaluateUIStates();
         triggerMaturityAdvisory();
     };
+    window.__dismissProbingOverlay = dismissProbingOverlay;
     let ambientModeEnabled = false;
     const syncAmbientModeUI = () => {
         const btn = document.getElementById('btnToggleAmbientMode');
@@ -5678,15 +5679,24 @@
     function applyMetadataFrame(packet) {
         const { sequence, sourceChunkCount, reuseLinks, reuseFailedLinks } = packet;
         const sequenced = Number.isSafeInteger(sequence);
-        if (sequenced && sequence <= lastMetadataSequence) return;
+        if (sequenced && sequence <= lastMetadataSequence) {
+            send('clientLog', `[metadata] dropped seq=${sequence} <= last=${lastMetadataSequence}`);
+            return;
+        }
         let meta = packet.value;
         if (sourceChunkCount > 0) {
             const staged = stagedMetadataSources;
-            if (!staged || staged.sequence !== sequence || staged.count !== sourceChunkCount) return;
+            if (!staged || staged.sequence !== sequence || staged.count !== sourceChunkCount) {
+                send('clientLog', `[metadata] dropped seq=${sequence} missing chunks expected=${sourceChunkCount} got=${staged ? staged.count : 'null'}`);
+                return;
+            }
             meta = { ...meta, links: staged.links, failedLinks: staged.failedLinks };
         }
         if (reuseLinks || reuseFailedLinks) {
-            if (!appliedMetadataSources) return;
+            if (!appliedMetadataSources) {
+                send('clientLog', `[metadata] dropped seq=${sequence} missing appliedMetadataSources`);
+                return;
+            }
             meta = {
                 ...meta,
                 links: reuseLinks ? appliedMetadataSources.links : meta.links,

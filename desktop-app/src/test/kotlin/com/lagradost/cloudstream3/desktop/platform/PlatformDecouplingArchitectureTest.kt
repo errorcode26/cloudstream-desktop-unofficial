@@ -27,9 +27,11 @@ class PlatformDecouplingArchitectureTest {
         assertNotNull(DesktopBrowserBackends.cookieVault)
 
         val onWindows = PlatformPaths.currentOS == PlatformPaths.OS.WINDOWS
-        assertEquals(onWindows, PlatformBackendRegistry.activeProvider != null)
+        val hasPlatformBackend = onWindows || PlatformPaths.currentOS == PlatformPaths.OS.LINUX
+        assertEquals(hasPlatformBackend, PlatformBackendRegistry.activeProvider != null)
         assertEquals(onWindows, DesktopPlatformWindow.backend.supportsOverlayShield)
-        assertEquals(onWindows, DesktopSandboxBackends.default.isSupported)
+        assertEquals(hasPlatformBackend, DesktopSandboxBackends.default.isSupported)
+        assertEquals(onWindows, DesktopBrowserBackends.browser.isSupported)
     }
 
     @Test

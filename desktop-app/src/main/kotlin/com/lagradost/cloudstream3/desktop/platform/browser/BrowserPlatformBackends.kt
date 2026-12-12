@@ -42,6 +42,7 @@ interface EmbeddedBrowserSession : Closeable {
 }
 
 interface EmbeddedBrowserBackend {
+    val isSupported: Boolean get() = true
     val isAvailable: Boolean
     val userAgent: String?
     fun createSession(width: Int = 1280, height: Int = 720): EmbeddedBrowserSession
@@ -61,6 +62,7 @@ interface SecureCookieVaultBackend {
 }
 
 internal object UnsupportedEmbeddedBrowserBackend : EmbeddedBrowserBackend {
+    override val isSupported: Boolean = false
     override val isAvailable: Boolean = false
     override val userAgent: String? = null
 

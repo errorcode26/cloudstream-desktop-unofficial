@@ -308,16 +308,20 @@ class SandboxHostCallbackHandler(
                 return
             }
 
-            val isBypassAllowed = com.lagradost.common.storage.DesktopDataStore.getKey<Boolean>(
-                com.lagradost.common.storage.DesktopDataStore.PREF_ALLOW_CF_BYPASS
-            ) ?: false
+            val solverSupported = com.lagradost.cloudstream3.network.CloudflareKiller.isSolverSupported
+            val isBypassAllowed = com.lagradost.cloudstream3.network.CloudflareKiller.isBypassEnabled()
             if (!isBypassAllowed) {
-                logger.info("Cloudflare solver skipped for host $host: Disabled in Settings.")
+                val reason = if (!solverSupported) {
+                    "Cloudflare solver is not available on this platform."
+                } else {
+                    "Cloudflare solver is disabled by user in Settings."
+                }
+                logger.info("Cloudflare solver skipped for host $host: $reason")
                 sendCallbackResponse(
                     WorkerCallbackResponse(
                         callbackId = cbReq.callbackId,
                         success = false,
-                        error = "Cloudflare solver is disabled by user in Settings."
+                        error = reason
                     )
                 )
                 return

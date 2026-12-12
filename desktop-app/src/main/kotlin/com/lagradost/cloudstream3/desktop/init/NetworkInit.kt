@@ -138,9 +138,7 @@ fun initNetwork() {
         val client = webView.webViewClient
         client?.onPageStarted(webView, url, null)
         appScope.launch(Dispatchers.IO) {
-            val isBypassAllowed = com.lagradost.common.storage.DesktopDataStore.getKey<Boolean>(
-                com.lagradost.common.storage.DesktopDataStore.PREF_ALLOW_CF_BYPASS,
-            ) ?: false
+            val isBypassAllowed = CloudflareKiller.isBypassEnabled()
             val httpUrl = url.toHttpUrlOrNull()
             val host = httpUrl?.host ?: ""
 

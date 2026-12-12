@@ -12,6 +12,8 @@ internal class LinuxPlatformWindowBackend : PlatformWindowBackend {
 
     override fun initEnvironment() {
         System.setProperty("sun.awt.noerasebackground", "true")
+        // Avoid Java2D XRender Picture errors (RenderBadPicture) on 16-bit Xvnc/mixed-depth Canvas hosts.
+        System.setProperty("sun.java2d.xrender", "false")
     }
 
     override fun enterFullscreen(frame: JFrame) {

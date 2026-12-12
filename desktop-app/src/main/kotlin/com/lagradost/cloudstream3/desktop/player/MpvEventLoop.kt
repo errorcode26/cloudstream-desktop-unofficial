@@ -152,8 +152,14 @@ internal class MpvEventLoop(
     }
 
     fun stop() {
-        eventJob?.cancel()
+        cancelAndDetachJob()
+    }
+
+    internal fun cancelAndDetachJob(): Job? {
+        val job = eventJob
         eventJob = null
+        job?.cancel()
+        return job
     }
 
     fun start(handle: Pointer) {

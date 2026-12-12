@@ -32,10 +32,7 @@ object DesktopCfDialogInterceptor {
      * Called from [androidx.fragment.app.DialogFragment.show] and [android.app.Dialog.show] stubs.
      */
     fun onShowCalled(dialog: Any, tag: String?) {
-        val isBypassAllowed = com.lagradost.common.storage.DesktopDataStore.getKey<Boolean>(
-            com.lagradost.common.storage.DesktopDataStore.PREF_ALLOW_CF_BYPASS,
-        ) ?: false
-        if (!isBypassAllowed) {
+        if (!CloudflareKiller.isBypassEnabled()) {
             return
         }
 

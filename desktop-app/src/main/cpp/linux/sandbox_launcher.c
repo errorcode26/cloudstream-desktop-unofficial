@@ -220,11 +220,21 @@ int main(int argc, char **argv) {
     }
 
     // Kill worker immediately if host JVM dies unexpectedly.
-    prctl(PR_SET_PDEATHSIG, SIGKILL);
-    prctl(PR_SET_DUMPABLE, 0);
+    if (prctl(PR_SET_PDEATHSIG, SIGKILL) != 0) {
+        fprintf(stderr, "cs3-sandbox-launcher: PR_SET_PDEATHSIG failed (errno=%d)\n", errno);
+        free(grants);
+        return 11;
+    }
+    if (prctl(PR_SET_DUMPABLE, 0) != 0) {
+        fprintf(stderr, "cs3-sandbox-launcher: PR_SET_DUMPABLE failed (errno=%d)\n", errno);
+        free(grants);
+        return 11;
+    }
 
     struct rlimit core_lim = {0, 0};
     setrlimit(RLIMIT_CORE, &core_lim);
+    struct rlimit fsize_lim = {256ULL * 1024ULL * 1024ULL, 256ULL * 1024ULL * 1024ULL};
+    setrlimit(RLIMIT_FSIZE, &fsize_lim);
     setpriority(PRIO_PROCESS, 0, 10);
 
     if (apply_landlock(grants, grant_count, deny_tcp_bind) != 0) {
@@ -236,13 +246,14 @@ int main(int argc, char **argv) {
     setenv("PATH", "/usr/local/bin:/usr/bin:/bin", 1);
     setenv("LANG", "C.UTF-8", 1);
     setenv("LC_ALL", "C.UTF-8", 1);
-    if (home_dir && *home_dir) {
-        setenv("HOME", home_dir, 1);
-    } else if (tmp_dir && *tmp_dir) {
-        setenv("HOME", tmp_dir, 1);
+    const char *resolved_home = (home_dir && *home_dir) ? home_dir : tmp_dir;
+    if (resolved_home && *resolved_home) {
+        setenv("HOME", resolved_home, 1);
+        setenv("CS3_SANDBOX_HOME", resolved_home, 1);
     }
     if (tmp_dir && *tmp_dir) {
         setenv("TMPDIR", tmp_dir, 1);
+        setenv("CS3_SANDBOX_TMP", tmp_dir, 1);
     }
     if (java_home_arg && *java_home_arg) {
         setenv("JAVA_HOME", java_home_arg, 1);

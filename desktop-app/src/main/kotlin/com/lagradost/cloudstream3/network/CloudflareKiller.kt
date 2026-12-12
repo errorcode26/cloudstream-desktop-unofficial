@@ -84,6 +84,14 @@ class CloudflareKiller(private val cookieJar: CookieJar? = null) : Interceptor {
         fun clearClearanceForDomain(domain: String) = ClearanceStateManager.clearClearanceForDomain(domain)
         fun clearAllClearance() = ClearanceStateManager.clearAllClearance()
 
+        internal val isSolverSupported: Boolean
+            get() = com.lagradost.cloudstream3.desktop.platform.browser.DesktopBrowserBackends.browser.isSupported
+
+        internal fun isBypassEnabled(): Boolean =
+            isSolverSupported && (com.lagradost.common.storage.DesktopDataStore.getKey<Boolean>(
+                com.lagradost.common.storage.DesktopDataStore.PREF_ALLOW_CF_BYPASS,
+            ) ?: false)
+
         internal fun solveWithEmbeddedWebView(targetUrl: String, hostName: String, headers: Map<String, String> = emptyMap()): Boolean =
             CloudflareWebViewSolver.solveWithEmbeddedWebView(targetUrl, hostName, headers)
 
@@ -188,16 +196,20 @@ class CloudflareKiller(private val cookieJar: CookieJar? = null) : Interceptor {
         if (isCloudflareChallenge) {
             AppLogger.w("$TAG: Cloudflare challenge (HTTP ${response.code}) detected for $host.")
 
-            val isBypassAllowed = com.lagradost.common.storage.DesktopDataStore.getKey<Boolean>(
-                com.lagradost.common.storage.DesktopDataStore.PREF_ALLOW_CF_BYPASS,
-            ) ?: false
+            val isBypassAllowed = isBypassEnabled()
 
             if (!isBypassAllowed) {
-                AppLogger.w("$TAG: Cloudflare challenge detected for $host, but browser solver is disabled by user.")
+                val warningText = if (!isSolverSupported) {
+                    AppLogger.w("$TAG: Cloudflare challenge detected for $host, but Cloudflare clearance is unavailable on this platform.")
+                    "This source requires Cloudflare clearance, which is not yet supported on Linux."
+                } else {
+                    AppLogger.w("$TAG: Cloudflare challenge detected for $host, but browser solver is disabled by user.")
+                    "This source requires Cloudflare clearance. Enable 'Experimental Cloudflare Solver' in Settings > Network. It uses a secure, isolated sandbox browser with zero access to your personal data, passwords, or accounts."
+                }
                 if (!isWorker) {
                     try {
                         com.lagradost.cloudstream3.desktop.ui.components.AppToastManager.showWarning(
-                            "This source requires Cloudflare clearance. Enable 'Experimental Cloudflare Solver' in Settings > Network. It uses a secure, isolated sandbox browser with zero access to your personal data, passwords, or accounts.",
+                            warningText,
                             durationMs = 7000L,
                         )
                     } catch (t: Throwable) {

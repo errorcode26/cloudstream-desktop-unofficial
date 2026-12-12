@@ -742,7 +742,9 @@ internal fun ComposeNativeWebPlayer(
                     if (com.lagradost.cloudstream3.desktop.ui.PipState.isPipMode.value) {
                         com.lagradost.cloudstream3.desktop.ui.PipState.setPipMode(false)
                     }
-                    closeWebView()
+                    if (com.lagradost.common.platform.PlatformPaths.currentOS != com.lagradost.common.platform.PlatformPaths.OS.LINUX) {
+                        closeWebView()
+                    }
                 }
             }
 

@@ -164,8 +164,9 @@ fun SettingsPlayerRenderingScreen(viewModel: SettingsViewModel) {
                 )
             } else {
                 listOf(
-                    "auto" to "Auto (System Negotiated)",
-                    "opengl" to "OpenGL",
+                    "auto" to "Auto (x11egl → x11vk Fallback)",
+                    "opengl" to "OpenGL (x11egl / VAAPI)",
+                    "vulkan" to "Vulkan (x11vk / NVIDIA Copy)",
                 )
             }
             MviSettingsDropdown(

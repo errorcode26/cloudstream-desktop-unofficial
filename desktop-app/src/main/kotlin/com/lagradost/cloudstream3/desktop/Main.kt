@@ -43,6 +43,7 @@ import com.lagradost.cloudstream3.desktop.ui.components.desktopTrackInputMode
 import com.lagradost.cloudstream3.desktop.init.initProxy
 import com.lagradost.cloudstream3.desktop.init.initSecurity
 import com.lagradost.cloudstream3.desktop.platform.DesktopPlatformWindow
+import com.lagradost.cloudstream3.desktop.platform.player.DesktopPlayerNativeHost
 import com.lagradost.cloudstream3.desktop.init.launchAutoUpdater
 import com.lagradost.cloudstream3.desktop.init.launchPeriodicPluginUpdater
 import com.lagradost.cloudstream3.desktop.init.rememberFullscreenHelper
@@ -149,6 +150,7 @@ fun main(args: Array<String> = emptyArray()) {
 
     // Archive previous session logs BEFORE Logback initializes and opens app.log for the new run.
     com.lagradost.cloudstream3.desktop.init.CrashRecoveryManager.checkPreviousSession()
+    DesktopPlayerNativeHost.current.initPlatformEarly()
     initCrashHandler()
     DesktopPlatformWindow.backend.initEnvironment()
 

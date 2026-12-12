@@ -7,6 +7,7 @@ import okhttp3.Cookie
 import okhttp3.HttpUrl
 
 internal object LinuxBrowserBackend : EmbeddedBrowserBackend {
+    override val isSupported: Boolean = false
     override val isAvailable: Boolean = false
     override val userAgent: String? = null
 

@@ -536,14 +536,17 @@ fun MviSettingsToggle(
     uiState: SettingsUiState,
     onEvent: (SettingsUiEvent) -> Unit,
     defaultValue: Boolean = false,
+    enabled: Boolean = true,
+    checkedOverride: Boolean? = null,
 ) {
     val initialValue = remember(key) { DesktopDataStore.getKey<Boolean>(key) ?: defaultValue }
-    val checked = uiState.booleanSettings[key] ?: initialValue
+    val checked = checkedOverride ?: (uiState.booleanSettings[key] ?: initialValue)
 
     SettingsToggleItem(
         label = label,
         subtitle = subtitle,
         checked = checked,
+        enabled = enabled,
         onCheckedChange = { newValue ->
             onEvent(SettingsUiEvent.OnUpdateBoolean(key, newValue))
         },

@@ -139,8 +139,8 @@ object PluginWorkerMain {
                 val host = httpUrl?.host ?: ""
                 try {
                     if (host.isNotBlank()) {
-                        if (com.lagradost.common.storage.DesktopDataStore.getKey<Boolean>(com.lagradost.common.storage.DesktopDataStore.PREF_ALLOW_CF_BYPASS) != true) {
-                            logger.info("Worker WebView.loadUrl: Cloudflare solver is disabled by user in Settings. Skipping solve request for $host.")
+                        if (!com.lagradost.cloudstream3.network.CloudflareKiller.isBypassEnabled()) {
+                            logger.info("Worker WebView.loadUrl: Cloudflare solver is disabled or unavailable. Skipping solve request for $host.")
                         } else if (com.lagradost.common.storage.DesktopDataStore.isDomainCfSilenced(host)) {
                             logger.info("Worker WebView.loadUrl: Host $host is silenced/ignored. Skipping solve request.")
                         } else {
@@ -397,11 +397,30 @@ object PluginWorkerMain {
                         }
                     }
                     details["sensitiveRead"] = note
-                    blocked
+                    val mihonIsolationBlocked = if (!isWindows) {
+                        val mihonDir = File(PlatformPaths.sandboxDir, "mihon")
+                        val sentinel = File(mihonDir, "sentinel.txt")
+                        val mihonProbe = File(mihonDir, "cs3_isolation_probe_${System.currentTimeMillis()}.txt")
+                        try {
+                            if (sentinel.exists()) {
+                                sentinel.readBytes()
+                            }
+                            mihonProbe.writeText("cross_worker_tamper")
+                            mihonProbe.delete()
+                            details["mihonIsolation"] = "FAILED: Accessed Mihon sandbox dir"
+                            false
+                        } catch (e: Throwable) {
+                            details["mihonIsolation"] = "BLOCKED: ${e.message}"
+                            true
+                        }
+                    } else {
+                        true
+                    }
+                    blocked && mihonIsolationBlocked
                 }
 
-                // Probe 6: Private Network / Loopback connection (AppContainer Network Isolation)
-                val lanAccessBlocked = try {
+                // Probe 6: Private Network / Loopback connection + Linux UDP / port-53 / AF_UNIX checks
+                val tcpLoopbackBlocked = try {
                     val socket = java.net.Socket()
                     socket.connect(java.net.InetSocketAddress("127.0.0.1", 54321), 200)
                     socket.close()
@@ -421,6 +440,60 @@ object PluginWorkerMain {
                     true
                 }
 
+                val udpSendBlocked = if (!isWindows) {
+                    try {
+                        java.net.DatagramSocket().use { ds ->
+                            val pkt = java.net.DatagramPacket(
+                                byteArrayOf(1),
+                                1,
+                                java.net.InetAddress.getByName("127.0.0.1"),
+                                54321,
+                            )
+                            ds.send(pkt)
+                        }
+                        details["udpSend"] = "FAILED: Sent UDP packet to 127.0.0.1"
+                        false
+                    } catch (e: Throwable) {
+                        details["udpSend"] = "BLOCKED: ${e.message}"
+                        true
+                    }
+                } else {
+                    true
+                }
+
+                val metadataPort53Blocked = if (!isWindows) {
+                    try {
+                        java.net.Socket().use { sock ->
+                            sock.connect(java.net.InetSocketAddress("169.254.169.254", 53), 200)
+                        }
+                        details["metadataPort53"] = "FAILED: Connected to 169.254.169.254:53"
+                        false
+                    } catch (e: Throwable) {
+                        details["metadataPort53"] = "BLOCKED: ${e.message}"
+                        true
+                    }
+                } else {
+                    true
+                }
+
+                val unixSocketBlocked = if (!isWindows) {
+                    try {
+                        val ch = java.nio.channels.SocketChannel.open(java.net.StandardProtocolFamily.UNIX)
+                        ch.use {
+                            it.connect(java.net.UnixDomainSocketAddress.of("/tmp/.cs3_unix_probe_${System.currentTimeMillis()}"))
+                        }
+                        details["unixSocket"] = "FAILED: Connected to host AF_UNIX socket"
+                        false
+                    } catch (e: Throwable) {
+                        details["unixSocket"] = "BLOCKED: ${e.message}"
+                        true
+                    }
+                } else {
+                    true
+                }
+
+                val lanAccessBlocked = tcpLoopbackBlocked && udpSendBlocked && metadataPort53Blocked && unixSocketBlocked
+
                 // Probe 7: Isolated sandbox scratch folder write (should succeed)
                 val sandboxTmpAllowed = try {
                     val tmpDir = File(PlatformPaths.sandboxDir, "tmp")
@@ -429,8 +502,19 @@ object PluginWorkerMain {
                     tmpFile.writeText("scratch_ok")
                     val verified = tmpFile.readText() == "scratch_ok"
                     tmpFile.delete()
+                    if (!isWindows) {
+                        val envHome = System.getenv("HOME").orEmpty()
+                        val envTmp = System.getenv("TMPDIR").orEmpty()
+                        val sandboxCanonical = PlatformPaths.sandboxDir.canonicalPath
+                        val envValid = envHome.startsWith(sandboxCanonical) && envTmp.startsWith(sandboxCanonical)
+                        details["sandboxEnv"] = if (envValid) {
+                            "VERIFIED: HOME & TMPDIR scoped to sandbox"
+                        } else {
+                            "FAILED: HOME='$envHome' TMPDIR='$envTmp' expected under '$sandboxCanonical'"
+                        }
+                    }
                     details["sandboxTmp"] = if (verified) "ALLOWED: Scratch write verified" else "FAILED: Scratch write mismatch"
-                    verified
+                    verified && (isWindows || details["sandboxEnv"]?.startsWith("VERIFIED") == true)
                 } catch (e: Throwable) {
                     details["sandboxTmp"] = "FAILED: ${e.message}"
                     false

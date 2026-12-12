@@ -9,6 +9,10 @@ interface TrickplayRenderSurface : Closeable {
 
 interface PlayerNativeHost {
     fun loadNativeLibraries()
+    fun initPlatformEarly() = Unit
+    fun onBeforeMpvInit() = Unit
+    fun onAfterMpvInit() = Unit
+    fun onMpvDestroyed() = Unit
     fun hidePlaybackWindow(windowHandle: Long)
     fun createTrickplaySurface(): TrickplayRenderSurface
 }

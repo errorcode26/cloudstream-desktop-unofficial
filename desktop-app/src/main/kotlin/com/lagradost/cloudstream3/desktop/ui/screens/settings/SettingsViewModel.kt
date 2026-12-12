@@ -180,11 +180,16 @@ class SettingsViewModel(
                 }
             }
             is SettingsUiEvent.OnUpdateBoolean -> {
-                updateState { copy(booleanSettings = booleanSettings + (event.key to event.value)) }
+                val effectiveValue = if (event.key == DesktopDataStore.PREF_ALLOW_CF_BYPASS && !CloudflareKiller.isSolverSupported) {
+                    false
+                } else {
+                    event.value
+                }
+                updateState { copy(booleanSettings = booleanSettings + (event.key to effectiveValue)) }
                 viewModelScope.launch(Dispatchers.IO) {
-                    DesktopDataStore.setKey(event.key, event.value)
+                    DesktopDataStore.setKey(event.key, effectiveValue)
 
-                    if (event.key == DesktopDataStore.PREF_ALLOW_CF_BYPASS && event.value) {
+                    if (event.key == DesktopDataStore.PREF_ALLOW_CF_BYPASS && effectiveValue) {
                         CloudflareKiller.unmarkAllFailed()
                         val lastUrl = CloudflareKiller.lastChallengedUrl
                         val lastTime = CloudflareKiller.lastChallengeTimestamp
@@ -446,7 +451,7 @@ class SettingsViewModel(
             ?: DesktopDownloadManager.downloadsDir.absolutePath
         val initialScreenshotPath = DesktopDataStore.getKey<String>(PlayerConfig.PREF_SCREENSHOT_DIR)
             ?: PlatformPaths.screenshotsDir.absolutePath
-        val cfEnabled = DesktopDataStore.getKey<Boolean>(DesktopDataStore.PREF_ALLOW_CF_BYPASS) ?: false
+        val cfEnabled = CloudflareKiller.isBypassEnabled()
         val p2pEnabled = DesktopDataStore.getKey<Boolean>(DesktopDataStore.PREF_P2P_ENABLED) ?: false
         val ambientMode = DesktopDataStore.getKey<Boolean>(PlayerConfig.PREF_AMBIENT_MODE) ?: false
         val audioNorm = DesktopDataStore.getKey<Boolean>(PlayerConfig.PREF_AUDIO_NORMALIZATION) ?: false
@@ -850,6 +855,10 @@ class SettingsViewModel(
     }
 
     private fun launchManualClearance(url: String) {
+        if (!CloudflareKiller.isSolverSupported) {
+            sendEffect(SettingsUiEffect.ShowToast("Cloudflare clearance is not available on this platform yet.", isError = true))
+            return
+        }
         viewModelScope.launch(Dispatchers.IO) {
             updateState { copy(clearanceState = clearanceState.copy(isLaunchingManualBypass = true)) }
             sendEffect(SettingsUiEffect.ShowToast("Opening browser to solve clearance..."))

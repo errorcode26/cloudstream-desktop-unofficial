@@ -29,14 +29,17 @@ if(WIN32)
         SUFFIX ".dll"
     )
 elseif(UNIX AND NOT APPLE)
+    find_package(PkgConfig REQUIRED)
+    pkg_check_modules(CS3_LINUX REQUIRED IMPORTED_TARGET gtk+-3.0 webkit2gtk-4.1 x11 xcomposite xext)
+
     set(SOURCES
         common/mpv_core.cpp
         linux/surface_linux.cpp
     )
-    
+
     add_library(player_bridge SHARED ${SOURCES})
     target_link_libraries(player_bridge PRIVATE
-        pthread dl
+        PkgConfig::CS3_LINUX pthread dl
     )
     set_target_properties(player_bridge PROPERTIES
         PREFIX "lib"
