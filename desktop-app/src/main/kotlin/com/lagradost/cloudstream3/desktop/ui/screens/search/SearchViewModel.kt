@@ -31,6 +31,7 @@ import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.atomic.AtomicBoolean
 
 private const val PREF_SEARCH_HISTORY = PreferenceKeys.PREF_SEARCH_HISTORY
 private const val PREF_SEARCH_PROVIDERS = PreferenceKeys.PREF_SEARCH_PROVIDERS
@@ -55,6 +56,9 @@ class SearchViewModel(
     private val searchSemaphore = kotlinx.coroutines.sync.Semaphore(8)
     private val lazyMountSemaphore = kotlinx.coroutines.sync.Semaphore(2)
     private var suppressSuggestions: Boolean = false
+    private val addonModeTouched = AtomicBoolean(false)
+    private val historyTouched = AtomicBoolean(false)
+    private val providersTouched = AtomicBoolean(false)
 
     private suspend fun resolveSearchProvider(provider: com.lagradost.cloudstream3.MainAPI): com.lagradost.cloudstream3.MainAPI? {
         if (provider !is LazyPluginProvider) return provider
@@ -143,10 +147,11 @@ class SearchViewModel(
             val savedAddonMode = DesktopDataStore.getKey<Boolean>(PREF_SEARCH_ADDON_MODE) ?: true
             val savedProviders = DesktopDataStore.getKey<List<String>>(PREF_SEARCH_PROVIDERS)?.toSet() ?: emptySet()
             updateState {
+                // Skip fields already mutated on this instance so async startup reads cannot clobber user events.
                 copy(
-                    searchHistory = history,
-                    isAddonMode = savedAddonMode,
-                    selectedProviderNames = if (savedProviders.isNotEmpty()) savedProviders else selectedProviderNames,
+                    searchHistory = if (historyTouched.get()) searchHistory else history,
+                    isAddonMode = if (addonModeTouched.get()) isAddonMode else savedAddonMode,
+                    selectedProviderNames = if (!providersTouched.get() && savedProviders.isNotEmpty()) savedProviders else selectedProviderNames,
                 )
             }
         }
@@ -264,6 +269,7 @@ class SearchViewModel(
                 updateState { copy(showSuggestions = false) }
             }
             is SearchUiEvent.OnToggleSearchMode -> {
+                addonModeTouched.set(true)
                 updateState { copy(isAddonMode = event.isAddonMode) }
                 viewModelScope.launch(Dispatchers.IO) {
                     DesktopDataStore.setKey(PREF_SEARCH_ADDON_MODE, event.isAddonMode)
@@ -298,6 +304,7 @@ class SearchViewModel(
                     filteredProviders
                 }
                 val isGlobal = finalProviders.size > 1 || finalProviders.size == validNames.size
+                providersTouched.set(true)
                 updateState {
                     copy(
                         selectedProviderNames = finalProviders,
@@ -314,6 +321,7 @@ class SearchViewModel(
             }
             is SearchUiEvent.OnProviderSelected -> {
                 activeProviderRepository.setSelectedProviderByName(event.providerName, event.sourcePlugin)
+                providersTouched.set(true)
                 updateState {
                     copy(
                         selectedProviderName = event.providerName,
@@ -337,6 +345,7 @@ class SearchViewModel(
             }
             is SearchUiEvent.OnClearCategories -> updateState { copy(selectedCategories = emptySet()) }
             is SearchUiEvent.OnRemoveSearchHistoryItem -> {
+                historyTouched.set(true)
                 val updated = uiState.value.searchHistory.filter { it != event.query }
                 updateState { copy(searchHistory = updated) }
                 viewModelScope.launch(Dispatchers.IO) {
@@ -344,6 +353,7 @@ class SearchViewModel(
                 }
             }
             is SearchUiEvent.OnClearSearchHistory -> {
+                historyTouched.set(true)
                 updateState { copy(searchHistory = emptyList()) }
                 viewModelScope.launch(Dispatchers.IO) {
                     DesktopDataStore.setKey(PREF_SEARCH_HISTORY, emptyList<String>())
@@ -359,6 +369,7 @@ class SearchViewModel(
             ?: activeProviderRepository.activeProviders.value.firstOrNull()
             ?: uiState.value.providers.firstOrNull()
         if (homeActive != null) {
+            providersTouched.set(true)
             updateState {
                 copy(
                     selectedProviderName = homeActive.name,
@@ -375,6 +386,7 @@ class SearchViewModel(
     private fun addToHistory(query: String) {
         val trimmed = query.trim()
         if (trimmed.isBlank()) return
+        historyTouched.set(true)
         val current = uiState.value.searchHistory.toMutableList()
         current.remove(trimmed) // Deduplicate
         current.add(0, trimmed) // Prepend
