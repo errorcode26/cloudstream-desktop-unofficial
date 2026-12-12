@@ -296,9 +296,11 @@ ssize_t sendmsg(int sockfd, const struct msghdr *msg, int flags) {
     return g_real_sendmsg(sockfd, msg, flags);
 }
 
-#define DENY_SYSCALL(nr_val) \
+#define DENY_SYSCALL_ERRNO(nr_val, err_val) \
     BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, (uint32_t)(nr_val), 0, 1), \
-    BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ERRNO | (EPERM & 0x0000ffff))
+    BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ERRNO | ((err_val) & 0x0000ffff))
+
+#define DENY_SYSCALL(nr_val) DENY_SYSCALL_ERRNO((nr_val), EPERM)
 
 static int install_seccomp_filter(void) {
     if (__sync_val_compare_and_swap(&g_seccomp_installed, 0, 1) != 0) {
@@ -321,7 +323,8 @@ static int install_seccomp_filter(void) {
 #ifdef __NR_vfork
         DENY_SYSCALL(__NR_vfork),
 #endif
-        DENY_SYSCALL(__NR_clone3),
+        // glibc 2.34+ only falls back from clone3() to clone(CLONE_THREAD) on ENOSYS, not EPERM.
+        DENY_SYSCALL_ERRNO(__NR_clone3, ENOSYS),
         DENY_SYSCALL(__NR_ptrace),
         DENY_SYSCALL(__NR_process_vm_readv),
         DENY_SYSCALL(__NR_process_vm_writev),

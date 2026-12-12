@@ -27,11 +27,14 @@ import com.lagradost.common.storage.DesktopDataStore
 import com.lagradost.common.storage.WatchHistory
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.channels.BufferOverflow
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.onStart
 import kotlinx.coroutines.flow.onSubscription
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.withLock
@@ -121,6 +124,62 @@ class DetailsViewModel(
 
     private var loadJob: Job? = null
 
+    private class OptimisticSyncGate {
+        private val lock = Any()
+        private var seq = 0L
+        private var pendingWrites = 0
+        private var missedRefresh = false
+        val refreshTrigger = MutableSharedFlow<Unit>(
+            replay = 0,
+            extraBufferCapacity = 1,
+            onBufferOverflow = BufferOverflow.DROP_OLDEST,
+        )
+
+        fun snapshotSeqBeforeRead(): Long? = synchronized(lock) {
+            if (pendingWrites > 0) {
+                missedRefresh = true
+                null
+            } else {
+                seq
+            }
+        }
+
+        fun mutateOptimistically(apply: () -> Unit) {
+            synchronized(lock) {
+                pendingWrites++
+                seq++
+                apply()
+            }
+        }
+
+        fun finishMutationWrite() {
+            val shouldRefresh = synchronized(lock) {
+                if (pendingWrites > 0) pendingWrites--
+                val need = pendingWrites == 0 && missedRefresh
+                if (need) missedRefresh = false
+                need
+            }
+            if (shouldRefresh) {
+                refreshTrigger.tryEmit(Unit)
+            }
+        }
+
+        inline fun applyIfClean(readSeq: Long, apply: () -> Unit): Boolean {
+            synchronized(lock) {
+                return if (pendingWrites == 0 && seq == readSeq) {
+                    apply()
+                    true
+                } else {
+                    missedRefresh = true
+                    false
+                }
+            }
+        }
+    }
+
+    private val watchHistorySyncGate = OptimisticSyncGate()
+    private val episodeRatingSyncGate = OptimisticSyncGate()
+
     private val fetchedEpisodeSeasons = java.util.concurrent.ConcurrentHashMap.newKeySet<Int>()
 
     init {
@@ -151,17 +210,17 @@ class DetailsViewModel(
             combine(
                 getWatchHistory.subscribeAll(),
                 uiState.map { Pair(it.response?.url, it.response?.apiName) }.distinctUntilChanged(),
-            ) { _, _ ->
+                watchHistorySyncGate.refreshTrigger.onStart { emit(Unit) },
+            ) { _, _, _ ->
                 DetailsWatchCoordinator.resolveCandidateParentIds(
                     providerName = provider.name,
                     data = uiState.value.response,
                     fallbackUrl = url,
                 )
             }.collectLatest { parentIds ->
+                val readSeq = watchHistorySyncGate.snapshotSeqBeforeRead() ?: return@collectLatest
                 val allRows = parentIds.flatMap { pid -> getWatchHistory.awaitByParent(pid) }
                 val historyMap = DetailsWatchCoordinator.mergeWatchHistoryRows(allRows)
-
-                if (uiState.value.watchHistory == historyMap) return@collectLatest
 
                 val latestHistory = historyMap.values.maxByOrNull { it.updateTime }
                 val resp = uiState.value.response
@@ -172,20 +231,25 @@ class DetailsViewModel(
                 }
                 val targetSeason = autoTarget?.season ?: latestHistory?.season
 
-                updateState {
-                    val resolvedSeason = if (!hasUserSelectedSeason && targetSeason != null && targetSeason > 0) {
-                        targetSeason
-                    } else {
-                        selectedSeason ?: targetSeason
+                val applied = watchHistorySyncGate.applyIfClean(readSeq) {
+                    if (uiState.value.watchHistory == historyMap) return@applyIfClean
+                    updateState {
+                        val resolvedSeason = if (!hasUserSelectedSeason && targetSeason != null && targetSeason > 0) {
+                            targetSeason
+                        } else {
+                            selectedSeason ?: targetSeason
+                        }
+                        copy(
+                            watchHistory = historyMap,
+                            selectedSeason = resolvedSeason,
+                        )
                     }
-                    copy(
-                        watchHistory = historyMap,
-                        selectedSeason = resolvedSeason,
-                    )
                 }
-                val effectiveSeason = uiState.value.selectedSeason
-                if (effectiveSeason != null && effectiveSeason > 0) {
-                    loadSeasonCredits(effectiveSeason)
+                if (applied) {
+                    val effectiveSeason = uiState.value.selectedSeason
+                    if (effectiveSeason != null && effectiveSeason > 0) {
+                        loadSeasonCredits(effectiveSeason)
+                    }
                 }
             }
         }
@@ -198,16 +262,20 @@ class DetailsViewModel(
             combine(
                 DesktopDataStore.episodeRatingUpdates,
                 uiState.map { Pair(it.response?.url, it.response?.apiName) }.distinctUntilChanged(),
-            ) { _, _ ->
+                episodeRatingSyncGate.refreshTrigger.onStart { emit(Unit) },
+            ) { _, _, _ ->
                 DetailsWatchCoordinator.resolveCandidateShowKeys(
                     providerName = provider.name,
                     data = uiState.value.response,
                     fallbackUrl = url,
                 )
             }.collectLatest { showKeys ->
+                val readSeq = episodeRatingSyncGate.snapshotSeqBeforeRead() ?: return@collectLatest
                 val ratings = DesktopDataStore.getEpisodeRatingsForShowKeys(showKeys)
-                if (uiState.value.episodeUserRatings != ratings) {
-                    updateState { copy(episodeUserRatings = ratings) }
+                episodeRatingSyncGate.applyIfClean(readSeq) {
+                    if (uiState.value.episodeUserRatings != ratings) {
+                        updateState { copy(episodeUserRatings = ratings) }
+                    }
                 }
             }
         }
@@ -771,25 +839,31 @@ class DetailsViewModel(
         val validScore = com.lagradost.common.storage.DesktopEpisodeRatingStore.normalizeRating100(rating100)
         val data = uiState.value.response
 
-        updateState {
-            val next = if (validScore == null) {
-                episodeUserRatings - epKey
-            } else {
-                episodeUserRatings + (epKey to validScore)
+        episodeRatingSyncGate.mutateOptimistically {
+            updateState {
+                val next = if (validScore == null) {
+                    episodeUserRatings - epKey
+                } else {
+                    episodeUserRatings + (epKey to validScore)
+                }
+                copy(episodeUserRatings = next)
             }
-            copy(episodeUserRatings = next)
         }
 
         viewModelScope.launch(Dispatchers.IO) {
-            val canonicalKey = DetailsWatchCoordinator.resolveCanonicalShowKey(provider.name, data, url)
-            val candidateKeys = DetailsWatchCoordinator.resolveCandidateShowKeys(provider.name, data, url)
-            DesktopDataStore.setEpisodeRating(
-                showKey = canonicalKey,
-                season = seasonNum,
-                episode = epNum,
-                rating100 = validScore,
-                candidateAliasKeys = candidateKeys,
-            )
+            try {
+                val canonicalKey = DetailsWatchCoordinator.resolveCanonicalShowKey(provider.name, data, url)
+                val candidateKeys = DetailsWatchCoordinator.resolveCandidateShowKeys(provider.name, data, url)
+                DesktopDataStore.setEpisodeRating(
+                    showKey = canonicalKey,
+                    season = seasonNum,
+                    episode = epNum,
+                    rating100 = validScore,
+                    candidateAliasKeys = candidateKeys,
+                )
+            } finally {
+                episodeRatingSyncGate.finishMutationWrite()
+            }
         }
     }
 
@@ -800,22 +874,28 @@ class DetailsViewModel(
         val candidateIds = (matchingHistories.mapNotNull { it.episodeId } + listOf(ep.data, DetailsWatchCoordinator.patchEpisodeData(ep, data))).distinct()
 
         // Optimistic in-memory update for instant UI feedback
-        val updatedMap = uiState.value.watchHistory.toMutableMap()
-        updatedMap.entries.removeAll { it.key == ep.data || ep.matchesHistory(it.value) }
-        updateState { copy(watchHistory = updatedMap) }
+        watchHistorySyncGate.mutateOptimistically {
+            val updatedMap = uiState.value.watchHistory.toMutableMap()
+            updatedMap.entries.removeAll { it.key == ep.data || ep.matchesHistory(it.value) }
+            updateState { copy(watchHistory = updatedMap) }
+        }
 
         viewModelScope.launch(Dispatchers.IO) {
-            DetailsWatchCoordinator.removeEpisodeWatched(
-                providerName = provider.name,
-                currentDataUrl = data.url,
-                fallbackUrl = url,
-                epData = ep.data,
-                removeWatchHistory = removeWatchHistory,
-                season = ep.season,
-                episode = ep.episode,
-                extraEpisodeIds = candidateIds,
-                data = data,
-            )
+            try {
+                DetailsWatchCoordinator.removeEpisodeWatched(
+                    providerName = provider.name,
+                    currentDataUrl = data.url,
+                    fallbackUrl = url,
+                    epData = ep.data,
+                    removeWatchHistory = removeWatchHistory,
+                    season = ep.season,
+                    episode = ep.episode,
+                    extraEpisodeIds = candidateIds,
+                    data = data,
+                )
+            } finally {
+                watchHistorySyncGate.finishMutationWrite()
+            }
         }
     }
 
@@ -832,58 +912,71 @@ class DetailsViewModel(
         }
 
         // Optimistic in-memory update for instant UI feedback
-        val updatedMap = uiState.value.watchHistory.toMutableMap()
         if (isWatched) {
-            val effectiveApiName = DetailsWatchCoordinator.resolveEffectiveApiName(provider.name, data, url)
-            val currentParentId = DesktopDataStore.watchHistoryId(effectiveApiName, data.url)
-            val saved = updatedMap[ep.data] ?: updatedMap.values.find { ep.matchesHistory(it) }
-            val dur = if (saved != null && saved.duration > 0L) saved.duration else 60L
-            val isMovie = data.isMovieResponse(uiState.value.resolvedTvType)
-            val newHist = WatchHistory(
-                parentId = currentParentId,
-                showName = data.name,
-                showUrl = data.url,
-                apiName = effectiveApiName,
-                posterUrl = data.posterUrl,
-                episodeThumbnailUrl = ep.posterUrl,
-                screenshotUrl = saved?.screenshotUrl,
-                episode = if (isMovie) null else ep.episode,
-                season = if (isMovie) null else ep.season,
-                episodeId = ep.data,
-                position = dur,
-                duration = dur,
-                updateTime = System.currentTimeMillis(),
-                episodeName = if (isMovie) null else ep.name,
-                episodeDescription = ep.description ?: data.plot,
-            )
-            updatedMap[ep.data] = newHist
-            updateState { copy(watchHistory = updatedMap) }
+            watchHistorySyncGate.mutateOptimistically {
+                val updatedMap = uiState.value.watchHistory.toMutableMap()
+                val effectiveApiName = DetailsWatchCoordinator.resolveEffectiveApiName(provider.name, data, url)
+                val currentParentId = DesktopDataStore.watchHistoryId(effectiveApiName, data.url)
+                val saved = updatedMap[ep.data] ?: updatedMap.values.find { ep.matchesHistory(it) }
+                val dur = if (saved != null && saved.duration > 0L) saved.duration else 60L
+                val isMovie = data.isMovieResponse(uiState.value.resolvedTvType)
+                val newHist = WatchHistory(
+                    parentId = currentParentId,
+                    showName = data.name,
+                    showUrl = data.url,
+                    apiName = effectiveApiName,
+                    posterUrl = data.posterUrl,
+                    episodeThumbnailUrl = ep.posterUrl,
+                    screenshotUrl = saved?.screenshotUrl,
+                    episode = if (isMovie) null else ep.episode,
+                    season = if (isMovie) null else ep.season,
+                    episodeId = ep.data,
+                    position = dur,
+                    duration = dur,
+                    updateTime = System.currentTimeMillis(),
+                    episodeName = if (isMovie) null else ep.name,
+                    episodeDescription = ep.description ?: data.plot,
+                )
+                updatedMap[ep.data] = newHist
+                updateState { copy(watchHistory = updatedMap) }
+            }
 
             viewModelScope.launch(Dispatchers.IO) {
-                DetailsWatchCoordinator.toggleEpisodeWatched(
-                    providerName = provider.name,
-                    data = data,
-                    fallbackUrl = url,
-                    ep = ep,
-                    isWatched = true,
-                )
+                try {
+                    DetailsWatchCoordinator.toggleEpisodeWatched(
+                        providerName = provider.name,
+                        data = data,
+                        fallbackUrl = url,
+                        ep = ep,
+                        isWatched = true,
+                    )
+                } finally {
+                    watchHistorySyncGate.finishMutationWrite()
+                }
             }
             enqueueAutoTrackersForEpisode(data, ep)
         } else {
             val matchingHistories = uiState.value.watchHistory.values.filter { ep.matchesHistory(it) || it.episodeId == ep.data }
             val candidateIds = (matchingHistories.mapNotNull { it.episodeId } + listOf(ep.data, DetailsWatchCoordinator.patchEpisodeData(ep, data))).distinct()
-            updatedMap.entries.removeAll { it.key == ep.data || ep.matchesHistory(it.value) }
-            updateState { copy(watchHistory = updatedMap) }
+            watchHistorySyncGate.mutateOptimistically {
+                val updatedMap = uiState.value.watchHistory.toMutableMap()
+                updatedMap.entries.removeAll { it.key == ep.data || ep.matchesHistory(it.value) }
+                updateState { copy(watchHistory = updatedMap) }
+            }
 
             viewModelScope.launch(Dispatchers.IO) {
-                DetailsWatchCoordinator.toggleEpisodeWatched(
-                    providerName = provider.name,
-                    data = data,
-                    fallbackUrl = url,
-                    ep = ep,
-                    isWatched = false,
-                    extraEpisodeIds = candidateIds,
-                )
+                try {
+                    DetailsWatchCoordinator.toggleEpisodeWatched(
+                        providerName = provider.name,
+                        data = data,
+                        fallbackUrl = url,
+                        ep = ep,
+                        isWatched = false,
+                        extraEpisodeIds = candidateIds,
+                    )
+                } finally {
+                    watchHistorySyncGate.finishMutationWrite()
+                }
             }
         }
     }
@@ -916,50 +1009,58 @@ class DetailsViewModel(
         }
 
         // Optimistic in-memory update for instant UI feedback
-        val updatedMap = uiState.value.watchHistory.toMutableMap()
-        if (isWatched) {
-            val effectiveApiName = DetailsWatchCoordinator.resolveEffectiveApiName(provider.name, data, url)
-            val currentParentId = DesktopDataStore.watchHistoryId(effectiveApiName, data.url)
-            val isMovie = data.isMovieResponse(uiState.value.resolvedTvType)
-            targetEpisodes.forEach { ep ->
-                val saved = updatedMap[ep.data] ?: updatedMap.values.find { ep.matchesHistory(it) }
-                val dur = if (saved != null && saved.duration > 0L) saved.duration else 60L
-                updatedMap[ep.data] = WatchHistory(
-                    parentId = currentParentId,
-                    showName = data.name,
-                    showUrl = data.url,
-                    apiName = effectiveApiName,
-                    posterUrl = data.posterUrl,
-                    episodeThumbnailUrl = ep.posterUrl,
-                    screenshotUrl = saved?.screenshotUrl,
-                    episode = if (isMovie) null else ep.episode,
-                    season = if (isMovie) null else ep.season,
-                    episodeId = ep.data,
-                    position = dur,
-                    duration = dur,
-                    updateTime = System.currentTimeMillis(),
-                    episodeName = if (isMovie) null else ep.name,
-                    episodeDescription = ep.description ?: data.plot,
-                )
+        lateinit var optimisticMap: Map<String, WatchHistory>
+        watchHistorySyncGate.mutateOptimistically {
+            val updatedMap = uiState.value.watchHistory.toMutableMap()
+            if (isWatched) {
+                val effectiveApiName = DetailsWatchCoordinator.resolveEffectiveApiName(provider.name, data, url)
+                val currentParentId = DesktopDataStore.watchHistoryId(effectiveApiName, data.url)
+                val isMovie = data.isMovieResponse(uiState.value.resolvedTvType)
+                targetEpisodes.forEach { ep ->
+                    val saved = updatedMap[ep.data] ?: updatedMap.values.find { ep.matchesHistory(it) }
+                    val dur = if (saved != null && saved.duration > 0L) saved.duration else 60L
+                    updatedMap[ep.data] = WatchHistory(
+                        parentId = currentParentId,
+                        showName = data.name,
+                        showUrl = data.url,
+                        apiName = effectiveApiName,
+                        posterUrl = data.posterUrl,
+                        episodeThumbnailUrl = ep.posterUrl,
+                        screenshotUrl = saved?.screenshotUrl,
+                        episode = if (isMovie) null else ep.episode,
+                        season = if (isMovie) null else ep.season,
+                        episodeId = ep.data,
+                        position = dur,
+                        duration = dur,
+                        updateTime = System.currentTimeMillis(),
+                        episodeName = if (isMovie) null else ep.name,
+                        episodeDescription = ep.description ?: data.plot,
+                    )
+                }
+            } else {
+                targetEpisodes.forEach { ep ->
+                    updatedMap.entries.removeAll { it.key == ep.data || ep.matchesHistory(it.value) }
+                }
             }
-        } else {
-            targetEpisodes.forEach { ep ->
-                updatedMap.entries.removeAll { it.key == ep.data || ep.matchesHistory(it.value) }
-            }
+            optimisticMap = updatedMap
+            updateState { copy(watchHistory = updatedMap) }
         }
-        updateState { copy(watchHistory = updatedMap) }
 
         viewModelScope.launch(Dispatchers.IO) {
-            val newBackup = DetailsWatchCoordinator.toggleSeasonWatched(
-                providerName = provider.name,
-                data = data,
-                fallbackUrl = url,
-                episodes = targetEpisodes,
-                isWatched = isWatched,
-                currentWatchHistory = uiState.value.watchHistory,
-                backupSeasonHistory = uiState.value.backupSeasonHistory,
-            )
-            updateState { copy(backupSeasonHistory = newBackup) }
+            try {
+                val newBackup = DetailsWatchCoordinator.toggleSeasonWatched(
+                    providerName = provider.name,
+                    data = data,
+                    fallbackUrl = url,
+                    episodes = targetEpisodes,
+                    isWatched = isWatched,
+                    currentWatchHistory = optimisticMap,
+                    backupSeasonHistory = uiState.value.backupSeasonHistory,
+                )
+                updateState { copy(backupSeasonHistory = newBackup) }
+            } finally {
+                watchHistorySyncGate.finishMutationWrite()
+            }
         }
         if (isWatched) {
             val highestEp = targetEpisodes.maxByOrNull { it.episode ?: 0 } ?: targetEpisodes.lastOrNull()
