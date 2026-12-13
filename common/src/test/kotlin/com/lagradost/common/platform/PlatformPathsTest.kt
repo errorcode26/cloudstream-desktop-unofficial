@@ -9,6 +9,7 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertNotEquals
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 class PlatformPathsTest {
@@ -83,5 +84,26 @@ class PlatformPathsTest {
         assertFailsWith<IllegalStateException> {
             PlatformPaths.appDataDir
         }
+    }
+
+    @Test
+    fun `resolvePackagedAppRoot handles Windows runtime layout`() {
+        val root = File("/opt/CloudStream-Desktop")
+        val runtimeDir = File(root, "runtime")
+        assertEquals(root, PlatformPaths.resolvePackagedAppRoot(runtimeDir.path))
+    }
+
+    @Test
+    fun `resolvePackagedAppRoot handles Linux lib-runtime layout`() {
+        val root = File("/opt/cloudstream-desktop")
+        val runtimeDir = File(File(root, "lib"), "runtime")
+        assertEquals(root, PlatformPaths.resolvePackagedAppRoot(runtimeDir.path))
+    }
+
+    @Test
+    fun `resolvePackagedAppRoot returns null for unpackaged JDK`() {
+        assertNull(PlatformPaths.resolvePackagedAppRoot("/usr/lib/jvm/temurin-21-jdk"))
+        assertNull(PlatformPaths.resolvePackagedAppRoot(null))
+        assertNull(PlatformPaths.resolvePackagedAppRoot(""))
     }
 }

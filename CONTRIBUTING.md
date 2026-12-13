@@ -127,7 +127,7 @@ Use the platform helper launchers:
 ./launch.sh dev       # Linux: compile natives + run with Dev Studio
 ./launch.sh release   # Linux: launch compiled distributable binary
 ./launch.sh build     # Linux: build standalone distributable (createDistributable)
-./launch.sh package   # Linux: package .deb and AppImage binaries
+./launch.sh package   # Linux: package .deb and Portable .tar.gz archives
 ./launch.sh smoke     # Linux: run --smoke-test --require-mpv (auto xvfb-run when headless)
 ./launch.sh natives   # Linux: rebuild libplayer_bridge.so & sandbox binaries
 ./launch.sh test      # Linux: run unit + privacy tests across modules
@@ -153,7 +153,7 @@ Packaging targets (used for standalone / installer builds):
 
 ```bash
 ./gradlew :desktop-app:createDistributable
-./gradlew :desktop-app:packageDeb :desktop-app:packageAppImage
+./gradlew :desktop-app:packageDeb :desktop-app:packagePortableTarGz
 ./gradlew :desktop-app:run --args="--smoke-test --require-mpv"
 ```
 

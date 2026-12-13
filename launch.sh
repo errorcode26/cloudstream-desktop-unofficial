@@ -267,8 +267,8 @@ cmd_release() {
 cmd_package() {
     check_prerequisites || return 1
     check_packaging_deps || return 1
-    echo "[INFO] Packaging Linux .deb and AppImage distributions..."
-    run_gradle :desktop-app:packageDeb :desktop-app:packageAppImage --no-daemon
+    echo "[INFO] Packaging Linux .deb and Portable .tar.gz distributions..."
+    run_gradle :desktop-app:packageDeb :desktop-app:packagePortableTarGz --no-daemon
 }
 
 cmd_test() {
@@ -391,7 +391,7 @@ show_menu() {
         echo "  [2] Start with Dev Studio (--dev)"
         echo "  [3] Launch Compiled Distributable Binary"
         echo "  [4] Build Linux Native Bridges & Distributable"
-        echo "  [5] Package .deb & AppImage"
+        echo "  [5] Package Linux .deb & Portable .tar.gz"
         echo "  [6] Run Unit Tests & Privacy Audit"
         echo "  [7] Run X11 / Xvfb Smoke Test (--smoke-test --require-mpv)"
         echo "  [8] Rebuild C/C++ Native Binaries Only"

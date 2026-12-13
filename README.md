@@ -14,7 +14,7 @@ An independent, unaffiliated **Windows & Linux (`x86_64`)** desktop client fork 
 
 - **Windows (`x64`):** Download `CloudStream-Setup-*.exe` (installer) or `CloudStream-Portable-*.zip` (portable `CloudStreamData/` folder) from [**Releases**](https://github.com/errorcode26/cloudstream-desktop-unofficial/releases).
   - **Requirements:** 64-bit Windows 10/11 · [Microsoft Edge WebView2 Runtime](https://developer.microsoft.com/en-us/microsoft-edge/webview2/)
-- **Linux (`x86_64`, Experimental — X11 / XWayland):** Build or package (`.deb` / `AppImage`) from source via `./launch.sh`.
+- **Linux (`x86_64`, Experimental — X11 / XWayland):** Download `cloudstream-desktop_*.deb` or `CloudStream-Portable-*-linux-x64.tar.gz` from [**Releases**](https://github.com/errorcode26/cloudstream-desktop-unofficial/releases), or build from source via `./launch.sh`.
   - **Runtime / Build Requirements:** JDK 21+, system `libmpv` (`libmpv2` / `libmpv-dev`), `gtk+-3.0` (`libgtk-3-dev`), `webkit2gtk-4.1` (`libwebkit2gtk-4.1-dev`), `x11` (`libx11-dev`), `xcomposite` (`libxcomposite1` / `libxcomposite-dev`), `xext` (`libxext-dev`), `gcc`/`g++`, `pkg-config` (plus `dpkg-dev`, `fakeroot`, `binutils` for `.deb`/`AppImage` packaging, and `xvfb` for headless smoke tests).
   - **Session Note:** Embedded playback/controls require X11 or XWayland (`GDK_BACKEND=x11`); native Wayland without XWayland is not supported.
 - **Community:** [Discord Server](https://discord.gg/cgy9GZcdAH)
@@ -63,7 +63,7 @@ chmod +x gradlew launch.sh
 ./launch.sh deps     # Verify JDK 21+, headers, libmpv, and packaging tools
 ./launch.sh dev      # Build Linux natives + run with Dev Studio
 ./launch.sh build    # Compile standalone Linux distributable
-./launch.sh package  # Package .deb and AppImage binaries
+./launch.sh package  # Package .deb and Portable .tar.gz archives
 ./launch.sh smoke    # Run headless/X11 --smoke-test --require-mpv
 ./launch.sh test     # Run unit + privacy verification tests
 ```

@@ -27,23 +27,34 @@ object PlatformPaths {
         }
     }
 
+    internal fun resolvePackagedAppRoot(jvmHome: String? = System.getProperty("java.home")): File? = try {
+        if (!jvmHome.isNullOrBlank()) {
+            val jvmDir = File(jvmHome)
+            if (jvmDir.name.equals("runtime", ignoreCase = true)) {
+                val parent = jvmDir.parentFile
+                // Linux jpackage places the bundled runtime under <appRoot>/lib/runtime.
+                if (parent != null && parent.name.equals("lib", ignoreCase = true)) {
+                    parent.parentFile ?: parent
+                } else {
+                    parent
+                }
+            } else {
+                null
+            }
+        } else {
+            null
+        }
+    } catch (_: Throwable) {
+        null
+    }
+
     /** True if running as a self-contained portable application. */
     val isPortable: Boolean by lazy {
         val customDirProp = System.getProperty("cloudstream.data.dir")
         if (!customDirProp.isNullOrBlank()) return@lazy false
 
-        val appRoot = try {
-            val jvmHome = System.getProperty("java.home")
-            if (!jvmHome.isNullOrBlank()) {
-                val jvmDir = File(jvmHome)
-                if (jvmDir.name.equals("runtime", ignoreCase = true)) {
-                    jvmDir.parentFile
-                } else null
-            } else null
-        } catch (_: Throwable) { null }
-
         val candidateDirs = listOfNotNull(
-            appRoot,
+            resolvePackagedAppRoot(),
             File(System.getProperty("user.dir")),
         )
 
@@ -54,16 +65,7 @@ object PlatformPaths {
     val installationFlavor: Flavor by lazy {
         if (isPortable) return@lazy Flavor.PORTABLE
 
-        val appRoot = try {
-            val jvmHome = System.getProperty("java.home")
-            if (!jvmHome.isNullOrBlank()) {
-                val jvmDir = File(jvmHome)
-                if (jvmDir.name.equals("runtime", ignoreCase = true)) {
-                    jvmDir.parentFile
-                } else null
-            } else null
-        } catch (_: Throwable) { null }
-
+        val appRoot = resolvePackagedAppRoot()
         val candidateDirs = listOfNotNull(
             appRoot,
             File(System.getProperty("user.dir")),
@@ -99,18 +101,8 @@ object PlatformPaths {
 
     private val defaultAppDataDir: File by lazy {
         if (isPortable) {
-            val appRoot = try {
-                val jvmHome = System.getProperty("java.home")
-                if (!jvmHome.isNullOrBlank()) {
-                    val jvmDir = File(jvmHome)
-                    if (jvmDir.name.equals("runtime", ignoreCase = true)) {
-                        jvmDir.parentFile
-                    } else null
-                } else null
-            } catch (_: Throwable) { null }
-
             val candidateDirs = listOfNotNull(
-                appRoot,
+                resolvePackagedAppRoot(),
                 File(System.getProperty("user.dir")),
             )
 

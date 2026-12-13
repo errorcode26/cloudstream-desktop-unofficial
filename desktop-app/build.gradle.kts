@@ -167,10 +167,7 @@ compose.desktop {
         nativeDistributions {
             val targetDistFormats = when {
                 isWindowsHost -> arrayOf(org.jetbrains.compose.desktop.application.dsl.TargetFormat.Msi)
-                isLinuxHost -> arrayOf(
-                    org.jetbrains.compose.desktop.application.dsl.TargetFormat.Deb,
-                    org.jetbrains.compose.desktop.application.dsl.TargetFormat.AppImage,
-                )
+                isLinuxHost -> arrayOf(org.jetbrains.compose.desktop.application.dsl.TargetFormat.Deb)
                 else -> arrayOf(org.jetbrains.compose.desktop.application.dsl.TargetFormat.Dmg)
             }
             targetFormats(*targetDistFormats)
@@ -594,10 +591,17 @@ fun configureDistributablePostProcess(taskName: String, distSubdir: String) {
         dependsOn(":mihon-worker:syncWorkerLibs")
         doLast {
             val distRoot = project.file("build/compose/binaries/$distSubdir/app/CloudStream-Desktop")
-            val runtimeBin = File(distRoot, "runtime/bin")
+            val usesLinuxLayout = File(distRoot, "lib/app").isDirectory
+            val runtimeBin = File(distRoot, if (usesLinuxLayout) "lib/runtime/bin" else "runtime/bin")
             injectWorkerExecutables(runtimeBin)
-            val appResourcesDir = File(distRoot, "app/resources")
+            val appResourcesDir = File(distRoot, if (usesLinuxLayout) "lib/app/resources" else "app/resources")
             syncPackagedMihonWorkerLibs(appResourcesDir)
+            if (isLinuxHost) {
+                val sandboxLauncher = File(appResourcesDir, "bin/cs3-sandbox-launcher")
+                if (sandboxLauncher.isFile) {
+                    sandboxLauncher.setExecutable(true, false)
+                }
+            }
             pruneNonWindowsNativesFromPackagedJars(distRoot)
         }
     }
@@ -605,6 +609,46 @@ fun configureDistributablePostProcess(taskName: String, distSubdir: String) {
 
 configureDistributablePostProcess("createDistributable", "main")
 configureDistributablePostProcess("createReleaseDistributable", "main-release")
+
+fun configureVerifiedDebTask(taskName: String, distTaskName: String, distSubdir: String) {
+    tasks.matching { it.name == taskName }.configureEach {
+        dependsOn(distTaskName)
+        actions.clear()
+        doLast {
+            val distDir = project.file("build/compose/binaries/$distSubdir/app/CloudStream-Desktop")
+            val debDestDir = project.file("build/compose/binaries/$distSubdir/deb")
+            if (debDestDir.exists()) {
+                debDestDir.listFiles { f -> f.isFile && f.extension.equals("deb", ignoreCase = true) }?.forEach { it.delete() }
+            } else {
+                debDestDir.mkdirs()
+            }
+            val jpackageBin = File(org.gradle.internal.jvm.Jvm.current().javaHome, "bin/jpackage")
+            val cmd = listOf(
+                jpackageBin.absolutePath,
+                "--type", "deb",
+                "--app-image", distDir.absolutePath,
+                "--dest", debDestDir.absolutePath,
+                "--name", "CloudStream-Desktop",
+                "--app-version", msiSemver,
+                "--vendor", "CloudStream",
+                "--copyright", "Copyright (C) CloudStream",
+                "--description", "CloudStream Desktop Client",
+                "--icon", project.file("src/main/resources/app_icon.png").absolutePath,
+                "--linux-package-name", "cloudstream-desktop",
+                "--linux-deb-maintainer", "cloudstream-desktop",
+                "--linux-menu-group", "AudioVideo;Video",
+            )
+            val proc = ProcessBuilder(cmd).redirectErrorStream(true).start()
+            val output = proc.inputStream.bufferedReader().readText()
+            val code = proc.waitFor()
+            val debFiles = debDestDir.listFiles { f -> f.isFile && f.extension.equals("deb", ignoreCase = true) }?.toList().orEmpty()
+            if (code != 0 || debFiles.isEmpty()) {
+                throw GradleException("jpackage --type deb failed ($code):\n$output")
+            }
+            logger.lifecycle("Packaged verified DEB from distributable image: ${debFiles.first().absolutePath} (${debFiles.first().length()} bytes)")
+        }
+    }
+}
 
 fun configureVerifiedMsiTask(taskName: String, distTaskName: String, distSubdir: String) {
     tasks.matching { it.name == taskName }.configureEach {
@@ -667,6 +711,9 @@ fun configureVerifiedMsiTask(taskName: String, distTaskName: String, distSubdir:
 if (isWindowsHost) {
     configureVerifiedMsiTask("packageMsi", "createDistributable", "main")
     configureVerifiedMsiTask("packageReleaseMsi", "createReleaseDistributable", "main-release")
+} else if (isLinuxHost) {
+    configureVerifiedDebTask("packageDeb", "createDistributable", "main")
+    configureVerifiedDebTask("packageReleaseDeb", "createReleaseDistributable", "main-release")
 }
 
 fun configureDesktopTestEnvironment(testTask: Test) {
@@ -735,6 +782,7 @@ fun registerDistributableSmokeTask(taskName: String, distTaskName: String, distS
             if (!exeFile.isFile) {
                 throw GradleException("Packaged launcher missing at ${exeFile.absolutePath}")
             }
+            val usesLinuxLayout = isLinuxHost || File(distRoot, "lib/app").isDirectory
             val requiredFiles = if (isWindowsHost) {
                 listOf(
                     "runtime/bin/CloudStream-Worker.exe",
@@ -744,9 +792,11 @@ fun registerDistributableSmokeTask(taskName: String, distTaskName: String, distS
                 )
             } else if (isLinuxHost) {
                 listOf(
-                    "runtime/bin/java",
-                    "app/resources/bin/cs3-sandbox-launcher",
-                    "app/resources/jni/libcs3_linux_sandbox.so",
+                    "bin/CloudStream-Desktop",
+                    "lib/runtime/bin/java",
+                    "lib/app/resources/bin/cs3-sandbox-launcher",
+                    "lib/app/resources/jni/libcs3_linux_sandbox.so",
+                    "lib/app/resources/jni/libplayer_bridge.so",
                 )
             } else {
                 listOf("runtime/bin/java")
@@ -757,7 +807,16 @@ fun registerDistributableSmokeTask(taskName: String, distTaskName: String, distS
                     throw GradleException("Missing required packaged runtime file: ${f.absolutePath}")
                 }
             }
-            val workerLibsDir = File(distRoot, "app/resources/mihon-worker-libs")
+            if (isLinuxHost) {
+                val sandboxLauncher = File(distRoot, "lib/app/resources/bin/cs3-sandbox-launcher")
+                if (!sandboxLauncher.canExecute()) {
+                    throw GradleException("Packaged Linux sandbox launcher is not executable: ${sandboxLauncher.absolutePath}")
+                }
+            }
+            val workerLibsDir = File(
+                distRoot,
+                if (usesLinuxLayout) "lib/app/resources/mihon-worker-libs" else "app/resources/mihon-worker-libs",
+            )
             val workerJars = workerLibsDir.listFiles { f -> f.isFile && f.extension.equals("jar", ignoreCase = true) }
             if (workerJars == null || workerJars.isEmpty()) {
                 throw GradleException("Missing packaged mihon-worker-libs JARs under ${workerLibsDir.absolutePath}")
@@ -815,6 +874,18 @@ val verifyReleaseDistributableSmoke = registerDistributableSmokeTask(
     distSubdir = "main-release",
 )
 
+fun writePortableMarker(task: org.gradle.api.tasks.bundling.AbstractArchiveTask, markerFile: Provider<RegularFile>) {
+    task.doFirst {
+        val f = markerFile.get().asFile
+        f.parentFile.mkdirs()
+        f.writeText(
+            "# CloudStream Desktop Portable Configuration\n" +
+                "# When this file is present, all user data, plugins, watch history, and caches\n" +
+                "# are stored locally in 'CloudStreamData/' right next to the executable.\n",
+        )
+    }
+}
+
 fun registerPortableZipTask(taskName: String, distTaskName: String, distSubdir: String) =
     tasks.register(taskName, Zip::class) {
         group = "distribution"
@@ -824,25 +895,47 @@ fun registerPortableZipTask(taskName: String, distTaskName: String, distSubdir: 
         val appDistDir = project.file("build/compose/binaries/$distSubdir/app/CloudStream-Desktop")
         val outputsDir = project.file("build/outputs")
         val appVer = resolvedAppVersion
+        val markerFile = project.layout.buildDirectory.file("tmp/portable-win-$distSubdir.txt")
 
         destinationDirectory.set(outputsDir)
         archiveBaseName.set("CloudStream-Portable")
         archiveVersion.set(appVer)
         archiveClassifier.set("windows-x64")
 
+        writePortableMarker(this, markerFile)
+
         from(appDistDir) {
             into("CloudStream-Portable")
         }
 
-        val markerFile = project.layout.buildDirectory.file("tmp/portable-$distSubdir.txt")
-        doFirst {
-            val f = markerFile.get().asFile
-            f.parentFile.mkdirs()
-            f.writeText(
-                "# CloudStream Desktop Portable Configuration\n" +
-                "# When this file is present, all user data, plugins, watch history, and caches\n" +
-                "# are stored locally in 'CloudStreamData/' right next to the executable.\n"
-            )
+        from(markerFile) {
+            rename { "portable.txt" }
+            into("CloudStream-Portable")
+        }
+    }
+
+fun registerPortableTarGzTask(taskName: String, distTaskName: String, distSubdir: String) =
+    tasks.register(taskName, Tar::class) {
+        group = "distribution"
+        description = "Packages the standalone Linux application ($distSubdir) into a portable tar.gz archive with local data storage."
+        dependsOn(distTaskName)
+
+        val appDistDir = project.file("build/compose/binaries/$distSubdir/app/CloudStream-Desktop")
+        val outputsDir = project.file("build/outputs")
+        val appVer = resolvedAppVersion
+        val markerFile = project.layout.buildDirectory.file("tmp/portable-linux-$distSubdir.txt")
+
+        destinationDirectory.set(outputsDir)
+        archiveBaseName.set("CloudStream-Portable")
+        archiveVersion.set(appVer)
+        archiveClassifier.set("linux-x64")
+        archiveExtension.set("tar.gz")
+        compression = Compression.GZIP
+
+        writePortableMarker(this, markerFile)
+
+        from(appDistDir) {
+            into("CloudStream-Portable")
         }
 
         from(markerFile) {
@@ -858,6 +951,16 @@ val packagePortableZip = registerPortableZipTask(
 )
 val packageReleasePortableZip = registerPortableZipTask(
     taskName = "packageReleasePortableZip",
+    distTaskName = "createReleaseDistributable",
+    distSubdir = "main-release",
+)
+val packagePortableTarGz = registerPortableTarGzTask(
+    taskName = "packagePortableTarGz",
+    distTaskName = "createDistributable",
+    distSubdir = "main",
+)
+val packageReleasePortableTarGz = registerPortableTarGzTask(
+    taskName = "packageReleasePortableTarGz",
     distTaskName = "createReleaseDistributable",
     distSubdir = "main-release",
 )

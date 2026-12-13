@@ -9,7 +9,7 @@ permissions:
   contents: write
 
 jobs:
-  build:
+  build-windows:
     runs-on: windows-latest
 
     steps:
@@ -57,7 +57,6 @@ jobs:
         MAL_SECRET: ${{ secrets.MAL_SECRET }}
         SIMKL_KEY: ${{ secrets.SIMKL_KEY }}
       run: |
-        # Extract version from tag (e.g., v0.1.4 -> 0.1.4)
         VERSION=${GITHUB_REF_NAME#v}
         ./gradlew :desktop-app:createReleaseDistributable :desktop-app:verifyReleaseDistributableSmoke -PrequireMpv=true :desktop-app:packageReleaseMsi :desktop-app:packageReleasePortableZip -PAPP_VERSION=$VERSION --no-daemon --no-build-cache
 
@@ -77,33 +76,114 @@ jobs:
           exit 1
         }
 
-    - name: Generate SHA-256 Checksums
+    - name: Stage Windows Release Assets
       shell: pwsh
       run: |
-        $checksumFile = "desktop-app/build/outputs/checksums.txt"
-        $filesToHash = @()
-        $filesToHash += Get-ChildItem -Path "desktop-app/build/outputs" -Filter "CloudStream-Setup-*.exe" -ErrorAction SilentlyContinue
-        $filesToHash += Get-ChildItem -Path "desktop-app/build/outputs" -Filter "CloudStream-Portable-*.zip" -ErrorAction SilentlyContinue
-        $filesToHash += Get-ChildItem -Path "desktop-app/build/compose/binaries/main-release/msi" -Filter "*.msi" -ErrorAction SilentlyContinue
+        New-Item -ItemType Directory -Force -Path "release-artifacts" | Out-Null
+        Copy-Item "desktop-app/build/outputs/CloudStream-Setup-*.exe" "release-artifacts/" -Force
+        Copy-Item "desktop-app/build/outputs/CloudStream-Portable-*.zip" "release-artifacts/" -Force
+        Copy-Item "desktop-app/build/compose/binaries/main-release/msi/*.msi" "release-artifacts/" -Force
 
-        $lines = @()
-        foreach ($file in $filesToHash) {
-            $hash = (Get-FileHash -Path $file.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
-            $line = "$hash  $($file.Name)"
-            Write-Host $line
-            $lines += $line
-        }
-        $lines | Out-File -FilePath $checksumFile -Encoding ascii
-        Write-Host "Generated checksums.txt with $($lines.Count) entries."
+    - name: Upload Windows Release Assets
+      uses: actions/upload-artifact@v4
+      with:
+        name: release-windows
+        path: release-artifacts/*
+        if-no-files-found: error
+
+  build-linux:
+    runs-on: ubuntu-24.04
+
+    steps:
+    - name: Checkout repository
+      uses: actions/checkout@v4
+      with:
+        submodules: recursive
+        fetch-depth: 0
+
+    - name: Verify Tag is on Release Branch
+      run: |
+        git fetch origin main
+        if ! git branch -r --contains ${{ github.sha }} | grep -q 'origin/main'; then
+          echo "❌ Error: Release tags must be on main branch! Aborting release."
+          exit 1
+        fi
+
+    - name: Set up JDK 21
+      uses: actions/setup-java@v4
+      with:
+        java-version: '21'
+        distribution: 'temurin'
+
+    - name: Setup Gradle
+      uses: gradle/actions/setup-gradle@v3
+
+    - name: Install Linux native build & playback dependencies
+      run: |
+        sudo apt-get update
+        sudo apt-get install -y --no-install-recommends \
+          xvfb libmpv2 libmpv-dev libgtk-3-dev libwebkit2gtk-4.1-dev \
+          libx11-6 libx11-dev libxext6 libxext-dev libxcomposite1 libxcomposite-dev \
+          libxrender1 libxtst6 libxi6 libxkbcommon0 libfreetype6 libfontconfig1 libgl1 \
+          pkg-config gcc g++ dpkg-dev fakeroot binutils
+
+    - name: Validate Linux launcher & native build scripts
+      run: |
+        chmod +x gradlew launch.sh desktop-app/src/main/cpp/build_jni.sh desktop-app/src/main/cpp/linux/build_sandbox.sh
+        bash -n launch.sh desktop-app/src/main/cpp/build_jni.sh desktop-app/src/main/cpp/linux/build_sandbox.sh
+        ./launch.sh deps
+
+    - name: Verify Test Suite
+      run: ./gradlew :common:test :plugin-runtime:test :player-abstraction:test :mihon-ipc:test :mihon-compat:test :mihon-runtime:test :mihon-worker:test :desktop-app:test :desktop-app:buildLinuxSandboxNatives :desktop-app:buildLinuxPlayerBridge --no-daemon
+
+    - name: Build & Smoke-Test Linux Release Packages
+      env:
+        ANILIST_KEY: ${{ secrets.ANILIST_KEY }}
+        ANILIST_SECRET: ${{ secrets.ANILIST_SECRET }}
+        TMDB_KEY: ${{ secrets.TMDB_KEY }}
+        MAL_KEY: ${{ secrets.MAL_KEY }}
+        MAL_SECRET: ${{ secrets.MAL_SECRET }}
+        SIMKL_KEY: ${{ secrets.SIMKL_KEY }}
+      run: |
+        VERSION=${GITHUB_REF_NAME#v}
+        xvfb-run -a -s "-screen 0 1280x800x24" ./gradlew :desktop-app:createReleaseDistributable :desktop-app:verifyReleaseDistributableSmoke -PrequireMpv=true :desktop-app:packageReleaseDeb :desktop-app:packageReleasePortableTarGz -PAPP_VERSION=$VERSION --no-daemon --no-build-cache
+
+    - name: Stage Linux Release Assets
+      run: |
+        mkdir -p release-artifacts
+        cp desktop-app/build/outputs/CloudStream-Portable-*.tar.gz release-artifacts/
+        cp desktop-app/build/compose/binaries/main-release/deb/*.deb release-artifacts/
+
+    - name: Upload Linux Release Assets
+      uses: actions/upload-artifact@v4
+      with:
+        name: release-linux
+        path: release-artifacts/*
+        if-no-files-found: error
+
+  publish:
+    needs: [build-windows, build-linux]
+    runs-on: ubuntu-24.04
+
+    steps:
+    - name: Download All Release Artifacts
+      uses: actions/download-artifact@v4
+      with:
+        path: release-assets
+        merge-multiple: true
+
+    - name: Generate SHA-256 Checksums
+      run: |
+        cd release-assets
+        rm -f checksums.txt
+        sha256sum * > ../checksums.txt
+        mv ../checksums.txt ./checksums.txt
+        cat checksums.txt
 
     - name: Publish Release
       uses: softprops/action-gh-release@v2
       with:
-        files: |
-          desktop-app/build/outputs/CloudStream-Setup-*.exe
-          desktop-app/build/outputs/CloudStream-Portable-*.zip
-          desktop-app/build/compose/binaries/main-release/msi/*.msi
-          desktop-app/build/outputs/checksums.txt
+        files: release-assets/*
         generate_release_notes: true
         prerelease: false
         make_latest: true

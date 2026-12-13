@@ -133,6 +133,25 @@ jobs:
         SIMKL_KEY: ${{ secrets.SIMKL_KEY }}
       run: xvfb-run -a -s "-screen 0 1280x800x24" ./gradlew :desktop-app:run --args="--smoke-test --require-mpv" --no-daemon
 
+    - name: Package & Verify Linux Release Artifacts
+      env:
+        ANILIST_KEY: ${{ secrets.ANILIST_KEY }}
+        ANILIST_SECRET: ${{ secrets.ANILIST_SECRET }}
+        TMDB_KEY: ${{ secrets.TMDB_KEY }}
+        MAL_KEY: ${{ secrets.MAL_KEY }}
+        MAL_SECRET: ${{ secrets.MAL_SECRET }}
+        SIMKL_KEY: ${{ secrets.SIMKL_KEY }}
+      run: |
+        xvfb-run -a -s "-screen 0 1280x800x24" ./gradlew :desktop-app:verifyReleaseDistributableSmoke -PrequireMpv=true :desktop-app:packageReleaseDeb :desktop-app:packageReleasePortableTarGz --no-daemon
+        DEB_FILE=$(find desktop-app/build/compose/binaries/main-release/deb -maxdepth 1 -name '*.deb' | head -n 1)
+        test -n "$DEB_FILE"
+        dpkg-deb -I "$DEB_FILE"
+        dpkg-deb -c "$DEB_FILE" | grep -q 'mihon-worker-libs/'
+        TAR_FILE=$(find desktop-app/build/outputs -maxdepth 1 -name 'CloudStream-Portable-*.tar.gz' | head -n 1)
+        test -n "$TAR_FILE"
+        tar -tzf "$TAR_FILE" | grep -q 'portable.txt'
+        tar -tzf "$TAR_FILE" | grep -q 'mihon-worker-libs/'
+
     - name: Upload Linux Test and Coverage Reports
       if: always()
       uses: actions/upload-artifact@v4
