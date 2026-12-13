@@ -28,8 +28,9 @@ This project builds upon, adapts compatibility layers from, or draws UI/UX archi
 - **Bundled Badge Artwork Pack** (`desktop-app/src/main/resources/badges/LICENSE-FR-BADGES.txt`) — Bundled metadata/rating badge icon themes — *MIT License (`Copyright (c) 2026 farizmohd70`)*.
 - **Bundled UI Fonts** (`desktop-app/src/main/resources/fonts/`) — `DM Sans`, `Inter`, `Manrope`, `Nunito`, `Outfit`, `Plus Jakarta Sans`, `Poppins` (*SIL OFL 1.1*) and `Roboto` (*Apache-2.0*).
 - **`zt64/compose-pipette`** (`https://github.com/zt64/compose-pipette`) — Compose color picker utilities referenced in `android-reference/` — *MIT License*.
-- **mpv (`mpv.io`) & `shinchiro/mpv-winbuild-cmake`** — Hardware-accelerated native playback engine (`libmpv-2.dll`).
-- **Microsoft Edge WebView2 SDK & ANTLR** (`desktop-app/src/main/cpp/webview2/`) — Native WebView2 C++ bridge headers (`Copyright (C) Microsoft Corporation`) and ANTLR runtime notice (`Copyright (c) 2011 The ANTLR Project`, *BSD-3-Clause*).
+- **mpv (`mpv.io`) & `shinchiro/mpv-winbuild-cmake`** — Hardware-accelerated native playback engine (`libmpv-2.dll` on Windows; system `libmpv.so.2` on Linux).
+- **Microsoft Edge WebView2 SDK & ANTLR** (`desktop-app/src/main/cpp/webview2/`) — Native WebView2 C++ overlay bridge headers on Windows (`Copyright (C) Microsoft Corporation`) and ANTLR runtime notice (`Copyright (c) 2011 The ANTLR Project`, *BSD-3-Clause*).
+- **GTK 3, WebKitGTK 4.1 & X11 (`XComposite` / `Xext`)** — System Linux GTK3 host window embedding and composite-redirected WebKitGTK HTML overlay bridge (`desktop-app/src/main/cpp/linux/surface_linux.cpp`).
 - **yt-dlp (`yt-dlp/yt-dlp`) & TorrServer (`YouROK/TorrServer`)** — Optional user-managed companion binaries for trailer/stream resolution and torrent playback.
 - **Public Metadata & Skip-Interval Services:** Optional runtime/user-triggered integrations with TMDB, AniList, Kitsu, MyAnimeList, SIMKL, TVmaze, AniSkip, IntroDB, DiceBear (profile avatar generation), and FlagCDN (language/country flag icons).
 

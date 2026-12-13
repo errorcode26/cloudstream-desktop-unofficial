@@ -19,8 +19,8 @@ There is no separate Contributor License Agreement. All contributions are licens
 
 - **`main`** is the protected release trunk (version tags `v*` on `main` trigger [release builds](.github/workflows/release.yml)).
 - **`dev`** (or feature branches branched from `main`) is used for active development and verification.
-- Pull requests and pushes to `dev`, `main`, or `linux-test` are validated by [GitHub Actions CI](.github/workflows/ci.yml) across **Windows (`windows-latest`)** and **Linux (`ubuntu-24.04`)** with JDK 21 (`ubuntu-24.04` runs on all branches; `windows-latest` runs on `main`/`dev` and manual `workflow_dispatch`).
-- Changes that break existing compilation, Spotless formatting checks, or unit tests will not be merged without clear justification.
+- Pull requests and pushes to `dev` or `main` (plus manual `workflow_dispatch`) are validated by [GitHub Actions CI](.github/workflows/ci.yml) across **Windows (`windows-latest`)** and **Linux (`ubuntu-24.04`)** with JDK 21.
+- Changes that break existing compilation, tracked-asset/privacy verification (`verifyTrackedAssetsAndPrivacy` / `verifyCiWorktreeParity`), or CI tests will not be merged without clear justification.
 
 ---
 
@@ -32,7 +32,7 @@ Before opening a new bug report:
 2. Reproduce the issue on the latest build if possible.
 3. Include in your report:
    - **App version** (shown in Settings)
-   - **Windows version** (e.g., Windows 10/11 build)
+   - **OS & version** (e.g., Windows 10/11 build, or Linux distro + X11/XWayland desktop environment)
    - **Clear reproduction steps**
    - **Expected vs. actual behavior**
    - **Logs**, if available (press **F12** in dev mode to inspect Dev Studio LogCat)
@@ -138,9 +138,9 @@ Or invoke Gradle directly:
 
 ```bat
 .\gradlew.bat :desktop-app:run --args="--dev"
-.\gradlew.bat :common:test :plugin-runtime:test :player-abstraction:test :desktop-app:test --no-daemon
+.\gradlew.bat :common:test :plugin-runtime:test :player-abstraction:test :mihon-ipc:test :mihon-compat:test :mihon-runtime:test :mihon-worker:test :desktop-app:test --no-daemon
 .\gradlew.bat :desktop-app:assemble :desktop-app:verifyTrackedAssetsAndPrivacy --no-daemon
-.\gradlew.bat spotlessCheck --no-daemon
+.\gradlew.bat :desktop-app:verifyCiWorktreeParity --no-daemon
 ```
 
 Packaging targets (used for standalone / installer builds):
@@ -157,10 +157,10 @@ Packaging targets (used for standalone / installer builds):
 ./gradlew :desktop-app:run --args="--smoke-test --require-mpv"
 ```
 
-Native-tagged player tests (require `libmpv-2.dll` on Windows or `libmpv.so.2` on Linux) are excluded by default and can be executed explicitly with:
+Native-tagged player tests (require `libmpv-2.dll` on Windows or `libmpv.so.2` on Linux) and Node DOM player tests can be executed explicitly with:
 
 ```bat
-.\gradlew.bat :desktop-app:nativeTest --no-daemon
+.\gradlew.bat :desktop-app:nativeTest -PrequireMpv=true -PrequireNode=true --no-daemon
 ```
 
 ### 5. Rebuilding the C/C++ Native Bridges
@@ -186,10 +186,13 @@ Module paths are defined in [settings.gradle.kts](settings.gradle.kts):
 
 | Module | Directory | Responsibility |
 | :--- | :--- | :--- |
-| `:desktop-app` | `desktop-app/` | Compose Desktop UI, window shell, metadata/tracker clients, Stremio client, MPV player UI integration |
-| `:plugin-runtime` | `plugin-runtime/` | DEX-to-JVM transpiler (`dex-tools`), ASM static verification/sandboxing, plugin loader, Rhino JS support |
-| `:sandbox` | `plugin-sandbox/` | Isolated AppContainer worker host and plugin test/fetch harnesses |
+| `:desktop-app` | `desktop-app/` | Compose Desktop UI, OS SPI adapters (`os/windows/`, `os/linux/`), native C/C++ bridges & sandboxes (`src/main/cpp/`), Stremio client, trackers, MPV player |
+| `:plugin-runtime` | `engines/cloudstream/plugin-runtime/` | DEX-to-JVM transpiler (`dex-tools`), ASM static verification/sandboxing, plugin loader, Rhino JS support |
+| `:android-stubs` | `engines/cloudstream/android-stubs/` | Lightweight JVM stubs for Android runtime classes expected by `.cs3` extensions |
+| `:mihon-ipc` | `engines/mihon/mihon-ipc/` | Cross-process IPC contracts between the desktop host and Mihon worker |
+| `:mihon-compat` | `engines/mihon/mihon-compat/` | Android/HTTP/JS compatibility shims (`AndroidCompat`) for manga extensions |
+| `:mihon-runtime` | `engines/mihon/mihon-runtime/` | Manga extension loader, runtime bindings, and host invocation adapters |
+| `:mihon-worker` | `engines/mihon/mihon-worker/` | Out-of-process sandboxed Mihon worker entrypoint (`LinuxSandboxGuard`, IPC server) |
 | `:player-abstraction` | `player-abstraction/` | Playback interfaces, stream models, and Ktor local HTTP/subtitle proxy |
-| `:android-stubs` | `android-stubs/` | Lightweight JVM stubs for Android runtime classes expected by `.cs3` extensions |
 | `:common` | `common/` | SQLDelight SQLite persistence (`DesktopDatabase`), settings store, and shared platform utilities |
 | `:library` | `android-reference/library` | Upstream CloudStream core contracts (`MainAPI`, extractors, metaproviders) |

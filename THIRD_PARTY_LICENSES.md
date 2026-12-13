@@ -22,7 +22,7 @@ License details follow each component's upstream repository or Maven artifact PO
 
 | Component | Purpose | License |
 | :--- | :--- | :--- |
-| **[mpv](https://mpv.io/)** (`shinchiro/mpv-winbuild-cmake` Windows build) | Native hardware-accelerated media playback (`libmpv-2.dll`) | GPLv2+ / LGPLv2.1+ (Windows build bundles GPL dependencies under GPLv3) |
+| **[mpv](https://mpv.io/)** (`shinchiro/mpv-winbuild-cmake` Windows build; system `libmpv` on Linux) | Native hardware-accelerated media playback (`libmpv-2.dll` / `libmpv.so.2`) | GPLv2+ / LGPLv2.1+ (Windows build bundles GPL dependencies under GPLv3) |
 | **[Kotlin & kotlinx.coroutines](https://kotlinlang.org/)** | Language runtime & structured concurrency | Apache-2.0 |
 | **[Compose Multiplatform](https://www.jetbrains.com/lp/compose-multiplatform/)** | Desktop UI framework (Skiko / Compose Material3) | Apache-2.0 |
 | **[Haze](https://github.com/chrisbanes/haze)** (`dev.chrisbanes.haze`) | Real-time backdrop frosted glass / blur effects | Apache-2.0 |
@@ -42,7 +42,7 @@ License details follow each component's upstream repository or Maven artifact PO
 | **[cryptography-kotlin](https://github.com/whyoleg/cryptography-kotlin)** | Multiplatform cryptographic primitives used in `:library` | Apache-2.0 |
 | **[Ktor](https://ktor.io/)** (`ktor-server-core`, `ktor-server-netty`) | Embedded local stream/subtitle proxy server | Apache-2.0 |
 | **[SQLDelight](https://github.com/cashapp/sqldelight)** (`sqlite-driver`, `coroutines-extensions`) | Type-safe SQLite database and schema generation | Apache-2.0 |
-| **[JNA](https://github.com/java-native-access/jna)** (`jna`, `jna-platform`) | Native interop for `libmpv` and Win32 APIs | Apache-2.0 / LGPL-2.1+ |
+| **[JNA](https://github.com/java-native-access/jna)** (`jna`, `jna-platform`) | Native interop for `libmpv`, Win32 APIs, and Linux/POSIX host syscalls | Apache-2.0 / LGPL-2.1+ |
 | **[ObjectWeb ASM](https://asm.ow2.io/)** (`asm`, `asm-tree`, `asm-commons`) | Bytecode scanning, remapping & verification | BSD-3-Clause |
 | **[Bouncy Castle](https://www.bouncycastle.org/)** (`bcprov-jdk18on`) | JVM cryptographic provider support | MIT (Bouncy Castle License) |
 | **[Conscrypt](https://github.com/google/conscrypt)** (`conscrypt-openjdk-uber`) | TLS / JSSE security provider | Apache-2.0 |
@@ -55,7 +55,8 @@ License details follow each component's upstream repository or Maven artifact PO
 | **[Clikt](https://github.com/ajalt/clikt)** | CLI argument parsing | Apache-2.0 |
 | **[yt-dlp](https://github.com/yt-dlp/yt-dlp)** & **[TorrServer](https://github.com/YouROK/TorrServer)** | Optional user-managed companion binaries for stream resolution / P2P playback | Unlicense / GPL-3.0 |
 | **[SLF4J](https://www.slf4j.org/)**, **[kotlin-logging](https://github.com/oshai/kotlin-logging)** & **[Logback](https://logback.qos.ch/)** | Runtime logging facades & appenders | MIT / Apache-2.0 / EPL-1.0 / LGPL-2.1 |
-| **[Microsoft Edge WebView2](https://developer.microsoft.com/en-us/microsoft-edge/webview2/) & ANTLR** | Embedded transparent browser overlay (`desktop-app/src/main/cpp/webview2/`) | Microsoft Edge WebView2 SDK Terms / BSD-3-Clause (`ANTLR` notice) |
+| **[Microsoft Edge WebView2](https://developer.microsoft.com/en-us/microsoft-edge/webview2/) & ANTLR** | Embedded transparent browser overlay on Windows (`desktop-app/src/main/cpp/webview2/`) | Microsoft Edge WebView2 SDK Terms / BSD-3-Clause (`ANTLR` notice) |
+| **GTK 3, WebKitGTK 4.1 & X11 (`XComposite` / `Xext`)** | Dynamic Linux player window host and WebKitGTK overlay bridge (`surface_linux.cpp`) | LGPL-2.1+ (`GTK 3`) / LGPL-2.0+ & BSD-2-Clause (`WebKitGTK`) / MIT (`X11`) |
 
 ---
 

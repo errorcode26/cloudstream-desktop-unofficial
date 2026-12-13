@@ -11,7 +11,7 @@ body:
     attributes:
       label: Version & System Info
       description: Paste from Settings -> About -> Diagnostics & Logs -> Copy System Summary, or write your app version and OS.
-      placeholder: e.g. v0.0.0-dev (Alpha), Windows 11 (amd64), Java 21
+      placeholder: e.g. v0.0.0-dev (Alpha), Windows 11 (amd64) or Ubuntu 24.04 X11 (x86_64), Java 21
     validations:
       required: false
   - type: textarea
