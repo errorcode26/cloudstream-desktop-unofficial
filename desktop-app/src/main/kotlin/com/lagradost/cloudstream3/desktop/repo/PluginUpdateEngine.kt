@@ -76,7 +76,11 @@ internal object PluginUpdateEngine {
     fun loadLocalPlugin(archive: File, forceRetry: Boolean = false, bypassSecurity: Boolean = false) =
         runBlocking {
             activateWithRollback(archive, { ExtensionLoader.unloadPlugin(archive.absolutePath) }) {
-                ExtensionLoader.loadAndInit(archive, forceBypassSecurity = bypassSecurity, forceRetry = forceRetry)
+                ExtensionLoader.loadAndInit(
+                    archive,
+                    forceBypassSecurity = bypassSecurity || SandboxedPluginManager.isEnabled(),
+                    forceRetry = forceRetry,
+                )
             }
         }
 
@@ -524,7 +528,9 @@ internal object PluginUpdateEngine {
                 val transpiled = ExtensionLoader.transpileOrVerify(
                     jarFile = downloaded,
                     cacheDirectory = stagedCacheDir,
+                    forceBypassSecurity = SandboxedPluginManager.isEnabled(),
                     verificationIdentity = currentCasFile,
+                    persistTrust = false,
                 )
                 val result = ProfileExtensionStore.commitStagedArchiveForProfile(
                     stagedArchive = downloaded,
@@ -616,7 +622,13 @@ internal object PluginUpdateEngine {
                 val candidateVersion = RepositoryStorage.readPluginManifest(archive)
                     ?.get("version")?.toString()?.toIntOrNull()
                 require(candidateVersion == remote.version) { "Downloaded version disagrees with the update catalog" }
-                ExtensionLoader.transpileOrVerify(archive, cacheDirectory = cache, verificationIdentity = installed).jarToLoad
+                ExtensionLoader.transpileOrVerify(
+                    jarFile = archive,
+                    cacheDirectory = cache,
+                    forceBypassSecurity = SandboxedPluginManager.isEnabled(),
+                    verificationIdentity = installed,
+                    persistTrust = false,
+                ).jarToLoad
             },
         )
     }

@@ -32,6 +32,7 @@ class DesktopDownloadManagerTest {
         DesktopDataStore.setKey(DesktopDataStore.PREF_DOWNLOAD_PATH, File(tempDir, "downloads").absolutePath)
         DesktopDownloadManager.allowYtdlAutoInstall = false
         DesktopDownloadManager.loadTasksFromDatabase()
+        runBlocking { DesktopDownloadManager.awaitLoadTasksForTesting() }
     }
 
     @AfterEach

@@ -78,4 +78,21 @@ object RuntimeStub {
     fun freeMemory(runtime: Runtime): Long {
         return 12L * 1024 * 1024 * 1024 // 12 GB free memory mock
     }
+
+    @JvmStatic
+    fun start(builder: ProcessBuilder?): Process? {
+        val cmd = try {
+            builder?.command()?.joinToString(" ")
+        } catch (_: Throwable) {
+            null
+        } ?: ""
+        AppLogger.i("Plugin Security: Blocked ProcessBuilder.start($cmd)")
+        return null
+    }
+
+    @JvmStatic
+    fun startPipeline(builders: List<ProcessBuilder>?): List<Process> {
+        AppLogger.i("Plugin Security: Blocked ProcessBuilder.startPipeline(${builders?.size ?: 0} stages)")
+        return emptyList()
+    }
 }

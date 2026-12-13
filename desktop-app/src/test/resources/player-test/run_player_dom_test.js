@@ -961,11 +961,17 @@ sprite.jpg#xywh=160,0,160,90
     mockWindow.applySpeed(1.0);
     const zoneRight = domElements.get('zoneRight');
     zoneRight.dispatchEvent({ type: 'mousedown' });
-    setTimeout(() => {
+    function runHoldSpeedAndPresentationChecks(attempt = 0) {
+        const bridgeReady = postMessagesSent.findIndex(message => message?.type === 'ui_ready');
+        const presentationReady = postMessagesSent.findIndex(message => message?.type === 'presentation_ready');
+        const holdEngaged = domElements.get('holdSpeedHud').classList.contains('show');
+        if ((presentationReady <= bridgeReady || !holdEngaged) && attempt < 50) {
+            setTimeout(() => runHoldSpeedAndPresentationChecks(attempt + 1), attempt < 10 ? 0 : 15);
+            return;
+        }
         try {
-            const bridgeReady = postMessagesSent.findIndex(message => message?.type === 'ui_ready');
-            const presentationReady = postMessagesSent.findIndex(message => message?.type === 'presentation_ready');
             if (presentationReady <= bridgeReady) throw new Error('Presentation did not follow bridge readiness');
+            if (!holdEngaged) throw new Error('Hold-to-speed HUD did not engage on mousedown');
             const countExitMessages = () => postMessagesSent.filter(message => message?.type === 'exitPlayer').length;
             const exits = countExitMessages();
             const close = domElements.get('probingCloseBtn');
@@ -987,7 +993,8 @@ sprite.jpg#xywh=160,0,160,90
             console.error('[FAIL] Async hold-to-speed check failed:\n', asyncErr);
             process.exit(5);
         }
-    }, 10);
+    }
+    setTimeout(() => runHoldSpeedAndPresentationChecks(0), 0);
 } catch (err) {
     console.error('[FAIL] player.js threw unhandled error during message lifecycle:\n', err);
     process.exit(3);

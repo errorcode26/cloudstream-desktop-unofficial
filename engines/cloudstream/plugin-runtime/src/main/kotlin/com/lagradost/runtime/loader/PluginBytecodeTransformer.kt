@@ -11,7 +11,7 @@ import java.util.zip.ZipInputStream
 import java.util.zip.ZipOutputStream
 
 object PluginBytecodeTransformer {
-    const val CACHE_VERSION = "4"
+    const val CACHE_VERSION = "5"
 
     private class TransformSession(private val effectiveLoader: ClassLoader) {
         val resolveCache = HashMap<String, Boolean>(64)
@@ -225,6 +225,14 @@ object PluginBytecodeTransformer {
                                                 newOpcode = Opcodes.INVOKESTATIC
                                                 newOwner = "com/lagradost/runtime/loader/stubs/RuntimeStub"
                                                 newDesc = "(Ljava/lang/Runtime;)J"
+                                            } else if (owner == "java/lang/ProcessBuilder" && methodName == "start" && descriptor == "()Ljava/lang/Process;") {
+                                                newOpcode = Opcodes.INVOKESTATIC
+                                                newOwner = "com/lagradost/runtime/loader/stubs/RuntimeStub"
+                                                newDesc = "(Ljava/lang/ProcessBuilder;)Ljava/lang/Process;"
+                                            } else if (owner == "java/lang/ProcessBuilder" && methodName == "startPipeline" && descriptor == "(Ljava/util/List;)Ljava/util/List;") {
+                                                newOpcode = Opcodes.INVOKESTATIC
+                                                newOwner = "com/lagradost/runtime/loader/stubs/RuntimeStub"
+                                                newDesc = "(Ljava/util/List;)Ljava/util/List;"
                                             } else if (owner == "java/lang/System" && (methodName == "exit" || methodName == "loadLibrary" || methodName == "load" || methodName == "setSecurityManager" || methodName == "getProperty" || methodName == "getProperties" || methodName == "getenv")) {
                                                 newOwner = "com/lagradost/runtime/loader/stubs/SystemStub"
                                             } else if (owner == "java/lang/reflect/Method" && methodName == "invoke" && descriptor == "(Ljava/lang/Object;[Ljava/lang/Object;)Ljava/lang/Object;") {

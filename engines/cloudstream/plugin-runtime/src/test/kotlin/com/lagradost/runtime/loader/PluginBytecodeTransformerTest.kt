@@ -118,6 +118,23 @@ class PluginBytecodeTransformerTest {
             visitEnd()
         }
 
+        cw.visitMethod(Opcodes.ACC_PUBLIC, "probeProcessBuilderStart", "()Ljava/lang/Process;", null, null).apply {
+            visitCode()
+            visitTypeInsn(Opcodes.NEW, "java/lang/ProcessBuilder")
+            visitInsn(Opcodes.DUP)
+            visitInsn(Opcodes.ICONST_1)
+            visitTypeInsn(Opcodes.ANEWARRAY, "java/lang/String")
+            visitInsn(Opcodes.DUP)
+            visitInsn(Opcodes.ICONST_0)
+            visitLdcInsn("whoami")
+            visitInsn(Opcodes.AASTORE)
+            visitMethodInsn(Opcodes.INVOKESPECIAL, "java/lang/ProcessBuilder", "<init>", "([Ljava/lang/String;)V", false)
+            visitMethodInsn(Opcodes.INVOKEVIRTUAL, "java/lang/ProcessBuilder", "start", "()Ljava/lang/Process;", false)
+            visitInsn(Opcodes.ARETURN)
+            visitMaxs(6, 1)
+            visitEnd()
+        }
+
         cw.visitMethod(Opcodes.ACC_PUBLIC, "probePath", "(Ljava/lang/String;)Ljava/lang/String;", null, null).apply {
             visitCode()
             visitVarInsn(Opcodes.ALOAD, 1)
@@ -242,6 +259,7 @@ class PluginBytecodeTransformerTest {
             clazz.getMethod("probeExit").invoke(instance)
             assertNull(clazz.getMethod("probeEnv").invoke(instance))
             assertNull(clazz.getMethod("probeExec").invoke(instance))
+            assertNull(clazz.getMethod("probeProcessBuilderStart").invoke(instance))
             assertEquals("", clazz.getMethod("probeUnresolvedAndroid").invoke(instance))
             val ua = clazz.getMethod("probeAndroidUserAgent").invoke(instance) as String
             assertTrue(ua.contains("Mozilla/5.0"))
@@ -300,5 +318,53 @@ class PluginBytecodeTransformerTest {
         val leftoverTmps = tempDir.toFile().listFiles()?.filter { it.name.endsWith(".tmp") } ?: emptyList()
         assertTrue(leftoverTmps.isEmpty(), "Expected no leftover .tmp files, found $leftoverTmps")
         assertTrue(jarFile.exists())
+    }
+
+    @Test
+    fun `transpileOrVerify transforms unwhitelisted class updates without persisting temp trust`() {
+        val cw = ClassWriter(ClassWriter.COMPUTE_MAXS)
+        cw.visit(Opcodes.V17, Opcodes.ACC_PUBLIC, "test/UpdateCandidatePlugin", null, "java/lang/Object", null)
+        cw.visitMethod(Opcodes.ACC_PUBLIC, "run", "()V", null, null).apply {
+            visitCode()
+            visitMethodInsn(Opcodes.INVOKESTATIC, "org/example/custom/NewCompanionHelper", "assist", "()V", false)
+            visitInsn(Opcodes.ICONST_1)
+            visitMethodInsn(Opcodes.INVOKESTATIC, "java/lang/System", "exit", "(I)V", false)
+            visitInsn(Opcodes.RETURN)
+            visitMaxs(1, 1)
+            visitEnd()
+        }
+        cw.visitEnd()
+
+        val manifestJson = """{"pluginClassName":"test.UpdateCandidatePlugin","internalName":"UpdateStubProbe","version":2}"""
+        val stagedJar = tempDir.resolve("update-UpdateStubProbe-123.jar").toFile()
+        val cacheDir = tempDir.resolve("staged-cache").toFile().apply { mkdirs() }
+        writeJar(
+            stagedJar,
+            mapOf(
+                "manifest.json" to manifestJson.toByteArray(Charsets.UTF_8),
+                "test/UpdateCandidatePlugin.class" to cw.toByteArray(),
+            ),
+        )
+
+        val info = PluginDexTranspiler.transpileOrVerify(
+            jarFile = stagedJar,
+            cacheDirectory = cacheDir,
+            forceBypassSecurity = true,
+            persistTrust = false,
+        )
+
+        assertTrue(info.isTrusted)
+        assertTrue(info.jarToLoad.isFile)
+        assertFalse(PluginTrustManager.isTrusted(stagedJar, "UpdateStubProbe", "test.UpdateCandidatePlugin"))
+        ZipFile(info.jarToLoad).use { zip ->
+            val classBytes = zip.getInputStream(zip.getEntry("test/UpdateCandidatePlugin.class")).readBytes()
+            val node = ClassNode()
+            ClassReader(classBytes).accept(node, 0)
+            val owners = node.methods.flatMap { m ->
+                m.instructions.toArray().filterIsInstance<MethodInsnNode>().map { it.owner }
+            }.toSet()
+            assertTrue("com/lagradost/runtime/loader/stubs/SystemStub" in owners)
+            assertFalse("java/lang/System" in owners)
+        }
     }
 }

@@ -14,6 +14,8 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import java.io.File
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
@@ -64,6 +66,11 @@ object DesktopDownloadManager {
 
     private val activeJobs = ConcurrentHashMap<String, Job>()
     private val cancelledTasks = ConcurrentHashMap.newKeySet<String>()
+    private val dbLoadMutex = Mutex()
+    private val cleanupLock = Any()
+
+    @Volatile
+    private var loadTasksJob: Job? = null
 
     private val _tasks = MutableStateFlow<List<DownloadTask>>(emptyList())
     val tasks: StateFlow<List<DownloadTask>> = _tasks.asStateFlow()
@@ -75,9 +82,14 @@ object DesktopDownloadManager {
         loadTasksFromDatabase()
     }
 
+    internal suspend fun awaitLoadTasksForTesting() {
+        loadTasksJob?.join()
+    }
+
     fun loadTasksFromDatabase() {
-        scope.launch {
-            try {
+        loadTasksJob = scope.launch {
+            dbLoadMutex.withLock {
+                try {
                 val dbTasks = DatabaseFactory.database.cloudstreamDBQueries.selectAllDownloads().executeAsList()
                 val list = dbTasks.map { row ->
                     val headers: Map<String, String> = row.headersJson?.let {
@@ -139,8 +151,11 @@ object DesktopDownloadManager {
 
                 // Startup orphan cleanup
                 cleanOrphanedTempFiles()
-            } catch (e: Exception) {
-                AppLogger.e("Failed to load downloads from SQLite: ${e.message}")
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    AppLogger.e("Failed to load downloads from SQLite: ${e.message}")
+                }
             }
         }
     }
@@ -597,7 +612,7 @@ object DesktopDownloadManager {
         }
     }
 
-    fun cleanOrphanedTempFiles(): Long {
+    fun cleanOrphanedTempFiles(): Long = synchronized(cleanupLock) {
         var reclaimedBytes = 0L
         try {
             val liveTaskIds = _tasks.value.filter {
@@ -670,7 +685,7 @@ object DesktopDownloadManager {
         } catch (t: Throwable) {
             AppLogger.w("Failed to clean orphaned temp files: ${t.message}")
         }
-        return reclaimedBytes
+        reclaimedBytes
     }
 
     private val lastDbProgressUpdate = ConcurrentHashMap<String, Long>()

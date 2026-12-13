@@ -110,6 +110,7 @@ object PluginDexTranspiler {
         forceRetry: Boolean = false,
         cacheDirectory: File = runtimeCacheDirectory(jarFile),
         verificationIdentity: File? = null,
+        persistTrust: Boolean = true,
     ): TranspiledPluginInfo {
         if (!jarFile.exists()) {
             throw IllegalArgumentException("Jar file does not exist: ${jarFile.absolutePath}")
@@ -292,7 +293,7 @@ object PluginDexTranspiler {
         val isPluginTrusted = forceBypassSecurity || PluginTrustManager.isTrusted(
             verificationIdentity ?: jarToLoad, finalInternalName, pluginClassName, nameFromManifest,
         )
-        if (forceBypassSecurity) {
+        if (forceBypassSecurity && persistTrust) {
             PluginTrustManager.addTrusted(jarToLoad, finalInternalName, pluginClassName, nameFromManifest)
         }
 

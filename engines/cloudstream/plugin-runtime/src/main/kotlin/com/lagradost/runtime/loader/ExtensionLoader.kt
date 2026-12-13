@@ -205,8 +205,9 @@ object ExtensionLoader {
         forceRetry: Boolean = false,
         cacheDirectory: File = PluginDexTranspiler.runtimeCacheDirectory(jarFile),
         verificationIdentity: File? = null,
+        persistTrust: Boolean = true,
     ): PluginDexTranspiler.TranspiledPluginInfo =
-        PluginDexTranspiler.transpileOrVerify(jarFile, fallbackPluginClassName, forceBypassSecurity, forceRetry, cacheDirectory, verificationIdentity)
+        PluginDexTranspiler.transpileOrVerify(jarFile, fallbackPluginClassName, forceBypassSecurity, forceRetry, cacheDirectory, verificationIdentity, persistTrust)
 
     fun getPluginAliases(
         jarFile: File? = null,
