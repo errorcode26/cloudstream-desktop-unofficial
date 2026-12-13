@@ -433,20 +433,27 @@ tasks.named<org.gradle.language.jvm.tasks.ProcessResources>("processResources") 
     }
 }
 
-fun injectWorkerExecutables(runtimeBinDir: File) {
-    if (!isWindowsHost) return
-    if (!runtimeBinDir.exists()) runtimeBinDir.mkdirs()
-    val javaHome = org.gradle.internal.jvm.Jvm.current().javaHome
-    val srcJavawExe = File(javaHome, "bin/javaw.exe").takeIf { it.exists() }
-        ?: File(javaHome, "bin/java.exe")
-    val dstWorkerExe = File(runtimeBinDir, "CloudStream-Worker.exe")
-    if (srcJavawExe.exists() && (!dstWorkerExe.exists() || dstWorkerExe.length() != srcJavawExe.length())) {
-        srcJavawExe.copyTo(dstWorkerExe, overwrite = true)
+fun copyExecutableIfChanged(src: File, dst: File, executable: Boolean = false) {
+    if (src.isFile && (!dst.isFile || dst.length() != src.length())) {
+        src.copyTo(dst, overwrite = true)
     }
-    val srcJavaExe = File(javaHome, "bin/java.exe")
-    val dstJavaExe = File(runtimeBinDir, "java.exe")
-    if (srcJavaExe.exists() && (!dstJavaExe.exists() || dstJavaExe.length() != srcJavaExe.length())) {
-        srcJavaExe.copyTo(dstJavaExe, overwrite = true)
+    if (executable && dst.isFile) {
+        dst.setExecutable(true, false)
+    }
+}
+
+fun injectWorkerExecutables(runtimeBinDir: File) {
+    val javaHome = org.gradle.internal.jvm.Jvm.current().javaHome
+    if (isWindowsHost) {
+        if (!runtimeBinDir.exists()) runtimeBinDir.mkdirs()
+        val srcJavawExe = File(javaHome, "bin/javaw.exe").takeIf { it.exists() }
+            ?: File(javaHome, "bin/java.exe")
+        copyExecutableIfChanged(srcJavawExe, File(runtimeBinDir, "CloudStream-Worker.exe"))
+        copyExecutableIfChanged(File(javaHome, "bin/java.exe"), File(runtimeBinDir, "java.exe"))
+    } else if (isLinuxHost) {
+        if (!runtimeBinDir.exists()) runtimeBinDir.mkdirs()
+        // Compose createRuntimeImage passes --strip-native-commands, removing bin/java needed by sandbox workers.
+        copyExecutableIfChanged(File(javaHome, "bin/java"), File(runtimeBinDir, "java"), executable = true)
     }
 }
 
@@ -808,9 +815,11 @@ fun registerDistributableSmokeTask(taskName: String, distTaskName: String, distS
                 }
             }
             if (isLinuxHost) {
-                val sandboxLauncher = File(distRoot, "lib/app/resources/bin/cs3-sandbox-launcher")
-                if (!sandboxLauncher.canExecute()) {
-                    throw GradleException("Packaged Linux sandbox launcher is not executable: ${sandboxLauncher.absolutePath}")
+                for (execRel in listOf("bin/CloudStream-Desktop", "lib/runtime/bin/java", "lib/app/resources/bin/cs3-sandbox-launcher")) {
+                    val execFile = File(distRoot, execRel)
+                    if (!execFile.canExecute()) {
+                        throw GradleException("Packaged Linux binary is not executable: ${execFile.absolutePath}")
+                    }
                 }
             }
             val workerLibsDir = File(
