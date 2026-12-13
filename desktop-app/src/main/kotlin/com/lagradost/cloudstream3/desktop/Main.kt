@@ -73,6 +73,7 @@ internal data class SmokeTestOptions(
     val dataDir: String?,
     val timeoutMs: Long,
     val requireMpv: Boolean,
+    val useDefaultDataDir: Boolean = false,
 )
 
 internal fun parseSmokeTestOptions(args: Array<String>): SmokeTestOptions {
@@ -81,6 +82,7 @@ internal fun parseSmokeTestOptions(args: Array<String>): SmokeTestOptions {
     var dataDir: String? = null
     var timeoutMs = 30_000L
     var requireMpv = System.getProperty("cloudstream.requireMpv")?.equals("true", ignoreCase = true) == true
+    var useDefaultDataDir = false
 
     var index = 0
     while (index < args.size) {
@@ -103,11 +105,14 @@ internal fun parseSmokeTestOptions(args: Array<String>): SmokeTestOptions {
             arg.equals("--require-mpv", ignoreCase = true) -> {
                 requireMpv = true
             }
+            arg.equals("--smoke-portable", ignoreCase = true) -> {
+                useDefaultDataDir = true
+            }
         }
         index++
     }
 
-    if (enabled && dataDir == null) {
+    if (enabled && dataDir == null && !useDefaultDataDir) {
         dataDir = System.getProperty("cloudstream.data.dir")?.trim()?.takeIf { it.isNotEmpty() }
             ?: Files.createTempDirectory("cs3-smoke-data-").toFile().absolutePath
     }
@@ -117,6 +122,7 @@ internal fun parseSmokeTestOptions(args: Array<String>): SmokeTestOptions {
         dataDir = dataDir,
         timeoutMs = timeoutMs,
         requireMpv = requireMpv,
+        useDefaultDataDir = useDefaultDataDir,
     )
 }
 

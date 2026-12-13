@@ -157,8 +157,9 @@ jobs:
         test "$(tar -tvzf "$TAR_FILE" | grep -cE '^-rwx.*CloudStream-Portable/lib/app/resources/bin/cs3-sandbox-launcher$')" -eq 1
         PORTABLE_EXTRACT_DIR=$(mktemp -d "${RUNNER_TEMP:-/tmp}/cs3-portable.XXXXXX")
         tar -xzf "$TAR_FILE" -C "$PORTABLE_EXTRACT_DIR"
-        xvfb-run -a -s "-screen 0 1280x800x24" timeout 45s "$PORTABLE_EXTRACT_DIR/CloudStream-Portable/bin/CloudStream-Desktop" --smoke-test --require-mpv
+        HOME="$PORTABLE_EXTRACT_DIR" xvfb-run -a -s "-screen 0 1280x800x24" timeout 45s "$PORTABLE_EXTRACT_DIR/CloudStream-Portable/bin/CloudStream-Desktop" --smoke-test --smoke-portable --require-mpv
         test -d "$PORTABLE_EXTRACT_DIR/CloudStream-Portable/CloudStreamData"
+        test ! -e "$PORTABLE_EXTRACT_DIR/.local/share/CloudStreamDesktop"
 
     - name: Upload Linux Test and Coverage Reports
       if: always()
