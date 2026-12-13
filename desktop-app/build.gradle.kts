@@ -943,13 +943,27 @@ fun registerPortableTarGzTask(taskName: String, distTaskName: String, distSubdir
 
         writePortableMarker(this, markerFile)
 
+        dirPermissions {
+            unix("rwxr-xr-x")
+        }
+
+        // Gradle 9 normalizes Tar file entries to 0644 by default; preserve deterministic 0755/0644 from disk execute bits.
+        val runningOnWindows = isWindowsHost
         from(appDistDir) {
             into("CloudStream-Portable")
+            eachFile {
+                permissions {
+                    unix(if (!runningOnWindows && file.canExecute()) "rwxr-xr-x" else "rw-r--r--")
+                }
+            }
         }
 
         from(markerFile) {
             rename { "portable.txt" }
             into("CloudStream-Portable")
+            filePermissions {
+                unix("rw-r--r--")
+            }
         }
     }
 

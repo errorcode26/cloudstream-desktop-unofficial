@@ -146,11 +146,19 @@ jobs:
         DEB_FILE=$(find desktop-app/build/compose/binaries/main-release/deb -maxdepth 1 -name '*.deb' | head -n 1)
         test -n "$DEB_FILE"
         dpkg-deb -I "$DEB_FILE"
-        dpkg-deb -c "$DEB_FILE" | grep -q 'mihon-worker-libs/'
+        test "$(dpkg-deb -c "$DEB_FILE" | grep -c 'mihon-worker-libs/')" -ge 1
+        test "$(dpkg-deb -c "$DEB_FILE" | grep -c 'lib/runtime/bin/java')" -ge 1
         TAR_FILE=$(find desktop-app/build/outputs -maxdepth 1 -name 'CloudStream-Portable-*.tar.gz' | head -n 1)
         test -n "$TAR_FILE"
-        tar -tzf "$TAR_FILE" | grep -q 'portable.txt'
-        tar -tzf "$TAR_FILE" | grep -q 'mihon-worker-libs/'
+        test "$(tar -tzf "$TAR_FILE" | grep -c 'portable.txt')" -ge 1
+        test "$(tar -tzf "$TAR_FILE" | grep -c 'mihon-worker-libs/')" -ge 1
+        test "$(tar -tvzf "$TAR_FILE" | grep -cE '^-rwx.*CloudStream-Portable/bin/CloudStream-Desktop$')" -eq 1
+        test "$(tar -tvzf "$TAR_FILE" | grep -cE '^-rwx.*CloudStream-Portable/lib/runtime/bin/java$')" -eq 1
+        test "$(tar -tvzf "$TAR_FILE" | grep -cE '^-rwx.*CloudStream-Portable/lib/app/resources/bin/cs3-sandbox-launcher$')" -eq 1
+        PORTABLE_EXTRACT_DIR=$(mktemp -d "${RUNNER_TEMP:-/tmp}/cs3-portable.XXXXXX")
+        tar -xzf "$TAR_FILE" -C "$PORTABLE_EXTRACT_DIR"
+        xvfb-run -a -s "-screen 0 1280x800x24" timeout 45s "$PORTABLE_EXTRACT_DIR/CloudStream-Portable/bin/CloudStream-Desktop" --smoke-test --require-mpv
+        test -d "$PORTABLE_EXTRACT_DIR/CloudStream-Portable/CloudStreamData"
 
     - name: Upload Linux Test and Coverage Reports
       if: always()
