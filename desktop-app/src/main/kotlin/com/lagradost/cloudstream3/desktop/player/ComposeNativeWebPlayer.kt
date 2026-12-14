@@ -100,6 +100,7 @@ internal fun ComposeNativeWebPlayer(
     exhaustionDiagnostics: String? = null,
     reloadKey: Int = 0,
     onRetryPlayback: (() -> Unit)? = null,
+    onNativeOverlayAvailableChanged: ((available: Boolean) -> Unit)? = null,
     parentId: String? = null,
     providerName: String? = null,
     imdbScore: Double? = null,
@@ -164,8 +165,13 @@ internal fun ComposeNativeWebPlayer(
     }
     val sourcePayloadCache = remember(webViewSession) { PlayerSourcePayloadCache() }
     var isUiReady by remember { mutableStateOf(false) }
+    var nativeOverlayUnavailable by remember { mutableStateOf(false) }
     var playbackReady by remember(currentEpisodeId, reloadKey, link?.url) { mutableStateOf(false) }
     var currentHandleValue by remember { mutableStateOf(0L) }
+    val currentOnNativeOverlayAvailableChanged by rememberUpdatedState(onNativeOverlayAvailableChanged)
+    LaunchedEffect(nativeOverlayUnavailable) {
+        currentOnNativeOverlayAvailableChanged?.invoke(!nativeOverlayUnavailable)
+    }
     val globalUiScale by com.lagradost.cloudstream3.desktop.ui.theme.AppearanceConfig.globalUiScale.collectAsState()
     val buttonShapeStyle by com.lagradost.cloudstream3.desktop.ui.theme.AppearanceConfig.buttonShapeStyle.collectAsState()
     val antiSpoilerEnabled by com.lagradost.cloudstream3.desktop.ui.theme.AppearanceConfig.antiSpoilerEnabled.collectAsState()
@@ -506,7 +512,7 @@ internal fun ComposeNativeWebPlayer(
     }
 
     LaunchedEffect(isLoading, isBuffering, loadingStatusText) {
-        if (isUiReady && playerState?.getNativeHandleValue() != null) {
+        if (isUiReady) {
             pushMetadataToWebView()
         }
     }
@@ -658,11 +664,10 @@ internal fun ComposeNativeWebPlayer(
                                             scope.launch(Dispatchers.Main) {
                                                 if (webViewSession.isCurrent()) {
                                                     metadataTransport.close()
-                                                    com.lagradost.common.logging.AppLogger.w("Player:Web", "Player WebView2 process exited")
-                                                    com.lagradost.cloudstream3.desktop.ui.components.AppToastManager.showError(
-                                                        "The player display closed unexpectedly. Open the video again to retry.",
-                                                    )
-                                                    currentOnCloseRequest()
+                                                    val exitMsg = "Player web renderer process terminated unexpectedly."
+                                                    com.lagradost.common.logging.AppLogger.w("Player:Web", exitMsg)
+                                                    nativeOverlayUnavailable = true
+                                                    currentOnPlaybackError(exitMsg)
                                                 }
                                             }
                                         }
@@ -699,9 +704,21 @@ internal fun ComposeNativeWebPlayer(
                 if (!webViewSession.isCurrent()) webViewPage.getAndSet(null)?.delete()
             }
             if (renderWindow == 0L) {
+                val diag = withContext(Dispatchers.IO) {
+                    com.lagradost.cloudstream3.desktop.platform.player.DesktopPlayerNativeHost.current
+                        .inspectRuntimeDiagnostics()
+                }
+                val bridgeErr = com.lagradost.cloudstream3.desktop.platform.player.DesktopPlayerNativeHost.current.overlayBridgeError
+                val detailedError = bridgeErr ?: diag.dependencies
+                    .firstOrNull { !it.isAvailable }
+                    ?.let { "${it.name}: ${it.detail}${it.installHint?.let { h -> " ($h)" }.orEmpty()}" }
+                    ?: "Could not open the player overlay window (${diag.summary})."
+                com.lagradost.common.logging.AppLogger.e("Player:Web", "Native overlay unavailable: $detailedError")
+                nativeOverlayUnavailable = true
                 closeWebView()
-                AppToastManager.showError("Could not open the playback window. Try opening it again.")
-                currentOnCloseRequest()
+                currentOnPresentationReady()
+                currentOnPresentationPainted()
+                currentOnPlaybackError(detailedError)
             }
             renderWindow
         },
@@ -748,11 +765,18 @@ internal fun ComposeNativeWebPlayer(
                 }
             }
 
-            SwingPanel(
-                background = androidx.compose.ui.graphics.Color.Black,
-                factory = { videoCanvas },
-                modifier = Modifier.fillMaxSize(),
-            )
+            if (nativeOverlayUnavailable) {
+                SideEffect {
+                    videoCanvas.isVisible = false
+                    videoCanvas.bounds = java.awt.Rectangle(0, 0, 0, 0)
+                }
+            } else {
+                SwingPanel(
+                    background = androidx.compose.ui.graphics.Color.Black,
+                    factory = { videoCanvas },
+                    modifier = Modifier.fillMaxSize(),
+                )
+            }
         },
     )
 }

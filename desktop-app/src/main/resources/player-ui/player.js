@@ -441,7 +441,7 @@
             const bufferedClamped = Math.min(_probingBufferedSec, targetSec);
             summary = `Buffering playback… (${bufferedClamped.toFixed(1)}s / ${targetSec.toFixed(0)}s)`;
         }
-        const text = probingDetailsExpanded && _probingPacerCurrentText
+        const text = (probingDetailsExpanded || phase === 'exhausted') && _probingPacerCurrentText
             ? probingDetailText(_probingPacerCurrentText) : summary;
         const status = document.getElementById('linkProbingStatus');
         if (status && status.textContent !== text) status.textContent = text;

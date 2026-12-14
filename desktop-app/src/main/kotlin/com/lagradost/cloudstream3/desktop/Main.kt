@@ -131,6 +131,7 @@ internal fun parseSmokeTestOptions(args: Array<String>): SmokeTestOptions {
  */
 fun main(args: Array<String> = emptyArray()) {
     val smokeOptions = parseSmokeTestOptions(args)
+    com.lagradost.cloudstream3.desktop.ui.components.LinuxRuntimeSetupState.isEnabled = !smokeOptions.enabled
     val smokeCompleted = AtomicBoolean(false)
     if (smokeOptions.enabled) {
         smokeOptions.dataDir?.let { System.setProperty("cloudstream.data.dir", it) }

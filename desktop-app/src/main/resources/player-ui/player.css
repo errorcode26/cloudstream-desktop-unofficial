@@ -5515,8 +5515,16 @@
             border: 0;
             pointer-events: none;
         }
+        .link-probing-status-container.is-exhausted {
+            max-width: 620px;
+        }
         .link-probing-status-container.is-exhausted .link-probing-status {
             color: #fca5a5;
+            white-space: normal;
+            overflow: visible;
+            text-overflow: clip;
+            text-align: center;
+            line-height: 1.45;
         }
         @keyframes probingSilkA {
             from { transform: translate3d(0, 0, 0); }

@@ -1,7 +1,10 @@
 package com.lagradost.cloudstream3.desktop.os.linux.player
 
 import com.lagradost.cloudstream3.desktop.platform.player.PlayerNativeHost
+import com.lagradost.cloudstream3.desktop.platform.player.PlayerRuntimeDependency
+import com.lagradost.cloudstream3.desktop.platform.player.PlayerRuntimeDiagnostics
 import com.lagradost.cloudstream3.desktop.platform.player.TrickplayRenderSurface
+import com.lagradost.cloudstream3.desktop.player.MpvLibrary
 import com.lagradost.common.logging.AppLogger
 import java.io.File
 
@@ -43,8 +46,23 @@ internal object LinuxPlayerNativeHost : PlayerNativeHost {
     @Volatile
     private var nativeBridgeLoaded = false
 
+    @Volatile
+    private var lastBridgeError: String? = null
+
+    override val isOverlayBridgeAvailable: Boolean
+        get() = nativeBridgeLoaded
+
+    override val overlayBridgeError: String?
+        get() = lastBridgeError
+
     @JvmStatic
     private external fun nativeInitGtkEarly()
+
+    @JvmStatic
+    private external fun nativeIsGtkReady(): Boolean
+
+    @JvmStatic
+    private external fun nativeGetGtkDiagnostic(): String
 
     @JvmStatic
     private external fun nativeRememberXErrorHandler()
@@ -65,6 +83,8 @@ internal object LinuxPlayerNativeHost : PlayerNativeHost {
         loadNativeLibraries(logStatus = false)
         if (nativeBridgeLoaded) {
             runCatching { nativeInitGtkEarly() }
+        } else {
+            lastBridgeError?.let { AppLogger.e("LinuxPlayerNativeHost", it) }
         }
     }
 
@@ -83,15 +103,86 @@ internal object LinuxPlayerNativeHost : PlayerNativeHost {
                 System.loadLibrary("player_bridge")
             }
             nativeBridgeLoaded = true
+            lastBridgeError = null
             if (logStatus) {
                 AppLogger.i("Successfully loaded player_bridge native library")
             }
         } catch (e: Throwable) {
             nativeBridgeLoaded = false
+            val errMsg = e.message?.takeIf { it.isNotBlank() } ?: e.javaClass.simpleName
+            lastBridgeError = buildString {
+                append("Failed to load player overlay bridge (libplayer_bridge.so): ")
+                append(errMsg)
+                append(" (requires libwebkit2gtk-4.1, GTK 3, libXcomposite)")
+            }
             if (logStatus) {
-                AppLogger.e("LinuxPlayerNativeHost", "Failed to load player_bridge native library: ${e.message}", e)
+                AppLogger.e("LinuxPlayerNativeHost", lastBridgeError!!, e)
             }
         }
+    }
+
+    override fun inspectRuntimeDiagnostics(): PlayerRuntimeDiagnostics {
+        loadNativeLibraries(logStatus = false)
+
+        val mpvAvailable = MpvLibrary.isAvailable
+        val mpvDep = PlayerRuntimeDependency(
+            name = "MPV Engine (libmpv)",
+            isAvailable = mpvAvailable,
+            detail = if (mpvAvailable) {
+                "Loaded (${MpvLibrary.loadedLibraryName ?: "system"})"
+            } else {
+                MpvLibrary.lastLoadError ?: "libmpv.so.2 / libmpv not found"
+            },
+            installHint = if (mpvAvailable) null else {
+                "Ubuntu/Debian: sudo apt install -y libmpv2 | Fedora: sudo dnf install mpv-libs | Arch: sudo pacman -S mpv"
+            },
+        )
+
+        val bridgeDep = PlayerRuntimeDependency(
+            name = "Player UI Overlay Bridge (WebKitGTK / GTK3 / XComposite)",
+            isAvailable = nativeBridgeLoaded,
+            detail = if (nativeBridgeLoaded) {
+                "Loaded libplayer_bridge.so"
+            } else {
+                lastBridgeError ?: "libplayer_bridge.so unavailable"
+            },
+            installHint = if (nativeBridgeLoaded) null else {
+                "Ubuntu/Debian: sudo apt install -y libwebkit2gtk-4.1-0 libgtk-3-0 libxcomposite1 | Fedora: sudo dnf install webkit2gtk4.1 gtk3 libXcomposite | Arch: sudo pacman -S webkit2gtk-4.1 gtk3 libxcomposite"
+            },
+        )
+
+        val displayEnv = System.getenv("DISPLAY")?.takeIf { it.isNotBlank() }
+        val waylandEnv = System.getenv("WAYLAND_DISPLAY")?.takeIf { it.isNotBlank() }
+        val sessionType = System.getenv("XDG_SESSION_TYPE")?.takeIf { it.isNotBlank() }
+        val envDesc = "DISPLAY=${displayEnv ?: "<unset>"}, WAYLAND_DISPLAY=${waylandEnv ?: "<unset>"}, XDG_SESSION_TYPE=${sessionType ?: "<unset>"}"
+
+        val gtkReady = if (nativeBridgeLoaded) {
+            runCatching { nativeIsGtkReady() }.getOrDefault(false)
+        } else {
+            !displayEnv.isNullOrBlank()
+        }
+        val gtkDetail = if (nativeBridgeLoaded) {
+            runCatching { nativeGetGtkDiagnostic() }.getOrElse { envDesc }
+        } else {
+            envDesc
+        }
+        val displayDep = PlayerRuntimeDependency(
+            name = "Display Server / GTK X11 Backend",
+            isAvailable = gtkReady,
+            detail = "$gtkDetail ($envDesc)",
+            installHint = if (gtkReady) null else {
+                "Ensure an X11 or XWayland DISPLAY is active (e.g. XWayland on Wayland desktops or Xvfb in headless environments)."
+            },
+        )
+
+        val deps = listOf(mpvDep, bridgeDep, displayDep)
+        val missingNames = deps.filterNot { it.isAvailable }.joinToString(", ") { it.name }
+        val summary = if (missingNames.isEmpty()) {
+            "Linux player runtime OK ($envDesc, libmpv=${MpvLibrary.loadedLibraryName ?: "ok"})"
+        } else {
+            "Linux player missing dependencies: $missingNames ($envDesc)"
+        }
+        return PlayerRuntimeDiagnostics(summary = summary, dependencies = deps)
     }
 
     override fun onBeforeMpvInit() {

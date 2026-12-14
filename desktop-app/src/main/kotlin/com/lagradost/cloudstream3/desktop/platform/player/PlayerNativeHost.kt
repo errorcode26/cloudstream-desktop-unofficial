@@ -3,11 +3,31 @@ package com.lagradost.cloudstream3.desktop.platform.player
 import com.lagradost.cloudstream3.desktop.platform.PlatformBackendRegistry
 import java.io.Closeable
 
+data class PlayerRuntimeDependency(
+    val name: String,
+    val isAvailable: Boolean,
+    val detail: String,
+    val installHint: String? = null,
+)
+
+data class PlayerRuntimeDiagnostics(
+    val summary: String,
+    val dependencies: List<PlayerRuntimeDependency>,
+) {
+    val hasMissingDependencies: Boolean
+        get() = dependencies.any { !it.isAvailable }
+}
+
 interface TrickplayRenderSurface : Closeable {
     fun configureMpv(setOption: (key: String, value: String) -> Unit)
 }
 
 interface PlayerNativeHost {
+    val isOverlayBridgeAvailable: Boolean
+        get() = true
+    val overlayBridgeError: String?
+        get() = null
+
     fun loadNativeLibraries()
     fun initPlatformEarly() = Unit
     fun onBeforeMpvInit() = Unit
@@ -15,6 +35,8 @@ interface PlayerNativeHost {
     fun onMpvDestroyed() = Unit
     fun hidePlaybackWindow(windowHandle: Long)
     fun createTrickplaySurface(): TrickplayRenderSurface
+    fun inspectRuntimeDiagnostics(): PlayerRuntimeDiagnostics =
+        PlayerRuntimeDiagnostics(summary = "All required playback runtimes available.", dependencies = emptyList())
 }
 
 internal object DefaultPlayerNativeHost : PlayerNativeHost {

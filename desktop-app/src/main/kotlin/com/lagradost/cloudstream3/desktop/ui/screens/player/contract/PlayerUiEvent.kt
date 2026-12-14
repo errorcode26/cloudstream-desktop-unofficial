@@ -15,6 +15,7 @@ sealed interface PlayerUiEvent : UiEvent {
     data class OnSavePosition(val history: com.lagradost.common.storage.WatchHistory) : PlayerUiEvent
     data class OnSelectShader(val shaderName: String) : PlayerUiEvent
     data class OnPlaybackError(val failedUrl: String, val reason: String = "Connection failed") : PlayerUiEvent
+    data class OnSystemPlaybackError(val reason: String) : PlayerUiEvent
     data class OnLinkChange(val url: String) : PlayerUiEvent
     data object OnPlaybackReady : PlayerUiEvent
     data object OnPlaybackFinished : PlayerUiEvent

@@ -127,8 +127,10 @@ class DesktopMpvEngine(
 
         val attempts = PlayerConfig.resolveLinuxGpuInitAttempts()
         var lastInitCode = -1
+        val triedLabels = mutableListOf<String>()
         for ((idx, attempt) in attempts.withIndex()) {
             if (isDestroyed.get()) return null
+            triedLabels += "${attempt.label}(vo=${attempt.vo})"
             val (handle, initCode) = tryCreateAndInitLinuxHandle(lib, canvasWid, width, height, attempt, onPreInit)
             if (handle != null && initCode >= 0) {
                 mpvHandle = handle
@@ -142,7 +144,11 @@ class DesktopMpvEngine(
         }
 
         destroy()
-        onPlaybackError("MPV initialization failed (code $lastInitCode).")
+        val displayEnv = System.getenv("DISPLAY")?.takeIf { it.isNotBlank() } ?: "<unset>"
+        val sessionType = System.getenv("XDG_SESSION_TYPE")?.takeIf { it.isNotBlank() } ?: "<unset>"
+        onPlaybackError(
+            "MPV initialization failed (last code $lastInitCode, tried=${triedLabels.joinToString(", ")}, DISPLAY=$displayEnv, session=$sessionType).",
+        )
         return null
     }
 

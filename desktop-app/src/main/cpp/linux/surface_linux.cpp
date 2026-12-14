@@ -38,11 +38,16 @@ struct OverlayFrame {
     std::vector<uint8_t> pixels;
 };
 
+// Protected by g_fallbackMutex for Cairo painting when libmpv is absent or failed.
+std::mutex g_fallbackMutex;
+OverlayFrame g_fallbackFrame;
+
 std::mutex g_gtkLifecycleMutex;
 std::thread g_gtkThread;
 GMainLoop* g_mainLoop = nullptr;
 bool g_gtkBooted = false;
 bool g_gtkInitOk = false;
+std::string g_gtkInitDiagnostic;
 std::condition_variable g_gtkBootCv;
 
 std::mutex g_uiTaskMutex;
@@ -301,6 +306,22 @@ void ensureGtkThreadRunning() {
         bool ok = gtk_init_check(&argc, &argv) == TRUE;
         if (ok) {
             rememberAppXErrorHandler();
+            GdkDisplay* gd = gdk_display_get_default();
+            const char* backend = (gd && GDK_IS_X11_DISPLAY(gd)) ? "x11" : "other";
+            g_gtkInitDiagnostic = std::string("GTK ready (backend=") + backend + ")";
+        } else {
+            const char* dpyEnv = std::getenv("DISPLAY");
+            const char* waylandEnv = std::getenv("WAYLAND_DISPLAY");
+            const char* xdgSession = std::getenv("XDG_SESSION_TYPE");
+            std::string msg = "gtk_init_check failed (DISPLAY=";
+            msg += (dpyEnv && *dpyEnv) ? dpyEnv : "<unset>";
+            msg += ", WAYLAND_DISPLAY=";
+            msg += (waylandEnv && *waylandEnv) ? waylandEnv : "<unset>";
+            msg += ", XDG_SESSION_TYPE=";
+            msg += (xdgSession && *xdgSession) ? xdgSession : "<unset>";
+            msg += ")";
+            LOG_TO_FILE("[NativeBridge:Linux] " << msg);
+            g_gtkInitDiagnostic = std::move(msg);
         }
         {
             std::lock_guard<std::mutex> bootLk(g_gtkLifecycleMutex);
@@ -446,11 +467,24 @@ void onSnapshotReady(GObject* sourceObject, GAsyncResult* res, gpointer userData
                 frame.stride = stride;
                 frame.pixels.assign(data, data + totalBytes);
                 {
-                    std::lock_guard<std::mutex> lk(g_overlayUploadMutex);
-                    g_pendingOverlay = std::move(frame);
-                    g_hasPendingOverlay = true;
+                    std::lock_guard<std::mutex> fbLk(g_fallbackMutex);
+                    g_fallbackFrame = frame;
                 }
-                g_overlayUploadCv.notify_one();
+                bool hasMpv = false;
+                {
+                    std::lock_guard<std::mutex> mpvLk(g_mpvMutex);
+                    hasMpv = (g_mpvHandle != nullptr);
+                }
+                if (hasMpv) {
+                    {
+                        std::lock_guard<std::mutex> lk(g_overlayUploadMutex);
+                        g_pendingOverlay = std::move(frame);
+                        g_hasPendingOverlay = true;
+                    }
+                    g_overlayUploadCv.notify_one();
+                } else if (g_videoArea) {
+                    gtk_widget_queue_draw(g_videoArea);
+                }
             }
         }
     }
@@ -458,7 +492,7 @@ void onSnapshotReady(GObject* sourceObject, GAsyncResult* res, gpointer userData
 }
 
 void triggerOverlaySnapshotIfNeeded(bool force) {
-    if (g_shuttingDown.load() || !g_webView || !g_webviewReady.load() || !g_mpvHandle) return;
+    if (g_shuttingDown.load() || !g_webView || !g_webviewReady.load()) return;
     if (g_snapshotInFlight.load()) return;
 
     auto nowNs = (uint64_t)std::chrono::duration_cast<std::chrono::nanoseconds>(
@@ -657,6 +691,10 @@ void destroySessionOnGtkThread() {
     }
 
     {
+        std::lock_guard<std::mutex> fbLk(g_fallbackMutex);
+        g_fallbackFrame = OverlayFrame{};
+    }
+    {
         std::lock_guard<std::mutex> lk(g_overlayUploadMutex);
         g_hasPendingOverlay = false;
         g_requestOverlayRemove = true;
@@ -794,6 +832,25 @@ void onMpvSyncStarted() {
         if (g_syncTimerId == 0) {
             g_syncTimerId = g_timeout_add(16, onMpvSyncTick, nullptr);
         }
+        OverlayFrame cached;
+        const uint64_t curGen = g_sessionGen.load();
+        {
+            std::lock_guard<std::mutex> fbLk(g_fallbackMutex);
+            if (g_fallbackFrame.generation == curGen && g_fallbackFrame.width > 0 &&
+                g_fallbackFrame.height > 0 && !g_fallbackFrame.pixels.empty()) {
+                cached = g_fallbackFrame;
+            }
+        }
+        if (!cached.pixels.empty()) {
+            std::lock_guard<std::mutex> lk(g_overlayUploadMutex);
+            g_pendingOverlay = std::move(cached);
+            g_hasPendingOverlay = true;
+        }
+        g_overlayUploadCv.notify_one();
+        if (g_videoArea) {
+            gtk_widget_queue_draw(g_videoArea);
+        }
+        g_lastFrameHash = 0;
         g_overlayDirty = true;
         triggerOverlaySnapshotIfNeeded(true);
     });
@@ -802,13 +859,55 @@ void onMpvSyncStarted() {
 void onMpvSyncStopped() {
     if (!g_gtkBooted || !g_gtkInitOk) return;
     postUiTask([]() {
-        std::lock_guard<std::mutex> lock(g_mpvMutex);
-        if (g_mpvHandle) return;
+        {
+            std::lock_guard<std::mutex> lock(g_mpvMutex);
+            if (g_mpvHandle) return;
+        }
         if (g_syncTimerId != 0) {
             g_source_remove(g_syncTimerId);
             g_syncTimerId = 0;
         }
+        if (g_videoArea) {
+            gtk_widget_queue_draw(g_videoArea);
+        }
+        g_overlayDirty = true;
+        triggerOverlaySnapshotIfNeeded(true);
     });
+}
+
+gboolean onVideoAreaDraw(GtkWidget*, cairo_t* cr, gpointer) {
+    if (!cr) return TRUE;
+    cairo_set_source_rgb(cr, 0.0, 0.0, 0.0);
+    cairo_paint(cr);
+
+    bool hasMpv = false;
+    {
+        std::lock_guard<std::mutex> mpvLk(g_mpvMutex);
+        hasMpv = (g_mpvHandle != nullptr);
+    }
+    if (!hasMpv) {
+        OverlayFrame snap;
+        {
+            std::lock_guard<std::mutex> fbLk(g_fallbackMutex);
+            snap = g_fallbackFrame;
+        }
+        if (snap.width > 0 && snap.height > 0 && !snap.pixels.empty() && snap.stride >= snap.width * 4) {
+            cairo_surface_t* img = cairo_image_surface_create_for_data(
+                snap.pixels.data(),
+                CAIRO_FORMAT_ARGB32,
+                snap.width,
+                snap.height,
+                snap.stride);
+            if (img && cairo_surface_status(img) == CAIRO_STATUS_SUCCESS) {
+                cairo_set_source_surface(cr, img, 0.0, 0.0);
+                cairo_paint(cr);
+            }
+            if (img) {
+                cairo_surface_destroy(img);
+            }
+        }
+    }
+    return TRUE;
 }
 
 extern "C" {
@@ -853,6 +952,8 @@ JNIEXPORT jlong JNICALL Java_com_lagradost_cloudstream3_desktop_player_webview_N
         gtk_window_set_decorated(GTK_WINDOW(g_videoPlug), FALSE);
         gtk_widget_set_app_paintable(g_videoPlug, TRUE);
         g_videoArea = gtk_drawing_area_new();
+        gtk_widget_set_app_paintable(g_videoArea, TRUE);
+        g_signal_connect(g_videoArea, "draw", G_CALLBACK(onVideoAreaDraw), nullptr);
         GdkRGBA black = {0.0, 0.0, 0.0, 1.0};
         G_GNUC_BEGIN_IGNORE_DEPRECATIONS
         gtk_widget_override_background_color(g_videoPlug, GTK_STATE_FLAG_NORMAL, &black);
@@ -902,7 +1003,8 @@ JNIEXPORT jlong JNICALL Java_com_lagradost_cloudstream3_desktop_player_webview_N
         if (dpy && plugXid) {
             XMapRaised(dpy, plugXid);
             XMapSubwindows(dpy, plugXid);
-            XFlush(dpy);
+            // Synchronize X11 mapping before libmpv receives videoXid so vo=x11/egl never sees an unmapped window.
+            XSync(dpy, False);
         }
 
         // Prevent WebKitGTK 2.46+ DMABUF/GL compositing from probing DRI3 on software-GL/X11 hosts.
@@ -949,6 +1051,20 @@ JNIEXPORT jlong JNICALL Java_com_lagradost_cloudstream3_desktop_player_webview_N
             }),
             nullptr);
         g_signal_connect(g_webView, "load-changed", G_CALLBACK(onWebViewLoadChanged), nullptr);
+        g_signal_connect(
+            g_webView,
+            "load-failed",
+            G_CALLBACK(+[](WebKitWebView* view, WebKitLoadEvent, gchar* uri, GError* error, gpointer) -> gboolean {
+                std::string errMsg = error && error->message ? error->message : "unknown";
+                LOG_TO_FILE("[NativeBridge:Linux] WEBKIT_LOAD_FAILED uri="
+                            << (uri ? uri : "<null>")
+                            << " err=" << errMsg);
+                if (!g_shuttingDown.load() && view == g_webView && g_acceptUiTasks.load()) {
+                    dispatchPlayerEventUtf8("{\"type\":\"player_renderer_exited\",\"value\":\"load_failed\"}");
+                }
+                return FALSE;
+            }),
+            nullptr);
         g_signal_connect(g_webView, "web-process-terminated", G_CALLBACK(onWebProcessTerminated), nullptr);
 
         g_overlayWindow = gtk_window_new(GTK_WINDOW_POPUP);
@@ -1222,6 +1338,22 @@ JNIEXPORT void JNICALL Java_com_lagradost_cloudstream3_desktop_os_linux_player_L
     JNIEnv*, jobject)
 {
     ensureGtkThreadRunning();
+}
+
+JNIEXPORT jboolean JNICALL Java_com_lagradost_cloudstream3_desktop_os_linux_player_LinuxPlayerNativeHost_nativeIsGtkReady(
+    JNIEnv*, jobject)
+{
+    ensureGtkThreadRunning();
+    return (g_gtkBooted && g_gtkInitOk) ? JNI_TRUE : JNI_FALSE;
+}
+
+JNIEXPORT jstring JNICALL Java_com_lagradost_cloudstream3_desktop_os_linux_player_LinuxPlayerNativeHost_nativeGetGtkDiagnostic(
+    JNIEnv* env, jobject)
+{
+    ensureGtkThreadRunning();
+    std::lock_guard<std::mutex> lk(g_gtkLifecycleMutex);
+    std::string msg = g_gtkInitDiagnostic.empty() ? "GTK initialization failed" : g_gtkInitDiagnostic;
+    return env->NewStringUTF(msg.c_str());
 }
 
 JNIEXPORT void JNICALL Java_com_lagradost_cloudstream3_desktop_os_linux_player_LinuxPlayerNativeHost_nativeRememberXErrorHandler(

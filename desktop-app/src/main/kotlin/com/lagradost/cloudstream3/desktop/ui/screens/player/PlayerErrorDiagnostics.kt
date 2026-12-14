@@ -42,18 +42,34 @@ object PlayerErrorDiagnostics {
             r.contains("device removed") ||
             r.contains("dxgi") ||
             r.contains("encrypted") ||
-            r.contains("corrupt stream")
+            r.contains("corrupt stream") ||
+            r.contains("mpv library") ||
+            r.contains("libmpv") ||
+            r.contains("mpv initialization failed") ||
+            r.contains("player overlay") ||
+            r.contains("libplayer_bridge") ||
+            r.contains("libwebkit2gtk") ||
+            r.contains("webkitgtk") ||
+            r.contains("gtk_init") ||
+            r.contains("native bridge") ||
+            r.contains("unsupported or unreadable stream format")
     }
 
     fun sanitizePlaybackErrorReason(reason: String): String {
         return when {
+            reason.contains("mpv library", ignoreCase = true) || reason.contains("libmpv", ignoreCase = true) -> "Missing MPV Library"
+            reason.contains("mpv initialization", ignoreCase = true) -> "MPV Video Output Failed"
+            reason.contains("player overlay", ignoreCase = true) ||
+                reason.contains("libplayer_bridge", ignoreCase = true) ||
+                reason.contains("webkitgtk", ignoreCase = true) ||
+                reason.contains("gtk_init", ignoreCase = true) -> "Player Overlay Bridge Failed"
             reason.contains("403", ignoreCase = true) -> "403 Forbidden"
             reason.contains("404", ignoreCase = true) -> "404 Not Found"
             reason.contains("timed out", ignoreCase = true) || reason.contains("timeout", ignoreCase = true) -> "Connection Timed Out"
             reason.contains("refused", ignoreCase = true) -> "Connection Refused"
             reason.contains("encrypted", ignoreCase = true) || reason.contains("cenc", ignoreCase = true) || reason.contains("drm", ignoreCase = true) -> "Encrypted Stream (DRM)"
             reason.contains("device reset", ignoreCase = true) || reason.contains("dxgi", ignoreCase = true) -> "Hardware Decoder Error"
-            reason.isNotBlank() -> reason.take(30)
+            reason.isNotBlank() -> reason.take(40)
             else -> "Playback Error"
         }
     }
@@ -65,6 +81,7 @@ object PlayerErrorDiagnostics {
         reason: String,
         links: List<ExtractorLink>,
         failedLinks: Map<String, String>,
+        runtimeSummary: String? = null,
     ): String {
         val totalCandidates = links.size
         return buildString {
@@ -73,6 +90,9 @@ object PlayerErrorDiagnostics {
             appendLine("Provider: $providerName")
             appendLine("Total Sources Discovered: $totalCandidates")
             appendLine("Terminal Reason: $reason")
+            if (!runtimeSummary.isNullOrBlank()) {
+                appendLine("Runtime Environment: $runtimeSummary")
+            }
             appendLine("Failed Candidates Breakdown:")
             links.forEachIndexed { i, link ->
                 val failure = failedLinks[link.url] ?: "Skipped"

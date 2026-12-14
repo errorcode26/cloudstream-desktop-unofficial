@@ -17,6 +17,9 @@ class PlayerErrorDiagnosticsTest {
         assertTrue(PlayerErrorDiagnostics.isFatalPlaybackError("Demuxer failed to parse header"))
         assertTrue(PlayerErrorDiagnostics.isFatalPlaybackError("Encrypted stream (CENC/DRM)"))
         assertTrue(PlayerErrorDiagnostics.isFatalPlaybackError("dxgi device removed"))
+        assertTrue(PlayerErrorDiagnostics.isFatalPlaybackError("MPV library (libmpv.so.2) not found"))
+        assertTrue(PlayerErrorDiagnostics.isFatalPlaybackError("MPV initialization failed (last code -4)"))
+        assertTrue(PlayerErrorDiagnostics.isFatalPlaybackError("Failed to load player overlay bridge (libplayer_bridge.so)"))
 
         assertFalse(PlayerErrorDiagnostics.isFatalPlaybackError("Packet jitter detected"))
         assertFalse(PlayerErrorDiagnostics.isFatalPlaybackError("Buffer underrun, seeking forward"))
@@ -30,6 +33,9 @@ class PlayerErrorDiagnosticsTest {
         assertEquals("Connection Refused", PlayerErrorDiagnostics.sanitizePlaybackErrorReason("Connection refused by peer"))
         assertEquals("Encrypted Stream (DRM)", PlayerErrorDiagnostics.sanitizePlaybackErrorReason("DRM key required"))
         assertEquals("Hardware Decoder Error", PlayerErrorDiagnostics.sanitizePlaybackErrorReason("dxgi device reset"))
+        assertEquals("Missing MPV Library", PlayerErrorDiagnostics.sanitizePlaybackErrorReason("MPV library (libmpv.so.2) not found"))
+        assertEquals("MPV Video Output Failed", PlayerErrorDiagnostics.sanitizePlaybackErrorReason("MPV initialization failed (code -4)"))
+        assertEquals("Player Overlay Bridge Failed", PlayerErrorDiagnostics.sanitizePlaybackErrorReason("Failed to load libplayer_bridge.so"))
     }
 
     @Test
@@ -51,12 +57,14 @@ class PlayerErrorDiagnosticsTest {
             reason = "All candidates failed",
             links = listOf(link),
             failedLinks = failed,
+            runtimeSummary = "DISPLAY=:1, libmpv=missing",
         )
 
         assertTrue(report.contains("=== Playback Diagnostics Report ==="))
         assertTrue(report.contains("Title: Test Show E1"))
         assertTrue(report.contains("Provider: TestProvider"))
         assertTrue(report.contains("Total Sources Discovered: 1"))
+        assertTrue(report.contains("Runtime Environment: DISPLAY=:1, libmpv=missing"))
         assertTrue(report.contains("1080p Stream (1080p, host: example.com) -> 404 Not Found"))
     }
 }

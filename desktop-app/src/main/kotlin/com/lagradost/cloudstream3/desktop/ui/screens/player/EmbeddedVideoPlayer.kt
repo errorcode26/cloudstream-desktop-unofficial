@@ -102,6 +102,7 @@ internal fun EmbeddedVideoPlayer(
     val fullscreenController = LocalFullscreenController.current
 
     val playerState = viewModel.playerState
+    var nativeOverlayAvailable by remember(uiState.engineReloadNonce) { mutableStateOf(true) }
 
     Column(
         modifier = modifier
@@ -300,6 +301,9 @@ internal fun EmbeddedVideoPlayer(
                     onRetryPlayback = {
                         viewModel.onEvent(PlayerUiEvent.OnRetryPlayback)
                     },
+                    onNativeOverlayAvailableChanged = { available ->
+                        nativeOverlayAvailable = available
+                    },
                     onLinkChange = { targetUrl ->
                         viewModel.onEvent(PlayerUiEvent.OnLinkChange(targetUrl))
                     },
@@ -340,6 +344,8 @@ internal fun EmbeddedVideoPlayer(
                         val failedUrl = uiState.activeLink?.url
                         if (failedUrl != null) {
                             viewModel.onEvent(PlayerUiEvent.OnPlaybackError(failedUrl, reason = err))
+                        } else {
+                            viewModel.onEvent(PlayerUiEvent.OnSystemPlaybackError(reason = err))
                         }
                     },
                     onFullscreenToggle = {
@@ -353,7 +359,7 @@ internal fun EmbeddedVideoPlayer(
                 }
             }
 
-            if (exhaustedPhase != null) {
+            if (exhaustedPhase != null && !nativeOverlayAvailable) {
                 CloudstreamAlertDialog(
                     show = true,
                     onDismissRequest = { /* Require explicit Exit Player or Retry click so accidental scrim clicks don't close before reading */ },
@@ -367,7 +373,7 @@ internal fun EmbeddedVideoPlayer(
                     text = {
                         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             Text(
-                                text = "All stream sources failed or could not be loaded.",
+                                text = "Playback could not start.",
                                 style = MaterialTheme.typography.bodyMedium,
                             )
                             if (exhaustedPhase.reason.isNotBlank()) {
@@ -376,6 +382,16 @@ internal fun EmbeddedVideoPlayer(
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.error,
                                 )
+                            }
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                DesktopTextButton(
+                                    onClick = {
+                                        com.lagradost.cloudstream3.desktop.utils.ExternalLinkHandler.copyToClipboard(exhaustedPhase.diagnostics)
+                                        com.lagradost.cloudstream3.desktop.ui.components.AppToastManager.showSuccess("Diagnostics copied to clipboard.")
+                                    },
+                                ) {
+                                    Text("Copy Diagnostics")
+                                }
                             }
                         }
                     },

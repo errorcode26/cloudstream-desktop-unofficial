@@ -336,6 +336,7 @@ class EmbeddedPlayerViewModel(
             is PlayerUiEvent.OnSavePosition -> savePosition(event.history)
             is PlayerUiEvent.OnSelectShader -> selectShader(event.shaderName)
             is PlayerUiEvent.OnPlaybackError -> handlePlaybackError(event.failedUrl, event.reason)
+            is PlayerUiEvent.OnSystemPlaybackError -> handleSystemPlaybackError(event.reason)
             is PlayerUiEvent.OnLinkChange -> handleLinkChange(event.url)
             is PlayerUiEvent.OnPlaybackReady -> handlePlaybackReady()
             is PlayerUiEvent.OnPlaybackFinished -> handlePlaybackFinished()
@@ -637,6 +638,80 @@ class EmbeddedPlayerViewModel(
         scraper.preScrapeNextEpisode(nextEp, state.launchData)
     }
 
+    private fun enterExhaustedFailureState(
+        reason: String,
+        failedLinksMap: Map<String, String>,
+    ) {
+        val currentState = uiState.value
+        val links = currentState.nextEpisodeLinks.ifEmpty { currentState.launchData?.links ?: emptyList() }
+        val showName = currentState.launchData?.history?.showName ?: "Media"
+        val epNum = currentState.launchData?.history?.episode?.let { "E$it" } ?: ""
+        val providerName = currentState.launchData?.loadResponse?.apiName ?: currentState.launchData?.history?.apiName ?: "Provider"
+        val totalCandidates = links.size
+        val runtimeSummary = buildRuntimeDiagnosticSummary()
+        val diagReport = PlayerErrorDiagnostics.buildDiagnosticsReport(
+            showName = showName,
+            epNum = epNum,
+            providerName = providerName,
+            reason = reason,
+            links = links,
+            failedLinks = failedLinksMap,
+            runtimeSummary = runtimeSummary,
+        )
+        val reasonHeader = if (totalCandidates > 0) {
+            "All $totalCandidates sources failed ($reason)"
+        } else {
+            reason
+        }
+        updatePhase(
+            PlayerPhase.Exhausted(
+                reason = reasonHeader,
+                failedLinks = failedLinksMap,
+                diagnostics = diagReport,
+            ),
+            failedLinksMap,
+        )
+        if (playerState.positionMs.value <= 0L) {
+            saveJob?.cancel()
+        }
+    }
+
+    private fun buildRuntimeDiagnosticSummary(): String? {
+        if (com.lagradost.common.platform.PlatformPaths.currentOS != com.lagradost.common.platform.PlatformPaths.OS.LINUX) {
+            return null
+        }
+        val parts = mutableListOf<String>()
+        val display = System.getenv("DISPLAY")?.takeIf { it.isNotBlank() } ?: "<unset>"
+        val wayland = System.getenv("WAYLAND_DISPLAY")?.takeIf { it.isNotBlank() } ?: "<unset>"
+        val session = System.getenv("XDG_SESSION_TYPE")?.takeIf { it.isNotBlank() } ?: "<unset>"
+        parts += "DISPLAY=$display, WAYLAND_DISPLAY=$wayland, XDG_SESSION_TYPE=$session"
+        com.lagradost.cloudstream3.desktop.player.MpvLibrary.lastLoadError?.let {
+            parts += "libmpv=$it"
+        }
+        com.lagradost.cloudstream3.desktop.platform.player.DesktopPlayerNativeHost.current.overlayBridgeError?.let {
+            parts += "overlayBridge=$it"
+        }
+        return parts.joinToString(" | ")
+    }
+
+    private fun handleSystemPlaybackError(reason: String) {
+        val currentUrl = uiState.value.activeLink?.url
+        if (!currentUrl.isNullOrBlank()) {
+            handlePlaybackError(currentUrl, reason)
+            return
+        }
+        AppLogger.e("EmbeddedPlayerViewModel", "System playback failure before source selection: $reason")
+        completionGuard.markError()
+        val currentState = uiState.value
+        val links = currentState.nextEpisodeLinks.ifEmpty { currentState.launchData?.links ?: emptyList() }
+        val failedMap = if (links.isEmpty()) {
+            currentState.failedLinks
+        } else {
+            currentState.failedLinks + links.associate { it.url to reason }
+        }
+        enterExhaustedFailureState(reason, failedMap)
+    }
+
     private fun handlePlaybackError(failedUrl: String, reason: String) {
         val currentState = uiState.value
         val currentPhase = currentState.phase
@@ -711,29 +786,7 @@ class EmbeddedPlayerViewModel(
             updatePhase(PlayerPhase.Scraping, newFailed)
         } else {
             AppLogger.e("EmbeddedPlayerViewModel", "All sources exhausted ($reason). Entering in-player diagnostic failure state.")
-            val showName = currentState.launchData?.history?.showName ?: "Media"
-            val epNum = currentState.launchData?.history?.episode?.let { "E$it" } ?: ""
-            val providerName = currentState.launchData?.loadResponse?.apiName ?: currentState.launchData?.history?.apiName ?: "Provider"
-            val totalCandidates = links.size
-            val diagReport = PlayerErrorDiagnostics.buildDiagnosticsReport(
-                showName = showName,
-                epNum = epNum,
-                providerName = providerName,
-                reason = reason,
-                links = links,
-                failedLinks = newFailed,
-            )
-            updatePhase(
-                PlayerPhase.Exhausted(
-                    reason = "All $totalCandidates sources failed ($reason)",
-                    failedLinks = newFailed,
-                    diagnostics = diagReport,
-                ),
-                newFailed,
-            )
-            if (playerState.positionMs.value <= 0L) {
-                saveJob?.cancel()
-            }
+            enterExhaustedFailureState(reason, newFailed)
         }
     }
 

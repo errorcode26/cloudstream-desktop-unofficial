@@ -593,7 +593,7 @@ fun BaseMpvPlayer(
                 if (engine.isHandleValid()) return
                 val mpvExe = MpvLibrary.findLibraryFile()
                 if (mpvExe == null && !MpvLibrary.isAvailable) {
-                    currentOnPlaybackError("MPV library not found.")
+                    currentOnPlaybackError(MpvLibrary.probeFailureDetails())
                     return
                 }
                 if (mpvExe != null) {
@@ -617,7 +617,10 @@ fun BaseMpvPlayer(
                         onPostInitialize?.invoke(h)
                     },
                 )
-                if (handle == null) return
+                if (handle == null) {
+                    AppLogger.e("BaseMpvPlayer", "MPV initialization returned null handle")
+                    return
+                }
 
                 playerState?.attachEngine(engine)
                 isEngineReady = true

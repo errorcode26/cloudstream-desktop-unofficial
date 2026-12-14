@@ -188,6 +188,7 @@ internal class MpvEventLoop(
             var playbackStartedAt = 0L
             var hasFiredFinished = false
             var lastStreamErrorReason: String? = null
+            var reportedFatalLogError = false
             var prematureEofSinceMs = 0L
 
             fun refreshCoordinatesFromMpv() {
@@ -307,6 +308,7 @@ internal class MpvEventLoop(
                             6 -> { // MPV_EVENT_START_FILE
                                 AppLogger.i("DesktopMpvEngine", "Starting new media stream (MPV_EVENT_START_FILE)")
                                 lastStreamErrorReason = null
+                                reportedFatalLogError = false
                                 hasStartedCurrentFile = true
                                 waitingForTimePosReset = false
                                 hasEverPlayed = false
@@ -343,7 +345,10 @@ internal class MpvEventLoop(
                                             else -> "Stream playback error (code ${endFile.error})"
                                         }
                                         AppLogger.e("DesktopMpvEngine", "Stream error: $errDesc")
-                                        onPlaybackError(errDesc)
+                                        if (!reportedFatalLogError) {
+                                            reportedFatalLogError = true
+                                            onPlaybackError(errDesc)
+                                        }
                                     } else if (endFile.reason == 0) { // MPV_END_FILE_REASON_EOF
                                         if (isLive) {
                                             try {
@@ -416,6 +421,16 @@ internal class MpvEventLoop(
                                             lower.contains("cabac_init_idc overflow") || (lower.contains("slice type") && lower.contains("too large")) -> {
                                                 lastStreamErrorReason = "Encrypted Stream Bitstream Error"
                                             }
+                                        }
+                                        if (!hasEverPlayed && !reportedFatalLogError &&
+                                            level in listOf("error", "fatal") &&
+                                            (prefix == "lavf" || prefix.startsWith("ffmpeg")) &&
+                                            lower.contains("fatal error")
+                                        ) {
+                                            reportedFatalLogError = true
+                                            val fatalReason = lastStreamErrorReason ?: "Unsupported or unreadable stream format"
+                                            AppLogger.e("DesktopMpvEngine", "Immediate fatal demux error: $fatalReason")
+                                            onPlaybackError(fatalReason)
                                         }
                                     }
                                 }

@@ -374,4 +374,14 @@ class PlayerViewModelTest {
         vm.onEvent(PlayerUiEvent.OnCancelScraping)
         assertEquals(PlayerPhase.Idle, vm.uiState.value.phase)
     }
+
+    @Test
+    fun testPlayerViewModel_OnSystemPlaybackError_EntersExhaustedWithoutActiveLink() {
+        val vm = EmbeddedPlayerViewModel()
+        vm.onEvent(PlayerUiEvent.OnSystemPlaybackError("MPV library (libmpv.so.2) not found"))
+        val phase = vm.uiState.value.phase
+        assertTrue(phase is PlayerPhase.Exhausted)
+        assertTrue(phase.reason.contains("MPV library (libmpv.so.2) not found"))
+        assertTrue(phase.diagnostics.contains("Terminal Reason: MPV library (libmpv.so.2) not found"))
+    }
 }
