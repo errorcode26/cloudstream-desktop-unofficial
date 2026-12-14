@@ -122,6 +122,40 @@ class NativePlayerAndBridgeSmokeTest {
             NativePlayerBridge.executeScript("window.chrome && window.chrome.webview && window.chrome.webview.postMessage(JSON.stringify({type:'ui_ready'}));")
             assertTrue(readyLatch.await(5, TimeUnit.SECONDS), "Timed out waiting for WebKitGTK shim ui_ready message")
             assertNull(rendererFailure.get(), "WebKitGTK renderer failed unexpectedly: ${rendererFailure.get()}")
+
+            if (MpvLibrary.isAvailable) {
+                val prevDataDir = System.getProperty("cloudstream.data.dir")
+                val tempDataDir = java.nio.file.Files.createTempDirectory("cs3_linux_mpv_bridge_").toFile()
+                System.setProperty("cloudstream.data.dir", tempDataDir.absolutePath)
+                val mpvError = java.util.concurrent.atomic.AtomicReference<String?>(null)
+                val engine = DesktopMpvEngine(
+                    scope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.IO),
+                    onPlaybackError = { mpvError.set(it) },
+                )
+                try {
+                    val handle = engine.createAndInitialize(videoXid, 320, 180)
+                    assertNotNull(
+                        handle,
+                        "DesktopMpvEngine failed on realized Linux X11 videoXid: ${mpvError.get() ?: nativeHost.overlayBridgeError}",
+                    )
+                    NativePlayerBridge.startMpvSync(com.sun.jna.Pointer.nativeValue(handle!!))
+                    Thread.sleep(300)
+                    assertNull(
+                        nativeHost.overlayBridgeError,
+                        "Unexpected overlay diagnostic with active libmpv handle: ${nativeHost.overlayBridgeError}",
+                    )
+                } finally {
+                    val destroyLatch = CountDownLatch(1)
+                    engine.destroy { destroyLatch.countDown() }
+                    destroyLatch.await(4, TimeUnit.SECONDS)
+                    if (prevDataDir != null) {
+                        System.setProperty("cloudstream.data.dir", prevDataDir)
+                    } else {
+                        System.clearProperty("cloudstream.data.dir")
+                    }
+                    tempDataDir.deleteRecursively()
+                }
+            }
         } finally {
             if (videoXid != 0L) {
                 val closeLatch = CountDownLatch(1)
