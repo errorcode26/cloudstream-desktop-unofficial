@@ -34,8 +34,10 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.ColorMatrix
 import androidx.compose.ui.graphics.FilterQuality
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asComposeRenderEffect
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.toComposeImageBitmap
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
@@ -80,6 +82,7 @@ import java.net.URI
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.awt.Window
+import javax.imageio.ImageIO
 import javax.swing.RootPaneContainer
 
 private fun artworkModel(uri: String): Any =
@@ -194,6 +197,7 @@ internal fun BoxScope.PlayerHandoffOverlay(
     preparing: Boolean,
     playerVisible: Boolean,
     playerZoom: Float = 1f,
+    bakedBackdropState: HandoffBackdropState = HandoffBackdropState.Fallback,
     returnCoverDrawn: CompletableDeferred<Unit>? = null,
     showNativeReturnCover: Boolean = false,
     onEntranceFinished: () -> Unit = {},
@@ -229,12 +233,13 @@ internal fun BoxScope.PlayerHandoffOverlay(
             value = HandoffLogo.Missing
         }
     }
-    val backdropState by key(backdropCandidates) {
+    val needsFallbackBackdrop = bakedBackdropState is HandoffBackdropState.Fallback && backdropCandidates.isNotEmpty()
+    val backdropState by key(backdropCandidates, needsFallbackBackdrop) {
         produceState<HandoffBackdrop>(
-            if (backdropCandidates.isEmpty()) HandoffBackdrop.None else HandoffBackdrop.Loading,
+            if (needsFallbackBackdrop) HandoffBackdrop.Loading else HandoffBackdrop.None,
             imageLoader,
         ) {
-            if (backdropCandidates.isEmpty()) {
+            if (!needsFallbackBackdrop) {
                 value = HandoffBackdrop.None
                 return@produceState
             }
@@ -251,6 +256,7 @@ internal fun BoxScope.PlayerHandoffOverlay(
             value = HandoffBackdrop.None
         }
     }
+    val currentBakedBackdrop by rememberUpdatedState((bakedBackdropState as? HandoffBackdropState.Baked)?.backdrop)
     val currentBackdrop by rememberUpdatedState((backdropState as? HandoffBackdrop.Ready)?.image)
     val currentLogo by rememberUpdatedState((brand as? HandoffLogo.Ready)?.image)
     LaunchedEffect(recordReturnArtwork, returnCoverDrawn) {
@@ -271,6 +277,7 @@ internal fun BoxScope.PlayerHandoffOverlay(
                         height = height,
                         title = artwork.title,
                         backdropImage = currentBackdrop,
+                        bakedBackdropImage = currentBakedBackdrop?.awtImage,
                         logoImage = currentLogo,
                         density = density.density,
                         fontScale = density.fontScale,
@@ -282,7 +289,9 @@ internal fun BoxScope.PlayerHandoffOverlay(
             returnCoverDrawn.complete(Unit)
         }
     }
-    val artworkSettled = brand != HandoffLogo.Loading && backdropState != HandoffBackdrop.Loading
+    val artworkSettled = brand != HandoffLogo.Loading &&
+        bakedBackdropState != HandoffBackdropState.Loading &&
+        backdropState != HandoffBackdrop.Loading
     LaunchedEffect(artwork, preparing, playerVisible, artworkSettled, returnCoverDrawn) {
         when {
             playerVisible || returnCoverDrawn != null -> opacity.snapTo(1f)
@@ -317,93 +326,103 @@ internal fun BoxScope.PlayerHandoffOverlay(
         val viewportPxW = with(density) { maxWidth.toPx() }
         val viewportPxH = with(density) { maxHeight.toPx() }
 
-        Box(
-            Modifier.fillMaxSize().drawBehind {
-                val center = Offset(size.width * 0.5f, size.height * 0.45f)
-                val radius = hypot(size.width * 0.5f, size.height * 0.55f).coerceAtLeast(1f)
-                drawRect(
-                    brush = Brush.radialGradient(
-                        0.0f to Color(0xFF242424),
-                        0.65f to Color(0xFF101010),
-                        1.0f to Color(0xFF080808),
-                        center = center,
-                        radius = radius,
-                    ),
-                )
-            },
-        )
-        val readyBackdrop = backdropState as? HandoffBackdrop.Ready
-        if (readyBackdrop != null) {
-            val backdropPainter = remember(readyBackdrop.image, context) {
-                readyBackdrop.image.asPainter(context, FilterQuality.High)
-            }
-            val isPosterBlur = isPosterBlurForViewport(
-                imageWidth = readyBackdrop.image.width.toFloat(),
-                imageHeight = readyBackdrop.image.height.toFloat(),
-                viewportWidthPx = viewportPxW,
-                viewportHeightPx = viewportPxH,
-                density = density.density,
-                playerZoom = playerZoom,
-            )
-            val posterBrightnessFilter = remember(isPosterBlur) {
-                if (isPosterBlur) {
-                    ColorFilter.colorMatrix(ColorMatrix().apply { setToScale(0.8f, 0.8f, 0.8f, 1f) })
-                } else {
-                    null
-                }
-            }
-            val blurSigmaPx = handoffBackdropBlurSigmaPx(
-                isPosterBlur = isPosterBlur,
-                density = density.density,
-                playerZoom = playerZoom,
-            )
-            val backdropBlurEffect = remember(blurSigmaPx) {
-                if (blurSigmaPx > 0f) {
-                    ImageFilter.makeBlur(
-                        blurSigmaPx,
-                        blurSigmaPx,
-                        org.jetbrains.skia.FilterTileMode.CLAMP,
-                    ).asComposeRenderEffect()
-                } else {
-                    null
-                }
-            }
+        val readyBaked = (bakedBackdropState as? HandoffBackdropState.Baked)?.backdrop
+        if (readyBaked != null) {
             Image(
-                painter = backdropPainter,
+                bitmap = readyBaked.composeBitmap,
                 contentDescription = null,
                 contentScale = ContentScale.Crop,
-                colorFilter = posterBrightnessFilter,
-                modifier = Modifier
-                    .fillMaxSize()
-                    .scale(if (isPosterBlur) 1.18f else 1.08f)
-                    .graphicsLayer {
-                        renderEffect = backdropBlurEffect
-                        clip = true
-                    },
+                modifier = Modifier.fillMaxSize(),
             )
-            // Match #linkProbingGradient in player.css: linear scrim under a radial center-spotlight vignette.
+        } else {
             Box(
                 Modifier.fillMaxSize().drawBehind {
-                    drawRect(
-                        brush = Brush.verticalGradient(
-                            0.0f to Color.Black.copy(alpha = 0.35f),
-                            0.40f to Color.Black.copy(alpha = 0.20f),
-                            1.0f to Color.Black.copy(alpha = 0.60f),
-                        ),
-                    )
                     val center = Offset(size.width * 0.5f, size.height * 0.45f)
                     val radius = hypot(size.width * 0.5f, size.height * 0.55f).coerceAtLeast(1f)
                     drawRect(
                         brush = Brush.radialGradient(
-                            0.0f to Color.Black.copy(alpha = 0.15f),
-                            0.65f to Color.Black.copy(alpha = 0.50f),
-                            1.0f to Color.Black.copy(alpha = 0.78f),
+                            0.0f to Color(0xFF242424),
+                            0.65f to Color(0xFF101010),
+                            1.0f to Color(0xFF080808),
                             center = center,
                             radius = radius,
                         ),
                     )
                 },
             )
+            val readyBackdrop = backdropState as? HandoffBackdrop.Ready
+            if (readyBackdrop != null) {
+                val backdropPainter = remember(readyBackdrop.image, context) {
+                    readyBackdrop.image.asPainter(context, FilterQuality.High)
+                }
+                val isPosterBlur = isPosterBlurForViewport(
+                    imageWidth = readyBackdrop.image.width.toFloat(),
+                    imageHeight = readyBackdrop.image.height.toFloat(),
+                    viewportWidthPx = viewportPxW,
+                    viewportHeightPx = viewportPxH,
+                    density = density.density,
+                    playerZoom = playerZoom,
+                )
+                val posterBrightnessFilter = remember(isPosterBlur) {
+                    if (isPosterBlur) {
+                        ColorFilter.colorMatrix(ColorMatrix().apply { setToScale(0.8f, 0.8f, 0.8f, 1f) })
+                    } else {
+                        null
+                    }
+                }
+                val blurSigmaPx = handoffBackdropBlurSigmaPx(
+                    isPosterBlur = isPosterBlur,
+                    density = density.density,
+                    playerZoom = playerZoom,
+                )
+                val backdropBlurEffect = remember(blurSigmaPx) {
+                    if (blurSigmaPx > 0f) {
+                        ImageFilter.makeBlur(
+                            blurSigmaPx,
+                            blurSigmaPx,
+                            org.jetbrains.skia.FilterTileMode.CLAMP,
+                        ).asComposeRenderEffect()
+                    } else {
+                        null
+                    }
+                }
+                Image(
+                    painter = backdropPainter,
+                    contentDescription = null,
+                    contentScale = ContentScale.Crop,
+                    colorFilter = posterBrightnessFilter,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .scale(if (isPosterBlur) 1.18f else 1.08f)
+                        .graphicsLayer {
+                            renderEffect = backdropBlurEffect
+                            clip = true
+                        },
+                )
+                // Match #linkProbingGradient in player.css: linear scrim under a radial center-spotlight vignette.
+                Box(
+                    Modifier.fillMaxSize().drawBehind {
+                        drawRect(
+                            brush = Brush.verticalGradient(
+                                0.0f to Color.Black.copy(alpha = 0.35f),
+                                0.40f to Color.Black.copy(alpha = 0.20f),
+                                1.0f to Color.Black.copy(alpha = 0.60f),
+                            ),
+                        )
+                        val center = Offset(size.width * 0.5f, size.height * 0.45f)
+                        val radius = hypot(size.width * 0.5f, size.height * 0.55f).coerceAtLeast(1f)
+                        drawRect(
+                            brush = Brush.radialGradient(
+                                0.0f to Color.Black.copy(alpha = 0.15f),
+                                0.65f to Color.Black.copy(alpha = 0.50f),
+                                1.0f to Color.Black.copy(alpha = 0.78f),
+                                center = center,
+                                radius = radius,
+                            ),
+                        )
+                    },
+                )
+            }
         }
         // Match #linkProbingOverlay { padding: 0 24px }, #linkProbingContent { max-width: 680px }, and .probing-title-slot in player.css.
         val logoWidth = (maxWidth - 48.dp * playerZoom).coerceIn(0.dp, 380.dp * playerZoom)
@@ -486,11 +505,170 @@ private fun coil3.Image.toAwtBufferedImage(): BufferedImage? = runCatching {
     }
 }.getOrNull()
 
+internal data class BakedHandoffBackdrop(
+    val awtImage: BufferedImage,
+    val composeBitmap: ImageBitmap,
+    val file: File,
+    val fileUri: String,
+)
+
+internal sealed interface HandoffBackdropState {
+    data object Loading : HandoffBackdropState
+    data class Baked(val backdrop: BakedHandoffBackdrop) : HandoffBackdropState
+    data object Fallback : HandoffBackdropState
+}
+
+internal suspend fun bakeHandoffBackdrop(
+    context: coil3.PlatformContext,
+    imageLoader: ImageLoader,
+    backdropCandidates: List<String>,
+    widthPx: Int,
+    heightPx: Int,
+    density: Float,
+    playerZoom: Float,
+): BakedHandoffBackdrop? {
+    val w = widthPx.takeIf { it > 0 } ?: 1280
+    val h = heightPx.takeIf { it > 0 } ?: 720
+    val ordered = backdropCandidates.sortedBy { if (it.startsWith("file:/")) 0 else 1 }
+    var rawBackdrop: BufferedImage? = null
+    for (uri in ordered) {
+        val request = ImageRequest.Builder(context).data(artworkModel(uri))
+            .size(Size.ORIGINAL).scale(Scale.FIT).crossfade(false).build()
+        val result = withTimeoutOrNull(if (uri.startsWith("file:/")) 450 else 900) { imageLoader.execute(request) }
+        if (result is SuccessResult) {
+            rawBackdrop = result.image.toAwtBufferedImage()
+            if (rawBackdrop != null) break
+        }
+    }
+    val awtImage = withContext(Dispatchers.Default) {
+        renderBakedBackdropImage(
+            width = w,
+            height = h,
+            rawBackdrop = rawBackdrop,
+            density = density,
+            playerZoom = playerZoom,
+        )
+    }
+    val composeBitmap = awtImage.toComposeImageBitmap()
+    val file = withContext(Dispatchers.IO) {
+        val directory = File(System.getProperty("java.io.tmpdir"), "CloudStreamWebView2")
+        directory.mkdirs()
+        File.createTempFile("cloudstream_handoff_", ".png", directory).also { outFile ->
+            try {
+                outFile.deleteOnExit()
+                ImageIO.write(awtImage, "png", outFile)
+            } catch (t: Throwable) {
+                outFile.delete()
+                throw t
+            }
+        }
+    }
+    return BakedHandoffBackdrop(
+        awtImage = awtImage,
+        composeBitmap = composeBitmap,
+        file = file,
+        fileUri = file.toPath().toUri().toString(),
+    )
+}
+
+internal fun renderBakedBackdropImage(
+    width: Int,
+    height: Int,
+    rawBackdrop: BufferedImage?,
+    density: Float,
+    playerZoom: Float,
+): BufferedImage {
+    val w = width.coerceAtLeast(1)
+    val h = height.coerceAtLeast(1)
+    val baseBufferScale = min(1f, 960f / w.toFloat())
+    val bgW = (w * baseBufferScale).roundToInt().coerceAtLeast(1)
+    val bgH = (h * baseBufferScale).roundToInt().coerceAtLeast(1)
+    val bgBuffer = BufferedImage(bgW, bgH, BufferedImage.TYPE_INT_RGB)
+    val bgG = bgBuffer.createGraphics()
+    try {
+        bgG.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON)
+        bgG.setRenderingHint(RenderingHints.KEY_INTERPOLATION, RenderingHints.VALUE_INTERPOLATION_BILINEAR)
+
+        val bgCenterX = bgW * 0.5f
+        val bgCenterY = bgH * 0.45f
+        val bgRadius = hypot(bgW * 0.5f, bgH * 0.55f).coerceAtLeast(1f)
+        bgG.paint = RadialGradientPaint(
+            Point2D.Float(bgCenterX, bgCenterY),
+            bgRadius,
+            floatArrayOf(0.0f, 0.65f, 1.0f),
+            arrayOf(java.awt.Color(0x24, 0x24, 0x24), java.awt.Color(0x10, 0x10, 0x10), java.awt.Color(0x08, 0x08, 0x08)),
+        )
+        bgG.fillRect(0, 0, bgW, bgH)
+
+        if (rawBackdrop != null) {
+            val isPosterBlur = isPosterBlurForViewport(
+                imageWidth = rawBackdrop.width.toFloat(),
+                imageHeight = rawBackdrop.height.toFloat(),
+                viewportWidthPx = w.toFloat(),
+                viewportHeightPx = h.toFloat(),
+                density = density,
+                playerZoom = playerZoom,
+            )
+            val sigma = handoffBackdropBlurSigmaPx(isPosterBlur, density, playerZoom)
+            val zoom = if (isPosterBlur) 1.18f else 1.08f
+            val cropScale = max(bgW.toFloat() / rawBackdrop.width, bgH.toFloat() / rawBackdrop.height) * zoom
+            val drawW = (rawBackdrop.width * cropScale).roundToInt().coerceAtLeast(1)
+            val drawH = (rawBackdrop.height * cropScale).roundToInt().coerceAtLeast(1)
+            val drawX = (bgW - drawW) / 2
+            val drawY = (bgH - drawH) / 2
+
+            val blurSource = BufferedImage(bgW, bgH, BufferedImage.TYPE_INT_RGB)
+            val sg = blurSource.createGraphics()
+            try {
+                sg.setRenderingHint(RenderingHints.KEY_INTERPOLATION, RenderingHints.VALUE_INTERPOLATION_BILINEAR)
+                sg.drawImage(rawBackdrop, drawX, drawY, drawW, drawH, null)
+            } finally {
+                sg.dispose()
+            }
+            val blurRadius = (sigma * baseBufferScale).roundToInt().coerceIn(0, 48)
+            if (blurRadius > 0) {
+                boxBlurInPlace(blurSource, blurRadius)
+            }
+            if (isPosterBlur) {
+                scaleBrightnessInPlace(blurSource, 0.8f)
+            }
+            bgG.drawImage(blurSource, 0, 0, bgW, bgH, null)
+
+            bgG.paint = LinearGradientPaint(
+                0f, 0f, 0f, bgH.toFloat(),
+                floatArrayOf(0.0f, 0.40f, 1.0f),
+                arrayOf(
+                    java.awt.Color(0, 0, 0, (0.35f * 255f).roundToInt()),
+                    java.awt.Color(0, 0, 0, (0.20f * 255f).roundToInt()),
+                    java.awt.Color(0, 0, 0, (0.60f * 255f).roundToInt()),
+                ),
+            )
+            bgG.fillRect(0, 0, bgW, bgH)
+            bgG.paint = RadialGradientPaint(
+                Point2D.Float(bgCenterX, bgCenterY),
+                bgRadius,
+                floatArrayOf(0.0f, 0.65f, 1.0f),
+                arrayOf(
+                    java.awt.Color(0, 0, 0, (0.15f * 255f).roundToInt()),
+                    java.awt.Color(0, 0, 0, (0.50f * 255f).roundToInt()),
+                    java.awt.Color(0, 0, 0, (0.78f * 255f).roundToInt()),
+                ),
+                MultipleGradientPaint.CycleMethod.NO_CYCLE,
+            )
+            bgG.fillRect(0, 0, bgW, bgH)
+        }
+    } finally {
+        bgG.dispose()
+    }
+    return bgBuffer
+}
+
 internal fun renderHandoffShieldImage(
     width: Int,
     height: Int,
     title: String,
     backdropImage: coil3.Image?,
+    bakedBackdropImage: BufferedImage? = null,
     logoImage: coil3.Image?,
     density: Float,
     fontScale: Float,
@@ -505,89 +683,14 @@ internal fun renderHandoffShieldImage(
         g.setRenderingHint(RenderingHints.KEY_INTERPOLATION, RenderingHints.VALUE_INTERPOLATION_BILINEAR)
         g.setRenderingHint(RenderingHints.KEY_TEXT_ANTIALIASING, RenderingHints.VALUE_TEXT_ANTIALIAS_ON)
 
-        val baseBufferScale = min(1f, 640f / w.toFloat())
-        val bgW = (w * baseBufferScale).roundToInt().coerceAtLeast(1)
-        val bgH = (h * baseBufferScale).roundToInt().coerceAtLeast(1)
-        val bgBuffer = BufferedImage(bgW, bgH, BufferedImage.TYPE_INT_RGB)
-        val bgG = bgBuffer.createGraphics()
-        try {
-            bgG.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON)
-            bgG.setRenderingHint(RenderingHints.KEY_INTERPOLATION, RenderingHints.VALUE_INTERPOLATION_BILINEAR)
-
-            val bgCenterX = bgW * 0.5f
-            val bgCenterY = bgH * 0.45f
-            val bgRadius = hypot(bgW * 0.5f, bgH * 0.55f).coerceAtLeast(1f)
-            bgG.paint = RadialGradientPaint(
-                Point2D.Float(bgCenterX, bgCenterY),
-                bgRadius,
-                floatArrayOf(0.0f, 0.65f, 1.0f),
-                arrayOf(java.awt.Color(0x24, 0x24, 0x24), java.awt.Color(0x10, 0x10, 0x10), java.awt.Color(0x08, 0x08, 0x08)),
-            )
-            bgG.fillRect(0, 0, bgW, bgH)
-
-            val rawBackdrop = backdropImage?.toAwtBufferedImage()
-            if (rawBackdrop != null) {
-                val isPosterBlur = isPosterBlurForViewport(
-                    imageWidth = rawBackdrop.width.toFloat(),
-                    imageHeight = rawBackdrop.height.toFloat(),
-                    viewportWidthPx = w.toFloat(),
-                    viewportHeightPx = h.toFloat(),
-                    density = density,
-                    playerZoom = playerZoom,
-                )
-                val sigma = handoffBackdropBlurSigmaPx(isPosterBlur, density, playerZoom)
-                val zoom = if (isPosterBlur) 1.18f else 1.08f
-                val cropScale = max(bgW.toFloat() / rawBackdrop.width, bgH.toFloat() / rawBackdrop.height) * zoom
-                val drawW = (rawBackdrop.width * cropScale).roundToInt().coerceAtLeast(1)
-                val drawH = (rawBackdrop.height * cropScale).roundToInt().coerceAtLeast(1)
-                val drawX = (bgW - drawW) / 2
-                val drawY = (bgH - drawH) / 2
-
-                val blurSource = BufferedImage(bgW, bgH, BufferedImage.TYPE_INT_RGB)
-                val sg = blurSource.createGraphics()
-                try {
-                    sg.setRenderingHint(RenderingHints.KEY_INTERPOLATION, RenderingHints.VALUE_INTERPOLATION_BILINEAR)
-                    sg.drawImage(rawBackdrop, drawX, drawY, drawW, drawH, null)
-                    if (isPosterBlur) {
-                        sg.color = java.awt.Color(0, 0, 0, (0.20f * 255f).roundToInt())
-                        sg.fillRect(0, 0, bgW, bgH)
-                    }
-                } finally {
-                    sg.dispose()
-                }
-                val blurRadius = (sigma * baseBufferScale * 1.22f).roundToInt().coerceIn(0, 28)
-                if (blurRadius > 0) {
-                    boxBlurInPlace(blurSource, blurRadius)
-                }
-                bgG.drawImage(blurSource, 0, 0, bgW, bgH, null)
-
-                bgG.paint = LinearGradientPaint(
-                    0f, 0f, 0f, bgH.toFloat(),
-                    floatArrayOf(0.0f, 0.40f, 1.0f),
-                    arrayOf(
-                        java.awt.Color(0, 0, 0, (0.35f * 255f).roundToInt()),
-                        java.awt.Color(0, 0, 0, (0.20f * 255f).roundToInt()),
-                        java.awt.Color(0, 0, 0, (0.60f * 255f).roundToInt()),
-                    ),
-                )
-                bgG.fillRect(0, 0, bgW, bgH)
-                bgG.paint = RadialGradientPaint(
-                    Point2D.Float(bgCenterX, bgCenterY),
-                    bgRadius,
-                    floatArrayOf(0.0f, 0.65f, 1.0f),
-                    arrayOf(
-                        java.awt.Color(0, 0, 0, (0.15f * 255f).roundToInt()),
-                        java.awt.Color(0, 0, 0, (0.50f * 255f).roundToInt()),
-                        java.awt.Color(0, 0, 0, (0.78f * 255f).roundToInt()),
-                    ),
-                    MultipleGradientPaint.CycleMethod.NO_CYCLE,
-                )
-                bgG.fillRect(0, 0, bgW, bgH)
-            }
-        } finally {
-            bgG.dispose()
-        }
-        g.drawImage(bgBuffer, 0, 0, w, h, null)
+        val bgBuffer = bakedBackdropImage ?: renderBakedBackdropImage(
+            width = w,
+            height = h,
+            rawBackdrop = backdropImage?.toAwtBufferedImage(),
+            density = density,
+            playerZoom = playerZoom,
+        )
+        drawCoverImage(g, bgBuffer, w, h)
 
         val effectiveZoom = playerZoom * density
         val maxLogoW = (w - 48f * effectiveZoom).coerceIn(0f, 380f * effectiveZoom)
@@ -652,7 +755,7 @@ private fun boxBlurInPlace(image: BufferedImage, radius: Int) {
     val tmp = IntArray(w * h)
     image.getRGB(0, 0, w, h, src, 0, w)
     val div = radius * 2 + 1
-    repeat(2) {
+    repeat(3) {
         for (y in 0 until h) {
             val rowOff = y * w
             var sr = 0; var sg = 0; var sb = 0
@@ -694,4 +797,30 @@ private fun boxBlurInPlace(image: BufferedImage, radius: Int) {
         }
     }
     image.setRGB(0, 0, w, h, src, 0, w)
+}
+
+private fun scaleBrightnessInPlace(image: BufferedImage, factor: Float) {
+    val w = image.width
+    val h = image.height
+    if (w <= 0 || h <= 0) return
+    val pixels = IntArray(w * h)
+    image.getRGB(0, 0, w, h, pixels, 0, w)
+    for (idx in pixels.indices) {
+        val p = pixels[idx]
+        val r = (((p ushr 16) and 0xFF) * factor).roundToInt().coerceIn(0, 255)
+        val g = (((p ushr 8) and 0xFF) * factor).roundToInt().coerceIn(0, 255)
+        val b = ((p and 0xFF) * factor).roundToInt().coerceIn(0, 255)
+        pixels[idx] = (0xFF shl 24) or (r shl 16) or (g shl 8) or b
+    }
+    image.setRGB(0, 0, w, h, pixels, 0, w)
+}
+
+private fun drawCoverImage(g: Graphics2D, image: BufferedImage, targetW: Int, targetH: Int) {
+    if (image.width <= 0 || image.height <= 0 || targetW <= 0 || targetH <= 0) return
+    val scale = max(targetW.toFloat() / image.width, targetH.toFloat() / image.height)
+    val drawW = (image.width * scale).roundToInt().coerceAtLeast(1)
+    val drawH = (image.height * scale).roundToInt().coerceAtLeast(1)
+    val drawX = (targetW - drawW) / 2
+    val drawY = (targetH - drawH) / 2
+    g.drawImage(image, drawX, drawY, drawW, drawH, null)
 }

@@ -130,6 +130,14 @@ function getOrCreateElement(id, tag = 'div') {
         },
         removeChild: (child) => child,
         remove: () => {},
+        replaceWith: (next) => {
+            if (next && next.id) {
+                declaredIds.add(next.id);
+                domElements.set(next.id, next);
+            }
+        },
+        after: () => {},
+        animate: () => ({ finished: Promise.resolve() }),
         querySelector: () => null,
         querySelectorAll: () => [],
         getBoundingClientRect: () => ({ left: 0, top: 0, right: 1920, bottom: 1080, width: 1920, height: 1080 }),
@@ -954,6 +962,65 @@ sprite.jpg#xywh=160,0,160,90
         throw new Error('Probing subtitle did not hide when no active episode exists');
     }
 
+    mockWindow.Image = function MockImage() {
+        const imgEl = getOrCreateElement('', 'img');
+        imgEl.naturalWidth = 960;
+        imgEl.naturalHeight = 540;
+        imgEl.decode = () => (imgEl.src && imgEl.src.includes('broken'))
+            ? Promise.reject(new Error('decode failed'))
+            : Promise.resolve();
+        return imgEl;
+    };
+
+    async function runBakedBackdropChecks() {
+        deliverMessage({
+            type: 'metadata_update',
+            value: {
+                title: 'Baked Series - S01E01',
+                isProbing: true,
+                probingArtwork: {
+                    showKey: 'baked-show',
+                    title: 'Baked Series',
+                    bakedBackdropUri: 'file:///tmp/baked_handoff.png',
+                    backdropCandidates: ['https://cdn.example.invalid/remote.jpg'],
+                    logoCandidates: []
+                },
+                links: [{ index: 0, name: '1080p', quality: 1080, url: 'http://cdn.example.invalid/b1.mkv' }],
+                episodes: [{ id: 'b-ep1', title: 'Episode 1', season: 1, episode: 1, isActive: true }]
+            }
+        });
+        await new Promise(resolve => setTimeout(resolve, 10));
+        const bakedBackdropEl = domElements.get('linkProbingBackdrop');
+        const probingOverlayEl = domElements.get('linkProbingOverlay');
+        if (!bakedBackdropEl.classList.contains('is-baked') || !bakedBackdropEl.classList.contains('loaded') ||
+            bakedBackdropEl.classList.contains('poster-blur') || !probingOverlayEl.classList.contains('has-baked-backdrop')) {
+            throw new Error('Baked probing artwork did not apply is-baked / has-baked-backdrop cleanly');
+        }
+
+        // Switching to another show/session without bakedBackdropUri reverts to normal CSS blur path
+        deliverMessage({
+            type: 'metadata_update',
+            value: {
+                title: 'Unbaked Series - S01E01',
+                isProbing: true,
+                probingArtwork: {
+                    showKey: 'unbaked-show',
+                    title: 'Unbaked Series',
+                    backdropCandidates: ['https://cdn.example.invalid/poster.jpg'],
+                    logoCandidates: []
+                },
+                links: [{ index: 0, name: '1080p', quality: 1080, url: 'http://cdn.example.invalid/u1.mkv' }],
+                episodes: [{ id: 'u-ep1', title: 'Episode 1', season: 1, episode: 1, isActive: true }]
+            }
+        });
+        await new Promise(resolve => setTimeout(resolve, 10));
+        const unbakedBackdropEl = domElements.get('linkProbingBackdrop');
+        if (unbakedBackdropEl.classList.contains('is-baked') || !unbakedBackdropEl.classList.contains('poster-blur') ||
+            probingOverlayEl.classList.contains('has-baked-backdrop')) {
+            throw new Error('Unbaked fallback did not clear is-baked and apply poster-blur');
+        }
+    }
+
     // ── Regression Test: Hold-to-Speed preserves 1.0x instead of shifting to 1.25x ──
     deliverMessage({ type: 'state_update', positionMs: 60000, durationMs: 1440000, isPlaying: true, isLoading: false });
     const speedSlider = domElements.get('speedSlider');
@@ -961,7 +1028,7 @@ sprite.jpg#xywh=160,0,160,90
     mockWindow.applySpeed(1.0);
     const zoneRight = domElements.get('zoneRight');
     zoneRight.dispatchEvent({ type: 'mousedown' });
-    function runHoldSpeedAndPresentationChecks(attempt = 0) {
+    async function runHoldSpeedAndPresentationChecks(attempt = 0) {
         const bridgeReady = postMessagesSent.findIndex(message => message?.type === 'ui_ready');
         const presentationReady = postMessagesSent.findIndex(message => message?.type === 'presentation_ready');
         const holdEngaged = domElements.get('holdSpeedHud').classList.contains('show');
@@ -974,11 +1041,11 @@ sprite.jpg#xywh=160,0,160,90
             if (!holdEngaged) throw new Error('Hold-to-speed HUD did not engage on mousedown');
             const countExitMessages = () => postMessagesSent.filter(message => message?.type === 'exitPlayer').length;
             const exits = countExitMessages();
-            const close = domElements.get('probingCloseBtn');
-            close.click();
-            close.click();
+            const backBtn = domElements.get('probingTopBackBtn');
+            backBtn.click();
+            backBtn.click();
             if (!mockWindow.document.body.classList.contains('player-presentation-returning') || countExitMessages() !== exits) {
-                throw new Error('Close switched away before the matching artwork appeared');
+                throw new Error('Back button switched away before the matching artwork appeared');
             }
             domElements.get('linkProbingOverlay').dispatchEvent({ type: 'transitionend', propertyName: 'opacity' });
             if (countExitMessages() !== exits + 1) throw new Error('The return animation did not dispatch one exit');
@@ -987,6 +1054,7 @@ sprite.jpg#xywh=160,0,160,90
                 console.error('[FAIL] Hold-to-speed corrupted speed from 1.0x to ' + mockWindow.currentSpeed);
                 process.exit(4);
             }
+            await runBakedBackdropChecks();
             console.log('[SUCCESS] All inbound player messages, badges, and hold-speed regression checks passed');
             process.exit(0);
         } catch (asyncErr) {

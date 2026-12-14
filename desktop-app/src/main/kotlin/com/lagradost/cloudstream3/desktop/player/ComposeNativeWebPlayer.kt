@@ -24,6 +24,7 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import java.awt.event.*
 import java.io.File
 import java.util.concurrent.atomic.AtomicLong
@@ -75,6 +76,8 @@ internal fun ComposeNativeWebPlayer(
     failedLinks: Map<Int, String> = emptyMap(),
     backdropUrl: String? = null,
     backdropCandidates: List<String> = emptyList(),
+    bakedBackdropUri: String? = null,
+    awaitBakedBackdropUri: suspend () -> String? = { null },
     logoUrl: String? = null,
     probingLogoCandidates: List<String> = emptyList(),
     probingShowKey: String? = null,
@@ -135,6 +138,7 @@ internal fun ComposeNativeWebPlayer(
     val currentOnPresentationReady by rememberUpdatedState(onPresentationReady)
     val currentOnPresentationPainted by rememberUpdatedState(onPresentationPainted)
     val currentOnFullscreenToggle by rememberUpdatedState(onFullscreenToggle)
+    val currentAwaitBakedBackdropUri by rememberUpdatedState(awaitBakedBackdropUri)
 
     val watchHistoryList by produceState<List<com.lagradost.common.storage.WatchHistory>>(initialValue = emptyList(), parentId) {
         if (parentId != null) {
@@ -294,12 +298,13 @@ internal fun ComposeNativeWebPlayer(
     }
 
     val heroTitle = probingShowTitle?.takeIf { it.isNotBlank() } ?: title.orEmpty()
-    val probingArtwork = remember(heroTitle, probingShowKey, resolvedBackdropCandidates, probingLogoCandidates, parentId) {
+    val probingArtwork = remember(heroTitle, probingShowKey, resolvedBackdropCandidates, probingLogoCandidates, parentId, bakedBackdropUri) {
         ProbingArtwork(
             showKey = probingShowKey?.takeIf { it.isNotBlank() } ?: parentId ?: heroTitle,
             title = heroTitle,
             backdropCandidates = resolvedBackdropCandidates,
             logoCandidates = probingLogoCandidates,
+            bakedBackdropUri = bakedBackdropUri,
         )
     }
 
@@ -633,13 +638,19 @@ internal fun ComposeNativeWebPlayer(
             val renderWindow = try {
                 coroutineScope {
                     val windowHandle = async { webViewSession.awaitWindow(canvasWid, w, h) }
+                    val resolvedBakedUri = async {
+                        runCatching { withTimeoutOrNull(1200) { currentAwaitBakedBackdropUri() } }.getOrNull()
+                    }
                     val activeEpisode = episodes.find { it.data == currentEpisodeId }
                     val subtitle = activeEpisode?.let { episode ->
                         val name = episode.name?.takeIf(String::isNotBlank) ?: "Episode ${episode.episode}"
                         "S${episode.season ?: 1}:E${episode.episode} • $name"
                     }.orEmpty()
+                    val initialArtwork = resolvedBakedUri.await()?.let { uri ->
+                        probingArtwork.copy(bakedBackdropUri = uri)
+                    } ?: probingArtwork
                     val page = withContext(Dispatchers.IO) {
-                        PlayerWebViewPage.prepare(probingArtwork, subtitle, accentColorHex, accentColorRgb)
+                        PlayerWebViewPage.prepare(initialArtwork, subtitle, accentColorHex, accentColorRgb)
                             .also { webViewPage.getAndSet(it)?.delete() }
                     }
                     val handle = windowHandle.await()

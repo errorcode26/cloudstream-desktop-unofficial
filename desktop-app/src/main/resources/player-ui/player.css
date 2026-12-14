@@ -5305,11 +5305,10 @@
             filter: blur(24px) brightness(0.8);
             --probing-backdrop-scale: 1.18;
         }
-        #linkProbingOverlay.active:not(.dismissing) #linkProbingBackdrop.loaded {
-            animation: probingBackdropBreathe 16s ease-in-out infinite;
-        }
-        @keyframes probingBackdropBreathe {
-            50% { transform: translate(0.5%, -0.4%) scale(calc(var(--probing-backdrop-scale) + 0.025)); }
+        #linkProbingBackdrop.is-baked,
+        .probing-backdrop-fading.is-baked {
+            filter: none;
+            transform: none;
         }
         #linkProbingGradient {
             position: absolute; inset: 0;
@@ -5317,8 +5316,17 @@
                         linear-gradient(180deg, rgba(0,0,0,0.35) 0%, rgba(0,0,0,0.2) 40%, rgba(0,0,0,0.6) 100%);
             pointer-events: none;
         }
+        .probing-top-back-btn {
+            position: absolute;
+            top: clamp(16px, 1.4vw, 26px);
+            left: var(--hud-edge-x);
+            z-index: 3;
+        }
         #linkProbingBackdrop:not(.loaded) + #linkProbingGradient {
             background: radial-gradient(circle at 50% 45%, #242424 0%, #101010 65%, #080808 100%);
+        }
+        #linkProbingOverlay.has-baked-backdrop #linkProbingGradient {
+            opacity: 0;
         }
         #linkProbingContent {
             position: relative; z-index: 2;
@@ -5341,7 +5349,8 @@
             pointer-events: auto;
         }
         body:is(.player-presentation-pending, .player-presentation-returning) #linkProbingContent > :not(#linkProbingHero),
-        body:is(.player-presentation-pending, .player-presentation-returning) #linkProbingSubtitle {
+        body:is(.player-presentation-pending, .player-presentation-returning) #linkProbingSubtitle,
+        body:is(.player-presentation-pending, .player-presentation-returning) #probingTopBackBtn {
             display: none !important;
         }
         body:is(.player-presentation-pending, .player-presentation-returning) :is(#linkProbingHero, .probing-title-slot) {
@@ -5369,12 +5378,6 @@
             visibility: hidden;
         }
         #linkProbingHero.has-logo #linkProbingLogo { visibility: visible; }
-        :where(body:not(.player-presentation-pending, .player-presentation-returning)) #linkProbingOverlay.active:not(.dismissing) #linkProbingHero.has-logo #linkProbingLogo {
-            animation: probingLogoBreathe 7s ease-in-out infinite;
-        }
-        @keyframes probingLogoBreathe {
-            50% { transform: scale(1.018); }
-        }
         #linkProbingHero:is(.has-logo, .logo-pending) #linkProbingTitle { visibility: hidden; }
         #linkProbingTitle {
             font-size: 32px; font-weight: 800; color: white; text-align: center;
@@ -5536,9 +5539,7 @@
         }
         @media (prefers-reduced-motion: reduce) {
             .probing-wave-layer-a,
-            .probing-wave-layer-b,
-            #linkProbingOverlay.active:not(.dismissing) #linkProbingBackdrop.loaded,
-            #linkProbingOverlay.active:not(.dismissing) #linkProbingHero.has-logo #linkProbingLogo {
+            .probing-wave-layer-b {
                 animation: none;
             }
         }
@@ -5707,16 +5708,11 @@
         }
         /* ── Probing & Exhausted Action Buttons (Minimal Flat Obsidian) ── */
         .link-probing-actions {
-            display: inline-grid;
-            grid-auto-flow: column;
-            grid-auto-columns: minmax(120px, 1fr);
-            gap: 10px;
-            margin-top: 16px;
+            display: inline-flex;
             align-items: center;
             justify-content: center;
-        }
-        .link-probing-actions .probing-btn {
-            width: 100%;
+            gap: 10px;
+            margin-top: 16px;
         }
         .probing-btn,
         .probing-action-btn {

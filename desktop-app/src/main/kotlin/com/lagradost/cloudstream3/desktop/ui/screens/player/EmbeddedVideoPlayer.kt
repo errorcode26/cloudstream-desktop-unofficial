@@ -31,6 +31,8 @@ internal fun EmbeddedVideoPlayer(
     initialLogoCandidates: List<String>,
     viewModel: EmbeddedPlayerViewModel,
     modifier: Modifier = Modifier,
+    bakedBackdropUri: String? = null,
+    awaitBakedBackdropUri: suspend () -> String? = { null },
     isPresentationVisible: Boolean = true,
     isHandoffShieldActive: Boolean = false,
     isExiting: Boolean = false,
@@ -287,6 +289,8 @@ internal fun EmbeddedVideoPlayer(
                     failedLinks = uiFailedLinks,
                     backdropUrl = resolvedBackdropUrl,
                     backdropCandidates = backdropCandidates,
+                    bakedBackdropUri = bakedBackdropUri,
+                    awaitBakedBackdropUri = awaitBakedBackdropUri,
                     logoUrl = logoCandidates.firstOrNull(),
                     probingLogoCandidates = remember(initialLogoCandidates, actualLaunchData.history.showUrl, logoCandidates) {
                         if (actualLaunchData.history.showUrl == launchData.history.showUrl) {

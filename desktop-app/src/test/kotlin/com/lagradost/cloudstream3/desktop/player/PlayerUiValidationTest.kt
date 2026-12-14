@@ -46,6 +46,11 @@ class PlayerUiValidationTest {
 
         // Mandatory DOM anchors
         assertTrue(html.contains("id=\"linkProbingOverlay\""), "player.html must declare #linkProbingOverlay")
+        assertTrue(html.contains("id=\"probingTopBackBtn\""), "player.html must declare #probingTopBackBtn")
+        kotlin.test.assertFalse(
+            html.contains("id=\"probingCloseBtn\""),
+            "player.html must not keep removed #probingCloseBtn cancel button",
+        )
         assertTrue(html.contains("id=\"linkProbingContent\""), "player.html must declare #linkProbingContent")
         assertTrue(html.contains("id=\"linkProbingList\""), "player.html must declare #linkProbingList")
         assertTrue(html.contains("id=\"nextEpPreviewPlaceholder\""), "player.html must declare #nextEpPreviewPlaceholder")
@@ -82,9 +87,19 @@ class PlayerUiValidationTest {
         assertTrue(!subtitleBlock.contains("box-shadow"), "#linkProbingSubtitle must not use box-shadow")
         assertTrue(css.contains("#linkProbingSubtitle .probing-ep-code"), "player.css must style .probing-ep-code prefix")
 
+        val probingTopBackBtn = ruleBlock(".probing-top-back-btn {")
+        assertTrue(probingTopBackBtn.contains("position: absolute;"), ".probing-top-back-btn must anchor in the overlay corner")
+        assertTrue(probingTopBackBtn.contains("left: var(--hud-edge-x);"), ".probing-top-back-btn must align with HUD left edge")
+
+        val bakedBackdropRule = ruleBlock("#linkProbingBackdrop.is-baked,")
+        assertTrue(bakedBackdropRule.contains("filter: none;"), "#linkProbingBackdrop.is-baked must skip duplicate CSS blur")
+        assertTrue(bakedBackdropRule.contains("transform: none;"), "#linkProbingBackdrop.is-baked must skip duplicate CSS scale")
+        val bakedGradientRule = ruleBlock("#linkProbingOverlay.has-baked-backdrop #linkProbingGradient {")
+        assertTrue(bakedGradientRule.contains("opacity: 0;"), "#linkProbingOverlay.has-baked-backdrop must suppress duplicate CSS gradient")
+
         val probingActions = ruleBlock(".link-probing-actions {")
-        assertTrue(probingActions.contains("display: inline-grid;"), ".link-probing-actions must use equal-column grid layout")
-        assertTrue(probingActions.contains("grid-auto-flow: column;"), ".link-probing-actions must arrange buttons in a single row")
+        assertTrue(probingActions.contains("display: inline-flex;"), ".link-probing-actions must center remaining action pill cleanly")
+        assertTrue(probingActions.contains("justify-content: center;"), ".link-probing-actions must center its single action button")
 
         val probingBtnBase = ruleBlock(".probing-btn,")
         assertTrue(

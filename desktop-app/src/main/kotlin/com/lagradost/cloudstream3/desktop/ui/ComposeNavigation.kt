@@ -18,6 +18,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.withFrameNanos
@@ -62,6 +63,7 @@ import com.lagradost.common.storage.WatchHistory
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 
 data class VideoLaunchData(
@@ -613,6 +615,66 @@ fun CloudstreamApp(rootComponent: RootComponent) {
                                 }
 
                                 val activeVideo = currentVideo
+                                val sessionActive = activeVideo != null && handoffArtwork != null
+                                val handoffContext = coil3.compose.LocalPlatformContext.current
+                                val currentHandoffUiScale by rememberUpdatedState(globalUiScale)
+                                var handoffBackdropState by remember(playerSession) {
+                                    mutableStateOf<HandoffBackdropState>(HandoffBackdropState.Loading)
+                                }
+                                val bakedBackdropDeferred = remember(playerSession) {
+                                    CompletableDeferred<BakedHandoffBackdrop?>()
+                                }
+                                val bakedFileRef = remember(playerSession) {
+                                    java.util.concurrent.atomic.AtomicReference<java.io.File?>(null)
+                                }
+                                LaunchedEffect(playerSession, sessionActive) {
+                                    val artwork = handoffArtwork
+                                    if (!sessionActive || artwork == null) {
+                                        if (handoffBackdropState is HandoffBackdropState.Loading) {
+                                            handoffBackdropState = HandoffBackdropState.Fallback
+                                        }
+                                        bakedBackdropDeferred.complete(null)
+                                        val stale = bakedFileRef.getAndSet(null)
+                                        if (stale != null) {
+                                            withContext(kotlinx.coroutines.Dispatchers.IO) { runCatching { stale.delete() } }
+                                        }
+                                        return@LaunchedEffect
+                                    }
+                                    val targetW = fullscreenController?.contentAreaPx?.first?.takeIf { it > 0 } ?: constraints.maxWidth
+                                    val targetH = fullscreenController?.contentAreaPx?.second?.takeIf { it > 0 } ?: constraints.maxHeight
+                                    val baked = runCatching {
+                                        bakeHandoffBackdrop(
+                                            context = handoffContext,
+                                            imageLoader = coil3.SingletonImageLoader.get(handoffContext),
+                                            backdropCandidates = artwork.backdropCandidates,
+                                            widthPx = targetW,
+                                            heightPx = targetH,
+                                            density = baseDensity.density,
+                                            playerZoom = currentHandoffUiScale,
+                                        )
+                                    }.getOrNull()
+                                    if (baked != null) {
+                                        val previous = bakedFileRef.getAndSet(baked.file)
+                                        if (previous != null && previous != baked.file) {
+                                            withContext(kotlinx.coroutines.Dispatchers.IO) { runCatching { previous.delete() } }
+                                        }
+                                        handoffBackdropState = HandoffBackdropState.Baked(baked)
+                                    } else {
+                                        handoffBackdropState = HandoffBackdropState.Fallback
+                                    }
+                                    bakedBackdropDeferred.complete(baked)
+                                }
+                                DisposableEffect(playerSession) {
+                                    onDispose {
+                                        bakedBackdropDeferred.complete(null)
+                                        val stale = bakedFileRef.getAndSet(null)
+                                        if (stale != null) {
+                                            coroutineScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+                                                runCatching { stale.delete() }
+                                            }
+                                        }
+                                    }
+                                }
                                 val playerVisible = playerPresentation == PlayerPresentation.Visible
                                 val coveringEntry = playerPresentation == PlayerPresentation.CoveringEntry
                                 val revealingEntry = playerPresentation == PlayerPresentation.Revealing
@@ -634,6 +696,8 @@ fun CloudstreamApp(rootComponent: RootComponent) {
                                             modifier = Modifier
                                                 .zIndex(if (playerVisible || revealingEntry) 1f else 0f)
                                                 .offset { IntOffset(if (showPlayerSurface) 0 else hiddenOffset, 0) },
+                                            bakedBackdropUri = (handoffBackdropState as? HandoffBackdropState.Baked)?.backdrop?.fileUri,
+                                            awaitBakedBackdropUri = { bakedBackdropDeferred.await()?.fileUri },
                                             isPresentationVisible = showPlayerSurface,
                                             isHandoffShieldActive = revealingEntry,
                                             isExiting = playerPresentation == PlayerPresentation.Closing,
@@ -1035,6 +1099,7 @@ fun CloudstreamApp(rootComponent: RootComponent) {
                                         preparing = activeVideo != null && (playerPresentation == PlayerPresentation.Preparing || coveringEntry),
                                         playerVisible = activeVideo != null && (playerVisible || revealingEntry),
                                         playerZoom = globalUiScale,
+                                        bakedBackdropState = handoffBackdropState,
                                         returnCoverDrawn = returnCoverDrawn,
                                         showNativeReturnCover = coveringReturn || coveringEntry,
                                         onEntranceFinished = { entranceFinishedSession = session },

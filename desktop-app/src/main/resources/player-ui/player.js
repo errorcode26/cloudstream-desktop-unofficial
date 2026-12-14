@@ -780,19 +780,24 @@
     }
 
     async function updateProbingImage(id, candidates, title) {
-        const key = JSON.stringify(candidates);
+        const normalized = (candidates || []).map((entry, rank) => (
+            typeof entry === 'string'
+                ? { url: entry, baked: false, rank }
+                : { url: entry.url, baked: !!entry.baked, rank }
+        ));
+        const key = JSON.stringify(normalized.map(({ url, baked }) => ({ url, baked })));
         if (probingArtworkRequests.get(id)?.key === key) return;
         const request = { key };
         probingArtworkRequests.set(id, request);
         const hero = id === 'linkProbingLogo' ? document.getElementById('linkProbingHero') : null;
-        hero?.classList.toggle('logo-pending', candidates.length > 0);
+        hero?.classList.toggle('logo-pending', normalized.length > 0);
 
-        // A cached poster can cover the screen while a higher-ranked backdrop is fetching.
-        const order = candidates.map((url, rank) => ({ url, rank }));
+        // A cached or pre-baked local raster can paint immediately while a remote candidate is fetching.
+        const order = [...normalized];
         const cachedIndex = order.findIndex(({ url }) => url.startsWith('file:'));
         if (cachedIndex > 0) order.unshift(order.splice(cachedIndex, 1)[0]);
-        let bestRank = candidates.length;
-        for (const { url, rank } of order) {
+        let bestRank = normalized.length;
+        for (const { url, baked, rank } of order) {
             if (rank >= bestRank) continue;
             const image = await decodeProbingImage(url);
             if (probingArtworkRequests.get(id) !== request) return;
@@ -801,18 +806,26 @@
             const current = document.getElementById(id);
             if (!current) return;
             bestRank = rank;
-            if (current.src === image.src && current.hasAttribute('src')) {
+            if (
+                current.src === image.src &&
+                current.hasAttribute('src') &&
+                (id !== 'linkProbingBackdrop' || current.classList.contains('is-baked') === baked)
+            ) {
                 if (hero) break;
                 continue;
             }
             image.id = id;
             if (id === 'linkProbingBackdrop') {
                 image.alt = '';
-                const isWide = image.naturalWidth >= image.naturalHeight * 1.4;
-                const fillsViewport = image.naturalWidth >= window.innerWidth &&
-                    image.naturalHeight >= window.innerHeight;
                 image.classList.add('loaded');
-                if (!isWide || !fillsViewport) image.classList.add('poster-blur');
+                if (baked) {
+                    image.classList.add('is-baked');
+                } else {
+                    const isWide = image.naturalWidth >= image.naturalHeight * 1.4;
+                    const fillsViewport = image.naturalWidth >= window.innerWidth &&
+                        image.naturalHeight >= window.innerHeight;
+                    if (!isWide || !fillsViewport) image.classList.add('poster-blur');
+                }
             } else {
                 image.alt = title;
             }
@@ -830,6 +843,9 @@
             } else {
                 current.replaceWith(image);
                 if (canFade) image.animate({ opacity: [0, 1] }, { duration: 180, easing: 'ease-out' });
+            }
+            if (id === 'linkProbingBackdrop') {
+                document.getElementById('linkProbingOverlay')?.classList.toggle('has-baked-backdrop', baked);
             }
             if (hero) {
                 hero.classList.add('has-logo');
@@ -891,8 +907,9 @@
             probingShowKey = artwork.showKey;
             probingArtworkRequests.clear();
             document.querySelector('.probing-backdrop-fading')?.remove();
+            document.getElementById('linkProbingOverlay')?.classList.remove('has-baked-backdrop');
             const backdrop = document.getElementById('linkProbingBackdrop');
-            backdrop?.classList.remove('loaded', 'poster-blur');
+            backdrop?.classList.remove('loaded', 'poster-blur', 'is-baked');
             backdrop?.removeAttribute('src');
             document.getElementById('linkProbingHero')?.classList.remove('has-logo');
             const logo = document.getElementById('linkProbingLogo');
@@ -900,7 +917,14 @@
             if (logo) logo.alt = '';
         }
 
-        void updateProbingImage('linkProbingBackdrop', artwork.backdropCandidates, artwork.title);
+        const backdropTargets = [];
+        if (artwork.bakedBackdropUri) {
+            backdropTargets.push({ url: artwork.bakedBackdropUri, baked: true });
+        }
+        for (const url of (artwork.backdropCandidates || [])) {
+            if (url) backdropTargets.push({ url, baked: false });
+        }
+        void updateProbingImage('linkProbingBackdrop', backdropTargets, artwork.title);
         void updateProbingImage('linkProbingLogo', artwork.logoCandidates, artwork.title);
     }
 
@@ -963,17 +987,15 @@
         }
         const errActions = document.getElementById('linkProbingErrorActions');
         if (errActions) errActions.style.display = 'none';
-        const normActions = document.getElementById('linkProbingActions');
-        if (normActions) normActions.style.display = '';
         const pPlayBtn = document.getElementById('probingPlayBtn');
         if (pPlayBtn) {
-            if (!hasIncomingLinks) {
-                pPlayBtn.style.display = 'none';
-            }
+            pPlayBtn.style.display = hasIncomingLinks ? 'inline-flex' : 'none';
             pPlayBtn.style.opacity = '';
             pPlayBtn.style.pointerEvents = '';
             pPlayBtn.innerHTML = `<svg viewBox="0 0 24 24" fill="currentColor" width="16" height="16"><path d="M6 18l8.5-6L6 6v12zM16 6v12h2V6h-2z"/></svg> Skip Loading`;
         }
+        const normActions = document.getElementById('linkProbingActions');
+        if (normActions) normActions.style.display = hasIncomingLinks ? 'flex' : 'none';
         const retryBtn = document.getElementById('probingRetryBtn');
         if (retryBtn) { retryBtn.style.opacity = ''; retryBtn.style.pointerEvents = ''; }
 
@@ -3937,6 +3959,7 @@
         // Handle Exhausted / Failure State
         const errActions = document.getElementById('linkProbingErrorActions');
         const normActions = document.getElementById('linkProbingActions');
+        const canSkipProbing = (meta.links && meta.links.length > 0) || _probingHasDiscoveredSources;
         if (meta.isExhausted === true) {
             userDismissedProbing = false;
             cancelProbingDismissalAnimations();
@@ -3968,7 +3991,10 @@
             }
         } else {
             if (errActions && errActions.style.display !== 'none') errActions.style.display = 'none';
-            if (normActions && meta.isProbing === true && normActions.style.display !== 'flex') normActions.style.display = 'flex';
+            if (normActions) {
+                const nextNormDisplay = (meta.isProbing === true && canSkipProbing) ? 'flex' : 'none';
+                if (normActions.style.display !== nextNormDisplay) normActions.style.display = nextNormDisplay;
+            }
         }
 
         evaluateResumeOverlay();
@@ -6719,7 +6745,7 @@
         const delta = top - slot.getBoundingClientRect().top;
         const timing = { duration: 320, easing: 'cubic-bezier(.22, 1, .36, 1)' };
         if (delta) slot.animate([{ transform: `translateY(${delta}px)` }, { transform: 'none' }], timing);
-        document.querySelectorAll('#linkProbingContent > :not(#linkProbingHero), #linkProbingSubtitle')
+        document.querySelectorAll('#linkProbingContent > :not(#linkProbingHero), #linkProbingSubtitle, #probingTopBackBtn')
             .forEach(element => element.animate([{ opacity: 0 }, { opacity: 1 }], timing));
     }
 
@@ -6778,7 +6804,7 @@
         setProbingStatus('Skipping discovery • Connecting to best source…', 'connecting', true);
         send('skipScraping'); 
     });
-    document.getElementById('probingCloseBtn').addEventListener('click', e => { e.stopPropagation(); triggerExit(); });
+    document.getElementById('probingTopBackBtn')?.addEventListener('click', e => { e.stopPropagation(); triggerExit(); });
     document.getElementById('probingRetryBtn')?.addEventListener('click', e => {
         e.stopPropagation();
         const retryBtn = e.currentTarget;
@@ -9684,7 +9710,7 @@
     function signalPresentationReady() {
         const artwork = window.initialProbingArtwork;
         const hasLocalCandidate = urls => urls?.some(url => url.startsWith('file:'));
-        const expectBackdrop = hasLocalCandidate(artwork?.backdropCandidates);
+        const expectBackdrop = Boolean(artwork?.bakedBackdropUri?.startsWith('file:')) || hasLocalCandidate(artwork?.backdropCandidates);
         const deadline = performance.now() + 450;
         function afterLayout() {
             // Each candidate already has a decode timeout. Resolve the logo or its text fallback

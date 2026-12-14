@@ -73,6 +73,7 @@ data class ProbingArtwork(
     val title: String,
     val backdropCandidates: List<String>,
     val logoCandidates: List<String>,
+    val bakedBackdropUri: String? = null,
 )
 
 data class RatingBadgePayload(
