@@ -82,9 +82,45 @@ double g_pendingZoom = 1.0;
 
 // MPV dynamic resolution & background overlay upload thread
 void* g_libMpvSo = nullptr;
+std::mutex g_diagMutex;
+std::string g_overlayDiagnostic;
+std::string g_mpvLibraryPath;
+std::atomic<bool> g_loggedMpvSymFail{false};
+std::atomic<int> g_snapshotErrCount{0};
 std::mutex g_xErrorHandlerMutex;
 int (*g_savedXErrorHandler)(Display*, XErrorEvent*) = nullptr;
 int (*g_xDefaultErrorHandler)(Display*, XErrorEvent*) = nullptr;
+
+void setOverlayDiagnostic(const std::string& msg) {
+    std::lock_guard<std::mutex> lk(g_diagMutex);
+    g_overlayDiagnostic = msg;
+}
+
+std::string getOverlayDiagnostic() {
+    std::lock_guard<std::mutex> lk(g_diagMutex);
+    return g_overlayDiagnostic;
+}
+
+std::string sanitizeJsonValue(const std::string& raw) {
+    std::string out;
+    out.reserve(raw.size());
+    for (unsigned char c : raw) {
+        if (c == '"' || c == '\\') {
+            out.push_back(' ');
+        } else if (c >= 0x20 && c < 0x7f) {
+            out.push_back((char)c);
+        } else if (c == '\n' || c == '\r' || c == '\t') {
+            out.push_back(' ');
+        }
+    }
+    return out;
+}
+
+std::string terminationReasonLabel(WebKitWebProcessTerminationReason reason) {
+    if (reason == WEBKIT_WEB_PROCESS_CRASHED) return "crashed";
+    if (reason == WEBKIT_WEB_PROCESS_EXCEEDED_MEMORY_LIMIT) return "exceeded_memory_limit";
+    return "reason_" + std::to_string((int)reason);
+}
 
 int fallbackXErrorHandler(Display*, XErrorEvent*) {
     return 0;
@@ -183,12 +219,30 @@ bool ensureMpvSymbolsLocked() {
         return true;
     }
     if (!g_libMpvSo) {
-        g_libMpvSo = dlopen("libmpv.so.2", RTLD_LAZY | RTLD_NOLOAD);
+        std::string customMpvPath;
+        {
+            std::lock_guard<std::mutex> lk(g_diagMutex);
+            customMpvPath = g_mpvLibraryPath;
+        }
+        if (!customMpvPath.empty()) {
+            g_libMpvSo = dlopen(customMpvPath.c_str(), RTLD_LAZY | RTLD_NOLOAD);
+            if (!g_libMpvSo) g_libMpvSo = dlopen(customMpvPath.c_str(), RTLD_LAZY | RTLD_LOCAL);
+        }
+        if (!g_libMpvSo) g_libMpvSo = dlopen("libmpv.so.2", RTLD_LAZY | RTLD_NOLOAD);
         if (!g_libMpvSo) g_libMpvSo = dlopen("libmpv.so.2", RTLD_LAZY | RTLD_LOCAL);
         if (!g_libMpvSo) g_libMpvSo = dlopen("libmpv.so.1", RTLD_LAZY | RTLD_LOCAL);
+        if (!g_libMpvSo) g_libMpvSo = dlopen("libmpv.so", RTLD_LAZY | RTLD_LOCAL);
         if (!g_libMpvSo) g_libMpvSo = dlopen(nullptr, RTLD_LAZY);
     }
-    if (!g_libMpvSo) return false;
+    if (!g_libMpvSo) {
+        if (!g_loggedMpvSymFail.exchange(true)) {
+            const char* err = dlerror();
+            std::string diag = std::string("Failed opening libmpv symbols for Linux overlay (") + (err ? err : "unknown dlerror") + ")";
+            LOG_TO_FILE("[NativeBridge:Linux] " << diag);
+            setOverlayDiagnostic(diag);
+        }
+        return false;
+    }
 
     if (!g_mpv_get_property)
         g_mpv_get_property = (mpv_get_property_fn)dlsym(g_libMpvSo, "mpv_get_property");
@@ -205,7 +259,17 @@ bool ensureMpvSymbolsLocked() {
     if (!g_mpv_set_property_string)
         g_mpv_set_property_string = (mpv_set_property_string_fn)dlsym(g_libMpvSo, "mpv_set_property_string");
 
-    return g_mpv_get_property && g_mpv_command && g_mpv_command_string && g_mpv_set_property_string;
+    bool ok = g_mpv_get_property && g_mpv_command && g_mpv_command_string && g_mpv_set_property_string;
+    if (!ok) {
+        if (!g_loggedMpvSymFail.exchange(true)) {
+            std::string diag = "Loaded libmpv handle is missing required mpv_* C API symbols for overlay rendering";
+            LOG_TO_FILE("[NativeBridge:Linux] " << diag);
+            setOverlayDiagnostic(diag);
+        }
+    } else {
+        g_loggedMpvSymFail = false;
+    }
+    return ok;
 }
 
 uint64_t hashBgraPixels(const uint8_t* data, size_t byteLen) {
@@ -422,10 +486,26 @@ void onSnapshotReady(GObject* sourceObject, GAsyncResult* res, gpointer userData
     GError* err = nullptr;
     cairo_surface_t* surf = webkit_web_view_get_snapshot_finish(g_webView, res, &err);
     if (err) {
-        LOG_TO_FILE("[NativeBridge:Linux] snapshot error: " << (err->message ? err->message : "unknown"));
+        std::string errMsg = err->message ? err->message : "unknown";
+        int errCount = g_snapshotErrCount.fetch_add(1) + 1;
+        if (errCount == 1 || errCount % 30 == 0) {
+            LOG_TO_FILE("[NativeBridge:Linux] snapshot error (#" << errCount << "): " << errMsg);
+        }
+        if (errCount == 1) {
+            setOverlayDiagnostic("WebKitGTK snapshot capture failed: " + errMsg);
+        }
         g_error_free(err);
     }
-    if (!surf) return;
+    if (!surf) {
+        if (!err) {
+            int errCount = g_snapshotErrCount.fetch_add(1) + 1;
+            if (errCount == 1 || errCount % 30 == 0) {
+                LOG_TO_FILE("[NativeBridge:Linux] snapshot returned null surface (#" << errCount << ")");
+            }
+        }
+        return;
+    }
+    g_snapshotErrCount = 0;
 
     cairo_surface_flush(surf);
     if (cairo_surface_get_type(surf) == CAIRO_SURFACE_TYPE_IMAGE &&
@@ -613,13 +693,15 @@ void onWebViewLoadChanged(
 
 gboolean onWebProcessTerminated(
     WebKitWebView* view,
-    WebKitWebProcessTerminationReason,
+    WebKitWebProcessTerminationReason reason,
     gpointer)
 {
     if (g_shuttingDown.load()) return TRUE;
     if (view == g_webView && g_acceptUiTasks.load()) {
-        LOG_TO_FILE("[NativeBridge:Linux] WebKitWebView web process terminated unexpectedly");
-        dispatchPlayerEventUtf8("{\"type\":\"player_renderer_exited\",\"value\":\"\"}");
+        std::string label = terminationReasonLabel(reason);
+        LOG_TO_FILE("[NativeBridge:Linux] WebKitWebView web process terminated unexpectedly (" << label << ")");
+        setOverlayDiagnostic("WebKitGTK renderer process terminated (" + label + ")");
+        dispatchPlayerEventUtf8("{\"type\":\"player_renderer_exited\",\"value\":\"web_process_" + label + "\"}");
     }
     return TRUE;
 }
@@ -915,10 +997,18 @@ extern "C" {
 JNIEXPORT jlong JNICALL Java_com_lagradost_cloudstream3_desktop_player_webview_NativePlayerBridge_initWebView(
     JNIEnv*, jobject, jlong hostHwndPtr, jint width, jint height)
 {
-    if (hostHwndPtr == 0) return 0L;
+    if (hostHwndPtr == 0) {
+        setOverlayDiagnostic("Cannot initialize Linux player overlay: host window XID is 0");
+        return 0L;
+    }
+    setOverlayDiagnostic("");
+    g_snapshotErrCount = 0;
     ensureGtkThreadRunning();
     if (!g_gtkInitOk) {
-        LOG_TO_FILE("[NativeBridge:Linux] gtk_init_check failed; cannot initialize playback overlay");
+        std::lock_guard<std::mutex> gtkLk(g_gtkLifecycleMutex);
+        std::string msg = g_gtkInitDiagnostic.empty() ? "gtk_init_check failed" : g_gtkInitDiagnostic;
+        setOverlayDiagnostic(msg);
+        LOG_TO_FILE("[NativeBridge:Linux] " << msg << "; cannot initialize playback overlay");
         return 0L;
     }
     ensureOverlayThreadStarted();
@@ -933,8 +1023,32 @@ JNIEXPORT jlong JNICALL Java_com_lagradost_cloudstream3_desktop_player_webview_N
     postUiTask([&]() {
         destroySessionOnGtkThread();
         g_acceptUiTasks = true;
-        Display* dpy = GDK_DISPLAY_XDISPLAY(gdk_display_get_default());
-        if (dpy && (safeW <= 1 || safeH <= 1)) {
+        GdkDisplay* gdkDisp = gdk_display_get_default();
+        Display* dpy = (gdkDisp && GDK_IS_X11_DISPLAY(gdkDisp)) ? GDK_DISPLAY_XDISPLAY(gdkDisp) : nullptr;
+        if (!dpy) {
+            std::string msg = "GTK initialized without an active X11 display (GDK_BACKEND=x11 / XWayland required)";
+            LOG_TO_FILE("[NativeBridge:Linux] " << msg);
+            setOverlayDiagnostic(msg);
+            {
+                std::lock_guard<std::mutex> lk(initMtx);
+                done = true;
+            }
+            initCv.notify_all();
+            return;
+        }
+        int compEventBase = 0, compErrorBase = 0;
+        if (!XCompositeQueryExtension(dpy, &compEventBase, &compErrorBase)) {
+            std::string msg = "X11 XComposite extension unavailable on active display; offscreen player overlay cannot render";
+            LOG_TO_FILE("[NativeBridge:Linux] " << msg);
+            setOverlayDiagnostic(msg);
+            {
+                std::lock_guard<std::mutex> lk(initMtx);
+                done = true;
+            }
+            initCv.notify_all();
+            return;
+        }
+        if (safeW <= 1 || safeH <= 1) {
             Window rootRet = None;
             int rx = 0, ry = 0;
             unsigned int rw = 0, rh = 0, rbw = 0, rd = 0;
@@ -992,6 +1106,18 @@ JNIEXPORT jlong JNICALL Java_com_lagradost_cloudstream3_desktop_player_webview_N
         GdkWindow* videoGdkWin = gtk_widget_get_window(g_videoArea);
         Window plugXid = plugGdkWin ? GDK_WINDOW_XID(plugGdkWin) : 0;
         Window videoXid = videoGdkWin ? GDK_WINDOW_XID(videoGdkWin) : 0;
+        if (!plugXid || !videoXid) {
+            std::string msg = "GTK video surface realization failed (plugXid or videoXid is 0)";
+            LOG_TO_FILE("[NativeBridge:Linux] " << msg);
+            setOverlayDiagnostic(msg);
+            destroySessionOnGtkThread();
+            {
+                std::lock_guard<std::mutex> lk(initMtx);
+                done = true;
+            }
+            initCv.notify_all();
+            return;
+        }
         if (dpy && plugXid) {
             XReparentWindow(dpy, plugXid, (Window)hostHwndPtr, 0, 0);
             XMoveResizeWindow(dpy, plugXid, 0, 0, (unsigned int)safeW, (unsigned int)safeH);
@@ -1059,8 +1185,10 @@ JNIEXPORT jlong JNICALL Java_com_lagradost_cloudstream3_desktop_player_webview_N
                 LOG_TO_FILE("[NativeBridge:Linux] WEBKIT_LOAD_FAILED uri="
                             << (uri ? uri : "<null>")
                             << " err=" << errMsg);
+                std::string safeMsg = sanitizeJsonValue(errMsg);
+                setOverlayDiagnostic("WebKitGTK load failed: " + errMsg);
                 if (!g_shuttingDown.load() && view == g_webView && g_acceptUiTasks.load()) {
-                    dispatchPlayerEventUtf8("{\"type\":\"player_renderer_exited\",\"value\":\"load_failed\"}");
+                    dispatchPlayerEventUtf8("{\"type\":\"player_renderer_exited\",\"value\":\"load_failed: " + safeMsg + "\"}");
                 }
                 return FALSE;
             }),
@@ -1130,7 +1258,12 @@ JNIEXPORT jlong JNICALL Java_com_lagradost_cloudstream3_desktop_player_webview_N
     });
 
     std::unique_lock<std::mutex> waitLk(initMtx);
-    initCv.wait_for(waitLk, std::chrono::seconds(5), [&]() { return done; });
+    if (!initCv.wait_for(waitLk, std::chrono::seconds(5), [&]() { return done; })) {
+        std::string msg = "Timed out waiting 5s for GTK3/WebKitGTK overlay initialization";
+        LOG_TO_FILE("[NativeBridge:Linux] " << msg);
+        setOverlayDiagnostic(msg);
+        return 0L;
+    }
     return resultVideoXid;
 }
 
@@ -1354,6 +1487,25 @@ JNIEXPORT jstring JNICALL Java_com_lagradost_cloudstream3_desktop_os_linux_playe
     std::lock_guard<std::mutex> lk(g_gtkLifecycleMutex);
     std::string msg = g_gtkInitDiagnostic.empty() ? "GTK initialization failed" : g_gtkInitDiagnostic;
     return env->NewStringUTF(msg.c_str());
+}
+
+JNIEXPORT jstring JNICALL Java_com_lagradost_cloudstream3_desktop_os_linux_player_LinuxPlayerNativeHost_nativeGetOverlayDiagnostic(
+    JNIEnv* env, jobject)
+{
+    std::string msg = getOverlayDiagnostic();
+    return env->NewStringUTF(msg.c_str());
+}
+
+JNIEXPORT void JNICALL Java_com_lagradost_cloudstream3_desktop_os_linux_player_LinuxPlayerNativeHost_nativeSetMpvLibraryPath(
+    JNIEnv* env, jobject, jstring path)
+{
+    if (!path) return;
+    const char* raw = env->GetStringUTFChars(path, nullptr);
+    if (!raw) return;
+    std::string pathStr(raw);
+    env->ReleaseStringUTFChars(path, raw);
+    std::lock_guard<std::mutex> lk(g_diagMutex);
+    g_mpvLibraryPath = pathStr;
 }
 
 JNIEXPORT void JNICALL Java_com_lagradost_cloudstream3_desktop_os_linux_player_LinuxPlayerNativeHost_nativeRememberXErrorHandler(

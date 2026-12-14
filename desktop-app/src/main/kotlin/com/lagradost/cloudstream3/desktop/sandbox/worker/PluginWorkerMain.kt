@@ -103,6 +103,11 @@ object PluginWorkerMain {
 
         try {
             com.lagradost.common.storage.DesktopDataStore.enableWorkerMode()
+            // Redirect per-plugin File storage into writable Sandbox/cs3 instead of read-only Extensions/.
+            val workerStorageBase = File(PlatformPaths.sandboxDir, "cs3").apply {
+                runCatching { mkdirs() }
+            }
+            com.lagradost.runtime.loader.stubs.PluginFileSecurityStub.customBaseDir = workerStorageBase
 
             com.lagradost.cloudstream3.desktop.network.NetworkConfig.updateGlobalNetworkClients()
             org.schabi.newpipe.extractor.NewPipe.init(com.lagradost.cloudstream3.desktop.network.NewPipeDownloader.getInstance())

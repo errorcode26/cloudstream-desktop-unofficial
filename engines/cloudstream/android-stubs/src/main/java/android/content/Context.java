@@ -111,19 +111,40 @@ public class Context {
     }
 
     public static File getDefaultBaseDir() {
-        String os = System.getProperty("os.name").toLowerCase();
+        String customDir = System.getProperty("cloudstream.data.dir");
+        File baseDir;
+        if (customDir != null && !customDir.trim().isEmpty()) {
+            baseDir = new File(customDir.trim());
+        } else if ("true".equalsIgnoreCase(System.getProperty("cloudstream.test.isolated"))) {
+            baseDir = resolveOsFallbackBaseDir();
+        } else {
+            baseDir = com.lagradost.common.platform.PlatformPaths.INSTANCE.getAppDataDir();
+        }
+        if ("true".equalsIgnoreCase(System.getProperty("cloudstream.sandbox.worker"))) {
+            return new File(new File(baseDir, "Sandbox"), "cs3");
+        }
+        return baseDir;
+    }
+
+    private static File resolveOsFallbackBaseDir() {
+        String os = System.getProperty("os.name", "").toLowerCase();
+        String userHome = System.getProperty("user.home", "");
         String basePath;
         if (os.contains("win")) {
-            basePath = System.getenv("APPDATA");
-            if (basePath == null || basePath.isEmpty()) {
-                basePath = System.getProperty("user.home");
-            }
-            basePath = basePath + File.separator + "CloudStreamDesktop";
+            String appData = System.getenv("APPDATA");
+            basePath = (appData != null && !appData.isEmpty()) ? appData : userHome;
         } else if (os.contains("mac")) {
-            basePath = System.getProperty("user.home") + "/Library/Application Support/CloudStreamDesktop";
+            basePath = userHome + "/Library/Application Support";
         } else {
-            basePath = System.getProperty("user.home") + "/.local/share/CloudStreamDesktop";
+            String xdgDataHome = System.getenv("XDG_DATA_HOME");
+            if (xdgDataHome != null && !xdgDataHome.trim().isEmpty()) {
+                File xdgDir = new File(xdgDataHome.trim());
+                if (xdgDir.isAbsolute()) {
+                    return new File(xdgDir, "CloudStreamDesktop");
+                }
+            }
+            basePath = userHome + "/.local/share";
         }
-        return new File(basePath);
+        return new File(basePath, "CloudStreamDesktop");
     }
 }

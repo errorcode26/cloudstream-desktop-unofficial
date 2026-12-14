@@ -53,7 +53,14 @@ internal object LinuxPlayerNativeHost : PlayerNativeHost {
         get() = nativeBridgeLoaded
 
     override val overlayBridgeError: String?
-        get() = lastBridgeError
+        get() {
+            val runtimeDiag = if (nativeBridgeLoaded) {
+                runCatching { nativeGetOverlayDiagnostic().takeIf { it.isNotBlank() } }.getOrNull()
+            } else {
+                null
+            }
+            return runtimeDiag ?: lastBridgeError
+        }
 
     @JvmStatic
     private external fun nativeInitGtkEarly()
@@ -63,6 +70,12 @@ internal object LinuxPlayerNativeHost : PlayerNativeHost {
 
     @JvmStatic
     private external fun nativeGetGtkDiagnostic(): String
+
+    @JvmStatic
+    private external fun nativeGetOverlayDiagnostic(): String
+
+    @JvmStatic
+    private external fun nativeSetMpvLibraryPath(path: String)
 
     @JvmStatic
     private external fun nativeRememberXErrorHandler()
@@ -187,6 +200,9 @@ internal object LinuxPlayerNativeHost : PlayerNativeHost {
 
     override fun onBeforeMpvInit() {
         if (nativeBridgeLoaded) {
+            MpvLibrary.loadedLibraryName?.takeIf { it.isNotBlank() }?.let { libName ->
+                runCatching { nativeSetMpvLibraryPath(libName) }
+            }
             runCatching { nativeRememberXErrorHandler() }
         }
     }

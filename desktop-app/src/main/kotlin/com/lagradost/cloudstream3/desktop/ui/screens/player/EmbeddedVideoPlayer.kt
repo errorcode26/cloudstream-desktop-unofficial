@@ -346,7 +346,7 @@ internal fun EmbeddedVideoPlayer(
                     onPlaybackError = { err ->
                         com.lagradost.common.logging.AppLogger.e("EmbeddedVideoPlayer: Playback error — $err")
                         val failedUrl = uiState.activeLink?.url
-                        if (failedUrl != null) {
+                        if (failedUrl != null && !PlayerErrorDiagnostics.isHostEnvironmentError(err)) {
                             viewModel.onEvent(PlayerUiEvent.OnPlaybackError(failedUrl, reason = err))
                         } else {
                             viewModel.onEvent(PlayerUiEvent.OnSystemPlaybackError(reason = err))

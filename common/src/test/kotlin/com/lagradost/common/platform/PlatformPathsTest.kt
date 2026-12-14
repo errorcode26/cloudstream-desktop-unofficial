@@ -106,4 +106,13 @@ class PlatformPathsTest {
         assertNull(PlatformPaths.resolvePackagedAppRoot(null))
         assertNull(PlatformPaths.resolvePackagedAppRoot(""))
     }
+
+    @Test
+    fun `resolveLinuxBaseDataDir honors absolute XDG_DATA_HOME and falls back cleanly`() {
+        val xdgDir = Files.createTempDirectory("cs_xdg_data_").toFile().also { createdDirs.add(it) }
+        assertEquals(xdgDir.path, PlatformPaths.resolveLinuxBaseDataDir(xdgDir.absolutePath, "/home/tester").path)
+        assertEquals(File("/home/tester/.local/share").path, PlatformPaths.resolveLinuxBaseDataDir(null, "/home/tester").path)
+        assertEquals(File("/home/tester/.local/share").path, PlatformPaths.resolveLinuxBaseDataDir("   ", "/home/tester").path)
+        assertEquals(File("/home/tester/.local/share").path, PlatformPaths.resolveLinuxBaseDataDir("relative/path", "/home/tester").path)
+    }
 }

@@ -672,12 +672,21 @@ internal fun ComposeNativeWebPlayer(
                                             if (sequence != null && chunk != null) metadataTransport.acknowledge(sequence, chunk)
                                         }
                                         "player_renderer_exited" -> {
+                                            val rawReason = message.get("value")?.asText()?.takeIf { it.isNotBlank() }
+                                            val bridgeDiag = com.lagradost.cloudstream3.desktop.platform.player.DesktopPlayerNativeHost.current.overlayBridgeError
                                             scope.launch(Dispatchers.Main) {
                                                 if (webViewSession.isCurrent()) {
                                                     metadataTransport.close()
-                                                    val exitMsg = "Player web renderer process terminated unexpectedly."
+                                                    val detail = bridgeDiag ?: rawReason
+                                                    val exitMsg = if (!detail.isNullOrBlank()) {
+                                                        "Player web renderer process terminated unexpectedly ($detail)."
+                                                    } else {
+                                                        "Player web renderer process terminated unexpectedly."
+                                                    }
                                                     com.lagradost.common.logging.AppLogger.w("Player:Web", exitMsg)
                                                     nativeOverlayUnavailable = true
+                                                    currentOnPresentationReady()
+                                                    currentOnPresentationPainted()
                                                     currentOnPlaybackError(exitMsg)
                                                 }
                                             }

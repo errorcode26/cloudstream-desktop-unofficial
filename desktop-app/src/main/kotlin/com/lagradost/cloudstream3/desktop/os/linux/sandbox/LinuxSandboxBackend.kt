@@ -148,6 +148,12 @@ internal object LinuxSandboxBackend : SandboxedWorkerBackend {
         command += binaries.launcher.absolutePath
         command += listOf("--preload", binaries.preload.absolutePath)
         command += listOf("--java-home", javaHome.absolutePath)
+        sanitizeWorkerLdLibraryPath(
+            System.getenv("LD_LIBRARY_PATH"),
+            extraSafeDirs = listOfNotNull(javaHome, binaries.preload.parentFile),
+        )?.let { sanitizedLdPath ->
+            command += listOf("--ld-library-path", sanitizedLdPath)
+        }
         spec.readWriteTempDir?.let { command += listOf("--tmp", it.absolutePath) }
         val homeDir = spec.sandboxHomeDir ?: spec.readWriteTempDir
         homeDir?.let { command += listOf("--home", it.absolutePath) }
@@ -209,6 +215,7 @@ internal object LinuxSandboxBackend : SandboxedWorkerBackend {
             "/lib",
             "/lib64",
             "/lib32",
+            "/app",
             javaHome.absolutePath,
         )
         val roPaths = listOf(
@@ -303,6 +310,38 @@ internal object LinuxSandboxBackend : SandboxedWorkerBackend {
                 appendGrant("--ro", target)
             }
         }
+    }
+
+    internal fun sanitizeWorkerLdLibraryPath(
+        rawLdLibraryPath: String?,
+        extraSafeDirs: List<File> = emptyList(),
+        requireExisting: Boolean = true,
+    ): String? {
+        if (rawLdLibraryPath.isNullOrBlank()) return null
+        val allowedRoots = listOf("/app", "/usr", "/lib", "/lib64", "/lib32")
+        val extraPrefixes = extraSafeDirs.map { normalizePathForPrefix(it.path) }
+        val filtered = rawLdLibraryPath.split(':')
+            .asSequence()
+            .map { it.trim() }
+            .filter { it.startsWith("/") && it != "/" && !it.contains("..") }
+            .filter { candidate ->
+                val norm = normalizePathForPrefix(candidate)
+                val inSafeSystemRoot = allowedRoots.any { root ->
+                    norm == root || norm.startsWith("$root/")
+                }
+                val inExtraSafeDir = extraPrefixes.any { prefix ->
+                    norm == prefix || norm.startsWith("$prefix/")
+                }
+                (inSafeSystemRoot || inExtraSafeDir) && (!requireExisting || File(candidate).isDirectory)
+            }
+            .distinct()
+            .toList()
+        return filtered.takeIf { it.isNotEmpty() }?.joinToString(":")
+    }
+
+    private fun normalizePathForPrefix(path: String): String {
+        val normalized = path.replace('\\', '/').trimEnd('/')
+        return normalized.ifEmpty { "/" }
     }
 
     private fun grantFlag(grant: SandboxDirectoryGrant): String = when {

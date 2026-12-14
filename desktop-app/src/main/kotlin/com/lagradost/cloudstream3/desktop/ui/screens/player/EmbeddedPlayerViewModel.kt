@@ -696,11 +696,16 @@ class EmbeddedPlayerViewModel(
 
     private fun handleSystemPlaybackError(reason: String) {
         val currentUrl = uiState.value.activeLink?.url
-        if (!currentUrl.isNullOrBlank()) {
+        val isHostError = PlayerErrorDiagnostics.isHostEnvironmentError(reason)
+        if (!currentUrl.isNullOrBlank() && !isHostError) {
             handlePlaybackError(currentUrl, reason)
             return
         }
-        AppLogger.e("EmbeddedPlayerViewModel", "System playback failure before source selection: $reason")
+        AppLogger.e("EmbeddedPlayerViewModel", "System playback failure (hostError=$isHostError): $reason")
+        timeoutJob?.cancel()
+        if (isHostError) {
+            scrapeCoordinator.cancelAll()
+        }
         completionGuard.markError()
         val currentState = uiState.value
         val links = currentState.nextEpisodeLinks.ifEmpty { currentState.launchData?.links ?: emptyList() }

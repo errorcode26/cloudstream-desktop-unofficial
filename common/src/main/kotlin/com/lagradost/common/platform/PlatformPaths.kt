@@ -99,6 +99,18 @@ object PlatformPaths {
             return defaultAppDataDir
         }
 
+    internal fun resolveLinuxBaseDataDir(
+        xdgDataHome: String? = System.getenv("XDG_DATA_HOME"),
+        userHome: String = System.getProperty("user.home").orEmpty(),
+    ): File {
+        val trimmedXdg = xdgDataHome?.trim()?.takeIf { it.isNotEmpty() }
+        if (trimmedXdg != null) {
+            val xdgDir = File(trimmedXdg)
+            if (xdgDir.isAbsolute) return xdgDir
+        }
+        return File(userHome, ".local/share")
+    }
+
     private val defaultAppDataDir: File by lazy {
         if (isPortable) {
             val candidateDirs = listOfNotNull(
@@ -120,7 +132,7 @@ object PlatformPaths {
                     if (!appData.isNullOrEmpty()) appData else System.getProperty("user.home")
                 }
                 OS.MACOS -> System.getProperty("user.home") + "/Library/Application Support"
-                OS.LINUX -> System.getProperty("user.home") + "/.local/share"
+                OS.LINUX -> resolveLinuxBaseDataDir().absolutePath
                 OS.UNKNOWN -> System.getProperty("user.home")
             }
         File(basePath, "CloudStreamDesktop").also { it.mkdirs() }

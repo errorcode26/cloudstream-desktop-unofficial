@@ -20,6 +20,9 @@ class PlayerErrorDiagnosticsTest {
         assertTrue(PlayerErrorDiagnostics.isFatalPlaybackError("MPV library (libmpv.so.2) not found"))
         assertTrue(PlayerErrorDiagnostics.isFatalPlaybackError("MPV initialization failed (last code -4)"))
         assertTrue(PlayerErrorDiagnostics.isFatalPlaybackError("Failed to load player overlay bridge (libplayer_bridge.so)"))
+        assertTrue(PlayerErrorDiagnostics.isHostEnvironmentError("Player web renderer process terminated unexpectedly (crashed)."))
+        assertTrue(PlayerErrorDiagnostics.isHostEnvironmentError("X11 XComposite extension unavailable on active display"))
+        assertFalse(PlayerErrorDiagnostics.isHostEnvironmentError("HTTP 404 Not Found"))
 
         assertFalse(PlayerErrorDiagnostics.isFatalPlaybackError("Packet jitter detected"))
         assertFalse(PlayerErrorDiagnostics.isFatalPlaybackError("Buffer underrun, seeking forward"))
@@ -35,6 +38,8 @@ class PlayerErrorDiagnosticsTest {
         assertEquals("Hardware Decoder Error", PlayerErrorDiagnostics.sanitizePlaybackErrorReason("dxgi device reset"))
         assertEquals("Missing MPV Library", PlayerErrorDiagnostics.sanitizePlaybackErrorReason("MPV library (libmpv.so.2) not found"))
         assertEquals("MPV Video Output Failed", PlayerErrorDiagnostics.sanitizePlaybackErrorReason("MPV initialization failed (code -4)"))
+        assertEquals("X11 Composite Extension Missing", PlayerErrorDiagnostics.sanitizePlaybackErrorReason("X11 XComposite extension unavailable"))
+        assertEquals("Player Overlay Renderer Crashed", PlayerErrorDiagnostics.sanitizePlaybackErrorReason("Player web renderer process terminated unexpectedly."))
         assertEquals("Player Overlay Bridge Failed", PlayerErrorDiagnostics.sanitizePlaybackErrorReason("Failed to load libplayer_bridge.so"))
     }
 

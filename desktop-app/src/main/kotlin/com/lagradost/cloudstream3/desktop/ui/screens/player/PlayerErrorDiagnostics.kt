@@ -7,9 +7,27 @@ import java.util.Locale
 
 object PlayerErrorDiagnostics {
 
+    fun isHostEnvironmentError(reason: String): Boolean {
+        val r = reason.lowercase(Locale.US)
+        return r.contains("mpv library") ||
+            r.contains("libmpv") ||
+            r.contains("mpv initialization failed") ||
+            r.contains("player overlay") ||
+            r.contains("libplayer_bridge") ||
+            r.contains("libwebkit2gtk") ||
+            r.contains("webkitgtk") ||
+            r.contains("gtk_init") ||
+            r.contains("native bridge") ||
+            r.contains("player web renderer process terminated") ||
+            r.contains("xcomposite") ||
+            r.contains("active x11 display") ||
+            r.contains("video surface realization failed")
+    }
+
     fun isFatalPlaybackError(reason: String): Boolean {
         val r = reason.lowercase(Locale.US)
-        return r.contains("unsupported stream format") ||
+        return isHostEnvironmentError(reason) ||
+            r.contains("unsupported stream format") ||
             r.contains("format unsupported") ||
             r.contains("no audio/video") ||
             r.contains("torrent stream error") ||
@@ -43,15 +61,6 @@ object PlayerErrorDiagnostics {
             r.contains("dxgi") ||
             r.contains("encrypted") ||
             r.contains("corrupt stream") ||
-            r.contains("mpv library") ||
-            r.contains("libmpv") ||
-            r.contains("mpv initialization failed") ||
-            r.contains("player overlay") ||
-            r.contains("libplayer_bridge") ||
-            r.contains("libwebkit2gtk") ||
-            r.contains("webkitgtk") ||
-            r.contains("gtk_init") ||
-            r.contains("native bridge") ||
             r.contains("unsupported or unreadable stream format")
     }
 
@@ -59,6 +68,8 @@ object PlayerErrorDiagnostics {
         return when {
             reason.contains("mpv library", ignoreCase = true) || reason.contains("libmpv", ignoreCase = true) -> "Missing MPV Library"
             reason.contains("mpv initialization", ignoreCase = true) -> "MPV Video Output Failed"
+            reason.contains("xcomposite", ignoreCase = true) -> "X11 Composite Extension Missing"
+            reason.contains("player web renderer", ignoreCase = true) -> "Player Overlay Renderer Crashed"
             reason.contains("player overlay", ignoreCase = true) ||
                 reason.contains("libplayer_bridge", ignoreCase = true) ||
                 reason.contains("webkitgtk", ignoreCase = true) ||
