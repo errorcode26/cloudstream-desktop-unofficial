@@ -16,6 +16,7 @@ import com.lagradost.cloudstream3.desktop.profile.ProfileManager
 import com.lagradost.cloudstream3.desktop.repo.DesktopRepositoryManager
 import com.lagradost.cloudstream3.desktop.ui.CloudstreamApp
 import com.lagradost.cloudstream3.desktop.ui.components.GlobalDialogState
+import com.lagradost.cloudstream3.desktop.ui.components.LinuxRuntimeSetupState
 import com.lagradost.cloudstream3.desktop.ui.components.WelcomeDialogState
 import com.lagradost.cloudstream3.desktop.ui.theme.AppearanceConfig
 import com.lagradost.common.storage.DesktopDataStore
@@ -37,6 +38,8 @@ class CloudstreamAppShellE2ETest {
 
     private lateinit var tempDataDir: File
     private var previousDataDir: String? = null
+    private var previousLinuxRuntimeEnabled = true
+    private var previousLinuxRuntimeDismissed = false
 
     @BeforeEach
     fun setup() {
@@ -53,6 +56,10 @@ class CloudstreamAppShellE2ETest {
         MetadataConfig.reloadFromDataStore()
         WelcomeDialogState.isManuallyOpened = false
         GlobalDialogState.activeDialogCount = 0
+        previousLinuxRuntimeEnabled = LinuxRuntimeSetupState.isEnabled
+        previousLinuxRuntimeDismissed = LinuxRuntimeSetupState.isDismissedForSession
+        LinuxRuntimeSetupState.isEnabled = false
+        LinuxRuntimeSetupState.isDismissedForSession = false
     }
 
     @AfterEach
@@ -63,6 +70,8 @@ class CloudstreamAppShellE2ETest {
         DesktopDataStore.resetForTesting()
         WelcomeDialogState.isManuallyOpened = false
         GlobalDialogState.activeDialogCount = 0
+        LinuxRuntimeSetupState.isEnabled = previousLinuxRuntimeEnabled
+        LinuxRuntimeSetupState.isDismissedForSession = previousLinuxRuntimeDismissed
         if (previousDataDir != null) {
             System.setProperty("cloudstream.data.dir", previousDataDir)
         } else {
