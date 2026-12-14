@@ -9,12 +9,14 @@ import com.lagradost.cloudstream3.utils.newExtractorLink
 import com.lagradost.common.storage.DesktopDataStore
 import com.lagradost.common.storage.WatchHistory
 import com.lagradost.player.impl.proxy.ProxyTrack
+import kotlinx.coroutines.CompletableJob
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
-import kotlinx.coroutines.delay
+import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
@@ -26,11 +28,13 @@ import java.nio.file.Files
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicReference
 
 class PlayerCoreStateTest {
 
     private lateinit var tempDir: File
     private var prevDataDir: String? = null
+    private lateinit var scopeJob: CompletableJob
     private lateinit var testScope: CoroutineScope
 
     @BeforeEach
@@ -40,7 +44,8 @@ class PlayerCoreStateTest {
         System.setProperty("cloudstream.data.dir", tempDir.absolutePath)
         DesktopDataStore.resetForTesting()
         DesktopDataStore.init()
-        testScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        scopeJob = SupervisorJob()
+        testScope = CoroutineScope(scopeJob + Dispatchers.IO)
     }
 
     @AfterEach
@@ -68,9 +73,9 @@ class PlayerCoreStateTest {
         val interacted = AtomicInteger(0)
         val continued = AtomicBoolean(false)
         val skipped = AtomicBoolean(false)
-        var changedLink: String? = null
-        var loadedEpisode: String? = null
-        var sleepTimer: String? = null
+        val changedLink = AtomicReference<String?>(null)
+        val loadedEpisode = AtomicReference<String?>(null)
+        val sleepTimer = AtomicReference<String?>(null)
         val syncPushCount = AtomicInteger(0)
 
         val dispatcher = PlayerInboundDispatcher(
@@ -88,13 +93,13 @@ class PlayerCoreStateTest {
             onFullscreenToggle = { fullscreen.set(true) },
             onCloseRequest = { closed.set(true) },
             onRetryPlayback = { retried.set(true) },
-            onLinkChange = { changedLink = it },
-            onEpisodeChange = { loadedEpisode = it },
+            onLinkChange = { changedLink.set(it) },
+            onEpisodeChange = { loadedEpisode.set(it) },
             onNextEpisode = { nextEp.set(true) },
             onCancelCountdown = { cancelCountdown.set(true) },
             onReplayEpisode = { replayed.set(true) },
             onUserInteraction = { interacted.incrementAndGet() },
-            onSetSleepTimer = { sleepTimer = it },
+            onSetSleepTimer = { sleepTimer.set(it) },
             onContinueFromInactivity = { continued.set(true) },
             onSkipScraping = { skipped.set(true) },
         )
@@ -122,23 +127,25 @@ class PlayerCoreStateTest {
         dispatcher.dispatch(PlayerInboundEvent.SetSubsourceApiKey("  demo-sub-key  "))
         dispatcher.dispatch(PlayerInboundEvent.ToggleAutoPlay(false))
 
-        // Wait briefly for IO coroutines spawned by DataStore preference updates
-        repeat(40) {
-            if (DesktopDataStore.getKey<String>(PlayerConfig.PREF_SUBSOURCE_API_KEY) == "demo-sub-key") return@repeat
-            delay(25)
+        withTimeout(5_000L) {
+            while (true) {
+                val pending = scopeJob.children.filter { it.isActive }.toList()
+                if (pending.isEmpty()) break
+                pending.joinAll()
+            }
         }
 
         assertTrue(uiReady.get())
         assertTrue(fullscreen.get())
         assertTrue(closed.get())
         assertTrue(retried.get())
-        assertEquals("https://cdn.example.invalid/alt.m3u8", changedLink)
-        assertEquals("ep-2", loadedEpisode)
+        assertEquals("https://cdn.example.invalid/alt.m3u8", changedLink.get())
+        assertEquals("ep-2", loadedEpisode.get())
         assertTrue(nextEp.get())
         assertTrue(cancelCountdown.get())
         assertTrue(replayed.get())
         assertTrue(interacted.get() >= 1)
-        assertEquals("30m", sleepTimer)
+        assertEquals("30m", sleepTimer.get())
         assertTrue(continued.get())
         assertTrue(skipped.get())
 
