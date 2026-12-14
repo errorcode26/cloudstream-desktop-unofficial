@@ -81,6 +81,7 @@ class ExtensionsViewModel(
             pluginRepo.syncGeneration.collect { gen ->
                 val allPlugins = getAvailablePlugins.get()
                 updateState { copy(syncGeneration = gen, plugins = allPlugins) }
+                refreshInstalled()
             }
         }
         // Immediately populate both the Catalog and Installed tabs from local cache (0ms instant render)

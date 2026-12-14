@@ -220,6 +220,7 @@ internal object PluginUpdateEngine {
                     }
                 }
                 if (hotSwapped > 0) {
+                    runCatching { PluginCatalogSync.refreshIconsForActiveProfile() }
                     runCatching { ActiveProviderRepository.refreshProviders() }
                     AppToastManager.showInfo(
                         if (hotSwapped == 1) "Updated $lastSuccessName to v$lastSuccessVersion." else "Updated $hotSwapped extensions cleanly.",
@@ -327,6 +328,7 @@ internal object PluginUpdateEngine {
                     throw t
                 }
                 if (updated) {
+                    runCatching { PluginCatalogSync.refreshIconsForActiveProfile() }
                     runCatching { ActiveProviderRepository.refreshProviders() }
                     PluginWarmupState.setUpdateSuccess(displayName, remote.version)
                     terminalStateSet = true
@@ -390,7 +392,7 @@ internal object PluginUpdateEngine {
         }
     }
 
-    private suspend fun swapCasExtensionWithRollback(
+    internal suspend fun swapCasExtensionWithRollback(
         profileId: Int,
         previousEntry: ProfileExtensionEntry,
         previousJar: File,
@@ -398,17 +400,25 @@ internal object PluginUpdateEngine {
         pluginName: String,
         newVersion: Int,
         iconUrl: String? = null,
+        isJarLoaded: suspend (File) -> Boolean = { jar ->
+            if (SandboxedPluginManager.isEnabled()) {
+                SandboxedPluginManager.isPluginLoadedInWorker(jar) || ExtensionLoader.isPluginLoaded(jar.absolutePath)
+            } else {
+                ExtensionLoader.isPluginLoaded(jar.absolutePath)
+            }
+        },
+        unloadArchive: suspend (File) -> Unit = { jar -> unloadPluginArchive(jar) },
+        loadArchive: suspend (File) -> Unit = { jar -> loadPluginArchiveWithRetry(jar) },
     ) {
-        val wasPreviouslyLoaded = if (SandboxedPluginManager.isEnabled()) {
-            SandboxedPluginManager.isPluginLoadedInWorker(previousJar) || ExtensionLoader.isPluginLoaded(previousJar.absolutePath)
-        } else {
-            ExtensionLoader.isPluginLoaded(previousJar.absolutePath)
-        }
+        val wasPreviouslyLoaded = isJarLoaded(previousJar)
         if (wasPreviouslyLoaded) {
-            unloadPluginArchive(previousJar)
+            unloadArchive(previousJar)
         }
+        // Whitelist the newly committed CAS blob path before loading so filterActiveProviders() does not strip it.
+        ExtensionLoader.setActiveProfileJars(ProfileExtensionStore.getActiveExtensionFiles(profileId))
         try {
-            loadPluginArchiveWithRetry(candidateJar)
+            loadArchive(candidateJar)
+            ExtensionLoader.filterActiveProviders()
             ProfileExtensionStore.clearQuarantineForProfile(candidateJar, profileId)
             DesktopDataStore.addUpdateHistory(
                 listOf(PluginUpdateRecord(pluginName, newVersion, iconUrl, System.currentTimeMillis(), true, null)),
@@ -417,12 +427,14 @@ internal object PluginUpdateEngine {
         } catch (e: CancellationException) {
             throw e
         } catch (loadErr: Throwable) {
-            runCatching { unloadPluginArchive(candidateJar) }
+            runCatching { unloadArchive(candidateJar) }
             ProfileExtensionStore.restoreProfileEntry(previousEntry, profileId)
+            ExtensionLoader.setActiveProfileJars(ProfileExtensionStore.getActiveExtensionFiles(profileId))
             var restoredPrevious = true
             if (wasPreviouslyLoaded && previousJar.isFile) {
-                restoredPrevious = runCatching { loadPluginArchiveWithRetry(previousJar) }.isSuccess
+                restoredPrevious = runCatching { loadArchive(previousJar) }.isSuccess
             }
+            ExtensionLoader.filterActiveProviders()
             ProfileExtensionStore.sweepUnreferencedBlobs()
             val reason = ExtensionRetryUtils.formatFailureReason(loadErr)
             if (restoredPrevious) {

@@ -295,8 +295,15 @@ class ActiveProviderRepositoryImpl(
         _activeProviders.value = resolvedActive
 
         val selected = _currentSelectedProvider.value
-        if (selected == null || resolvedActive.none { it.name == selected.name && it.sourcePlugin == selected.sourcePlugin }) {
-            val newSelected = resolvedActive.firstOrNull() ?: allApis.firstOrNull()
+        if (selected == null || resolvedActive.none { it === selected || (it.name == selected.name && it.sourcePlugin == selected.sourcePlugin) }) {
+            val selectedKey = selected?.let(::getProviderKey)
+            val reboundSelected = selected?.let { prev ->
+                resolvedActive.firstOrNull { selectedKey != null && matchesKey(it, selectedKey) }
+                    ?: resolvedActive.firstOrNull { it.name.equals(prev.name, ignoreCase = true) }
+                    ?: allApis.firstOrNull { selectedKey != null && matchesKey(it, selectedKey) }
+                    ?: allApis.firstOrNull { it.name.equals(prev.name, ignoreCase = true) }
+            }
+            val newSelected = reboundSelected ?: resolvedActive.firstOrNull() ?: allApis.firstOrNull()
             if (newSelected != null) {
                 setSelectedProvider(newSelected)
             }
