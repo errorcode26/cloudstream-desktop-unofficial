@@ -652,7 +652,24 @@ fun configureVerifiedDebTask(taskName: String, distTaskName: String, distSubdir:
             if (code != 0 || debFiles.isEmpty()) {
                 throw GradleException("jpackage --type deb failed ($code):\n$output")
             }
-            logger.lifecycle("Packaged verified DEB from distributable image: ${debFiles.first().absolutePath} (${debFiles.first().length()} bytes)")
+            val builtDeb = debFiles.first()
+            val patchScript = rootProject.file("scripts/linux/patch-linux-deb.sh")
+            val verifyScript = rootProject.file("scripts/linux/verify-linux-deb.sh")
+            if (isLinuxHost && patchScript.isFile && verifyScript.isFile) {
+                for (scriptFile in listOf(patchScript, verifyScript)) {
+                    val scriptProc = ProcessBuilder("bash", scriptFile.absolutePath, builtDeb.absolutePath)
+                        .directory(rootProject.projectDir)
+                        .redirectErrorStream(true)
+                        .start()
+                    val scriptOut = scriptProc.inputStream.bufferedReader().readText()
+                    val scriptCode = scriptProc.waitFor()
+                    if (scriptCode != 0) {
+                        throw GradleException("${scriptFile.name} failed ($scriptCode):\n$scriptOut")
+                    }
+                    logger.lifecycle(scriptOut.trim())
+                }
+            }
+            logger.lifecycle("Packaged verified DEB from distributable image: ${builtDeb.absolutePath} (${builtDeb.length()} bytes)")
         }
     }
 }

@@ -107,10 +107,10 @@ jobs:
           libxrender1 libxtst6 libxi6 libxkbcommon0 libfreetype6 libfontconfig1 libgl1 \
           pkg-config gcc g++ dpkg-dev fakeroot binutils
 
-    - name: Validate Linux launcher & native build scripts
+    - name: Validate Linux launcher, native build & packaging scripts
       run: |
-        chmod +x gradlew launch.sh desktop-app/src/main/cpp/build_jni.sh desktop-app/src/main/cpp/linux/build_sandbox.sh
-        bash -n launch.sh desktop-app/src/main/cpp/build_jni.sh desktop-app/src/main/cpp/linux/build_sandbox.sh
+        chmod +x gradlew launch.sh desktop-app/src/main/cpp/build_jni.sh desktop-app/src/main/cpp/linux/build_sandbox.sh scripts/linux/*.sh scripts/linux/flatpak/*.sh
+        bash -n launch.sh desktop-app/src/main/cpp/build_jni.sh desktop-app/src/main/cpp/linux/build_sandbox.sh scripts/linux/*.sh scripts/linux/flatpak/*.sh
         ./launch.sh deps
 
     - name: Run Tests, Linux Natives, Build, and Coverage
@@ -145,7 +145,10 @@ jobs:
         xvfb-run -a -s "-screen 0 1280x800x24" ./gradlew :desktop-app:verifyReleaseDistributableSmoke -PrequireMpv=true :desktop-app:packageReleaseDeb :desktop-app:packageReleasePortableTarGz --no-daemon
         DEB_FILE=$(find desktop-app/build/compose/binaries/main-release/deb -maxdepth 1 -name '*.deb' | head -n 1)
         test -n "$DEB_FILE"
+        bash ./scripts/linux/verify-linux-deb.sh "$DEB_FILE"
         dpkg-deb -I "$DEB_FILE"
+        dpkg-deb -f "$DEB_FILE" Depends | grep -q 'libmpv2'
+        dpkg-deb -f "$DEB_FILE" Depends | grep -q 'libwebkit2gtk-4.1-0'
         test "$(dpkg-deb -c "$DEB_FILE" | grep -c 'mihon-worker-libs/')" -ge 1
         test "$(dpkg-deb -c "$DEB_FILE" | grep -c 'lib/runtime/bin/java')" -ge 1
         TAR_FILE=$(find desktop-app/build/outputs -maxdepth 1 -name 'CloudStream-Portable-*.tar.gz' | head -n 1)

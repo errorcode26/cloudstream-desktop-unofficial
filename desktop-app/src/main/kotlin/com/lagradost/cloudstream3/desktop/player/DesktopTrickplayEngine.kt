@@ -43,6 +43,7 @@ class DesktopTrickplayEngine(private val scope: CoroutineScope) {
             AppLogger.d("DesktopTrickplayEngine", "Native MPV library not available, skipping trickplay shadow engine.")
             return
         }
+        runCatching { DesktopPlayerNativeHost.current.onBeforeMpvInit() }
         val handle = try {
             lib.mpv_create()
         } catch (e: Throwable) {
@@ -51,7 +52,6 @@ class DesktopTrickplayEngine(private val scope: CoroutineScope) {
         } ?: return
 
         try {
-            DesktopPlayerNativeHost.current.onBeforeMpvInit()
             val surface = DesktopPlayerNativeHost.current.createTrickplaySurface()
             headlessSurface = surface
             surface.configureMpv { key, value -> lib.mpv_set_option_string(handle, key, value) }

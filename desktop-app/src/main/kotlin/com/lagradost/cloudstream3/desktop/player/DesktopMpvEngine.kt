@@ -127,27 +127,33 @@ class DesktopMpvEngine(
 
         val attempts = PlayerConfig.resolveLinuxGpuInitAttempts()
         var lastInitCode = -1
+        var lastFailureReason: String? = null
         val triedLabels = mutableListOf<String>()
         for ((idx, attempt) in attempts.withIndex()) {
             if (isDestroyed.get()) return null
-            triedLabels += "${attempt.label}(vo=${attempt.vo})"
-            val (handle, initCode) = tryCreateAndInitLinuxHandle(lib, canvasWid, width, height, attempt, onPreInit)
-            if (handle != null && initCode >= 0) {
-                mpvHandle = handle
-                return finishInitialization(lib, handle, onPostInit)
+            val outcome = tryCreateAndInitLinuxHandle(lib, canvasWid, width, height, attempt, onPreInit)
+            if (outcome.handle != null && outcome.initCode >= 0) {
+                mpvHandle = outcome.handle
+                return finishInitialization(lib, outcome.handle, onPostInit)
             }
-            lastInitCode = initCode
+            lastInitCode = outcome.initCode
+            if (!outcome.reason.isNullOrBlank()) {
+                lastFailureReason = outcome.reason
+            }
+            val codeTag = outcome.reason?.takeIf { it.isNotBlank() } ?: "code=${outcome.initCode}"
+            triedLabels += "${attempt.label}(vo=${attempt.vo},$codeTag)"
             AppLogger.w(
                 "DesktopMpvEngine",
-                "Linux MPV init attempt ${idx + 1}/${attempts.size} (${attempt.label}) failed (code=$initCode); trying fallback.",
+                "Linux MPV init attempt ${idx + 1}/${attempts.size} (${attempt.label}) failed ($codeTag); trying fallback.",
             )
         }
 
         destroy()
         val displayEnv = System.getenv("DISPLAY")?.takeIf { it.isNotBlank() } ?: "<unset>"
         val sessionType = System.getenv("XDG_SESSION_TYPE")?.takeIf { it.isNotBlank() } ?: "<unset>"
+        val reasonSuffix = lastFailureReason?.let { ", detail=$it" }.orEmpty()
         onPlaybackError(
-            "MPV initialization failed (last code $lastInitCode, tried=${triedLabels.joinToString(", ")}, DISPLAY=$displayEnv, session=$sessionType).",
+            "MPV initialization failed (last code $lastInitCode, tried=${triedLabels.joinToString(", ")}, DISPLAY=$displayEnv, session=$sessionType$reasonSuffix).",
         )
         return null
     }
@@ -184,6 +190,36 @@ class DesktopMpvEngine(
         lib.mpv_set_option_string(handle, "idle", "yes")
     }
 
+    private data class LinuxInitOutcome(
+        val handle: Pointer?,
+        val initCode: Int,
+        val reason: String? = null,
+    )
+
+    private fun drainMpvFailureDetail(lib: MpvLibrary, handle: Pointer, attemptLabel: String): String? {
+        var lastError: String? = null
+        repeat(64) {
+            val evPtr = lib.mpv_wait_event(handle, 0.0) ?: return@repeat
+            val ev = MpvLibrary.MpvEvent(evPtr)
+            if (ev.event_id == 0) return lastError
+            if (ev.event_id == 2 && ev.data != null) {
+                val logMsg = MpvLibrary.MpvEventLogMessage(ev.data)
+                val level = logMsg.level?.lowercase().orEmpty()
+                val prefix = logMsg.prefix?.trim().orEmpty()
+                val text = logMsg.text?.trim()?.replace('\n', ' ').orEmpty()
+                if (text.isNotBlank() && level in listOf("fatal", "error", "warn")) {
+                    if (level == "fatal" || level == "error") {
+                        AppLogger.e("DesktopMpvEngine:mpv", "[$attemptLabel/$prefix] $text")
+                        lastError = text.take(160)
+                    } else {
+                        AppLogger.w("DesktopMpvEngine:mpv", "[$attemptLabel/$prefix] $text")
+                    }
+                }
+            }
+        }
+        return lastError
+    }
+
     private fun tryCreateAndInitLinuxHandle(
         lib: MpvLibrary,
         canvasWid: Long,
@@ -191,17 +227,21 @@ class DesktopMpvEngine(
         height: Int,
         attempt: PlayerConfig.LinuxGpuInitAttempt,
         onPreInit: ((handle: Pointer, wid: Long, w: Int, h: Int) -> Unit)?,
-    ): Pair<Pointer?, Int> {
+    ): LinuxInitOutcome {
+        runCatching { DesktopPlayerNativeHost.current.onBeforeMpvInit() }
         val handle = try {
             lib.mpv_create()
         } catch (e: Throwable) {
-            AppLogger.e("DesktopMpvEngine", "mpv_create failed (${attempt.label}): ${e.message}", e)
-            null
-        } ?: return null to -1
+            AppLogger.e("DesktopMpvEngine", "mpv_create threw (${attempt.label}): ${e.message}", e)
+            return LinuxInitOutcome(null, -1, "mpv_create:${e.javaClass.simpleName}")
+        }
+        if (handle == null) {
+            AppLogger.e("DesktopMpvEngine", "mpv_create returned null (${attempt.label})")
+            return LinuxInitOutcome(null, -1, "mpv_create=null")
+        }
 
         mpvHandle = handle
         return try {
-            DesktopPlayerNativeHost.current.onBeforeMpvInit()
             configureCommonMpvOptions(lib, handle, canvasWid)
             lib.mpv_set_option_string(handle, "input-cursor", "no")
             onPreInit?.invoke(handle, canvasWid, width, height)
@@ -219,31 +259,30 @@ class DesktopMpvEngine(
                 "DesktopMpvEngine",
                 "Initializing Linux MPV (${attempt.label}: vo=${attempt.vo}, gpu-context=${attempt.gpuContext}, hwdec=${attempt.hwdec})",
             )
+            lib.mpv_request_log_messages(handle, "v")
             val checkSwRenderer = attempt.vo != "x11" && isLinuxSoftwareFallbackAllowed()
-            if (checkSwRenderer) {
-                lib.mpv_request_log_messages(handle, "v")
-            }
             val initCode = lib.mpv_initialize(handle)
             if (initCode < 0) {
+                val detail = drainMpvFailureDetail(lib, handle, attempt.label)
                 mpvHandle = null
                 runCatching { lib.mpv_terminate_destroy(handle) }
                 runCatching { DesktopPlayerNativeHost.current.onMpvDestroyed() }
-                null to initCode
+                LinuxInitOutcome(null, initCode, detail)
             } else if (checkSwRenderer && detectSoftwareGlRenderer(lib, handle, attempt.label)) {
                 mpvHandle = null
                 runCatching { lib.mpv_terminate_destroy(handle) }
                 runCatching { DesktopPlayerNativeHost.current.onMpvDestroyed() }
-                null to -1
+                LinuxInitOutcome(null, -1, "software-gl")
             } else {
                 runCatching { DesktopPlayerNativeHost.current.onAfterMpvInit() }
-                handle to initCode
+                LinuxInitOutcome(handle, initCode)
             }
         } catch (e: Throwable) {
             AppLogger.e("DesktopMpvEngine", "Exception during Linux MPV attempt (${attempt.label}): ${e.message}", e)
             mpvHandle = null
             runCatching { lib.mpv_terminate_destroy(handle) }
             runCatching { DesktopPlayerNativeHost.current.onMpvDestroyed() }
-            null to -1
+            LinuxInitOutcome(null, -1, e.message?.take(120) ?: e.javaClass.simpleName)
         }
     }
 

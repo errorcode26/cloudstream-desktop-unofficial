@@ -103,10 +103,13 @@ class NativePlayerAndBridgeSmokeTest {
                 "Unexpected overlay diagnostic after initWebView: ${nativeHost.overlayBridgeError}",
             )
 
+            val leakedOverlayActive = java.util.concurrent.atomic.AtomicBoolean(false)
             NativePlayerBridge.setEventListener(object : NativePlayerBridge.NativePlayerEventListener {
                 override fun onPlayerEvent(type: String, value: String) {
                     if (type == "message") {
-                        if (value.contains("\"ui_ready\"") || value.contains("\"presentation_ready\"")) {
+                        if (value.contains("\"overlay_active\"")) {
+                            leakedOverlayActive.set(true)
+                        } else if (value.contains("\"ui_ready\"") || value.contains("\"presentation_ready\"")) {
                             readyLatch.countDown()
                         } else if (value.contains("\"player_renderer_exited\"")) {
                             rendererFailure.set(value)
@@ -119,9 +122,18 @@ class NativePlayerAndBridgeSmokeTest {
             val html = NativePlayerBridge.loadPlayerUiResource("/player-ui/player.html")
             assertTrue(html.isNotBlank(), "Player HTML resource should load cleanly")
             NativePlayerBridge.loadUrl("data:text/html;charset=utf-8,<html><body style='background:transparent'></body></html>")
-            NativePlayerBridge.executeScript("window.chrome && window.chrome.webview && window.chrome.webview.postMessage(JSON.stringify({type:'ui_ready'}));")
+            NativePlayerBridge.setZoomFactor(1.5)
+            NativePlayerBridge.resizeWebView(2560, 1440)
+            NativePlayerBridge.executeScript(
+                "window.chrome && window.chrome.webview && (" +
+                    "window.chrome.webview.postMessage(JSON.stringify({type:'overlay_active',value:'false'}))," +
+                    "window.chrome.webview.postMessage(JSON.stringify({type:'overlay_active',value:'true'}))," +
+                    "window.chrome.webview.postMessage(JSON.stringify({type:'ui_ready'}))" +
+                    ");",
+            )
             assertTrue(readyLatch.await(5, TimeUnit.SECONDS), "Timed out waiting for WebKitGTK shim ui_ready message")
             assertNull(rendererFailure.get(), "WebKitGTK renderer failed unexpectedly: ${rendererFailure.get()}")
+            assertFalse(leakedOverlayActive.get(), "overlay_active hint must be consumed natively on Linux")
 
             if (MpvLibrary.isAvailable) {
                 val prevDataDir = System.getProperty("cloudstream.data.dir")
@@ -182,6 +194,8 @@ class NativePlayerAndBridgeSmokeTest {
             }
         }
 
+        DesktopPlayerNativeHost.current.initPlatformEarly()
+        DesktopPlayerNativeHost.current.onBeforeMpvInit()
         val lib = MpvLibrary.INSTANCE
         val handle = lib.mpv_create()
         assertNotNull(handle, "mpv_create() must return a non-null native handle")

@@ -25,7 +25,7 @@
     "cpus": 4,
     "memory": "8gb"
   },
-  "postCreateCommand": "git submodule update --init --recursive && chmod +x gradlew && sudo apt-get update && sudo apt-get install -y --no-install-recommends xvfb libmpv2 libmpv-dev libgtk-3-dev libwebkit2gtk-4.1-dev libx11-6 libx11-dev libxext6 libxext-dev libxcomposite1 libxcomposite-dev libxrender1 libxtst6 libxi6 libxkbcommon0 libfreetype6 libfontconfig1 libgl1 pkg-config g++ dpkg-dev fakeroot binutils",
+  "postCreateCommand": "git submodule update --init --recursive && chmod +x gradlew && sudo apt-get update && sudo apt-get install -y --no-install-recommends xvfb libmpv2 libmpv-dev libgtk-3-dev libwebkit2gtk-4.1-dev libx11-6 libx11-dev libxext6 libxext-dev libxcomposite1 libxcomposite-dev libxrender1 libxtst6 libxi6 libxkbcommon0 libfreetype6 libfontconfig1 libgl1 pkg-config g++ dpkg-dev fakeroot binutils flatpak flatpak-builder desktop-file-utils",
   "customizations": {
     "vscode": {
       "extensions": [

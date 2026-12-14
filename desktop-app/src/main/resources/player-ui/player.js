@@ -9725,11 +9725,108 @@
         }
         requestAnimationFrame(afterLayout);
     }
+    const isElementDisplayed = (el) => Boolean(el && el.style && el.style.display && el.style.display !== 'none');
+    const isPlayerOverlayActive = () => {
+        const body = document.body;
+        if (!body) return true;
+        if (body.classList.contains('keyboard-seeking') || body.classList.contains('audio-mode-active')) {
+            return true;
+        }
+        const pOvl = document.getElementById('linkProbingOverlay');
+        if (pOvl && (pOvl.classList.contains('active') || pOvl.classList.contains('dismissing'))) return true;
+        const lc = document.getElementById('loadingContainer');
+        if (lc && lc.classList.contains('show')) return true;
+        const ovl = document.getElementById('overlay');
+        if (ovl && !ovl.classList.contains('hide-main-ui') && !ovl.classList.contains('hidden-controls') &&
+            ovl.style.display !== 'none' && ovl.style.opacity !== '0') {
+            return true;
+        }
+        const fb = document.getElementById('actionFeedback');
+        if (fb && fb.classList.contains('animate')) return true;
+        const toastOvl = document.getElementById('toastOverlay');
+        if (toastOvl && toastOvl.children && toastOvl.children.length > 0) return true;
+        if (isElementDisplayed(document.getElementById('skipBtn'))) return true;
+        const pauseOvl = document.getElementById('pauseInfoOverlay');
+        const pauseBackdrop = document.getElementById('pauseBackdrop');
+        const pauseCast = document.getElementById('pauseInfoCast');
+        const castShowcase = document.getElementById('pauseCastShowcase');
+        if ((pauseOvl && pauseOvl.classList.contains('visible')) ||
+            (pauseBackdrop && pauseBackdrop.classList.contains('visible')) ||
+            (pauseCast && pauseCast.classList.contains('visible')) ||
+            (castShowcase && castShowcase.classList.contains('active'))) {
+            return true;
+        }
+        const adv = document.getElementById('maturityAdvisoryBanner');
+        if (adv && adv.classList.contains('active')) return true;
+        const statsOvl = document.getElementById('statsOverlay');
+        if (statsOvl && statsOvl.classList.contains('show')) return true;
+        const pipOvl = document.getElementById('pipOverlay');
+        if (pipOvl && pipOvl.classList.contains('controls-visible')) return true;
+        if (typeof isMenuOpen !== 'undefined' && isMenuOpen) return true;
+        const panelIds = ['episodesPanel', 'chaptersPanel', 'qualityServerPopover', 'audioSubsPopover', 'subsPanel', 'settingsPanel', 'speedPanel', 'aspectPanel'];
+        for (let i = 0; i < panelIds.length; i++) {
+            const p = document.getElementById(panelIds[i]);
+            if (p && p.classList.contains('open')) return true;
+        }
+        if (isElementDisplayed(document.getElementById('resumeOverlay')) ||
+            isElementDisplayed(document.getElementById('videoEndedOverlay')) ||
+            isElementDisplayed(document.getElementById('inactivityOverlay')) ||
+            isElementDisplayed(document.getElementById('contextMenuOverlay')) ||
+            isElementDisplayed(document.getElementById('shortcutsModalOverlay')) ||
+            isElementDisplayed(document.getElementById('pauseInfoModalOverlay')) ||
+            isElementDisplayed(document.getElementById('subSearchSuggestionsPopover')) ||
+            isElementDisplayed(document.getElementById('customLangPopover'))) {
+            return true;
+        }
+        return false;
+    };
+    window.__isPlayerOverlayActive = isPlayerOverlayActive;
+
+    let _lastSentOverlayActive = null;
+    let _overlaySyncRaf = 0;
+    const syncOverlayActivityNow = () => {
+        _overlaySyncRaf = 0;
+        if (!window.__cs3TrackOverlayActivity || !_uiReadyDispatched) return;
+        const nextActive = isPlayerOverlayActive();
+        if (nextActive !== _lastSentOverlayActive) {
+            _lastSentOverlayActive = nextActive;
+            send('overlay_active', nextActive ? 'true' : 'false');
+        }
+    };
+    const scheduleOverlayActivitySync = () => {
+        if (!window.__cs3TrackOverlayActivity || !_uiReadyDispatched) return;
+        if (_overlaySyncRaf) return;
+        const raf = typeof requestAnimationFrame === 'function' ? requestAnimationFrame : (fn => setTimeout(fn, 0));
+        _overlaySyncRaf = raf(syncOverlayActivityNow);
+    };
+    window.__syncOverlayActivity = syncOverlayActivityNow;
+
+    if (typeof MutationObserver === 'function' && document.body) {
+        const _ignoredSyncIds = new Set(['seekProgress', 'seekBuffer', 'seekBar', 'curTime', 'totTime', 'pauseElapsed', 'volFill', 'probingWaveFill']);
+        const _ovlObserver = new MutationObserver((mutations) => {
+            if (!window.__cs3TrackOverlayActivity || !_uiReadyDispatched) return;
+            for (let i = 0; i < mutations.length; i++) {
+                const tid = mutations[i].target && mutations[i].target.id;
+                if (!tid || !_ignoredSyncIds.has(tid)) {
+                    scheduleOverlayActivitySync();
+                    return;
+                }
+            }
+        });
+        _ovlObserver.observe(document.body, {
+            subtree: true,
+            childList: true,
+            attributes: true,
+            attributeFilter: ['class', 'style']
+        });
+    }
+
     const notifyReady = () => {
         if (_uiReadyDispatched) return;
         if (window.chrome && window.chrome.webview) {
             _uiReadyDispatched = true;
             send('ui_ready');
+            syncOverlayActivityNow();
             signalPresentationReady();
             if (_readyRetryInterval) {
                 clearInterval(_readyRetryInterval);

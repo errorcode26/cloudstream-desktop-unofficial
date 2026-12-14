@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>io.github.errorcode26.CloudStreamDesktop</id>
+  <name>CloudStream Desktop</name>
+  <summary>Desktop streaming client for extensions and addons</summary>
+  <icon type="stock">io.github.errorcode26.CloudStreamDesktop</icon>
+  <developer id="io.github.errorcode26">
+    <name>CloudStream Desktop</name>
+  </developer>
+  <developer_name>CloudStream Desktop</developer_name>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>GPL-3.0-or-later</project_license>
+  <launchable type="desktop-id">io.github.errorcode26.CloudStreamDesktop.desktop</launchable>
+  <categories>
+    <category>AudioVideo</category>
+    <category>Video</category>
+  </categories>
+  <url type="homepage">https://github.com/errorcode26/cloudstream-desktop-unofficial</url>
+  <releases>
+    <release version="0.0.0" date="1970-01-01" />
+  </releases>
+  <description>
+    <p>An independent, unaffiliated desktop streaming client built with Compose Multiplatform and libmpv.</p>
+    <p>Organizes catalogs, playback history, subtitles, and extension plugins cleanly on desktop without emulators.</p>
+  </description>
+</component>

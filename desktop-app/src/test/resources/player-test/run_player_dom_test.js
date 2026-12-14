@@ -1021,6 +1021,54 @@ sprite.jpg#xywh=160,0,160,90
         }
     }
 
+    async function runOverlayActivityChecks() {
+        mockWindow.__cs3TrackOverlayActivity = true;
+        const probingOverlayEl = domElements.get('linkProbingOverlay');
+        const mainOverlayEl = domElements.get('overlay');
+        const loadingEl = domElements.get('loadingContainer');
+        const resumeEl = domElements.get('resumeOverlay');
+        const videoEndedEl = domElements.get('videoEndedOverlay');
+        const pauseInfoEl = domElements.get('pauseInfoOverlay');
+        const toastEl = domElements.get('toastOverlay');
+
+        probingOverlayEl.classList.add('active');
+        if (!mockWindow.__isPlayerOverlayActive()) {
+            throw new Error('Expected overlay active while linkProbingOverlay is active');
+        }
+        probingOverlayEl.classList.remove('active');
+        probingOverlayEl.classList.remove('dismissing');
+        mainOverlayEl.classList.add('hidden-controls');
+        loadingEl.classList.remove('show');
+        if (resumeEl) resumeEl.style.display = 'none';
+        if (videoEndedEl) videoEndedEl.style.display = 'none';
+        if (pauseInfoEl) pauseInfoEl.classList.remove('visible');
+        mockWindow.document.body.classList.remove('keyboard-seeking');
+        mockWindow.document.body.classList.remove('audio-mode-active');
+
+        mockWindow.__syncOverlayActivity();
+        if (mockWindow.__isPlayerOverlayActive()) {
+            throw new Error('Expected overlay inactive once probing dismissed and controls hidden');
+        }
+        const inactiveMsg = postMessagesSent.filter(m => m && m.type === 'overlay_active').pop();
+        if (!inactiveMsg || inactiveMsg.value !== 'false') {
+            throw new Error('Expected overlay_active=false dispatch on idle playback');
+        }
+
+        if (toastEl) {
+            toastEl.children.push({ id: 'mockToast' });
+            mockWindow.__syncOverlayActivity();
+            if (!mockWindow.__isPlayerOverlayActive()) {
+                throw new Error('Expected overlay active when toast child is present');
+            }
+            const activeMsg = postMessagesSent.filter(m => m && m.type === 'overlay_active').pop();
+            if (!activeMsg || activeMsg.value !== 'true') {
+                throw new Error('Expected overlay_active=true dispatch when toast mounts');
+            }
+            toastEl.children.length = 0;
+        }
+        mockWindow.__cs3TrackOverlayActivity = false;
+    }
+
     // ── Regression Test: Hold-to-Speed preserves 1.0x instead of shifting to 1.25x ──
     deliverMessage({ type: 'state_update', positionMs: 60000, durationMs: 1440000, isPlaying: true, isLoading: false });
     const speedSlider = domElements.get('speedSlider');
@@ -1055,6 +1103,7 @@ sprite.jpg#xywh=160,0,160,90
                 process.exit(4);
             }
             await runBakedBackdropChecks();
+            await runOverlayActivityChecks();
             console.log('[SUCCESS] All inbound player messages, badges, and hold-speed regression checks passed');
             process.exit(0);
         } catch (asyncErr) {

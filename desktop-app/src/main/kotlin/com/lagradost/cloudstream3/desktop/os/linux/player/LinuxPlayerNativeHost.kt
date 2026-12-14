@@ -63,6 +63,9 @@ internal object LinuxPlayerNativeHost : PlayerNativeHost {
         }
 
     @JvmStatic
+    private external fun nativeEnsureMpvLocale()
+
+    @JvmStatic
     private external fun nativeInitGtkEarly()
 
     @JvmStatic
@@ -96,6 +99,7 @@ internal object LinuxPlayerNativeHost : PlayerNativeHost {
         loadNativeLibraries(logStatus = false)
         if (nativeBridgeLoaded) {
             runCatching { nativeInitGtkEarly() }
+            runCatching { nativeEnsureMpvLocale() }
         } else {
             lastBridgeError?.let { AppLogger.e("LinuxPlayerNativeHost", it) }
         }
@@ -199,7 +203,12 @@ internal object LinuxPlayerNativeHost : PlayerNativeHost {
     }
 
     override fun onBeforeMpvInit() {
+        if (!nativeBridgeLoaded) {
+            loadNativeLibraries(logStatus = false)
+        }
         if (nativeBridgeLoaded) {
+            // libmpv rejects mpv_create() if GTK/desktop initialization changed C LC_NUMERIC away from "C".
+            runCatching { nativeEnsureMpvLocale() }
             MpvLibrary.loadedLibraryName?.takeIf { it.isNotBlank() }?.let { libName ->
                 runCatching { nativeSetMpvLibraryPath(libName) }
             }

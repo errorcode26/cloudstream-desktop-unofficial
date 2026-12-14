@@ -11,8 +11,11 @@
 #include <gtk/gtkx.h>
 #include <webkit2/webkit2.h>
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <clocale>
+#include <cmath>
 #include <condition_variable>
 #include <cstdint>
 #include <cstdlib>
@@ -30,17 +33,10 @@ void clearPlayerEventListener(JNIEnv* env);
 
 namespace {
 
-struct OverlayFrame {
-    uint64_t generation = 0;
-    int width = 0;
-    int height = 0;
-    int stride = 0;
-    std::vector<uint8_t> pixels;
-};
-
-// Protected by g_fallbackMutex for Cairo painting when libmpv is absent or failed.
+// Protected by g_fallbackMutex for Cairo painting before/without active libmpv VO.
 std::mutex g_fallbackMutex;
-OverlayFrame g_fallbackFrame;
+uint64_t g_fallbackGen = 0;
+cairo_surface_t* g_fallbackSurf = nullptr;
 
 std::mutex g_gtkLifecycleMutex;
 std::thread g_gtkThread;
@@ -53,14 +49,29 @@ std::condition_variable g_gtkBootCv;
 std::mutex g_uiTaskMutex;
 std::deque<std::function<void()>> g_uiTasks;
 
-// Session state accessed strictly on GTK UI thread unless protected by mutexes below.
+// Session state accessed strictly on GTK UI thread unless atomic or protected by mutexes below.
 std::atomic<uint64_t> g_sessionGen{0};
 std::atomic<bool> g_webviewReady{false};
 std::atomic<bool> g_uiReady{false};
 std::atomic<bool> g_overlayDirty{true};
+std::atomic<bool> g_overlayActive{true};
+std::atomic<bool> g_overlayCleared{false};
+std::atomic<int> g_overlayFadeTicks{16};
+std::atomic<int> g_snapStill{0};
+std::atomic<int> g_snapSkip{0};
 std::atomic<bool> g_snapshotInFlight{false};
+std::atomic<int> g_snapWaitTicks{0};
 std::atomic<uint64_t> g_lastOverlayUploadNs{0};
-std::atomic<uint64_t> g_lastFrameHash{0};
+std::atomic<int> g_targetDisplayW{1280};
+std::atomic<int> g_targetDisplayH{720};
+
+GCancellable* g_snapCancellable = nullptr;
+std::vector<uint8_t> g_lastSurfCopy;
+int g_lastSurfW = 0;
+int g_lastSurfH = 0;
+int g_lastSurfStride = 0;
+std::string g_lastSyncStateJson;
+std::string g_lastSyncStatsJson;
 
 std::mutex g_pendingUrlMutex;
 std::string g_pendingUrl;
@@ -69,6 +80,7 @@ std::deque<std::string> g_pendingJsCalls;
 GtkWidget* g_videoPlug = nullptr;
 GtkWidget* g_videoArea = nullptr;
 GtkWidget* g_overlayWindow = nullptr;
+GtkWidget* g_overlayFixed = nullptr;
 WebKitWebView* g_webView = nullptr;
 WebKitUserContentManager* g_ucm = nullptr;
 gulong g_scriptMsgSignalId = 0;
@@ -114,6 +126,67 @@ std::string sanitizeJsonValue(const std::string& raw) {
         }
     }
     return out;
+}
+
+std::string jstringToUtf8(JNIEnv* env, jstring jstr) {
+    if (!env || !jstr) return "";
+    const jsize len = env->GetStringLength(jstr);
+    if (len <= 0) return "";
+    const jchar* chars = env->GetStringChars(jstr, nullptr);
+    if (!chars) return "";
+    std::string out;
+    out.reserve((size_t)len * 2);
+    for (jsize i = 0; i < len; ++i) {
+        uint32_t cp = chars[i];
+        if (cp >= 0xD800 && cp <= 0xDBFF && (i + 1) < len) {
+            uint32_t lo = chars[i + 1];
+            if (lo >= 0xDC00 && lo <= 0xDFFF) {
+                cp = 0x10000u + (((cp - 0xD800u) << 10) | (lo - 0xDC00u));
+                ++i;
+            } else {
+                cp = 0xFFFDu;
+            }
+        } else if ((cp >= 0xD800 && cp <= 0xDBFF) || (cp >= 0xDC00 && cp <= 0xDFFF)) {
+            cp = 0xFFFDu;
+        }
+        if (cp <= 0x7Fu) {
+            out.push_back((char)cp);
+        } else if (cp <= 0x7FFu) {
+            out.push_back((char)(0xC0u | (cp >> 6)));
+            out.push_back((char)(0x80u | (cp & 0x3Fu)));
+        } else if (cp <= 0xFFFFu) {
+            out.push_back((char)(0xE0u | (cp >> 12)));
+            out.push_back((char)(0x80u | ((cp >> 6) & 0x3Fu)));
+            out.push_back((char)(0x80u | (cp & 0x3Fu)));
+        } else {
+            out.push_back((char)(0xF0u | (cp >> 18)));
+            out.push_back((char)(0x80u | ((cp >> 12) & 0x3Fu)));
+            out.push_back((char)(0x80u | ((cp >> 6) & 0x3Fu)));
+            out.push_back((char)(0x80u | (cp & 0x3Fu)));
+        }
+    }
+    env->ReleaseStringChars(jstr, chars);
+    return out;
+}
+
+std::string extractSimpleJsonStringField(const std::string& json, const std::string& key) {
+    std::string quotedKey = "\"" + key + "\"";
+    auto pos = json.find(quotedKey);
+    if (pos == std::string::npos) return "";
+    pos += quotedKey.size();
+    while (pos < json.size() && (json[pos] == ' ' || json[pos] == '\t' || json[pos] == ':')) ++pos;
+    if (pos >= json.size() || json[pos] != '"') return "";
+    ++pos;
+    auto end = pos;
+    while (end < json.size()) {
+        if (json[end] == '\\' && end + 1 < json.size()) {
+            end += 2;
+            continue;
+        }
+        if (json[end] == '"') break;
+        ++end;
+    }
+    return (end < json.size()) ? json.substr(pos, end - pos) : "";
 }
 
 std::string terminationReasonLabel(WebKitWebProcessTerminationReason reason) {
@@ -168,9 +241,25 @@ void restoreAppXErrorHandler() {
 WebKitWebContext* getSharedControlsContext() {
     static WebKitWebContext* ctx = nullptr;
     if (!ctx) {
-        ctx = webkit_web_context_new();
-        // Keep shared WebKitWebContext alive for process lifetime to avoid exit-time teardown aborts.
-        g_object_ref_sink(ctx);
+        const char* cacheBase = g_get_user_cache_dir();
+        const char* dataBase = g_get_user_data_dir();
+        std::string cacheDir = std::string(cacheBase ? cacheBase : "/tmp") + "/cloudstream-desktop/webkit-cache";
+        std::string dataDir = std::string(dataBase ? dataBase : "/tmp") + "/cloudstream-desktop/webkit-data";
+        WebKitWebsiteDataManager* dataMgr = webkit_website_data_manager_new(
+            "base-cache-directory", cacheDir.c_str(),
+            "base-data-directory", dataDir.c_str(),
+            nullptr);
+        if (dataMgr) {
+            ctx = webkit_web_context_new_with_website_data_manager(dataMgr);
+            g_object_unref(dataMgr);
+        } else {
+            ctx = webkit_web_context_new();
+        }
+        if (ctx) {
+            webkit_web_context_set_cache_model(ctx, WEBKIT_CACHE_MODEL_WEB_BROWSER);
+            // Keep shared WebKitWebContext alive for process lifetime to avoid exit-time teardown aborts.
+            g_object_ref_sink(ctx);
+        }
     }
     return ctx;
 }
@@ -182,7 +271,11 @@ std::thread g_overlayThread;
 bool g_overlayThreadRunning = false;
 bool g_hasPendingOverlay = false;
 bool g_requestOverlayRemove = false;
-OverlayFrame g_pendingOverlay;
+cairo_surface_t* g_pendingSurf = nullptr;
+uint64_t g_pendingSurfGen = 0;
+int g_pendingTargetDw = 0;
+int g_pendingTargetDh = 0;
+cairo_surface_t* g_uploadedSurf = nullptr;
 
 void initX11AndWaylandEnvOnce() {
     static std::once_flag once;
@@ -272,20 +365,107 @@ bool ensureMpvSymbolsLocked() {
     return ok;
 }
 
-uint64_t hashBgraPixels(const uint8_t* data, size_t byteLen) {
-    uint64_t h = 14695981039346656037ULL;
-    // Sample every 16th byte for fast change detection alongside size/byte-boundary mix.
-    for (size_t i = 0; i < byteLen; i += 16) {
-        h ^= data[i];
-        h *= 1099511628211ULL;
+bool isSurfaceFullyTransparent(const uint8_t* data, int w, int h, int stride) {
+    if (!data || w <= 0 || h <= 0 || stride < w * 4) return true;
+    for (int y = 0; y < h; ++y) {
+        const uint8_t* row = data + (size_t)y * (size_t)stride;
+        for (int x = 0; x < w; ++x) {
+            if (row[(size_t)x * 4 + 3] != 0) {
+                return false;
+            }
+        }
     }
-    h ^= (uint64_t)byteLen;
-    return h;
+    return true;
+}
+
+int querySurfaceScaleFactor(GtkWidget* widget) {
+    int scale = widget ? gtk_widget_get_scale_factor(widget) : 0;
+    if (scale >= 1) return scale;
+    if (GdkScreen* scr = gdk_screen_get_default()) {
+        GdkDisplay* dpy = gdk_screen_get_display(scr);
+        GdkMonitor* mon = dpy ? gdk_display_get_primary_monitor(dpy) : nullptr;
+        if (mon) {
+            int ms = gdk_monitor_get_scale_factor(mon);
+            if (ms >= 1) return ms;
+        }
+    }
+    return 1;
+}
+
+void applyOverlayLayoutAndScaleLocked() {
+    if (g_curWidth <= 0 || g_curHeight <= 0) return;
+
+    GtkWidget* scaleWidget = g_overlayWindow ? g_overlayWindow : g_videoArea;
+    const int gtkScale = std::max(1, querySurfaceScaleFactor(scaleWidget));
+    const double capScale = std::max(1.0, g_pendingZoom);
+
+    // Keep snapshot pixels at ~1x logical UI resolution even at 4K/HiDPI; mpv overlay-add upscales on GPU via dw/dh.
+    const int webLogicalW = std::max(1, (int)std::lround((double)g_curWidth / (capScale * (double)gtkScale)));
+    const int webLogicalH = std::max(1, (int)std::lround((double)g_curHeight / (capScale * (double)gtkScale)));
+    const int areaLogicalW = std::max(1, (g_curWidth + gtkScale / 2) / gtkScale);
+    const int areaLogicalH = std::max(1, (g_curHeight + gtkScale / 2) / gtkScale);
+    const double targetWebZoom = std::clamp(
+        g_pendingZoom * ((double)webLogicalW / (double)g_curWidth),
+        0.25,
+        3.0);
+
+    g_targetDisplayW.store(g_curWidth);
+    g_targetDisplayH.store(g_curHeight);
+
+    GdkDisplay* gdkDisp = gdk_display_get_default();
+    Display* dpy = (gdkDisp && GDK_IS_X11_DISPLAY(gdkDisp)) ? GDK_DISPLAY_XDISPLAY(gdkDisp) : nullptr;
+
+    if (g_videoPlug) {
+        gtk_widget_set_size_request(g_videoPlug, areaLogicalW, areaLogicalH);
+        gtk_window_resize(GTK_WINDOW(g_videoPlug), areaLogicalW, areaLogicalH);
+        if (GdkWindow* pw = gtk_widget_get_window(g_videoPlug)) {
+            gdk_window_move_resize(pw, 0, 0, areaLogicalW, areaLogicalH);
+            if (dpy) {
+                XMoveResizeWindow(dpy, GDK_WINDOW_XID(pw), 0, 0, (unsigned int)g_curWidth, (unsigned int)g_curHeight);
+            }
+        }
+    }
+    if (g_videoArea) {
+        gtk_widget_set_size_request(g_videoArea, areaLogicalW, areaLogicalH);
+        if (GdkWindow* aw = gtk_widget_get_window(g_videoArea)) {
+            gdk_window_move_resize(aw, 0, 0, areaLogicalW, areaLogicalH);
+            if (dpy) {
+                XMoveResizeWindow(dpy, GDK_WINDOW_XID(aw), 0, 0, (unsigned int)g_curWidth, (unsigned int)g_curHeight);
+            }
+        }
+    }
+    if (g_overlayFixed) {
+        gtk_widget_set_size_request(g_overlayFixed, webLogicalW, webLogicalH);
+    }
+    if (g_webView) {
+        gtk_widget_set_size_request(GTK_WIDGET(g_webView), webLogicalW, webLogicalH);
+        GtkAllocation alloc = {0, 0, webLogicalW, webLogicalH};
+        gtk_widget_size_allocate(GTK_WIDGET(g_webView), &alloc);
+        webkit_web_view_set_zoom_level(g_webView, targetWebZoom);
+    }
+    if (g_overlayWindow) {
+        gtk_window_resize(GTK_WINDOW(g_overlayWindow), webLogicalW, webLogicalH);
+        gtk_window_move(GTK_WINDOW(g_overlayWindow), -32000, -32000);
+        if (GdkWindow* ow = gtk_widget_get_window(g_overlayWindow)) {
+            gdk_window_move_resize(ow, -32000, -32000, webLogicalW, webLogicalH);
+            if (dpy) {
+                const int ovPhysW = std::max(1, webLogicalW * gtkScale);
+                const int ovPhysH = std::max(1, webLogicalH * gtkScale);
+                XMoveResizeWindow(dpy, GDK_WINDOW_XID(ow), -32000, -32000, (unsigned int)ovPhysW, (unsigned int)ovPhysH);
+            }
+        }
+    }
+    if (dpy) {
+        XFlush(dpy);
+    }
 }
 
 void overlayUploadLoop() {
     while (true) {
-        OverlayFrame frame;
+        cairo_surface_t* surf = nullptr;
+        uint64_t frameGen = 0;
+        int targetDw = 0;
+        int targetDh = 0;
         bool doUpload = false;
         bool doRemove = false;
         {
@@ -293,53 +473,103 @@ void overlayUploadLoop() {
             g_overlayUploadCv.wait(lk, []() {
                 return !g_overlayThreadRunning || g_shuttingDown.load() || g_hasPendingOverlay || g_requestOverlayRemove;
             });
-            if (!g_overlayThreadRunning || g_shuttingDown.load()) break;
+            if (!g_overlayThreadRunning || g_shuttingDown.load()) {
+                if (g_pendingSurf) {
+                    cairo_surface_destroy(g_pendingSurf);
+                    g_pendingSurf = nullptr;
+                }
+                if (g_uploadedSurf) {
+                    cairo_surface_destroy(g_uploadedSurf);
+                    g_uploadedSurf = nullptr;
+                }
+                break;
+            }
             if (g_requestOverlayRemove) {
                 g_requestOverlayRemove = false;
                 g_hasPendingOverlay = false;
+                if (g_pendingSurf) {
+                    cairo_surface_destroy(g_pendingSurf);
+                    g_pendingSurf = nullptr;
+                }
                 doRemove = true;
-            } else if (g_hasPendingOverlay) {
-                frame = std::move(g_pendingOverlay);
+            } else if (g_hasPendingOverlay && g_pendingSurf) {
+                surf = g_pendingSurf;
+                g_pendingSurf = nullptr;
+                frameGen = g_pendingSurfGen;
+                targetDw = g_pendingTargetDw;
+                targetDh = g_pendingTargetDh;
                 g_hasPendingOverlay = false;
                 doUpload = true;
             }
         }
 
-        std::lock_guard<std::mutex> mpvLk(g_mpvMutex);
-        if (!g_mpvHandle || !ensureMpvSymbolsLocked()) continue;
-
         if (doRemove) {
-            const char* rmArgs[] = {"overlay-remove", "0", nullptr};
-            g_mpv_command(g_mpvHandle, rmArgs);
-        } else if (doUpload && frame.generation == g_sessionGen.load() &&
-                   frame.width > 0 && frame.height > 0 && !frame.pixels.empty()) {
-            std::string addrStr = "&" + std::to_string((uintptr_t)frame.pixels.data());
-            std::string wStr = std::to_string(frame.width);
-            std::string hStr = std::to_string(frame.height);
-            std::string strideStr = std::to_string(frame.stride);
-            const char* addArgs[] = {
-                "overlay-add",
-                "0",
-                "0",
-                "0",
-                addrStr.c_str(),
-                "0",
-                "bgra",
-                wStr.c_str(),
-                hStr.c_str(),
-                strideStr.c_str(),
-                nullptr
-            };
-            // Synchronous mpv_command guarantees mpv reads pixels before frame vector goes out of scope.
-            int rc = g_mpv_command(g_mpvHandle, addArgs);
-            if (rc < 0) {
-                LOG_TO_FILE("[NativeBridge:Linux] overlay-add failed rc=" << rc
-                            << " (" << frame.width << "x" << frame.height << ", stride=" << frame.stride << ")");
-            } else {
-                static std::atomic<uint64_t> lastLoggedGen{0};
-                if (lastLoggedGen.exchange(frame.generation) != frame.generation) {
-                    LOG_TO_FILE("[NativeBridge:Linux] overlay-add ok (" << frame.width << "x" << frame.height << ")");
+            {
+                std::lock_guard<std::mutex> mpvLk(g_mpvMutex);
+                if (g_mpvHandle && ensureMpvSymbolsLocked()) {
+                    const char* rmArgs[] = {"overlay-remove", "0", nullptr};
+                    g_mpv_command(g_mpvHandle, rmArgs);
                 }
+            }
+            if (g_uploadedSurf) {
+                cairo_surface_destroy(g_uploadedSurf);
+                g_uploadedSurf = nullptr;
+            }
+        } else if (doUpload && surf) {
+            int w = cairo_image_surface_get_width(surf);
+            int h = cairo_image_surface_get_height(surf);
+            int stride = cairo_image_surface_get_stride(surf);
+            const uint8_t* data = cairo_image_surface_get_data(surf);
+            bool uploaded = false;
+            if (frameGen == g_sessionGen.load() && data && w > 0 && h > 0 && stride >= w * 4) {
+                std::lock_guard<std::mutex> mpvLk(g_mpvMutex);
+                if (g_mpvHandle && ensureMpvSymbolsLocked()) {
+                    const int finalDw = (targetDw > 0) ? targetDw : w;
+                    const int finalDh = (targetDh > 0) ? targetDh : h;
+                    std::string addrStr = "&" + std::to_string((uintptr_t)data);
+                    std::string wStr = std::to_string(w);
+                    std::string hStr = std::to_string(h);
+                    std::string strideStr = std::to_string(stride);
+                    std::string dwStr = std::to_string(finalDw);
+                    std::string dhStr = std::to_string(finalDh);
+                    const char* addArgs[] = {
+                        "overlay-add",
+                        "0",
+                        "0",
+                        "0",
+                        addrStr.c_str(),
+                        "0",
+                        "bgra",
+                        wStr.c_str(),
+                        hStr.c_str(),
+                        strideStr.c_str(),
+                        dwStr.c_str(),
+                        dhStr.c_str(),
+                        nullptr
+                    };
+                    // Hold surf in g_uploadedSurf until the next replacement or overlay-remove completes.
+                    int rc = g_mpv_command(g_mpvHandle, addArgs);
+                    if (rc < 0) {
+                        LOG_TO_FILE("[NativeBridge:Linux] overlay-add failed rc=" << rc
+                                    << " (" << w << "x" << h << " -> " << finalDw << "x" << finalDh
+                                    << ", stride=" << stride << ")");
+                    } else {
+                        uploaded = true;
+                        static std::atomic<uint64_t> lastLoggedGen{0};
+                        if (lastLoggedGen.exchange(frameGen) != frameGen) {
+                            LOG_TO_FILE("[NativeBridge:Linux] overlay-add ok (" << w << "x" << h
+                                        << " -> " << finalDw << "x" << finalDh << ")");
+                        }
+                    }
+                }
+            }
+            if (uploaded) {
+                if (g_uploadedSurf && g_uploadedSurf != surf) {
+                    cairo_surface_destroy(g_uploadedSurf);
+                }
+                g_uploadedSurf = surf;
+            } else {
+                cairo_surface_destroy(surf);
             }
         }
     }
@@ -365,11 +595,17 @@ void ensureGtkThreadRunning() {
     if (g_gtkBooted) return;
 
     g_gtkThread = std::thread([]() {
+        // Keep LC_NUMERIC stuck to "C" so libmpv mpv_create() never fails on desktop UTF-8 locales.
+        gtk_disable_setlocale();
         int argc = 0;
         char** argv = nullptr;
         bool ok = gtk_init_check(&argc, &argv) == TRUE;
+        std::setlocale(LC_NUMERIC, "C");
         if (ok) {
             rememberAppXErrorHandler();
+            if (GtkSettings* gtkSettings = gtk_settings_get_default()) {
+                g_object_set(gtkSettings, "gtk-xft-rgba", "none", nullptr);
+            }
             GdkDisplay* gd = gdk_display_get_default();
             const char* backend = (gd && GDK_IS_X11_DISPLAY(gd)) ? "x11" : "other";
             g_gtkInitDiagnostic = std::string("GTK ready (backend=") + backend + ")";
@@ -437,7 +673,6 @@ void evalJsInWebView(const std::string& scriptUtf8) {
         nullptr,
         onEvalJsFinished,
         nullptr);
-    g_overlayDirty = true;
 }
 
 void flushPendingJsCalls() {
@@ -475,10 +710,29 @@ void postJsonMessageToWebView(const std::string& jsonUtf8) {
     evalJsInWebView(js);
 }
 
+struct SnapshotRequestCtx {
+    uint64_t generation = 0;
+    GCancellable* cancellable = nullptr;
+};
+
+void triggerOverlaySnapshotIfNeeded(bool force);
+
 void onSnapshotReady(GObject* sourceObject, GAsyncResult* res, gpointer userData) {
-    g_snapshotInFlight = false;
+    std::unique_ptr<SnapshotRequestCtx> ctx((SnapshotRequestCtx*)userData);
+    const uint64_t expectedGen = ctx ? ctx->generation : 0;
+    if (ctx && ctx->cancellable) {
+        if (g_snapCancellable == ctx->cancellable) {
+            g_snapCancellable = nullptr;
+            g_snapshotInFlight = false;
+            g_snapWaitTicks = 0;
+        }
+        g_object_unref(ctx->cancellable);
+    } else {
+        g_snapshotInFlight = false;
+        g_snapWaitTicks = 0;
+    }
+
     if (g_shuttingDown.load()) return;
-    uint64_t expectedGen = (uint64_t)(uintptr_t)userData;
     if (expectedGen != g_sessionGen.load() || !g_webView || (WebKitWebView*)sourceObject != g_webView) {
         return;
     }
@@ -486,15 +740,22 @@ void onSnapshotReady(GObject* sourceObject, GAsyncResult* res, gpointer userData
     GError* err = nullptr;
     cairo_surface_t* surf = webkit_web_view_get_snapshot_finish(g_webView, res, &err);
     if (err) {
-        std::string errMsg = err->message ? err->message : "unknown";
-        int errCount = g_snapshotErrCount.fetch_add(1) + 1;
-        if (errCount == 1 || errCount % 30 == 0) {
-            LOG_TO_FILE("[NativeBridge:Linux] snapshot error (#" << errCount << "): " << errMsg);
-        }
-        if (errCount == 1) {
-            setOverlayDiagnostic("WebKitGTK snapshot capture failed: " + errMsg);
+        const bool cancelled = g_error_matches(err, G_IO_ERROR, G_IO_ERROR_CANCELLED);
+        if (!cancelled) {
+            std::string errMsg = err->message ? err->message : "unknown";
+            int errCount = g_snapshotErrCount.fetch_add(1) + 1;
+            if (errCount == 1 || errCount % 30 == 0) {
+                LOG_TO_FILE("[NativeBridge:Linux] snapshot error (#" << errCount << "): " << errMsg);
+            }
+            if (errCount == 1) {
+                setOverlayDiagnostic("WebKitGTK snapshot capture failed: " + errMsg);
+            }
         }
         g_error_free(err);
+        if (cancelled) {
+            if (surf) cairo_surface_destroy(surf);
+            return;
+        }
     }
     if (!surf) {
         if (!err) {
@@ -537,18 +798,64 @@ void onSnapshotReady(GObject* sourceObject, GAsyncResult* res, gpointer userData
                         << " centerBGRA=(" << cb << "," << cg << "," << cr << "," << ca << ")");
         }
         if (data && w > 0 && h > 0 && stride >= w * 4) {
-            size_t totalBytes = (size_t)stride * (size_t)h;
-            uint64_t hVal = hashBgraPixels(data, totalBytes);
-            if (hVal != g_lastFrameHash.exchange(hVal)) {
-                OverlayFrame frame;
-                frame.generation = expectedGen;
-                frame.width = w;
-                frame.height = h;
-                frame.stride = stride;
-                frame.pixels.assign(data, data + totalBytes);
+            const size_t totalBytes = (size_t)stride * (size_t)h;
+            const bool sameDims = (w == g_lastSurfW && h == g_lastSurfH && stride == g_lastSurfStride &&
+                                   g_lastSurfCopy.size() == totalBytes);
+            const bool unchanged = sameDims && (std::memcmp(g_lastSurfCopy.data(), data, totalBytes) == 0);
+            const bool isFadeWindow = (g_overlayFadeTicks.load() > 0);
+            const bool transparent = isSurfaceFullyTransparent(data, w, h, stride);
+
+            if (!g_overlayActive.load() && transparent && !isFadeWindow) {
+                g_snapStill = 0;
+                g_snapSkip = 0;
+                g_lastSurfW = 0;
+                g_lastSurfH = 0;
+                g_lastSurfStride = 0;
+                g_lastSurfCopy.clear();
                 {
                     std::lock_guard<std::mutex> fbLk(g_fallbackMutex);
-                    g_fallbackFrame = frame;
+                    if (g_fallbackSurf) {
+                        cairo_surface_destroy(g_fallbackSurf);
+                        g_fallbackSurf = nullptr;
+                    }
+                }
+                if (!g_overlayCleared.exchange(true)) {
+                    {
+                        std::lock_guard<std::mutex> lk(g_overlayUploadMutex);
+                        if (g_pendingSurf) {
+                            cairo_surface_destroy(g_pendingSurf);
+                            g_pendingSurf = nullptr;
+                        }
+                        g_hasPendingOverlay = false;
+                        g_requestOverlayRemove = true;
+                    }
+                    g_overlayUploadCv.notify_one();
+                }
+                cairo_surface_destroy(surf);
+                return;
+            }
+
+            if (unchanged) {
+                int still = g_snapStill.fetch_add(1) + 1;
+                if (!isFadeWindow) {
+                    const int maxSkip = g_overlayActive.load() ? 6 : 15;
+                    g_snapSkip = std::min(maxSkip, still / 3);
+                }
+            } else {
+                g_snapStill = 0;
+                g_snapSkip = 0;
+                g_overlayCleared = false;
+                g_lastSurfW = w;
+                g_lastSurfH = h;
+                g_lastSurfStride = stride;
+                g_lastSurfCopy.assign(data, data + totalBytes);
+                {
+                    std::lock_guard<std::mutex> fbLk(g_fallbackMutex);
+                    if (g_fallbackSurf) {
+                        cairo_surface_destroy(g_fallbackSurf);
+                    }
+                    g_fallbackSurf = cairo_surface_reference(surf);
+                    g_fallbackGen = expectedGen;
                 }
                 bool hasMpv = false;
                 {
@@ -558,7 +865,14 @@ void onSnapshotReady(GObject* sourceObject, GAsyncResult* res, gpointer userData
                 if (hasMpv) {
                     {
                         std::lock_guard<std::mutex> lk(g_overlayUploadMutex);
-                        g_pendingOverlay = std::move(frame);
+                        if (g_pendingSurf) {
+                            cairo_surface_destroy(g_pendingSurf);
+                        }
+                        g_pendingSurf = cairo_surface_reference(surf);
+                        g_pendingSurfGen = expectedGen;
+                        g_pendingTargetDw = g_targetDisplayW.load();
+                        g_pendingTargetDh = g_targetDisplayH.load();
+                        g_requestOverlayRemove = false;
                         g_hasPendingOverlay = true;
                     }
                     g_overlayUploadCv.notify_one();
@@ -573,36 +887,74 @@ void onSnapshotReady(GObject* sourceObject, GAsyncResult* res, gpointer userData
 
 void triggerOverlaySnapshotIfNeeded(bool force) {
     if (g_shuttingDown.load() || !g_webView || !g_webviewReady.load()) return;
-    if (g_snapshotInFlight.load()) return;
+
+    if (g_snapshotInFlight.load()) {
+        int ticks = g_snapWaitTicks.fetch_add(1) + 1;
+        if (ticks <= 30) return;
+        LOG_TO_FILE("[NativeBridge:Linux] WebKitGTK snapshot watchdog timed out; cancelling in-flight capture");
+        if (g_snapCancellable) {
+            GCancellable* c = g_snapCancellable;
+            g_snapCancellable = nullptr;
+            g_cancellable_cancel(c);
+        }
+        g_snapshotInFlight = false;
+        g_snapWaitTicks = 0;
+    }
+
+    const bool active = g_overlayActive.load();
+    const bool dirty = g_overlayDirty.load();
+    const int fade = g_overlayFadeTicks.load();
+
+    if (!force && !active && fade <= 0 && !dirty) {
+        return;
+    }
 
     auto nowNs = (uint64_t)std::chrono::duration_cast<std::chrono::nanoseconds>(
                      std::chrono::steady_clock::now().time_since_epoch())
                      .count();
     uint64_t prevNs = g_lastOverlayUploadNs.load();
-    uint64_t minIntervalNs = force ? 16000000ULL : 33000000ULL;
-    if (nowNs - prevNs < minIntervalNs) return;
+    uint64_t minIntervalNs = force ? 16000000ULL : 30000000ULL;
+    if (!force && (nowNs - prevNs < minIntervalNs)) return;
 
-    if (!force && !g_overlayDirty.load()) {
-        // Periodic gentle refresh while visible so CSS transitions / spinners never stall.
-        if (nowNs - prevNs < 120000000ULL) return;
+    if (!force && !dirty && fade <= 0) {
+        int skip = g_snapSkip.load();
+        if (skip > 0) {
+            g_snapSkip.fetch_sub(1);
+            return;
+        }
+    }
+    if (fade > 0) {
+        g_overlayFadeTicks.fetch_sub(1);
     }
 
     g_overlayDirty = false;
+    g_snapWaitTicks = 0;
     g_lastOverlayUploadNs = nowNs;
     g_snapshotInFlight = true;
-    uint64_t gen = g_sessionGen.load();
+
+    GCancellable* cancellable = g_cancellable_new();
+    g_snapCancellable = cancellable;
+    auto* ctx = new SnapshotRequestCtx{g_sessionGen.load(), (GCancellable*)g_object_ref(cancellable)};
+
     webkit_web_view_get_snapshot(
         g_webView,
         WEBKIT_SNAPSHOT_REGION_VISIBLE,
         WEBKIT_SNAPSHOT_OPTIONS_TRANSPARENT_BACKGROUND,
-        nullptr,
+        cancellable,
         onSnapshotReady,
-        (gpointer)(uintptr_t)gen);
+        ctx);
 }
 
 gboolean onOverlayTick(gpointer) {
     if (g_shuttingDown.load()) return G_SOURCE_REMOVE;
     if (g_webView && g_webviewReady.load()) {
+        const bool needFrameClock =
+            g_overlayActive.load() || g_overlayFadeTicks.load() > 0 || g_overlayDirty.load();
+        if (needFrameClock && g_overlayWindow) {
+            if (GdkFrameClock* fc = gtk_widget_get_frame_clock(g_overlayWindow)) {
+                gdk_frame_clock_request_phase(fc, GDK_FRAME_CLOCK_PHASE_UPDATE);
+            }
+        }
         triggerOverlaySnapshotIfNeeded(false);
     }
     return G_SOURCE_CONTINUE;
@@ -618,13 +970,14 @@ gboolean onMpvSyncTick(gpointer) {
         if (dismissProbing) {
             evalJsInWebView("window.__dismissProbingOverlay && window.__dismissProbingOverlay()");
         }
-        if (!stateJson.empty()) {
+        if (!stateJson.empty() && stateJson != g_lastSyncStateJson) {
+            g_lastSyncStateJson = stateJson;
             postJsonMessageToWebView(stateJson);
         }
-        if (!statsJson.empty()) {
+        if (!statsJson.empty() && statsJson != g_lastSyncStatsJson) {
+            g_lastSyncStatsJson = statsJson;
             postJsonMessageToWebView(statsJson);
         }
-        triggerOverlaySnapshotIfNeeded(false);
     }
     return G_SOURCE_CONTINUE;
 }
@@ -652,6 +1005,30 @@ void onScriptMessageReceived(
     if (!str) return;
     std::string jsonUtf8(str);
     g_free(str);
+
+    const std::string evType = extractSimpleJsonStringField(jsonUtf8, "type");
+    if (evType == "overlay_active") {
+        const std::string activeVal = extractSimpleJsonStringField(jsonUtf8, "value");
+        const bool nextActive = (activeVal == "true") ||
+            (jsonUtf8.find("\"active\":true") != std::string::npos);
+        if (nextActive) {
+            g_overlayActive = true;
+            g_overlayCleared = false;
+            g_overlayFadeTicks = 12;
+            g_snapStill = 0;
+            g_snapSkip = 0;
+            g_overlayDirty = true;
+            triggerOverlaySnapshotIfNeeded(true);
+        } else {
+            g_overlayActive = false;
+            g_overlayFadeTicks = 22;
+            g_snapStill = 0;
+            g_snapSkip = 0;
+            g_overlayDirty = true;
+        }
+        return;
+    }
+
     if (jsonUtf8.find("\"metadata_applied\"") != std::string::npos ||
         jsonUtf8.find("\"metadata_source_chunk_applied\"") != std::string::npos ||
         jsonUtf8.find("\"clientError\"") != std::string::npos ||
@@ -669,10 +1046,10 @@ void onScriptMessageReceived(
             g_readyFallbackTimerId = 0;
         }
         g_overlayDirty = true;
+        g_overlayFadeTicks = 16;
         triggerOverlaySnapshotIfNeeded(true);
     });
     g_uiReady = uiReady;
-    g_overlayDirty = true;
 }
 
 void onWebViewLoadChanged(
@@ -684,9 +1061,10 @@ void onWebViewLoadChanged(
     if (loadEvent == WEBKIT_LOAD_FINISHED) {
         LOG_TO_FILE("[NativeBridge:Linux] WEBKIT_LOAD_FINISHED");
         g_webviewReady = true;
-        webkit_web_view_set_zoom_level(view, g_pendingZoom);
+        applyOverlayLayoutAndScaleLocked();
         flushPendingJsCalls();
         g_overlayDirty = true;
+        g_overlayFadeTicks = 16;
         triggerOverlaySnapshotIfNeeded(true);
     }
 }
@@ -707,16 +1085,54 @@ gboolean onWebProcessTerminated(
 }
 
 gboolean onForwardPointerOrScrollEvent(GtkWidget*, GdkEvent* event, gpointer) {
-    if (!g_webView) return FALSE;
+    if (!g_webView || !event) return FALSE;
     GdkWindow* targetWin = gtk_widget_get_window(GTK_WIDGET(g_webView));
     if (!targetWin) return FALSE;
 
     GdkEvent* copy = gdk_event_copy(event);
     if (copy->any.window) g_object_unref(copy->any.window);
     copy->any.window = (GdkWindow*)g_object_ref(targetWin);
+
+    if (g_videoArea) {
+        GtkAllocation areaAlloc = {};
+        GtkAllocation viewAlloc = {};
+        gtk_widget_get_allocation(g_videoArea, &areaAlloc);
+        gtk_widget_get_allocation(GTK_WIDGET(g_webView), &viewAlloc);
+        if (areaAlloc.width > 0 && areaAlloc.height > 0 && viewAlloc.width > 0 && viewAlloc.height > 0) {
+            const double sx = (double)viewAlloc.width / (double)areaAlloc.width;
+            const double sy = (double)viewAlloc.height / (double)areaAlloc.height;
+            switch (copy->type) {
+                case GDK_MOTION_NOTIFY:
+                    copy->motion.x *= sx;
+                    copy->motion.y *= sy;
+                    break;
+                case GDK_BUTTON_PRESS:
+                case GDK_2BUTTON_PRESS:
+                case GDK_3BUTTON_PRESS:
+                case GDK_BUTTON_RELEASE:
+                    copy->button.x *= sx;
+                    copy->button.y *= sy;
+                    break;
+                case GDK_SCROLL:
+                    copy->scroll.x *= sx;
+                    copy->scroll.y *= sy;
+                    break;
+                case GDK_ENTER_NOTIFY:
+                case GDK_LEAVE_NOTIFY:
+                    copy->crossing.x *= sx;
+                    copy->crossing.y *= sy;
+                    break;
+                default:
+                    break;
+            }
+        }
+    }
+
     gtk_widget_event(GTK_WIDGET(g_webView), copy);
     gdk_event_free(copy);
     g_overlayDirty = true;
+    g_snapSkip = 0;
+    if (g_overlayFadeTicks.load() < 12) g_overlayFadeTicks = 12;
     return FALSE;
 }
 
@@ -746,6 +1162,8 @@ gboolean onPlugKeyPress(GtkWidget*, GdkEventKey* event, gpointer) {
             gtk_widget_event(GTK_WIDGET(g_webView), copy);
             gdk_event_free(copy);
             g_overlayDirty = true;
+            g_snapSkip = 0;
+            if (g_overlayFadeTicks.load() < 12) g_overlayFadeTicks = 12;
         }
     }
     return FALSE;
@@ -755,8 +1173,25 @@ void destroySessionOnGtkThread() {
     g_sessionGen.fetch_add(1);
     g_webviewReady = false;
     g_uiReady = false;
+    g_overlayActive = true;
+    g_overlayCleared = false;
+    g_overlayFadeTicks = 0;
+    g_snapStill = 0;
+    g_snapSkip = 0;
     g_snapshotInFlight = false;
-    g_lastFrameHash = 0;
+    g_snapWaitTicks = 0;
+    if (g_snapCancellable) {
+        GCancellable* c = g_snapCancellable;
+        g_snapCancellable = nullptr;
+        g_cancellable_cancel(c);
+        g_object_unref(c);
+    }
+    g_lastSurfW = 0;
+    g_lastSurfH = 0;
+    g_lastSurfStride = 0;
+    g_lastSurfCopy.clear();
+    g_lastSyncStateJson.clear();
+    g_lastSyncStatsJson.clear();
     g_pendingJsCalls.clear();
 
     if (g_syncTimerId != 0) {
@@ -774,10 +1209,18 @@ void destroySessionOnGtkThread() {
 
     {
         std::lock_guard<std::mutex> fbLk(g_fallbackMutex);
-        g_fallbackFrame = OverlayFrame{};
+        if (g_fallbackSurf) {
+            cairo_surface_destroy(g_fallbackSurf);
+            g_fallbackSurf = nullptr;
+        }
+        g_fallbackGen = 0;
     }
     {
         std::lock_guard<std::mutex> lk(g_overlayUploadMutex);
+        if (g_pendingSurf) {
+            cairo_surface_destroy(g_pendingSurf);
+            g_pendingSurf = nullptr;
+        }
         g_hasPendingOverlay = false;
         g_requestOverlayRemove = true;
     }
@@ -789,6 +1232,7 @@ void destroySessionOnGtkThread() {
     }
     if (g_ucm) {
         webkit_user_content_manager_unregister_script_message_handler(g_ucm, "cs3");
+        g_object_unref(g_ucm);
         g_ucm = nullptr;
     }
     GdkDisplay* gdkDisp = gdk_display_get_default();
@@ -798,6 +1242,7 @@ void destroySessionOnGtkThread() {
     if (!g_shuttingDown.load()) {
         if (GtkWidget* ov = g_overlayWindow) {
             g_overlayWindow = nullptr;
+            g_overlayFixed = nullptr;
             g_webView = nullptr;
             gtk_widget_destroy(ov);
         }
@@ -808,6 +1253,7 @@ void destroySessionOnGtkThread() {
         }
     } else {
         g_overlayWindow = nullptr;
+        g_overlayFixed = nullptr;
         g_webView = nullptr;
         g_videoPlug = nullptr;
         g_videoArea = nullptr;
@@ -820,6 +1266,7 @@ void destroySessionOnGtkThread() {
 
 const char* WEBVIEW2_SHIM_SCRIPT = R"JS(
 (function() {
+  window.__cs3TrackOverlayActivity = true;
   if (window.chrome && window.chrome.webview) return;
   const listeners = [];
   window.chrome = window.chrome || {};
@@ -912,28 +1359,41 @@ void onMpvSyncStarted() {
     if (!g_gtkBooted || !g_gtkInitOk) return;
     postUiTask([]() {
         if (g_syncTimerId == 0) {
-            g_syncTimerId = g_timeout_add(16, onMpvSyncTick, nullptr);
+            g_syncTimerId = g_timeout_add(200, onMpvSyncTick, nullptr);
         }
-        OverlayFrame cached;
+        g_lastSyncStateJson.clear();
+        g_lastSyncStatsJson.clear();
+        cairo_surface_t* cachedRef = nullptr;
         const uint64_t curGen = g_sessionGen.load();
         {
             std::lock_guard<std::mutex> fbLk(g_fallbackMutex);
-            if (g_fallbackFrame.generation == curGen && g_fallbackFrame.width > 0 &&
-                g_fallbackFrame.height > 0 && !g_fallbackFrame.pixels.empty()) {
-                cached = g_fallbackFrame;
+            if (g_fallbackGen == curGen && g_fallbackSurf) {
+                cachedRef = cairo_surface_reference(g_fallbackSurf);
             }
         }
-        if (!cached.pixels.empty()) {
+        if (cachedRef) {
             std::lock_guard<std::mutex> lk(g_overlayUploadMutex);
-            g_pendingOverlay = std::move(cached);
+            if (g_pendingSurf) {
+                cairo_surface_destroy(g_pendingSurf);
+            }
+            g_pendingSurf = cachedRef;
+            g_pendingSurfGen = curGen;
+            g_pendingTargetDw = g_targetDisplayW.load();
+            g_pendingTargetDh = g_targetDisplayH.load();
+            g_requestOverlayRemove = false;
             g_hasPendingOverlay = true;
+            g_overlayCleared = false;
         }
         g_overlayUploadCv.notify_one();
         if (g_videoArea) {
             gtk_widget_queue_draw(g_videoArea);
         }
-        g_lastFrameHash = 0;
+        g_lastSurfW = 0;
+        g_lastSurfCopy.clear();
+        g_snapStill = 0;
+        g_snapSkip = 0;
         g_overlayDirty = true;
+        g_overlayFadeTicks = 12;
         triggerOverlaySnapshotIfNeeded(true);
     });
 }
@@ -953,11 +1413,12 @@ void onMpvSyncStopped() {
             gtk_widget_queue_draw(g_videoArea);
         }
         g_overlayDirty = true;
+        g_overlayFadeTicks = 12;
         triggerOverlaySnapshotIfNeeded(true);
     });
 }
 
-gboolean onVideoAreaDraw(GtkWidget*, cairo_t* cr, gpointer) {
+gboolean onVideoAreaDraw(GtkWidget* widget, cairo_t* cr, gpointer) {
     if (!cr) return TRUE;
     cairo_set_source_rgb(cr, 0.0, 0.0, 0.0);
     cairo_paint(cr);
@@ -968,25 +1429,31 @@ gboolean onVideoAreaDraw(GtkWidget*, cairo_t* cr, gpointer) {
         hasMpv = (g_mpvHandle != nullptr);
     }
     if (!hasMpv) {
-        OverlayFrame snap;
+        cairo_surface_t* img = nullptr;
         {
             std::lock_guard<std::mutex> fbLk(g_fallbackMutex);
-            snap = g_fallbackFrame;
+            if (g_fallbackSurf) {
+                img = cairo_surface_reference(g_fallbackSurf);
+            }
         }
-        if (snap.width > 0 && snap.height > 0 && !snap.pixels.empty() && snap.stride >= snap.width * 4) {
-            cairo_surface_t* img = cairo_image_surface_create_for_data(
-                snap.pixels.data(),
-                CAIRO_FORMAT_ARGB32,
-                snap.width,
-                snap.height,
-                snap.stride);
-            if (img && cairo_surface_status(img) == CAIRO_STATUS_SUCCESS) {
+        if (img && cairo_surface_status(img) == CAIRO_STATUS_SUCCESS) {
+            const int sw = cairo_image_surface_get_width(img);
+            const int sh = cairo_image_surface_get_height(img);
+            if (sw > 0 && sh > 0) {
+                cairo_save(cr);
+                GtkAllocation alloc = {};
+                if (widget) gtk_widget_get_allocation(widget, &alloc);
+                if (alloc.width > 0 && alloc.height > 0 && (alloc.width != sw || alloc.height != sh)) {
+                    cairo_scale(cr, (double)alloc.width / (double)sw, (double)alloc.height / (double)sh);
+                }
                 cairo_set_source_surface(cr, img, 0.0, 0.0);
+                cairo_pattern_set_filter(cairo_get_source(cr), CAIRO_FILTER_BILINEAR);
                 cairo_paint(cr);
+                cairo_restore(cr);
             }
-            if (img) {
-                cairo_surface_destroy(img);
-            }
+        }
+        if (img) {
+            cairo_surface_destroy(img);
         }
     }
     return TRUE;
@@ -997,6 +1464,7 @@ extern "C" {
 JNIEXPORT jlong JNICALL Java_com_lagradost_cloudstream3_desktop_player_webview_NativePlayerBridge_initWebView(
     JNIEnv*, jobject, jlong hostHwndPtr, jint width, jint height)
 {
+    std::setlocale(LC_NUMERIC, "C");
     if (hostHwndPtr == 0) {
         setOverlayDiagnostic("Cannot initialize Linux player overlay: host window XID is 0");
         return 0L;
@@ -1060,6 +1528,11 @@ JNIEXPORT jlong JNICALL Java_com_lagradost_cloudstream3_desktop_player_webview_N
         g_curWidth = safeW;
         g_curHeight = safeH;
         g_sessionGen.fetch_add(1);
+        g_overlayActive = true;
+        g_overlayCleared = false;
+        g_overlayFadeTicks = 16;
+        g_snapStill = 0;
+        g_snapSkip = 0;
         g_overlayDirty = true;
 
         g_videoPlug = gtk_window_new(GTK_WINDOW_POPUP);
@@ -1158,7 +1631,6 @@ JNIEXPORT jlong JNICALL Java_com_lagradost_cloudstream3_desktop_player_webview_N
             "web-context", sharedCtx,
             "user-content-manager", g_ucm,
             nullptr));
-        g_object_unref(g_ucm);
 
         GdkRGBA transparent = {0.0, 0.0, 0.0, 0.0};
         webkit_web_view_set_background_color(g_webView, &transparent);
@@ -1211,14 +1683,16 @@ JNIEXPORT jlong JNICALL Java_com_lagradost_cloudstream3_desktop_player_webview_N
         g_signal_connect(g_overlayWindow, "destroy", G_CALLBACK(+[](GtkWidget* w, gpointer) {
             if (g_overlayWindow == w) {
                 g_overlayWindow = nullptr;
+                g_overlayFixed = nullptr;
                 g_webView = nullptr;
             }
         }), nullptr);
-        gtk_container_add(GTK_CONTAINER(g_overlayWindow), GTK_WIDGET(g_webView));
-        gtk_widget_set_size_request(GTK_WIDGET(g_webView), safeW, safeH);
-        gtk_window_resize(GTK_WINDOW(g_overlayWindow), safeW, safeH);
+        g_overlayFixed = gtk_fixed_new();
+        gtk_fixed_put(GTK_FIXED(g_overlayFixed), GTK_WIDGET(g_webView), 0, 0);
+        gtk_container_add(GTK_CONTAINER(g_overlayWindow), g_overlayFixed);
         gtk_window_move(GTK_WINDOW(g_overlayWindow), -32000, -32000);
         gtk_widget_show_all(g_overlayWindow);
+        applyOverlayLayoutAndScaleLocked();
 
         GdkWindow* overlayGdkWin = gtk_widget_get_window(g_overlayWindow);
         if (overlayGdkWin) {
@@ -1228,7 +1702,6 @@ JNIEXPORT jlong JNICALL Java_com_lagradost_cloudstream3_desktop_player_webview_N
             }
             if (dpy) {
                 Window ovXid = GDK_WINDOW_XID(overlayGdkWin);
-                XMoveResizeWindow(dpy, ovXid, -32000, -32000, (unsigned int)safeW, (unsigned int)safeH);
                 XCompositeRedirectWindow(dpy, ovXid, CompositeRedirectManual);
                 XFlush(dpy);
             }
@@ -1322,44 +1795,13 @@ JNIEXPORT void JNICALL Java_com_lagradost_cloudstream3_desktop_player_webview_Na
     postUiTask([width, height]() {
         g_curWidth = (int)width;
         g_curHeight = (int)height;
-        Display* dpy = GDK_DISPLAY_XDISPLAY(gdk_display_get_default());
-        if (g_videoPlug) {
-            gtk_widget_set_size_request(g_videoPlug, g_curWidth, g_curHeight);
-            gtk_window_resize(GTK_WINDOW(g_videoPlug), g_curWidth, g_curHeight);
-            if (GdkWindow* pw = gtk_widget_get_window(g_videoPlug)) {
-                gdk_window_move_resize(pw, 0, 0, g_curWidth, g_curHeight);
-                if (dpy) {
-                    XMoveResizeWindow(dpy, GDK_WINDOW_XID(pw), 0, 0, (unsigned int)g_curWidth, (unsigned int)g_curHeight);
-                }
-            }
-        }
-        if (g_videoArea) {
-            gtk_widget_set_size_request(g_videoArea, g_curWidth, g_curHeight);
-            if (GdkWindow* aw = gtk_widget_get_window(g_videoArea)) {
-                gdk_window_move_resize(aw, 0, 0, g_curWidth, g_curHeight);
-                if (dpy) {
-                    XMoveResizeWindow(dpy, GDK_WINDOW_XID(aw), 0, 0, (unsigned int)g_curWidth, (unsigned int)g_curHeight);
-                }
-            }
-        }
-        if (g_webView) {
-            gtk_widget_set_size_request(GTK_WIDGET(g_webView), g_curWidth, g_curHeight);
-        }
-        if (g_overlayWindow) {
-            gtk_window_resize(GTK_WINDOW(g_overlayWindow), g_curWidth, g_curHeight);
-            gtk_window_move(GTK_WINDOW(g_overlayWindow), -32000, -32000);
-            if (GdkWindow* ow = gtk_widget_get_window(g_overlayWindow)) {
-                gdk_window_move_resize(ow, -32000, -32000, g_curWidth, g_curHeight);
-                if (dpy) {
-                    XMoveResizeWindow(dpy, GDK_WINDOW_XID(ow), -32000, -32000, (unsigned int)g_curWidth, (unsigned int)g_curHeight);
-                }
-            }
-        }
-        if (dpy) {
-            XFlush(dpy);
-        }
-        g_lastFrameHash = 0;
+        applyOverlayLayoutAndScaleLocked();
+        g_lastSurfW = 0;
+        g_lastSurfCopy.clear();
+        g_snapStill = 0;
+        g_snapSkip = 0;
         g_overlayDirty = true;
+        g_overlayFadeTicks = 12;
         triggerOverlaySnapshotIfNeeded(true);
     });
 }
@@ -1382,10 +1824,8 @@ JNIEXPORT void JNICALL Java_com_lagradost_cloudstream3_desktop_player_webview_Na
     JNIEnv* env, jobject, jstring script)
 {
     if (!script || !g_gtkBooted || !g_gtkInitOk) return;
-    const char* raw = env->GetStringUTFChars(script, nullptr);
-    if (!raw) return;
-    std::string scriptUtf8(raw);
-    env->ReleaseStringUTFChars(script, raw);
+    std::string scriptUtf8 = jstringToUtf8(env, script);
+    if (scriptUtf8.empty()) return;
 
     postUiTask([scriptUtf8]() {
         evalJsInWebView(scriptUtf8);
@@ -1396,10 +1836,8 @@ JNIEXPORT void JNICALL Java_com_lagradost_cloudstream3_desktop_player_webview_Na
     JNIEnv* env, jobject, jstring url)
 {
     if (!url || !g_gtkBooted || !g_gtkInitOk) return;
-    const char* raw = env->GetStringUTFChars(url, nullptr);
-    if (!raw) return;
-    std::string urlUtf8(raw);
-    env->ReleaseStringUTFChars(url, raw);
+    std::string urlUtf8 = jstringToUtf8(env, url);
+    if (urlUtf8.empty()) return;
 
     postUiTask([urlUtf8]() {
         if (g_webView) {
@@ -1427,10 +1865,8 @@ JNIEXPORT void JNICALL Java_com_lagradost_cloudstream3_desktop_player_webview_Na
     JNIEnv* env, jobject, jstring message)
 {
     if (!message || !g_gtkBooted || !g_gtkInitOk) return;
-    const char* raw = env->GetStringUTFChars(message, nullptr);
-    if (!raw) return;
-    std::string msgUtf8(raw);
-    env->ReleaseStringUTFChars(message, raw);
+    std::string msgUtf8 = jstringToUtf8(env, message);
+    if (msgUtf8.empty()) return;
 
     postUiTask([msgUtf8]() {
         postJsonMessageToWebView(msgUtf8);
@@ -1443,12 +1879,15 @@ JNIEXPORT void JNICALL Java_com_lagradost_cloudstream3_desktop_player_webview_Na
     double clamped = (zoom < 0.5) ? 0.5 : ((zoom > 3.0) ? 3.0 : (double)zoom);
     g_pendingZoom = clamped;
     if (!g_gtkBooted || !g_gtkInitOk) return;
-    postUiTask([clamped]() {
-        if (g_webView) {
-            webkit_web_view_set_zoom_level(g_webView, clamped);
-            g_overlayDirty = true;
-            triggerOverlaySnapshotIfNeeded(true);
-        }
+    postUiTask([]() {
+        applyOverlayLayoutAndScaleLocked();
+        g_lastSurfW = 0;
+        g_lastSurfCopy.clear();
+        g_snapStill = 0;
+        g_snapSkip = 0;
+        g_overlayDirty = true;
+        g_overlayFadeTicks = 12;
+        triggerOverlaySnapshotIfNeeded(true);
     });
 }
 
@@ -1471,6 +1910,12 @@ JNIEXPORT void JNICALL Java_com_lagradost_cloudstream3_desktop_os_linux_player_L
     JNIEnv*, jobject)
 {
     ensureGtkThreadRunning();
+}
+
+JNIEXPORT void JNICALL Java_com_lagradost_cloudstream3_desktop_os_linux_player_LinuxPlayerNativeHost_nativeEnsureMpvLocale(
+    JNIEnv*, jobject)
+{
+    std::setlocale(LC_NUMERIC, "C");
 }
 
 JNIEXPORT jboolean JNICALL Java_com_lagradost_cloudstream3_desktop_os_linux_player_LinuxPlayerNativeHost_nativeIsGtkReady(
@@ -1500,10 +1945,8 @@ JNIEXPORT void JNICALL Java_com_lagradost_cloudstream3_desktop_os_linux_player_L
     JNIEnv* env, jobject, jstring path)
 {
     if (!path) return;
-    const char* raw = env->GetStringUTFChars(path, nullptr);
-    if (!raw) return;
-    std::string pathStr(raw);
-    env->ReleaseStringUTFChars(path, raw);
+    std::string pathStr = jstringToUtf8(env, path);
+    if (pathStr.empty()) return;
     std::lock_guard<std::mutex> lk(g_diagMutex);
     g_mpvLibraryPath = pathStr;
 }
