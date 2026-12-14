@@ -64,6 +64,7 @@ std::atomic<int> g_snapWaitTicks{0};
 std::atomic<uint64_t> g_lastOverlayUploadNs{0};
 std::atomic<int> g_targetDisplayW{1280};
 std::atomic<int> g_targetDisplayH{720};
+std::atomic<bool> g_mpvSupportsOverlayScaling{true};
 
 GCancellable* g_snapCancellable = nullptr;
 std::vector<uint8_t> g_lastSurfCopy;
@@ -392,14 +393,17 @@ int querySurfaceScaleFactor(GtkWidget* widget) {
     return 1;
 }
 
+void triggerOverlaySnapshotIfNeeded(bool force);
+
 void applyOverlayLayoutAndScaleLocked() {
     if (g_curWidth <= 0 || g_curHeight <= 0) return;
 
     GtkWidget* scaleWidget = g_overlayWindow ? g_overlayWindow : g_videoArea;
     const int gtkScale = std::max(1, querySurfaceScaleFactor(scaleWidget));
-    const double capScale = std::max(1.0, g_pendingZoom);
+    const double capScale = g_mpvSupportsOverlayScaling.load() ? std::max(1.0, g_pendingZoom) : 1.0;
 
-    // Keep snapshot pixels at ~1x logical UI resolution even at 4K/HiDPI; mpv overlay-add upscales on GPU via dw/dh.
+    // Keep snapshot pixels at ~1x logical UI resolution when libmpv supports overlay-add scaling (dw/dh);
+    // otherwise render exact physical size divided by gtkScale so 9-arg overlay-add matches 1:1.
     const int webLogicalW = std::max(1, (int)std::lround((double)g_curWidth / (capScale * (double)gtkScale)));
     const int webLogicalH = std::max(1, (int)std::lround((double)g_curHeight / (capScale * (double)gtkScale)));
     const int areaLogicalW = std::max(1, (g_curWidth + gtkScale / 2) / gtkScale);
@@ -530,29 +534,48 @@ void overlayUploadLoop() {
                     std::string wStr = std::to_string(w);
                     std::string hStr = std::to_string(h);
                     std::string strideStr = std::to_string(stride);
-                    std::string dwStr = std::to_string(finalDw);
-                    std::string dhStr = std::to_string(finalDh);
-                    const char* addArgs[] = {
-                        "overlay-add",
-                        "0",
-                        "0",
-                        "0",
-                        addrStr.c_str(),
-                        "0",
-                        "bgra",
-                        wStr.c_str(),
-                        hStr.c_str(),
-                        strideStr.c_str(),
-                        dwStr.c_str(),
-                        dhStr.c_str(),
-                        nullptr
-                    };
-                    // Hold surf in g_uploadedSurf until the next replacement or overlay-remove completes.
-                    int rc = g_mpv_command(g_mpvHandle, addArgs);
+                    const bool tryScaled = g_mpvSupportsOverlayScaling.load() && (finalDw != w || finalDh != h);
+                    int rc = -1;
+                    bool fellBackFromScaling = false;
+                    if (tryScaled) {
+                        std::string dwStr = std::to_string(finalDw);
+                        std::string dhStr = std::to_string(finalDh);
+                        const char* addScaledArgs[] = {
+                            "overlay-add", "0", "0", "0", addrStr.c_str(), "0", "bgra",
+                            wStr.c_str(), hStr.c_str(), strideStr.c_str(), dwStr.c_str(), dhStr.c_str(), nullptr
+                        };
+                        rc = g_mpv_command(g_mpvHandle, addScaledArgs);
+                        if (rc == -4) {
+                            // libmpv < 0.39 supports only 9 arguments on overlay-add; disable scaling and re-layout 1:1.
+                            g_mpvSupportsOverlayScaling.store(false);
+                            fellBackFromScaling = true;
+                        }
+                    }
+                    if (!tryScaled || fellBackFromScaling) {
+                        const char* addBaseArgs[] = {
+                            "overlay-add", "0", "0", "0", addrStr.c_str(), "0", "bgra",
+                            wStr.c_str(), hStr.c_str(), strideStr.c_str(), nullptr
+                        };
+                        rc = g_mpv_command(g_mpvHandle, addBaseArgs);
+                    }
+                    if (fellBackFromScaling) {
+                        postUiTask([]() {
+                            applyOverlayLayoutAndScaleLocked();
+                            g_lastSurfW = 0;
+                            g_lastSurfCopy.clear();
+                            g_snapStill = 0;
+                            g_snapSkip = 0;
+                            g_overlayDirty = true;
+                            triggerOverlaySnapshotIfNeeded(true);
+                        });
+                    }
                     if (rc < 0) {
-                        LOG_TO_FILE("[NativeBridge:Linux] overlay-add failed rc=" << rc
-                                    << " (" << w << "x" << h << " -> " << finalDw << "x" << finalDh
-                                    << ", stride=" << stride << ")");
+                        std::string errDiag = "overlay-add failed rc=" + std::to_string(rc) +
+                            " (" + std::to_string(w) + "x" + std::to_string(h) +
+                            " -> " + std::to_string(finalDw) + "x" + std::to_string(finalDh) +
+                            ", stride=" + std::to_string(stride) + ")";
+                        LOG_TO_FILE("[NativeBridge:Linux] " << errDiag);
+                        setOverlayDiagnostic(errDiag);
                     } else {
                         uploaded = true;
                         static std::atomic<uint64_t> lastLoggedGen{0};

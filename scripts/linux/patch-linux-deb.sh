@@ -82,8 +82,14 @@ done < "$control"
 if [[ "$depends_replaced" == false ]]; then
     printf 'Depends: %s\n' "$depends" >> "$control_tmp"
 fi
-chmod --reference="$control" "$control_tmp"
+chmod 0644 "$control_tmp"
 mv "$control_tmp" "$control"
+chmod 0755 "$work_dir/DEBIAN"
+for script in preinst postinst prerm postrm config; do
+    if [[ -f "$work_dir/DEBIAN/$script" ]]; then
+        chmod 0755 "$work_dir/DEBIAN/$script"
+    fi
+done
 
 dpkg-deb --root-owner-group -b "$work_dir" "$rebuilt_deb" >/dev/null
 mv "$rebuilt_deb" "$deb"

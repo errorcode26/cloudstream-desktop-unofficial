@@ -122,6 +122,9 @@ class DetailsViewModel(
     @Volatile
     private var hasUserToggledRightColumnPin = false
 
+    @Volatile
+    private var hasUserChangedEpisodeLayout = false
+
     private var loadJob: Job? = null
 
     private class OptimisticSyncGate {
@@ -200,8 +203,8 @@ class DetailsViewModel(
             updateState {
                 copy(
                     autoPlayEnabled = autoPlay,
-                    isEpisodesStackedView = isStacked,
-                    episodeViewMode = viewMode,
+                    isEpisodesStackedView = if (hasUserChangedEpisodeLayout) isEpisodesStackedView else isStacked,
+                    episodeViewMode = if (hasUserChangedEpisodeLayout) episodeViewMode else viewMode,
                     isRightColumnPinned = if (hasUserToggledRightColumnPin) isRightColumnPinned else isPinned,
                 )
             }
@@ -1108,6 +1111,7 @@ class DetailsViewModel(
     }
 
     private fun handleToggleEpisodesStackedView(isStacked: Boolean) {
+        hasUserChangedEpisodeLayout = true
         val viewMode = if (isStacked) 1 else 0
         updateState { copy(isEpisodesStackedView = isStacked, episodeViewMode = viewMode) }
         viewModelScope.launch(Dispatchers.IO) {
@@ -1117,6 +1121,7 @@ class DetailsViewModel(
     }
 
     private fun handleSetEpisodeViewMode(viewMode: Int) {
+        hasUserChangedEpisodeLayout = true
         val isStacked = viewMode != 0
         updateState { copy(episodeViewMode = viewMode, isEpisodesStackedView = isStacked) }
         viewModelScope.launch(Dispatchers.IO) {

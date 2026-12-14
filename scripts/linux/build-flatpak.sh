@@ -61,9 +61,17 @@ sed -i \
 
 sed -i "s|\${app_root}|${app_root}|g" "$stage_dir/io.github.errorcode26.CloudStreamDesktop.yml"
 
+flatpak_builder_args=(
+    "--repo=$work_dir/repo"
+    "--state-dir=$work_dir/state"
+    "--force-clean"
+)
+if [[ ! -e /dev/fuse ]]; then
+    flatpak_builder_args+=("--disable-rofiles-fuse")
+fi
+
 flatpak-builder \
-    --repo="$work_dir/repo" \
-    --force-clean \
+    "${flatpak_builder_args[@]}" \
     "$work_dir/build" \
     "$stage_dir/io.github.errorcode26.CloudStreamDesktop.yml"
 

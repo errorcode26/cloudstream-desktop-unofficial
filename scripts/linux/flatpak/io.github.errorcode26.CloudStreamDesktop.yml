@@ -37,7 +37,7 @@ finish-args:
   - --filesystem=xdg-run/discord-ipc-0
   - --filesystem=xdg-run/app/com.discordapp.Discord:create
   - --persist=.java
-  - --env=LD_LIBRARY_PATH=/app/lib:/app/lib64:/app/opt/CloudStream-Desktop/lib:/app/opt/CloudStream-Desktop/lib/app/resources/jni
+  - --env=LD_LIBRARY_PATH=/app/lib:/app/lib/x86_64-linux-gnu:/app/lib64:/app/opt/CloudStream-Desktop/lib:/app/opt/CloudStream-Desktop/lib/app/resources/jni
   - --env=XDG_DATA_DIRS=/app/share:/usr/share
 
 modules:

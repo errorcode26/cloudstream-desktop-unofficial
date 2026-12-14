@@ -123,6 +123,9 @@ jobs:
         SIMKL_KEY: ${{ secrets.SIMKL_KEY }}
       run: ./gradlew :common:test :plugin-runtime:test :player-abstraction:test :mihon-ipc:test :mihon-compat:test :mihon-runtime:test :mihon-worker:test :desktop-app:test :desktop-app:buildLinuxSandboxNatives :desktop-app:buildLinuxPlayerBridge :desktop-app:assemble :desktop-app:verifyTrackedAssetsAndPrivacy jacocoTestReport --no-daemon --no-build-cache
 
+    - name: Run Linux Native JNI & WebKitGTK Smoke Tests
+      run: xvfb-run -a -s "-screen 0 1280x800x24" ./gradlew :desktop-app:nativeTest -PrequireMpv=true --no-daemon
+
     - name: Run Xvfb Headless Smoke Test
       env:
         ANILIST_KEY: ${{ secrets.ANILIST_KEY }}

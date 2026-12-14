@@ -121,7 +121,7 @@ class NativePlayerAndBridgeSmokeTest {
 
             val html = NativePlayerBridge.loadPlayerUiResource("/player-ui/player.html")
             assertTrue(html.isNotBlank(), "Player HTML resource should load cleanly")
-            NativePlayerBridge.loadUrl("data:text/html;charset=utf-8,<html><body style='background:transparent'></body></html>")
+            NativePlayerBridge.loadUrl("data:text/html;charset=utf-8,<html><body style='background:transparent'><div style='width:32px;height:32px;background:#ffffff'></div></body></html>")
             NativePlayerBridge.setZoomFactor(1.5)
             NativePlayerBridge.resizeWebView(2560, 1440)
             NativePlayerBridge.executeScript(
