@@ -12,10 +12,33 @@ An independent, unaffiliated **Windows & Linux (`x86_64`)** desktop client fork 
 
 ## Platforms & Requirements
 
-- **Windows (`x64`):** Download `CloudStream-Setup-*.exe` (installer) or `CloudStream-Portable-*.zip` (portable `CloudStreamData/` folder) from [**Releases**](https://github.com/errorcode26/cloudstream-desktop-unofficial/releases).
-  - **Requirements:** 64-bit Windows 10/11 · [Microsoft Edge WebView2 Runtime](https://developer.microsoft.com/en-us/microsoft-edge/webview2/)
+- **Windows (`x64`):** Download `CloudStream-Setup-*.exe` (installer), `CloudStream-Desktop-*.msi`, or `CloudStream-Portable-*.zip` (portable `CloudStreamData/` folder) from [**Releases**](https://github.com/errorcode26/cloudstream-desktop-unofficial/releases).
+  - **Requirements:** 64-bit Windows 10/11 · [Microsoft Edge WebView2 Runtime](https://developer.microsoft.com/en-us/microsoft-edge/webview2/) · [Visual C++ 2015–2022 Redistributable (x64)](https://aka.ms/vs/17/release/vc_redist.x64.exe) *(`Setup` checks/installs both automatically; `libmpv-2.dll` is bundled)*
 - **Linux (`x86_64`, Experimental — X11 / XWayland):** Download `cloudstream-desktop_*.deb` or `CloudStream-Portable-*-linux-x64.tar.gz` from [**Releases**](https://github.com/errorcode26/cloudstream-desktop-unofficial/releases), or build from source via `./launch.sh`.
-  - **Runtime / Build Requirements:** JDK 21+, system `libmpv` (`libmpv2` / `libmpv-dev`), `gtk+-3.0` (`libgtk-3-dev`), `webkit2gtk-4.1` (`libwebkit2gtk-4.1-dev`), `x11` (`libx11-dev`), `xcomposite` (`libxcomposite1` / `libxcomposite-dev`), `xext` (`libxext-dev`), `gcc`/`g++`, `pkg-config` (plus `dpkg-dev`, `fakeroot`, `binutils` for `.deb`/`AppImage` packaging, and `xvfb` for headless smoke tests).
+  - **1. Install Runtime Libraries (`libmpv` is NOT bundled — install manually):** End users only need system `libmpv` (`libmpv.so.2`), WebKitGTK 4.1 (pulls GTK 3), and X11/OpenGL/font runtime libs (`.deb` and `.tar.gz` already bundle the JVM, `libplayer_bridge.so`, and sandbox binaries — no JDK or compilers required):
+    - **Ubuntu 24.04+ / Debian 12+:**
+      ```bash
+      sudo apt-get update && sudo apt-get install -y --no-install-recommends libmpv2 libwebkit2gtk-4.1-0 libx11-6 libxext6 libxcomposite1 libxrender1 libxtst6 libxi6 libxkbcommon0 libfreetype6 libfontconfig1 libgl1
+      ```
+    - **Fedora** *(requires RPM Fusion enabled for `mpv-libs`)*:
+      ```bash
+      sudo dnf install -y mpv-libs gtk3 webkit2gtk4.1 libX11 libXext libXcomposite
+      ```
+    - **Arch Linux:**
+      ```bash
+      sudo pacman -S --needed mpv gtk3 webkit2gtk-4.1 libx11 libxext libxcomposite
+      ```
+    - *(Optional sandbox wrappers: `bubblewrap` and `passt` — falls back cleanly to kernel Landlock + seccomp + `LD_PRELOAD` if absent.)*
+  - **2. Install or Run:**
+    - **Debian / Ubuntu (`.deb`):**
+      ```bash
+      sudo apt install ./cloudstream-desktop_*_amd64.deb
+      ```
+    - **Portable (`.tar.gz` — stores data in `CloudStreamData/`):**
+      ```bash
+      tar -xzf CloudStream-Portable-*-linux-x64.tar.gz && ./CloudStream-Portable/bin/CloudStream-Desktop
+      ```
+  - **Source Build Requirements:** Full toolchain in [CONTRIBUTING.md](CONTRIBUTING.md) (`JDK 21+`, `-dev` headers, `gcc`/`g++`, `pkg-config`, `dpkg-dev`, `fakeroot`, `binutils`, `xvfb`) — `./launch.sh deps` checks them automatically.
   - **Session Note:** Embedded playback/controls require X11 or XWayland (`GDK_BACKEND=x11`); native Wayland without XWayland is not supported.
 - **Community:** [Discord Server](https://discord.gg/cgy9GZcdAH)
 
