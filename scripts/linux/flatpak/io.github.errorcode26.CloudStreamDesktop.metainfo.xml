@@ -7,7 +7,6 @@
   <developer id="io.github.errorcode26">
     <name>CloudStream Desktop</name>
   </developer>
-  <developer_name>CloudStream Desktop</developer_name>
   <metadata_license>CC0-1.0</metadata_license>
   <project_license>GPL-3.0-or-later</project_license>
   <launchable type="desktop-id">io.github.errorcode26.CloudStreamDesktop.desktop</launchable>

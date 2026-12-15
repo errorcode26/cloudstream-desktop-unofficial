@@ -182,6 +182,19 @@ jobs:
         test -d "$PORTABLE_EXTRACT_DIR/CloudStream-Portable/CloudStreamData"
         test ! -e "$PORTABLE_EXTRACT_DIR/.local/share/CloudStreamDesktop"
 
+    - name: Package & Upload Linux Distributable for Flatpak Verification
+      if: github.event_name == 'workflow_dispatch'
+      run: tar -cf intermediate-linux-distributable.tar -C desktop-app/build/compose/binaries/main-release/app CloudStream-Desktop
+
+    - name: Upload Linux Distributable for Flatpak Verification
+      if: github.event_name == 'workflow_dispatch'
+      uses: actions/upload-artifact@v7
+      with:
+        name: intermediate-linux-distributable
+        path: intermediate-linux-distributable.tar
+        retention-days: 1
+        if-no-files-found: error
+
     - name: Upload Linux Test and Coverage Reports
       if: always()
       uses: actions/upload-artifact@v7
@@ -196,3 +209,39 @@ jobs:
           engines/cloudstream/plugin-runtime/build/reports/jacoco/
           player-abstraction/build/reports/tests/
           player-abstraction/build/reports/jacoco/
+
+  verify-linux-flatpak:
+    needs: [build-and-test-linux]
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    steps:
+    - uses: actions/checkout@v6
+
+    - name: Install Linux & Flatpak toolchain
+      run: |
+        sudo apt-get update
+        sudo apt-get install -y \
+          flatpak flatpak-builder desktop-file-utils \
+          elfutils appstream debugedit bzip2 patch xz-utils
+        sudo flatpak remote-add --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo
+        sudo flatpak install -y --system flathub org.gnome.Platform//50 org.gnome.Sdk//50
+        if [ "$(sysctl -n kernel.apparmor_restrict_unprivileged_userns 2>/dev/null || echo 0)" = "1" ]; then
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
+        fi
+
+    - name: Download Linux Distributable Artifact
+      uses: actions/download-artifact@v8
+      with:
+        name: intermediate-linux-distributable
+        path: .
+
+    - name: Extract Distributable & Build Flatpak Bundle
+      run: |
+        mkdir -p desktop-app/build/compose/binaries/main-release/app release-artifacts
+        tar -xf intermediate-linux-distributable.tar -C desktop-app/build/compose/binaries/main-release/app
+        APP_ROOT="desktop-app/build/compose/binaries/main-release/app/CloudStream-Desktop"
+        test -x "$APP_ROOT/bin/CloudStream-Desktop"
+        chmod +x scripts/linux/*.sh scripts/linux/flatpak/*.sh
+        bash -n scripts/linux/*.sh scripts/linux/flatpak/*.sh
+        bash ./scripts/linux/build-flatpak.sh "$APP_ROOT" "release-artifacts/CloudStream-Linux-x86_64-ci-test.flatpak" "0.0.0"
+        ls -lh release-artifacts/CloudStream-Linux-x86_64-ci-test.flatpak
