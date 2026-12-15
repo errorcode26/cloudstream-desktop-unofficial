@@ -144,12 +144,7 @@ modules:
       - cp -a /run/build/cloudstream-desktop/. /app/opt/CloudStream-Desktop/
       - install -Dm755 /run/build/cloudstream-desktop/cloudstream-desktop-flatpak.sh /app/bin/cloudstream-desktop
       - install -Dm644 /run/build/cloudstream-desktop/io.github.errorcode26.CloudStreamDesktop.metainfo.xml /app/share/metainfo/io.github.errorcode26.CloudStreamDesktop.metainfo.xml
-      - |
-        if [ -f /run/build/cloudstream-desktop/lib/CloudStream-Desktop.png ]; then
-          install -Dm644 /run/build/cloudstream-desktop/lib/CloudStream-Desktop.png /app/share/icons/hicolor/512x512/apps/io.github.errorcode26.CloudStreamDesktop.png
-        else
-          install -Dm644 /run/build/cloudstream-desktop/app_icon.png /app/share/icons/hicolor/512x512/apps/io.github.errorcode26.CloudStreamDesktop.png
-        fi
+      - install -Dm644 /run/build/cloudstream-desktop/app_icon.png /app/share/icons/hicolor/512x512/apps/io.github.errorcode26.CloudStreamDesktop.png
       - |
         bash -euo pipefail -c '
           mkdir -p /app/share/applications

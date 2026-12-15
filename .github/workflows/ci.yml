@@ -222,7 +222,7 @@ jobs:
         sudo apt-get update
         sudo apt-get install -y \
           flatpak flatpak-builder desktop-file-utils \
-          elfutils appstream debugedit bzip2 patch xz-utils
+          elfutils appstream debugedit bzip2 patch xz-utils imagemagick
         sudo flatpak remote-add --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo
         sudo flatpak install -y --system flathub org.gnome.Platform//50 org.gnome.Sdk//50
         if [ "$(sysctl -n kernel.apparmor_restrict_unprivileged_userns 2>/dev/null || echo 0)" = "1" ]; then
