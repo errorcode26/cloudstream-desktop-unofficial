@@ -9,7 +9,7 @@ An unofficial, experimental desktop client for [CloudStream-3](https://github.co
 > [!NOTE]
 > **Project Archived (`v0.3.0-alpha` Final Windows Release).** This started as an experimental project and was a lot of fun to work on. Thank you to everyone who tried it out, tested builds, or shared feedback — looking forward to official versions at [CloudStream](https://github.com/recloudstream/cloudstream) soon.
 >
-> **Linux note:** Linux builds are not published in this repo and will be handled separately for personal use (experimental X11 / XWayland only; Cloudflare WebView clearance is disabled on Linux).
+> **Linux note:** Existing experimental Linux (`x86_64`) builds in releases are broken and left as-is; any further Linux work will be handled separately for personal use (X11 / XWayland only; Cloudflare WebView clearance is disabled on Linux).
 >
 > **Forking:** Feel free to fork it if you'd like — please prioritize security hardening, as running third-party clients and extensions on a desktop environment carries real risk. Good luck!
 
