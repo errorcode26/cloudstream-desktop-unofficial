@@ -67,6 +67,7 @@ fun DesktopAppShell(
     CompositionLocalProvider(
         LocalDesktopAppearance provides appearance,
         LocalPosterCardStyle provides posterCardStyle,
+        com.lagradost.cloudstream3.desktop.ui.components.LocalCardDepthStyle provides posterCardStyle.depthStyle,
         LocalHazeState provides hazeState,
         LocalIsUiForegroundActive provides isUiForegroundActive,
         LocalIsWindowVisibleActive provides isWindowVisibleActive,

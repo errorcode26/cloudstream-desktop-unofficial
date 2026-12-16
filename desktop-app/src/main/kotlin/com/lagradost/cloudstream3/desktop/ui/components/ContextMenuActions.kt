@@ -469,15 +469,16 @@ internal fun ActionMenuItem(
         label = "actionItemBg",
     )
 
-    val rowShape = RoundedCornerShape(8.dp)
+    val rowShape = RoundedCornerShape(11.dp)
     Row(
         modifier = Modifier
             .fillMaxWidth()
+            .padding(horizontal = 6.dp, vertical = 1.dp)
             .clip(rowShape)
             .background(bgColor)
             .desktopInteractiveFocus(interactionSource = interactionSource, shape = rowShape)
             .clickable(interactionSource = interactionSource, indication = ripple()) { onClick() }
-            .padding(horizontal = 18.dp, vertical = 14.5.dp),
+            .padding(horizontal = 14.dp, vertical = 13.5.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.SpaceBetween,
     ) {

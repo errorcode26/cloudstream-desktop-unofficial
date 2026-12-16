@@ -1,10 +1,12 @@
 package com.lagradost.cloudstream3.desktop.ui.screens.extensions
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.gestures.Orientation
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowForward
@@ -29,6 +31,8 @@ import com.lagradost.cloudstream3.desktop.ui.components.DesktopOutlinedButton
 import com.lagradost.cloudstream3.desktop.ui.components.DesktopTextButton
 import com.lagradost.cloudstream3.desktop.ui.components.ExtensionCard
 import com.lagradost.cloudstream3.desktop.ui.components.FlagImage
+import com.lagradost.cloudstream3.desktop.ui.components.SkeletonCardGrid
+import com.lagradost.cloudstream3.desktop.ui.components.desktopDragScroll
 import com.lagradost.cloudstream3.desktop.ui.screens.extensions.contract.ExtensionsUiEvent
 import com.lagradost.cloudstream3.desktop.ui.theme.AppearanceConfig
 
@@ -253,8 +257,12 @@ fun BrowseTab(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
+            val categoryChipsListState = rememberLazyListState()
             LazyRow(
-                modifier = Modifier.weight(1f),
+                state = categoryChipsListState,
+                modifier = Modifier
+                    .weight(1f)
+                    .desktopDragScroll(categoryChipsListState, Orientation.Horizontal),
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
@@ -528,21 +536,14 @@ fun BrowseTab(
                 }
             }
 
-            // Still fetching — show spinner instead of blank
+            // Still fetching — show matched extension card skeletons
             plugins.isEmpty() && isFetching -> {
-                Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    Column(
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(14.dp),
-                    ) {
-                        CircularProgressIndicator(modifier = Modifier.size(40.dp), strokeWidth = 3.dp)
-                        Text(
-                            "Fetching extensions from repositories…",
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            fontSize = 13.sp,
-                        )
-                    }
-                }
+                SkeletonCardGrid(
+                    itemCount = 9,
+                    minCardWidth = 300.dp,
+                    cardHeight = 132.dp,
+                    contentPadding = PaddingValues(top = 8.dp, bottom = 24.dp),
+                )
             }
 
             // Filters returned nothing

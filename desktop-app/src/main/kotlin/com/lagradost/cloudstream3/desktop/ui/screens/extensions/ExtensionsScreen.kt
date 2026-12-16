@@ -3,6 +3,7 @@ package com.lagradost.cloudstream3.desktop.ui.screens.extensions
 import androidx.compose.animation.*
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.gestures.Orientation
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
@@ -33,11 +34,13 @@ import com.lagradost.cloudstream3.desktop.ui.components.DesktopBadgePill
 import com.lagradost.cloudstream3.desktop.ui.components.DesktopButton
 import com.lagradost.cloudstream3.desktop.ui.components.DesktopFilledTonalButton
 import com.lagradost.cloudstream3.desktop.ui.components.DesktopIconButton
+import com.lagradost.cloudstream3.desktop.ui.components.DesktopNavigationTransitions
 import com.lagradost.cloudstream3.desktop.ui.components.DesktopOutlinedButton
 import com.lagradost.cloudstream3.desktop.ui.components.DesktopTabHeader
 import com.lagradost.cloudstream3.desktop.ui.components.DesktopTabScaffold
 import com.lagradost.cloudstream3.desktop.ui.components.DesktopTextButton
 import com.lagradost.cloudstream3.desktop.ui.components.FocusLayerBoundary
+import com.lagradost.cloudstream3.desktop.ui.components.desktopDragScroll
 import com.lagradost.cloudstream3.desktop.ui.components.desktopInteractiveFocus
 import com.lagradost.cloudstream3.desktop.ui.navigation.Config
 import com.lagradost.cloudstream3.desktop.ui.screens.extensions.contract.ExtensionsUiEffect
@@ -358,12 +361,10 @@ fun ComposeExtensionScreen(
                 modifier = Modifier.fillMaxWidth().weight(1f),
             ) {
                 val activeViewKey = if (showUpdateHistory) -1 else selectedEcosystem
+                val reducedMotion = DesktopNavigationTransitions.rememberReducedMotion()
                 AnimatedContent(
                     targetState = activeViewKey,
-                    transitionSpec = {
-                        (fadeIn(tween(180)) + slideInVertically(tween(180)) { it / 20 })
-                            .togetherWith(fadeOut(tween(100)))
-                    },
+                    transitionSpec = { DesktopNavigationTransitions.peerContentTransform(reducedMotion) },
                     label = "ExtensionTabTransition",
                     modifier = Modifier.fillMaxSize(),
                 ) { targetView ->
@@ -531,7 +532,10 @@ fun ComposeExtensionScreen(
                     Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
                         androidx.compose.foundation.lazy.LazyColumn(
                             state = listState,
-                            modifier = Modifier.fillMaxSize().padding(end = 12.dp),
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .desktopDragScroll(listState, Orientation.Vertical)
+                                .padding(end = 12.dp),
                             verticalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
                             items(

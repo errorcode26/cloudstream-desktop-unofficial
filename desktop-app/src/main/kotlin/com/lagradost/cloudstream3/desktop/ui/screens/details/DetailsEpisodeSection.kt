@@ -103,7 +103,6 @@ fun DetailsEpisodeSection(
             }
 
             val lockUnreleasedEpisodes by AppearanceConfig.lockUnreleasedEpisodes.collectAsState()
-            val posterHoverGlowEnabled by AppearanceConfig.posterHoverGlowEnabled.collectAsState()
             val uiCardOpacity by AppearanceConfig.uiCardOpacity.collectAsState()
             val historyLookup = remember(showHistory) { EpisodeHistoryLookup(showHistory) }
 
@@ -294,7 +293,6 @@ fun DetailsEpisodeSection(
                             latestHistory = latestHistory,
                             historyLookup = historyLookup,
                             lockUnreleasedEpisodes = lockUnreleasedEpisodes,
-                            posterHoverGlowEnabled = posterHoverGlowEnabled,
                             uiCardOpacity = uiCardOpacity,
                             showTrackerIndicators = showTrackerIndicators,
                             hasRemoteTrackerWatched = hasRemoteTrackerWatched,
@@ -326,11 +324,12 @@ fun DetailsEpisodeSection(
                             )
                         }
 
-                        if (currentMode == 0 && !isCompact) {
+                        if (!isEpisodesStackedView) {
                             EpisodeCarouselNavButtons(
                                 hPadding = hPadding,
                                 episodesScrollState = episodesScrollState,
                                 coroutineScope = coroutineScope,
+                                showNavButtons = currentMode == 0 && !isCompact,
                             )
                         }
                     }

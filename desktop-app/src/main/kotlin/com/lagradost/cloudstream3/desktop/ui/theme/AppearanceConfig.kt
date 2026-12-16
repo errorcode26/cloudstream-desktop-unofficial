@@ -39,7 +39,6 @@ object AppearanceConfig {
     private const val PREF_SCREENSAVER_ENABLED = "pref_screensaver_enabled"
     private const val PREF_HERO_AUTO_SLIDE_DELAY = "pref_hero_auto_slide_delay"
     private const val PREF_CONTINUE_WATCHING_STYLE = "pref_continue_watching_style"
-    private const val PREF_POSTER_HOVER_GLOW_ENABLED = "pref_poster_hover_glow_enabled"
     private const val PREF_POSTER_TITLE_POSITION = "pref_poster_title_position"
     private const val PREF_HOME_SPACING_DP = "pref_home_spacing_dp"
     private const val PREF_HOME_VERTICAL_SPACING_DP = "pref_home_vertical_spacing_dp"
@@ -60,6 +59,17 @@ object AppearanceConfig {
     private const val PREF_ELEMENT_SHADOWS_ENABLED = "pref_element_shadows_enabled"
     private const val PREF_ELEMENT_SHADOW_MULTIPLIER = "pref_element_shadow_multiplier"
     private const val PREF_POSTER_DEPTH_EFFECT_ENABLED = "pref_poster_depth_effect_enabled"
+    private const val PREF_POSTER_DEPTH_EDGE_STRENGTH = "pref_poster_depth_edge_strength"
+    private const val PREF_POSTER_DEPTH_SHEEN_STRENGTH = "pref_poster_depth_sheen_strength"
+    private const val PREF_POSTER_DEPTH_EDGE_COVERAGE = "pref_poster_depth_edge_coverage"
+    private const val PREF_POSTER_DEPTH_BOTTOM_CONTOUR = "pref_poster_depth_bottom_contour"
+    private const val PREF_CARD_RESTING_EDGE_ENABLED = "pref_card_resting_edge_enabled"
+    private const val PREF_POSTER_DEPTH_EDGE_THICKNESS_DP = "pref_poster_depth_edge_thickness_dp"
+    private const val PREF_POSTER_DEPTH_SURFACE_POSTERS = "pref_poster_depth_surface_posters"
+    private const val PREF_POSTER_DEPTH_SURFACE_CONTINUE = "pref_poster_depth_surface_continue"
+    private const val PREF_POSTER_DEPTH_SURFACE_EPISODES = "pref_poster_depth_surface_episodes"
+    private const val PREF_POSTER_DEPTH_SURFACE_CAST = "pref_poster_depth_surface_cast"
+    private const val PREF_POSTER_DEPTH_SURFACE_TRAILERS = "pref_poster_depth_surface_trailers"
     private const val PREF_APP_PRESET_THEME = "pref_app_preset_theme"
     private const val PREF_BACKGROUND_GRADIENT_ENABLED = "pref_background_gradient_enabled"
     private const val PREF_BACKGROUND_GRADIENT_TYPE = "pref_background_gradient_type"
@@ -200,9 +210,6 @@ object AppearanceConfig {
     private val _providerBadgeDisplayMode = MutableStateFlow(ProviderBadgeDisplayMode.fromString(DesktopDataStore.getKey<String>(PREF_PROVIDER_BADGE_DISPLAY_MODE)))
     val providerBadgeDisplayMode: StateFlow<ProviderBadgeDisplayMode> = _providerBadgeDisplayMode.asStateFlow()
 
-    private val _posterHoverGlowEnabled = MutableStateFlow(DesktopDataStore.getKey<Boolean>(PREF_POSTER_HOVER_GLOW_ENABLED) ?: true)
-    val posterHoverGlowEnabled: StateFlow<Boolean> = _posterHoverGlowEnabled.asStateFlow()
-
     private val _posterTitlePosition = MutableStateFlow(PosterTitlePosition.fromString(DesktopDataStore.getKey<String>(PREF_POSTER_TITLE_POSITION)))
     val posterTitlePosition: StateFlow<PosterTitlePosition> = _posterTitlePosition.asStateFlow()
 
@@ -276,6 +283,29 @@ object AppearanceConfig {
 
     private val _posterDepthEffectEnabled = MutableStateFlow(DesktopDataStore.getKey<Boolean>(PREF_POSTER_DEPTH_EFFECT_ENABLED) ?: true)
     val posterDepthEffectEnabled: StateFlow<Boolean> = _posterDepthEffectEnabled.asStateFlow()
+
+    private fun readCardDepthStyleFromStore(): CardDepthStyleState = CardDepthStyleState(
+        enabled = DesktopDataStore.getKey<Boolean>(PREF_POSTER_DEPTH_EFFECT_ENABLED) ?: true,
+        edgeStrengthPercent = DesktopDataStore.getKey<Int>(PREF_POSTER_DEPTH_EDGE_STRENGTH)
+            ?: CardDepthStyleState.DEFAULT_EDGE_STRENGTH_PERCENT,
+        sheenStrengthPercent = DesktopDataStore.getKey<Int>(PREF_POSTER_DEPTH_SHEEN_STRENGTH)
+            ?: CardDepthStyleState.DEFAULT_SHEEN_STRENGTH_PERCENT,
+        edgeCoveragePercent = DesktopDataStore.getKey<Int>(PREF_POSTER_DEPTH_EDGE_COVERAGE)
+            ?: CardDepthStyleState.DEFAULT_EDGE_COVERAGE_PERCENT,
+        bottomContourAlphaPercent = DesktopDataStore.getKey<Int>(PREF_POSTER_DEPTH_BOTTOM_CONTOUR)
+            ?: CardDepthStyleState.DEFAULT_BOTTOM_CONTOUR_PERCENT,
+        restingCardEdgeEnabled = DesktopDataStore.getKey<Boolean>(PREF_CARD_RESTING_EDGE_ENABLED) ?: true,
+        edgeThicknessDp = DesktopDataStore.getKey<Float>(PREF_POSTER_DEPTH_EDGE_THICKNESS_DP)
+            ?: CardDepthStyleState.DEFAULT_EDGE_THICKNESS_DP,
+        applyToPosters = DesktopDataStore.getKey<Boolean>(PREF_POSTER_DEPTH_SURFACE_POSTERS) ?: true,
+        applyToContinueWatching = DesktopDataStore.getKey<Boolean>(PREF_POSTER_DEPTH_SURFACE_CONTINUE) ?: true,
+        applyToEpisodeCards = DesktopDataStore.getKey<Boolean>(PREF_POSTER_DEPTH_SURFACE_EPISODES) ?: true,
+        applyToCast = DesktopDataStore.getKey<Boolean>(PREF_POSTER_DEPTH_SURFACE_CAST) ?: true,
+        applyToTrailers = DesktopDataStore.getKey<Boolean>(PREF_POSTER_DEPTH_SURFACE_TRAILERS) ?: true,
+    ).normalized()
+
+    private val _cardDepthStyle = MutableStateFlow(readCardDepthStyleFromStore())
+    val cardDepthStyle: StateFlow<CardDepthStyleState> = _cardDepthStyle.asStateFlow()
 
     private val _appPresetTheme = MutableStateFlow(DesktopDataStore.getKey<String>(PREF_APP_PRESET_THEME) ?: "preset_classic_dark")
     val appPresetTheme: StateFlow<String> = _appPresetTheme.asStateFlow()
@@ -610,11 +640,6 @@ object AppearanceConfig {
         persist(PREF_PROVIDER_BADGE_DISPLAY_MODE, mode.name)
     }
 
-    fun setPosterHoverGlowEnabled(enabled: Boolean) {
-        _posterHoverGlowEnabled.value = enabled
-        persist(PREF_POSTER_HOVER_GLOW_ENABLED, enabled)
-    }
-
     fun setPosterTitlePosition(position: PosterTitlePosition) {
         _posterTitlePosition.value = position
         persist(PREF_POSTER_TITLE_POSITION, position.name)
@@ -672,7 +697,71 @@ object AppearanceConfig {
 
     fun setPosterDepthEffectEnabled(enabled: Boolean) {
         _posterDepthEffectEnabled.value = enabled
+        _cardDepthStyle.value = _cardDepthStyle.value.copy(enabled = enabled)
         persist(PREF_POSTER_DEPTH_EFFECT_ENABLED, enabled)
+    }
+
+    fun setCardDepthStyle(state: CardDepthStyleState) {
+        val next = state.normalized()
+        val prev = _cardDepthStyle.value
+        _cardDepthStyle.value = next
+        _posterDepthEffectEnabled.value = next.enabled
+        if (next.enabled != prev.enabled) persist(PREF_POSTER_DEPTH_EFFECT_ENABLED, next.enabled)
+        if (next.edgeStrengthPercent != prev.edgeStrengthPercent) persist(PREF_POSTER_DEPTH_EDGE_STRENGTH, next.edgeStrengthPercent)
+        if (next.sheenStrengthPercent != prev.sheenStrengthPercent) persist(PREF_POSTER_DEPTH_SHEEN_STRENGTH, next.sheenStrengthPercent)
+        if (next.edgeCoveragePercent != prev.edgeCoveragePercent) persist(PREF_POSTER_DEPTH_EDGE_COVERAGE, next.edgeCoveragePercent)
+        if (next.bottomContourAlphaPercent != prev.bottomContourAlphaPercent) persist(PREF_POSTER_DEPTH_BOTTOM_CONTOUR, next.bottomContourAlphaPercent)
+        if (next.restingCardEdgeEnabled != prev.restingCardEdgeEnabled) persist(PREF_CARD_RESTING_EDGE_ENABLED, next.restingCardEdgeEnabled)
+        if (kotlin.math.abs(next.edgeThicknessDp - prev.edgeThicknessDp) > 0.001f) {
+            persist(PREF_POSTER_DEPTH_EDGE_THICKNESS_DP, next.edgeThicknessDp)
+        }
+        if (next.applyToPosters != prev.applyToPosters) persist(PREF_POSTER_DEPTH_SURFACE_POSTERS, next.applyToPosters)
+        if (next.applyToContinueWatching != prev.applyToContinueWatching) persist(PREF_POSTER_DEPTH_SURFACE_CONTINUE, next.applyToContinueWatching)
+        if (next.applyToEpisodeCards != prev.applyToEpisodeCards) persist(PREF_POSTER_DEPTH_SURFACE_EPISODES, next.applyToEpisodeCards)
+        if (next.applyToCast != prev.applyToCast) persist(PREF_POSTER_DEPTH_SURFACE_CAST, next.applyToCast)
+        if (next.applyToTrailers != prev.applyToTrailers) persist(PREF_POSTER_DEPTH_SURFACE_TRAILERS, next.applyToTrailers)
+    }
+
+    fun setPosterDepthEdgeStrengthPercent(percent: Int) {
+        val clamped = percent.coerceIn(0, 100)
+        setCardDepthStyle(_cardDepthStyle.value.copy(edgeStrengthPercent = clamped))
+    }
+
+    fun setPosterDepthSheenStrengthPercent(percent: Int) {
+        val clamped = percent.coerceIn(0, 100)
+        setCardDepthStyle(_cardDepthStyle.value.copy(sheenStrengthPercent = clamped))
+    }
+
+    fun setPosterDepthEdgeCoveragePercent(percent: Int) {
+        val clamped = percent.coerceIn(0, 100)
+        setCardDepthStyle(_cardDepthStyle.value.copy(edgeCoveragePercent = clamped))
+    }
+
+    fun setPosterDepthBottomContourPercent(percent: Int) {
+        val clamped = percent.coerceIn(0, 100)
+        setCardDepthStyle(_cardDepthStyle.value.copy(bottomContourAlphaPercent = clamped))
+    }
+
+    fun setRestingCardEdgeEnabled(enabled: Boolean) {
+        setCardDepthStyle(_cardDepthStyle.value.copy(restingCardEdgeEnabled = enabled))
+    }
+
+    fun setPosterDepthEdgeThicknessDp(dp: Float) {
+        val clamped = (if (dp.isFinite()) dp else CardDepthStyleState.DEFAULT_EDGE_THICKNESS_DP)
+            .coerceIn(CardDepthStyleState.MIN_EDGE_THICKNESS_DP, CardDepthStyleState.MAX_EDGE_THICKNESS_DP)
+        setCardDepthStyle(_cardDepthStyle.value.copy(edgeThicknessDp = clamped))
+    }
+
+    fun setCardDepthSurfaceEnabled(surface: CardDepthSurface, enabled: Boolean) {
+        setCardDepthStyle(_cardDepthStyle.value.withSurfaceEnabled(surface, enabled))
+    }
+
+    fun applyCardDepthPreset(preset: CardDepthPreset) {
+        setCardDepthStyle(_cardDepthStyle.value.applyingPreset(preset))
+    }
+
+    fun resetCardDepthSettings() {
+        setCardDepthStyle(CardDepthStyleState())
     }
 
     fun setAppPresetTheme(presetId: String) {
@@ -849,7 +938,6 @@ object AppearanceConfig {
         _hideDetailsSource.value = DesktopDataStore.getKey<Boolean>(PREF_HIDE_DETAILS_SOURCE) ?: false
         _hideStreamProviders.value = DesktopDataStore.getKey<Boolean>(PREF_HIDE_STREAM_PROVIDERS) ?: false
         _providerBadgeDisplayMode.value = ProviderBadgeDisplayMode.fromString(DesktopDataStore.getKey<String>(PREF_PROVIDER_BADGE_DISPLAY_MODE))
-        _posterHoverGlowEnabled.value = DesktopDataStore.getKey<Boolean>(PREF_POSTER_HOVER_GLOW_ENABLED) ?: true
         _posterTitlePosition.value = PosterTitlePosition.fromString(DesktopDataStore.getKey<String>(PREF_POSTER_TITLE_POSITION))
         _homeSpacingDp.value = DesktopDataStore.getKey<Int>(PREF_HOME_SPACING_DP) ?: 12
         _homeVerticalSpacingDp.value = DesktopDataStore.getKey<Int>(PREF_HOME_VERTICAL_SPACING_DP) ?: 0
@@ -871,6 +959,9 @@ object AppearanceConfig {
         _textDropShadowBlur.value = DesktopDataStore.getKey<Float>(PREF_TEXT_DROP_SHADOW_BLUR) ?: 8f
         _elementShadowsEnabled.value = DesktopDataStore.getKey<Boolean>(PREF_ELEMENT_SHADOWS_ENABLED) ?: true
         _elementShadowMultiplier.value = DesktopDataStore.getKey<Float>(PREF_ELEMENT_SHADOW_MULTIPLIER) ?: 1.0f
+        val reloadedDepthStyle = readCardDepthStyleFromStore()
+        _cardDepthStyle.value = reloadedDepthStyle
+        _posterDepthEffectEnabled.value = reloadedDepthStyle.enabled
         _appPresetTheme.value = DesktopDataStore.getKey<String>(PREF_APP_PRESET_THEME) ?: "preset_classic_dark"
         _backgroundGradientEnabled.value = false
         _backgroundGradientType.value = DesktopDataStore.getKey<String>(PREF_BACKGROUND_GRADIENT_TYPE) ?: "Radial"

@@ -57,7 +57,8 @@ fun HomeCategorySection(
         if (isLoading) {
             CategoryRowPlaceholder(
                 title = pageData.name,
-                showLargeHeader = true,
+                showLargeHeader = false,
+                aspectRatio = if (pageData.horizontalImages) 16f / 9f else 2f / 3f,
             )
         } else {
             if (hp != null && hp.items.isNotEmpty()) {

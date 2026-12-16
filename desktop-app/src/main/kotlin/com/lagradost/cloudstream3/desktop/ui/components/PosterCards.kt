@@ -9,15 +9,12 @@ import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.BlurredEdgeTreatment
-import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.zIndex
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
@@ -61,10 +58,11 @@ data class PosterCardStyle(
     val showRating: Boolean = true,
     val showQuality: Boolean = true,
     val showLanguage: Boolean = true,
-    val hoverGlowEnabled: Boolean = true,
     val cardOpacity: Float = 1.0f,
     val shadowMultiplier: Float = 1.0f,
     val depthEffectEnabled: Boolean = true,
+    val depthStyle: com.lagradost.cloudstream3.desktop.ui.theme.CardDepthStyleState =
+        com.lagradost.cloudstream3.desktop.ui.theme.CardDepthStyleState(),
     val gridScale: String = "Normal",
     val autoCleanTitles: Boolean = true,
     val autoDetectSubDub: Boolean = true,
@@ -73,6 +71,7 @@ data class PosterCardStyle(
     val ratingPolicy: RatingSourcePolicy = RatingSourcePolicy.SMART_HYBRID,
     val isCleanMode: Boolean = false,
     val providerBadgeDisplayMode: ProviderBadgeDisplayMode = ProviderBadgeDisplayMode.HIDDEN,
+    val performanceModeEnabled: Boolean = false,
 )
 
 val LocalPosterCardStyle = staticCompositionLocalOf { PosterCardStyle() }
@@ -87,10 +86,10 @@ fun rememberPosterCardStyle(): PosterCardStyle {
     val showRating by AppearanceConfig.showPosterRating.collectAsState()
     val showQuality by AppearanceConfig.showPosterQuality.collectAsState()
     val showLanguage by AppearanceConfig.showPosterLanguage.collectAsState()
-    val hoverGlowEnabled by AppearanceConfig.posterHoverGlowEnabled.collectAsState()
     val cardOpacity by AppearanceConfig.uiCardOpacity.collectAsState()
     val shadowMultiplier by AppearanceConfig.elementShadowMultiplier.collectAsState()
     val depthEffectEnabled by AppearanceConfig.posterDepthEffectEnabled.collectAsState()
+    val depthStyle by AppearanceConfig.cardDepthStyle.collectAsState()
     val gridScale by AppearanceConfig.gridScale.collectAsState()
     val isCleanMode by AppearanceConfig.cleanModeEnabled.collectAsState()
     val autoCleanTitles by CardMetadataConfig.autoCleanTitles.collectAsState()
@@ -99,13 +98,15 @@ fun rememberPosterCardStyle(): PosterCardStyle {
     val showRatingBadges by CardMetadataConfig.showRatingBadges.collectAsState()
     val ratingPolicy by CardMetadataConfig.ratingPolicy.collectAsState()
     val providerBadgeDisplayMode by AppearanceConfig.providerBadgeDisplayMode.collectAsState()
+    val performanceModeEnabled by AppearanceConfig.performanceModeEnabled.collectAsState()
 
     return remember(
         roundingDp, titlePosition, metadataPosition, textAlignment,
         titleMaxLines, showRating, showQuality, showLanguage,
-        hoverGlowEnabled, cardOpacity, shadowMultiplier, depthEffectEnabled,
+        cardOpacity, shadowMultiplier, depthEffectEnabled, depthStyle,
         gridScale, isCleanMode, autoCleanTitles, autoDetectSubDub,
-        autoDetectQuality, showRatingBadges, ratingPolicy, providerBadgeDisplayMode
+        autoDetectQuality, showRatingBadges, ratingPolicy, providerBadgeDisplayMode,
+        performanceModeEnabled
     ) {
         PosterCardStyle(
             roundingDp = roundingDp,
@@ -116,10 +117,10 @@ fun rememberPosterCardStyle(): PosterCardStyle {
             showRating = showRating,
             showQuality = showQuality,
             showLanguage = showLanguage,
-            hoverGlowEnabled = hoverGlowEnabled,
             cardOpacity = cardOpacity,
             shadowMultiplier = shadowMultiplier,
             depthEffectEnabled = depthEffectEnabled,
+            depthStyle = depthStyle,
             gridScale = gridScale,
             autoCleanTitles = autoCleanTitles,
             autoDetectSubDub = autoDetectSubDub,
@@ -128,6 +129,7 @@ fun rememberPosterCardStyle(): PosterCardStyle {
             ratingPolicy = ratingPolicy,
             isCleanMode = isCleanMode,
             providerBadgeDisplayMode = providerBadgeDisplayMode,
+            performanceModeEnabled = performanceModeEnabled,
         )
     }
 }
@@ -177,7 +179,6 @@ fun PosterCard(
     val showPosterRating = style.showRating
     val showPosterQuality = style.showQuality
     val showPosterLanguage = style.showLanguage
-    val posterHoverGlowEnabled = style.hoverGlowEnabled
 
     val autoCleanTitles = style.autoCleanTitles
     val autoDetectSubDub = style.autoDetectSubDub
@@ -242,16 +243,12 @@ fun PosterCard(
     val currentItem by rememberUpdatedState(item)
     val currentProvider by rememberUpdatedState(provider)
 
-    Column(modifier = modifier.width(width)) {
+    Column(
+        modifier = modifier
+            .width(width)
+            .zIndex(if (isActiveVisual) 1f else 0f),
+    ) {
         Box {
-            if (isActiveVisual && posterHoverGlowEnabled) {
-                Box(
-                    modifier = Modifier
-                        .matchParentSize()
-                        .blur(32.dp, edgeTreatment = BlurredEdgeTreatment.Unbounded)
-                        .background(primary.copy(alpha = 0.65f), shape),
-                )
-            }
             Surface(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -270,6 +267,7 @@ fun PosterCard(
                     .desktopFocusableCard(
                         interactionSource = interactionSource,
                         shape = shape,
+                        showRing = false,
                         onClick = { currentOnClick() },
                         onSecondaryClick = {
                             GlobalContextMenuState.showForPoster(
@@ -334,9 +332,12 @@ fun PosterCard(
                         val posterHeaders = item.posterHeaders
                         val effectiveProvider = provider ?: com.lagradost.cloudstream3.APIHolder.getApiFromNameNull(item.apiName)
                         val mainUrl = effectiveProvider?.mainUrl
-                        val imageRequest = remember(imgUrl, posterHeaders, mainUrl) {
+                        val decodeWidth = if (effectiveAspectRatio > 1f) 640 else 500
+                        val decodeHeight = if (effectiveAspectRatio > 1f) 360 else 750
+                        val imageRequest = remember(imgUrl, posterHeaders, mainUrl, decodeWidth, decodeHeight) {
                             coil3.request.ImageRequest.Builder(context)
                                 .data(imgUrl)
+                                .size(decodeWidth, decodeHeight)
                                 .apply {
                                     val netHeaders = NetworkHeaders.Builder()
                                     if (!posterHeaders.isNullOrEmpty()) {
@@ -374,39 +375,6 @@ fun PosterCard(
                                 color = DesktopUi.Accent,
                                 style = MaterialTheme.typography.headlineMedium,
                                 fontWeight = FontWeight.Bold,
-                            )
-                        }
-                    }
-
-                    androidx.compose.animation.AnimatedVisibility(
-                        visible = isActiveVisual,
-                        enter = androidx.compose.animation.fadeIn(),
-                        exit = androidx.compose.animation.fadeOut(),
-                    ) {
-                        Box(modifier = Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.45f)))
-                    }
-
-                    androidx.compose.animation.AnimatedVisibility(
-                        visible = isActiveVisual,
-                        enter = androidx.compose.animation.fadeIn(animationSpec = androidx.compose.animation.core.tween(200)) +
-                            androidx.compose.animation.scaleIn(initialScale = 0.8f, animationSpec = androidx.compose.animation.core.tween(200)),
-                        exit = androidx.compose.animation.fadeOut(animationSpec = androidx.compose.animation.core.tween(200)) +
-                            androidx.compose.animation.scaleOut(targetScale = 0.8f, animationSpec = androidx.compose.animation.core.tween(200)),
-                        modifier = Modifier.align(Alignment.Center),
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .size(56.dp)
-                                .clip(androidx.compose.foundation.shape.CircleShape)
-                                .background(Color.White.copy(alpha = 0.15f))
-                                .border(1.dp, Color.White.copy(alpha = 0.4f), androidx.compose.foundation.shape.CircleShape),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.PlayArrow,
-                                contentDescription = "Play",
-                                tint = Color.White,
-                                modifier = Modifier.size(32.dp).padding(start = 2.dp),
                             )
                         }
                     }

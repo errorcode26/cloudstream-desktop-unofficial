@@ -17,6 +17,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
@@ -28,10 +29,13 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.lagradost.cloudstream3.desktop.ui.DesktopDimens
+import com.lagradost.cloudstream3.desktop.ui.LocalIsUiForegroundActive
 import com.lagradost.cloudstream3.desktop.ui.components.CinematicTitle
 import com.lagradost.cloudstream3.desktop.ui.components.DesktopBackButton
+import com.lagradost.cloudstream3.desktop.ui.components.ShimmerBox
 import com.lagradost.cloudstream3.desktop.ui.components.WindowControlsPill
 import com.lagradost.cloudstream3.desktop.ui.components.shimmerBackground
+import com.lagradost.cloudstream3.desktop.ui.theme.AppearanceConfig
 
 /**
  * Premium, desktop-optimized loading presentation for media details.
@@ -46,7 +50,7 @@ fun DetailsLoadingView(
 ) {
     BoxWithConstraints(modifier = modifier.fillMaxSize()) {
         val isWindowCompact = maxWidth < 600.dp
-        val isNarrow = maxWidth < 950.dp
+        val isNarrow = maxWidth < 1100.dp
         val isButtonsNarrow = maxWidth < 850.dp
         val isCompactHeight = maxHeight < 700.dp
         val isMediumHeight = maxHeight in 700.dp..850.dp
@@ -136,7 +140,11 @@ fun DetailsLoadingView(
                         // Primary Metadata Badges Row
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = if (isNarrow) Arrangement.Center else Arrangement.spacedBy(10.dp),
+                            horizontalArrangement = if (isNarrow) {
+                                Arrangement.spacedBy(10.dp, Alignment.CenterHorizontally)
+                            } else {
+                                Arrangement.spacedBy(10.dp)
+                            },
                             modifier = if (isNarrow) Modifier.fillMaxWidth() else Modifier,
                         ) {
                             Box(modifier = Modifier.width(52.dp).height(24.dp).clip(RoundedCornerShape(6.dp)).shimmerBackground())
@@ -230,13 +238,21 @@ fun DetailsLoadingView(
                                         letterSpacing = 1.sp,
                                         fontSize = 11.sp,
                                     )
-                                    Text(
-                                        text = providerName ?: "Loading...",
-                                        style = MaterialTheme.typography.bodyMedium,
-                                        color = Color.White.copy(alpha = 0.95f),
-                                        fontWeight = FontWeight.SemiBold,
-                                        fontSize = 14.sp,
-                                    )
+                                    if (!providerName.isNullOrBlank()) {
+                                        Text(
+                                            text = providerName,
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            color = Color.White.copy(alpha = 0.95f),
+                                            fontWeight = FontWeight.SemiBold,
+                                            fontSize = 14.sp,
+                                        )
+                                    } else {
+                                        ShimmerBox(
+                                            modifier = Modifier.width(88.dp).height(16.dp),
+                                            shape = RoundedCornerShape(4.dp),
+                                            showBorder = false,
+                                        )
+                                    }
                                 }
                                 // Release date placeholder
                                 Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -267,12 +283,11 @@ fun DetailsLoadingView(
                 ) {
                     Box(modifier = Modifier.width(110.dp).height(24.dp).clip(RoundedCornerShape(6.dp)).shimmerBackground())
                     // Ambient loading status badge
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
+                    val isForegroundActive = LocalIsUiForegroundActive.current
+                    val performanceMode by AppearanceConfig.performanceModeEnabled.collectAsState()
+                    val pulseAlpha = if (isForegroundActive && !performanceMode) {
                         val pulseTransition = rememberInfiniteTransition(label = "PulseLoading")
-                        val pulseAlpha by pulseTransition.animateFloat(
+                        pulseTransition.animateFloat(
                             initialValue = 0.35f,
                             targetValue = 1.0f,
                             animationSpec = infiniteRepeatable(
@@ -280,7 +295,14 @@ fun DetailsLoadingView(
                                 repeatMode = RepeatMode.Reverse,
                             ),
                             label = "PulseAlpha",
-                        )
+                        ).value
+                    } else {
+                        0.75f
+                    }
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
                         Box(
                             modifier = Modifier
                                 .size(8.dp)

@@ -63,10 +63,9 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.BlurredEdgeTreatment
-import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.zIndex
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
@@ -815,7 +814,6 @@ internal fun MangaPosterCard(
     val posterTitlePosition by AppearanceConfig.posterTitlePosition.collectAsState()
     val posterTextAlignment by AppearanceConfig.posterTextAlignment.collectAsState()
     val posterTitleMaxLines by AppearanceConfig.posterTitleMaxLines.collectAsState()
-    val posterHoverGlowEnabled by AppearanceConfig.posterHoverGlowEnabled.collectAsState()
     val posterDepthEffectEnabled by AppearanceConfig.posterDepthEffectEnabled.collectAsState()
 
     val shape = remember(roundingDp) { RoundedCornerShape(roundingDp.dp) }
@@ -825,23 +823,18 @@ internal fun MangaPosterCard(
     val isFocused by interactionSource.collectIsKeyboardFocusedAsState()
     val isActiveVisual = isHovered || isFocused
 
-    Column(modifier = modifier.fillMaxWidth()) {
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .zIndex(if (isActiveVisual) 1f else 0f),
+    ) {
         Box {
-            if (isActiveVisual && posterHoverGlowEnabled) {
-                Box(
-                    modifier = Modifier
-                        .matchParentSize()
-                        .blur(32.dp, edgeTreatment = BlurredEdgeTreatment.Unbounded)
-                        .background(primary.copy(alpha = 0.65f), shape),
-                )
-            }
-
             Surface(
                 modifier = Modifier
                     .fillMaxWidth()
                     .posterHoverEffect(shape, isFocused = isFocused)
                     .clip(shape)
-                    .desktopInteractiveFocus(interactionSource = interactionSource, shape = shape)
+                    .desktopInteractiveFocus(interactionSource = interactionSource, shape = shape, showRing = false)
                     .hoverable(interactionSource)
                     .pointerHoverIcon(PointerIcon.Hand)
                     .clickable(interactionSource = interactionSource, indication = null, onClick = onClick),
@@ -861,42 +854,6 @@ internal fun MangaPosterCard(
                         contentDescription = title,
                         modifier = Modifier.fillMaxSize(),
                     )
-
-                    androidx.compose.animation.AnimatedVisibility(
-                        visible = isActiveVisual,
-                        enter = fadeIn(tween(200)),
-                        exit = fadeOut(tween(200)),
-                        modifier = Modifier.fillMaxSize(),
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .background(Color.Black.copy(alpha = 0.45f)),
-                        )
-                    }
-
-                    androidx.compose.animation.AnimatedVisibility(
-                        visible = isActiveVisual,
-                        enter = fadeIn(tween(200)) + scaleIn(initialScale = 0.8f, animationSpec = tween(200)),
-                        exit = fadeOut(tween(200)) + scaleOut(targetScale = 0.8f, animationSpec = tween(200)),
-                        modifier = Modifier.align(Alignment.Center),
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .size(56.dp)
-                                .clip(CircleShape)
-                                .background(Color.White.copy(alpha = 0.15f))
-                                .border(1.dp, Color.White.copy(alpha = 0.4f), CircleShape),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Icon(
-                                imageVector = Icons.AutoMirrored.Filled.MenuBook,
-                                contentDescription = "Read",
-                                tint = Color.White,
-                                modifier = Modifier.size(26.dp),
-                            )
-                        }
-                    }
 
                     if (!badge.isNullOrBlank()) {
                         Box(

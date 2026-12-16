@@ -25,8 +25,11 @@ enum class ContextMenuType {
     DOWNLOAD,
 }
 
+class CardBoundsHolder(var bounds: Rect = Rect.Zero)
+
 object GlobalContextMenuState {
     var isActive by mutableStateOf(false)
+    var invocationId by mutableStateOf(0L)
     var bounds by mutableStateOf(Rect.Zero)
     var menuType by mutableStateOf(ContextMenuType.POSTER)
 
@@ -108,6 +111,7 @@ object GlobalContextMenuState {
         this.onPlayClick = onPlayClick
         this.onReLink = onReLink
         this.menuType = ContextMenuType.POSTER
+        this.invocationId += 1L
         this.isActive = true
     }
 
@@ -134,6 +138,7 @@ object GlobalContextMenuState {
         this.onReLink = onReLink
         this.onSearchOtherProviders = onSearchOtherProviders
         this.menuType = ContextMenuType.BOOKMARK
+        this.invocationId += 1L
         this.isActive = true
     }
 
@@ -155,10 +160,12 @@ object GlobalContextMenuState {
         this.onPlayClick = onPlayClick
         this.onReLink = onReLink
         this.menuType = ContextMenuType.WATCH_HISTORY
+        this.invocationId += 1L
         this.isActive = true
     }
 
     fun showForEpisode(
+        bounds: Rect = Rect.Zero,
         episode: Episode,
         loadResponse: LoadResponse,
         history: WatchHistory?,
@@ -173,6 +180,7 @@ object GlobalContextMenuState {
         onMarkPreviousWatched: ((Episode) -> Unit)? = null,
         onRateEpisode: ((Episode, Int?) -> Unit)? = null,
     ) {
+        this.bounds = bounds
         this.episode = episode
         this.loadResponse = loadResponse
         this.watchHistory = history
@@ -201,6 +209,7 @@ object GlobalContextMenuState {
         this.onMarkPreviousWatched = onMarkPreviousWatched
         this.onRateEpisode = onRateEpisode
         this.menuType = ContextMenuType.EPISODE
+        this.invocationId += 1L
         this.isActive = true
     }
 
@@ -222,6 +231,7 @@ object GlobalContextMenuState {
         this.onDeleteShow = onDeleteShow
         this.onOpenInExplorer = onOpenInExplorer
         this.menuType = ContextMenuType.DOWNLOAD
+        this.invocationId += 1L
         this.isActive = true
     }
 }

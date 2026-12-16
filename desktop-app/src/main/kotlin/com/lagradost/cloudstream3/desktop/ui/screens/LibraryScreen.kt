@@ -1,7 +1,9 @@
 package com.lagradost.cloudstream3.desktop.ui.screens
 
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.gestures.Orientation
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.grid.GridCells
@@ -30,11 +32,15 @@ import com.lagradost.cloudstream3.desktop.ui.components.AppToastManager
 import com.lagradost.cloudstream3.desktop.ui.components.CloudstreamAlertDialog
 import com.lagradost.cloudstream3.desktop.ui.components.DesktopButton
 import com.lagradost.cloudstream3.desktop.ui.components.DesktopMaterialFilterChip
+import com.lagradost.cloudstream3.desktop.ui.components.DesktopNavigationTransitions
 import com.lagradost.cloudstream3.desktop.ui.components.DesktopOutlinedButton
 import com.lagradost.cloudstream3.desktop.ui.components.DesktopTabHeader
 import com.lagradost.cloudstream3.desktop.ui.components.DesktopTabScaffold
 import com.lagradost.cloudstream3.desktop.ui.components.DesktopTextButton
 import com.lagradost.cloudstream3.desktop.ui.components.DesktopVerticalScrollbar
+import com.lagradost.cloudstream3.desktop.ui.components.desktopDragScroll
+import com.lagradost.cloudstream3.desktop.ui.components.FocusLayerBoundary
+import com.lagradost.cloudstream3.desktop.ui.components.SkeletonPosterGrid
 import com.lagradost.cloudstream3.desktop.ui.components.GlobalContextMenuState
 import com.lagradost.cloudstream3.desktop.ui.components.LocalDesktopTheme
 import com.lagradost.cloudstream3.desktop.ui.navigation.Config
@@ -183,86 +189,116 @@ fun ComposeLibraryScreen(
                 }
             },
         ) {
-            Column(modifier = Modifier.fillMaxSize()) {
-
-            if (currentSection == LibrarySection.TorboxCloud) {
-                TorboxCloudLibraryView(
-                    onNavigate = onNavigate,
-                    viewModel = viewModel.torboxCloudViewModel,
-                    modifier = Modifier.weight(1f).fillMaxWidth(),
-                )
-            } else {
-                val activeTabs = remember(currentSection) { uiState.watchTabsForActiveSection() }
-                val activeCounts = uiState.activeTabCounts()
-                val activeTotalCount = if (currentSection is LibrarySection.Tracker) {
-                    uiState.activeTrackerTotalCount ?: 0
-                } else {
-                    uiState.bookmarks.size
-                }
-                val activeBrandColor = uiState.activeTrackerDescriptor?.let { Color(it.accentColorHex) }
-                    ?: MaterialTheme.colorScheme.primary
-
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(vertical = 4.dp)
-                        .horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
+            val reducedMotion = DesktopNavigationTransitions.rememberReducedMotion()
+            AnimatedContent(
+                targetState = currentSection,
+                modifier = Modifier.fillMaxSize(),
+                transitionSpec = {
+                    DesktopNavigationTransitions.peerContentTransform(reducedMotion = reducedMotion)
+                },
+                label = "LibrarySectionTransition",
+            ) { section ->
+                FocusLayerBoundary(
+                    active = (section == currentSection),
+                    restoreFocus = false,
+                    modifier = Modifier.fillMaxSize(),
                 ) {
-                    val chipContentColor = if (activeBrandColor.luminance() > 0.5f) Color.Black else Color.White
-                    activeTabs.forEach { tab ->
-                        val count = activeCounts[tab] ?: 0
-                        DesktopMaterialFilterChip(
-                            selected = uiState.selectedTab == tab,
-                            onClick = { viewModel.onEvent(LibraryUiEvent.OnSelectTab(tab)) },
-                            shape = chipShape,
-                            label = {
-                                Text(
-                                    text = if (activeTotalCount > 0) "${tab.label} ($count)" else tab.label,
-                                    fontWeight = if (uiState.selectedTab == tab) FontWeight.SemiBold else FontWeight.Medium,
-                                )
-                            },
-                            colors = FilterChipDefaults.filterChipColors(
-                                selectedContainerColor = activeBrandColor,
-                                selectedLabelColor = chipContentColor,
-                            ),
-                        )
+                    Column(modifier = Modifier.fillMaxSize()) {
+                        if (section == LibrarySection.TorboxCloud) {
+                            TorboxCloudLibraryView(
+                                onNavigate = onNavigate,
+                                viewModel = viewModel.torboxCloudViewModel,
+                                modifier = Modifier.weight(1f).fillMaxWidth(),
+                            )
+                        } else {
+                            val activeTabs = remember(section) { uiState.watchTabsForActiveSection() }
+                            val activeCounts = uiState.activeTabCounts()
+                            val activeTotalCount = if (section is LibrarySection.Tracker) {
+                                uiState.activeTrackerTotalCount ?: 0
+                            } else {
+                                uiState.bookmarks.size
+                            }
+                            val activeBrandColor = uiState.activeTrackerDescriptor?.let { Color(it.accentColorHex) }
+                                ?: MaterialTheme.colorScheme.primary
+
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(vertical = 4.dp)
+                                    .horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                val chipContentColor = if (activeBrandColor.luminance() > 0.5f) Color.Black else Color.White
+                                activeTabs.forEach { tab ->
+                                    val count = activeCounts[tab] ?: 0
+                                    DesktopMaterialFilterChip(
+                                        selected = uiState.selectedTab == tab,
+                                        onClick = { viewModel.onEvent(LibraryUiEvent.OnSelectTab(tab)) },
+                                        shape = chipShape,
+                                        label = {
+                                            Text(
+                                                text = if (activeTotalCount > 0) "${tab.label} ($count)" else tab.label,
+                                                fontWeight = if (uiState.selectedTab == tab) FontWeight.SemiBold else FontWeight.Medium,
+                                            )
+                                        },
+                                        colors = FilterChipDefaults.filterChipColors(
+                                            selectedContainerColor = activeBrandColor,
+                                            selectedLabelColor = chipContentColor,
+                                        ),
+                                    )
+                                }
+                            }
+
+                            LibraryActionBar(
+                                uiState = uiState,
+                                isCompact = isCompact,
+                                onSearch = { viewModel.onEvent(LibraryUiEvent.OnSearchQueryChange(it)) },
+                                onSortChange = { viewModel.onEvent(LibraryUiEvent.OnSortOptionChange(it)) },
+                                onProviderChange = { viewModel.onEvent(LibraryUiEvent.OnProviderFilterChange(it)) },
+                                onRefreshTrackers = { viewModel.onEvent(LibraryUiEvent.OnRefreshTrackers) },
+                            )
+
+                            AnimatedContent(
+                                targetState = uiState.selectedTab,
+                                modifier = Modifier.weight(1f).fillMaxWidth(),
+                                transitionSpec = {
+                                    DesktopNavigationTransitions.peerContentTransform(reducedMotion = reducedMotion)
+                                },
+                                label = "LibraryWatchTabTransition",
+                            ) { selectedTab ->
+                                FocusLayerBoundary(
+                                    active = (selectedTab == uiState.selectedTab),
+                                    restoreFocus = false,
+                                    modifier = Modifier.fillMaxSize(),
+                                ) {
+                                    when (section) {
+                                        LibrarySection.LocalBookmarks -> {
+                                            LocalBookmarksContent(
+                                                uiState = uiState,
+                                                isCompact = isCompact,
+                                                onNavigate = onNavigate,
+                                                onEvent = viewModel::onEvent,
+                                                modifier = Modifier.fillMaxSize(),
+                                            )
+                                        }
+                                        is LibrarySection.Tracker -> {
+                                            TrackerSectionContent(
+                                                providerId = section.providerId,
+                                                uiState = uiState,
+                                                descriptorsById = descriptorsById,
+                                                isCompact = isCompact,
+                                                onEvent = viewModel::onEvent,
+                                                modifier = Modifier.fillMaxSize(),
+                                            )
+                                        }
+                                        LibrarySection.TorboxCloud -> Unit
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
-
-                LibraryActionBar(
-                    uiState = uiState,
-                    isCompact = isCompact,
-                    onSearch = { viewModel.onEvent(LibraryUiEvent.OnSearchQueryChange(it)) },
-                    onSortChange = { viewModel.onEvent(LibraryUiEvent.OnSortOptionChange(it)) },
-                    onProviderChange = { viewModel.onEvent(LibraryUiEvent.OnProviderFilterChange(it)) },
-                    onRefreshTrackers = { viewModel.onEvent(LibraryUiEvent.OnRefreshTrackers) },
-                )
-
-                when (currentSection) {
-                    LibrarySection.LocalBookmarks -> {
-                        LocalBookmarksContent(
-                            uiState = uiState,
-                            isCompact = isCompact,
-                            onNavigate = onNavigate,
-                            onEvent = viewModel::onEvent,
-                            modifier = Modifier.weight(1f).fillMaxWidth(),
-                        )
-                    }
-                    is LibrarySection.Tracker -> {
-                        TrackerSectionContent(
-                            providerId = currentSection.providerId,
-                            uiState = uiState,
-                            descriptorsById = descriptorsById,
-                            isCompact = isCompact,
-                            onEvent = viewModel::onEvent,
-                            modifier = Modifier.weight(1f).fillMaxWidth(),
-                        )
-                    }
-                    LibrarySection.TorboxCloud -> Unit
-                }
-            }
             }
         }
 
@@ -404,7 +440,9 @@ private fun LocalBookmarksContent(
                     ),
                     horizontalArrangement = Arrangement.spacedBy(if (isCompact) 8.dp else 16.dp),
                     verticalArrangement = Arrangement.spacedBy(if (isCompact) 8.dp else 16.dp),
-                    modifier = Modifier.fillMaxSize(),
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .desktopDragScroll(gridState, Orientation.Vertical),
                 ) {
                     items(uiState.filteredBookmarks, key = { it.id }) { bm ->
                         val isProviderMissing = bm.apiName !in uiState.installedProviderNames
@@ -507,9 +545,15 @@ private fun TrackerSectionContent(
 
         when {
             uiState.isLoadingTrackers && providerEntries.isEmpty() -> {
-                Box(modifier = Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
-                    CircularProgressIndicator()
-                }
+                SkeletonPosterGrid(
+                    itemCount = 18,
+                    minItemSize = if (isCompact) 110.dp else uiState.posterWidthDp.dp,
+                    contentPadding = PaddingValues(
+                        horizontal = if (isCompact) 8.dp else DesktopDimens.TabInnerHorizontalPadding,
+                        vertical = 12.dp,
+                    ),
+                    modifier = Modifier.weight(1f).fillMaxWidth(),
+                )
             }
             trackersError != null && providerEntries.isEmpty() -> {
                 Box(modifier = Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
@@ -589,7 +633,9 @@ private fun TrackerSectionContent(
                         ),
                         horizontalArrangement = Arrangement.spacedBy(if (isCompact) 8.dp else 16.dp),
                         verticalArrangement = Arrangement.spacedBy(if (isCompact) 8.dp else 16.dp),
-                        modifier = Modifier.fillMaxSize(),
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .desktopDragScroll(gridState, Orientation.Vertical),
                     ) {
                         items(uiState.filteredTrackerEntries, key = { it.uniqueKey }) { entry ->
                             TrackerLibraryCard(

@@ -13,6 +13,7 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.Orientation
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.hoverable
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -114,6 +115,7 @@ import com.lagradost.cloudstream3.desktop.ui.components.FlagImage
 import com.lagradost.cloudstream3.desktop.ui.components.LocalDesktopTheme
 import com.lagradost.cloudstream3.desktop.ui.components.ToastType
 import com.lagradost.cloudstream3.desktop.ui.components.collectIsKeyboardFocusedAsState
+import com.lagradost.cloudstream3.desktop.ui.components.desktopDragScroll
 import com.lagradost.cloudstream3.desktop.ui.components.desktopInteractiveFocus
 import com.lagradost.cloudstream3.desktop.ui.navigation.Config
 import com.lagradost.cloudstream3.desktop.ui.screens.extensions.mihon.MihonExtensionsSubTab
@@ -1002,7 +1004,9 @@ private fun MihonExtensionConfigDialogContent(
                         state = listState,
                         contentPadding = PaddingValues(end = 14.dp, bottom = 8.dp),
                         verticalArrangement = Arrangement.spacedBy(10.dp),
-                        modifier = Modifier.fillMaxSize(),
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .desktopDragScroll(listState, Orientation.Vertical),
                     ) {
                         items(preferences, key = { "${it.sourceId}_${it.key}" }) { pref ->
                             MihonPreferenceRow(

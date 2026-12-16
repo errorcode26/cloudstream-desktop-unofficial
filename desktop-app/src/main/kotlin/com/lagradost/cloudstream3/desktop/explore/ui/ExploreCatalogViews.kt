@@ -4,6 +4,7 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.Orientation
 import androidx.compose.foundation.hoverable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsHoveredAsState
@@ -35,8 +36,11 @@ import com.lagradost.cloudstream3.desktop.explore.viewmodel.ExploreUiEvent
 import com.lagradost.cloudstream3.desktop.explore.viewmodel.ExploreUiState
 import com.lagradost.cloudstream3.desktop.explore.viewmodel.ExploreViewModel
 import com.lagradost.cloudstream3.desktop.ui.DockPosition
+import com.lagradost.cloudstream3.desktop.ui.components.DesktopLoadingIndicator
 import com.lagradost.cloudstream3.desktop.ui.components.LocalDesktopTheme
+import com.lagradost.cloudstream3.desktop.ui.components.SkeletonPosterGrid
 import com.lagradost.cloudstream3.desktop.ui.components.collectIsKeyboardFocusedAsState
+import com.lagradost.cloudstream3.desktop.ui.components.desktopDragScroll
 import com.lagradost.cloudstream3.desktop.ui.components.desktopInteractiveFocus
 import com.lagradost.cloudstream3.desktop.ui.theme.AppearanceConfig
 import com.lagradost.common.storage.DesktopDataStore
@@ -131,6 +135,7 @@ internal fun ExploreFilterSidebar(
         Column(
             modifier = Modifier
                 .fillMaxSize()
+                .desktopDragScroll(scrollState, Orientation.Vertical)
                 .verticalScroll(scrollState)
                 .padding(14.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp),
@@ -365,18 +370,27 @@ internal fun ExploreGridView(
     onItemClick: (ExploreItem) -> Unit,
 ) {
     val theme = LocalDesktopTheme.current
+    val dockPosition by AppearanceConfig.dockPosition.collectAsState()
+    val homeSpacingDp by AppearanceConfig.homeSpacingDp.collectAsState()
+    val homeVerticalSpacingDp by AppearanceConfig.homeVerticalSpacingDp.collectAsState()
+    val gridPaddingStart = if (hasExternalLeftSidebar) 12.dp else (if (dockPosition == DockPosition.LEFT) 88.dp else 24.dp)
+    val gridPaddingEnd = if (dockPosition == DockPosition.RIGHT) 88.dp else 24.dp
+    val spacingDp = homeSpacingDp.dp
+    val verticalSpacingDp = if (homeVerticalSpacingDp > 0) homeVerticalSpacingDp.dp else 16.dp
 
     if (uiState.isLoading && uiState.rawItems.isEmpty()) {
-        Box(
-            modifier = Modifier.fillMaxSize(),
-            contentAlignment = Alignment.Center,
-        ) {
-            CircularProgressIndicator(
-                color = MaterialTheme.colorScheme.primary,
-                modifier = Modifier.size(34.dp),
-                strokeWidth = 3.dp,
-            )
-        }
+        SkeletonPosterGrid(
+            itemCount = 18,
+            minItemSize = minPosterSize,
+            aspectRatio = if (isLandscapeGrid) 16f / 9f else 2f / 3f,
+            horizontalSpacing = spacingDp,
+            verticalSpacing = verticalSpacingDp,
+            contentPadding = PaddingValues(
+                start = gridPaddingStart,
+                end = gridPaddingEnd,
+                bottom = 28.dp,
+            ),
+        )
     } else if (!uiState.isLoading && uiState.displayItems.isEmpty()) {
         Box(
             modifier = Modifier.fillMaxSize(),
@@ -394,18 +408,12 @@ internal fun ExploreGridView(
             )
         }
     } else {
-        val dockPosition by AppearanceConfig.dockPosition.collectAsState()
-        val homeSpacingDp by AppearanceConfig.homeSpacingDp.collectAsState()
-        val homeVerticalSpacingDp by AppearanceConfig.homeVerticalSpacingDp.collectAsState()
-        val gridPaddingStart = if (hasExternalLeftSidebar) 12.dp else (if (dockPosition == DockPosition.LEFT) 88.dp else 24.dp)
-        val gridPaddingEnd = if (dockPosition == DockPosition.RIGHT) 88.dp else 24.dp
-        val spacingDp = homeSpacingDp.dp
-        val verticalSpacingDp = if (homeVerticalSpacingDp > 0) homeVerticalSpacingDp.dp else 16.dp
-
         LazyVerticalGrid(
             columns = GridCells.Adaptive(minSize = minPosterSize),
             state = gridState,
-            modifier = Modifier.fillMaxSize(),
+            modifier = Modifier
+                .fillMaxSize()
+                .desktopDragScroll(gridState, Orientation.Vertical),
             verticalArrangement = Arrangement.spacedBy(verticalSpacingDp),
             horizontalArrangement = Arrangement.spacedBy(spacingDp),
             contentPadding = PaddingValues(
@@ -438,11 +446,7 @@ internal fun ExploreGridView(
                             .padding(vertical = 16.dp),
                         contentAlignment = Alignment.Center,
                     ) {
-                        CircularProgressIndicator(
-                            color = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(24.dp),
-                            strokeWidth = 2.dp,
-                        )
+                        DesktopLoadingIndicator(size = 24.dp, strokeWidth = 2.2.dp)
                     }
                 }
             }

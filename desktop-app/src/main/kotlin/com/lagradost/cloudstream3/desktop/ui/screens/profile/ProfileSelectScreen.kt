@@ -42,6 +42,7 @@ import androidx.compose.ui.unit.sp
 import com.lagradost.cloudstream3.desktop.profile.Profile
 import com.lagradost.cloudstream3.desktop.profile.ProfileAvatar
 import com.lagradost.cloudstream3.desktop.ui.components.DesktopButton
+import com.lagradost.cloudstream3.desktop.ui.components.DesktopNavigationTransitions
 import com.lagradost.cloudstream3.desktop.ui.components.DesktopOutlinedButton
 import com.lagradost.cloudstream3.desktop.ui.components.FocusLayerBoundary
 import com.lagradost.cloudstream3.desktop.ui.components.ProfilePinDialogHost
@@ -71,11 +72,15 @@ fun ProfileSelectScreen(
 
     ProfilePinDialogHost(viewModel, uiState)
 
+    val reducedMotion = DesktopNavigationTransitions.rememberReducedMotion()
     AnimatedContent(
         targetState = Pair(uiState.isCreatingNew, uiState.editingProfile?.id),
         transitionSpec = {
-            (fadeIn(tween(220)) + scaleIn(initialScale = 0.98f, animationSpec = tween(220))) togetherWith
-                fadeOut(tween(180))
+            val enteringEditor = targetState.first || targetState.second != null
+            DesktopNavigationTransitions.focusCanvasTransform(
+                entering = enteringEditor,
+                reducedMotion = reducedMotion,
+            )
         },
         label = "profile_select_editor_transition",
     ) { (isCreating, editingProfileId) ->

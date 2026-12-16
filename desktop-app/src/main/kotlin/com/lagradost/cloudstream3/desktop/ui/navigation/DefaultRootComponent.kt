@@ -24,20 +24,6 @@ fun DefaultLandingScreen.toConfig(): Config = when (this) {
     DefaultLandingScreen.HISTORY -> Config.History
 }
 
-private fun isTopLevelDestination(config: Config): Boolean = when (config) {
-    is Config.Home,
-    is Config.Explore,
-    is Config.MangaHome,
-    is Config.Search,
-    is Config.Library,
-    is Config.Downloads,
-    is Config.History,
-    is Config.Extensions,
-    is Config.Settings,
-    -> true
-    else -> false
-}
-
 class DefaultRootComponent(
     componentContext: ComponentContext,
     initialConfiguration: Config = Config.Home,

@@ -58,6 +58,10 @@ import coil3.request.crossfade
 import com.lagradost.cloudstream3.MovieSearchResponse
 import com.lagradost.cloudstream3.TvType
 import com.lagradost.cloudstream3.desktop.explore.client.ExploreCollectionDetail
+import com.lagradost.cloudstream3.desktop.ui.components.DesktopNavigationTransitions
+import com.lagradost.cloudstream3.desktop.ui.components.FocusLayerBoundary
+import com.lagradost.cloudstream3.desktop.ui.components.SkeletonHeroSpotlight
+import com.lagradost.cloudstream3.desktop.ui.components.SkeletonShelfRow
 import com.lagradost.cloudstream3.desktop.ui.components.handleEscapeKey
 import com.lagradost.cloudstream3.desktop.explore.client.ExploreHubClient
 import com.lagradost.cloudstream3.desktop.explore.models.ExploreItem
@@ -116,6 +120,8 @@ fun ExploreScreen(
     val heroBackdropBlurRadius by AppearanceConfig.heroBackdropBlurRadius.collectAsState()
     val heroBackdropDarkening by AppearanceConfig.heroBackdropDarkening.collectAsState()
     val dockPosition by AppearanceConfig.dockPosition.collectAsState()
+    val dockPaddingStart = if (dockPosition == DockPosition.LEFT) 88.dp else 24.dp
+    val dockPaddingEnd = if (dockPosition == DockPosition.RIGHT) 88.dp else 24.dp
     val heroBannerStyle by AppearanceConfig.heroBannerStyle.collectAsState()
     val isCardsCarousel = heroBannerStyle == HeroBannerStyle.CARDS_CAROUSEL
     var currentHeroImageUrl by remember { mutableStateOf<String?>(null) }
@@ -310,141 +316,200 @@ fun ExploreScreen(
                 }
             }
 
-            if (uiState.isInitializing) {
-                // Loading state
-                Box(
-                    modifier = Modifier.fillMaxSize().padding(horizontal = 24.dp, vertical = 14.dp),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Column(
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(14.dp),
-                    ) {
-                        CircularProgressIndicator(
-                            color = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(36.dp),
-                            strokeWidth = 3.dp,
+            val reducedMotion = DesktopNavigationTransitions.rememberReducedMotion()
+            val retainedPlatform = remember { mutableStateOf(uiState.drilledPlatform) }
+            if (uiState.drilledPlatform != null) retainedPlatform.value = uiState.drilledPlatform
+            val retainedCollection = remember { mutableStateOf(uiState.selectedCollection) }
+            if (uiState.selectedCollection != null) retainedCollection.value = uiState.selectedCollection
+            val retainedCatalog = remember { mutableStateOf(uiState.drilledCatalog) }
+            if (uiState.drilledCatalog != null) retainedCatalog.value = uiState.drilledCatalog
+
+            val currentPlatform = uiState.drilledPlatform
+            val selectedCollection = uiState.selectedCollection
+            val drilledCatalog = uiState.drilledCatalog
+            val exploreStage: ExploreViewStage = when {
+                uiState.isInitializing -> ExploreViewStage.Initializing
+                uiState.availableTypes.isEmpty() -> ExploreViewStage.Empty
+                uiState.searchQuery.isNotBlank() || uiState.drilledSearchCategory != null -> ExploreViewStage.Search
+                currentPlatform != null && uiState.isPlatformShelvesLoading && uiState.platformShelves.all { it.items.isEmpty() } ->
+                    ExploreViewStage.PlatformLoading(currentPlatform.id)
+                currentPlatform != null -> ExploreViewStage.Platform(currentPlatform.id)
+                selectedCollection != null -> ExploreViewStage.Collection(selectedCollection.id)
+                drilledCatalog != null -> ExploreViewStage.DrilledCatalog(drilledCatalog.id)
+                else -> ExploreViewStage.Shelves
+            }
+
+            AnimatedContent(
+                targetState = exploreStage,
+                modifier = Modifier.fillMaxSize(),
+                transitionSpec = {
+                    if (targetState.depth() != initialState.depth()) {
+                        DesktopNavigationTransitions.directionalContentTransform(
+                            isForward = targetState.depth() > initialState.depth(),
+                            reducedMotion = reducedMotion,
                         )
-                        Text(
-                            text = "Discovering catalog addons...",
-                            fontSize = 13.5.sp,
-                            fontWeight = FontWeight.Medium,
-                            color = theme.TextMuted,
-                        )
+                    } else {
+                        DesktopNavigationTransitions.peerContentTransform(reducedMotion = reducedMotion)
                     }
-                }
-            } else if (uiState.availableTypes.isEmpty()) {
-                // Empty state if no catalog addon is enabled
-                Box(modifier = Modifier.fillMaxSize().padding(horizontal = 24.dp, vertical = 14.dp)) {
-                    EmptyCatalogState(onNavigateToSettings = { onNavigate(Config.Extensions(initialTab = 3)) })
-                }
-            } else if (uiState.searchQuery.isNotBlank() || uiState.drilledSearchCategory != null) {
-                // Fast live search results view across Cinemeta, Stremio Addons & TMDB
-                ExploreSearchResultsView(
-                    searchQuery = uiState.searchQuery,
-                    searchResults = uiState.searchResults,
-                    isSearching = uiState.isLiveSearching,
-                    isShelvesMode = uiState.isShelvesMode,
-                    drilledCategory = uiState.drilledSearchCategory,
-                    recommendations = uiState.heroItems,
-                    watchHistoryMap = uiState.watchHistoryMap,
-                    autoCleanTitles = autoCleanTitles,
-                    onDrillCategory = { cat -> viewModel.onEvent(ExploreUiEvent.DrillIntoSearchCategory(cat)) },
-                    onReturnFromDrill = { viewModel.onEvent(ExploreUiEvent.ReturnFromSearchCategory) },
-                    onClearSearch = { viewModel.onEvent(ExploreUiEvent.ClearSearchQuery) },
-                    onItemClick = handleItemClick,
-                )
-            } else {
-                // Content Area: Platform Shelves vs Collection View vs Main Shelves vs Grid View
-                val currentPlatform = uiState.drilledPlatform
-                val selectedCollection = uiState.selectedCollection
-                if (currentPlatform != null) {
-                    if (uiState.isPlatformShelvesLoading && uiState.platformShelves.all { it.items.isEmpty() }) {
-                        Box(
-                            modifier = Modifier.fillMaxSize(),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            CircularProgressIndicator(
-                                color = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.size(36.dp),
-                                strokeWidth = 3.dp,
+                },
+                label = "ExploreViewStageTransition",
+            ) { stage ->
+                FocusLayerBoundary(
+                    active = (stage == exploreStage),
+                    restoreFocus = false,
+                    modifier = Modifier.fillMaxSize(),
+                ) {
+                    when (stage) {
+                        ExploreViewStage.Initializing -> {
+                            Column(
+                                modifier = Modifier.fillMaxSize(),
+                                verticalArrangement = Arrangement.spacedBy(18.dp),
+                            ) {
+                                SkeletonHeroSpotlight()
+                                SkeletonShelfRow(
+                                    startPadding = dockPaddingStart,
+                                    endPadding = dockPaddingEnd,
+                                )
+                                SkeletonShelfRow(
+                                    startPadding = dockPaddingStart,
+                                    endPadding = dockPaddingEnd,
+                                )
+                            }
+                        }
+
+                        ExploreViewStage.Empty -> {
+                            // Empty state if no catalog addon is enabled
+                            Box(modifier = Modifier.fillMaxSize().padding(horizontal = 24.dp, vertical = 14.dp)) {
+                                EmptyCatalogState(onNavigateToSettings = { onNavigate(Config.Extensions(initialTab = 3)) })
+                            }
+                        }
+
+                        ExploreViewStage.Search -> {
+                            // Fast live search results view across Cinemeta, Stremio Addons & TMDB
+                            ExploreSearchResultsView(
+                                searchQuery = uiState.searchQuery,
+                                searchResults = uiState.searchResults,
+                                isSearching = uiState.isLiveSearching,
+                                isShelvesMode = uiState.isShelvesMode,
+                                drilledCategory = uiState.drilledSearchCategory,
+                                recommendations = uiState.heroItems,
+                                watchHistoryMap = uiState.watchHistoryMap,
+                                autoCleanTitles = autoCleanTitles,
+                                onDrillCategory = { cat -> viewModel.onEvent(ExploreUiEvent.DrillIntoSearchCategory(cat)) },
+                                onReturnFromDrill = { viewModel.onEvent(ExploreUiEvent.ReturnFromSearchCategory) },
+                                onClearSearch = { viewModel.onEvent(ExploreUiEvent.ClearSearchQuery) },
+                                onItemClick = handleItemClick,
                             )
                         }
-                    } else {
-                        PlatformShelvesView(
-                            platform = currentPlatform,
-                            shelves = uiState.platformShelves,
-                            isPlatformShelvesLoading = uiState.isPlatformShelvesLoading,
-                            searchQuery = uiState.searchQuery,
-                            watchHistoryMap = uiState.watchHistoryMap,
-                            autoCleanTitles = autoCleanTitles,
-                            onHeroBackgroundChanged = { url -> currentHeroImageUrl = url },
-                            onViewAll = { catalog -> viewModel.onEvent(ExploreUiEvent.DrillIntoCatalog(catalog)) },
-                            onItemClick = handleItemClick,
-                        )
-                    }
-                } else if (selectedCollection != null) {
-                    CollectionDetailView(
-                        collection = selectedCollection,
-                        watchHistoryMap = uiState.watchHistoryMap,
-                        autoCleanTitles = autoCleanTitles,
-                        onBack = { viewModel.onEvent(ExploreUiEvent.CloseCollection) },
-                        onItemClick = handleItemClick,
-                        onOpenDetails = { item ->
-                            onNavigate(
-                                Config.Details(
-                                    providerName = "Stremio",
-                                    url = "stremio://${item.type}/${item.id}",
-                                    preloadedName = item.name,
-                                    preloadedPoster = item.posterUrl,
-                                    preloadedBg = item.backgroundUrl,
-                                ),
+
+                        is ExploreViewStage.PlatformLoading -> {
+                            Column(
+                                modifier = Modifier.fillMaxSize(),
+                                verticalArrangement = Arrangement.spacedBy(18.dp),
+                            ) {
+                                SkeletonHeroSpotlight()
+                                SkeletonShelfRow(
+                                    startPadding = dockPaddingStart,
+                                    endPadding = dockPaddingEnd,
+                                )
+                                SkeletonShelfRow(
+                                    startPadding = dockPaddingStart,
+                                    endPadding = dockPaddingEnd,
+                                )
+                            }
+                        }
+
+                        is ExploreViewStage.Platform -> {
+                            val platformForStage = currentPlatform ?: retainedPlatform.value
+                            if (platformForStage != null) {
+                                PlatformShelvesView(
+                                    platform = platformForStage,
+                                    shelves = uiState.platformShelves,
+                                    isPlatformShelvesLoading = uiState.isPlatformShelvesLoading,
+                                    searchQuery = uiState.searchQuery,
+                                    watchHistoryMap = uiState.watchHistoryMap,
+                                    autoCleanTitles = autoCleanTitles,
+                                    onHeroBackgroundChanged = { url -> currentHeroImageUrl = url },
+                                    onViewAll = { catalog -> viewModel.onEvent(ExploreUiEvent.DrillIntoCatalog(catalog)) },
+                                    onItemClick = handleItemClick,
+                                )
+                            }
+                        }
+
+                        is ExploreViewStage.Collection -> {
+                            val collectionForStage = selectedCollection ?: retainedCollection.value
+                            if (collectionForStage != null) {
+                                CollectionDetailView(
+                                    collection = collectionForStage,
+                                    watchHistoryMap = uiState.watchHistoryMap,
+                                    autoCleanTitles = autoCleanTitles,
+                                    onBack = { viewModel.onEvent(ExploreUiEvent.CloseCollection) },
+                                    onItemClick = handleItemClick,
+                                    onOpenDetails = { item ->
+                                        onNavigate(
+                                            Config.Details(
+                                                providerName = "Stremio",
+                                                url = "stremio://${item.type}/${item.id}",
+                                                preloadedName = item.name,
+                                                preloadedPoster = item.posterUrl,
+                                                preloadedBg = item.backgroundUrl,
+                                            ),
+                                        )
+                                    },
+                                    dockPosition = dockPosition,
+                                )
+                            }
+                        }
+
+                        ExploreViewStage.Shelves -> {
+                            ExploreShelvesView(
+                                shelves = uiState.shelves,
+                                heroItems = uiState.heroItems,
+                                isShelvesLoading = uiState.isShelvesLoading,
+                                searchQuery = uiState.searchQuery,
+                                watchHistoryMap = uiState.watchHistoryMap,
+                                autoCleanTitles = autoCleanTitles,
+                                selectedType = uiState.selectedType,
+                                state = shelvesListState,
+                                onHeroBackgroundChanged = { url -> currentHeroImageUrl = url },
+                                onViewAll = { catalog -> viewModel.onEvent(ExploreUiEvent.DrillIntoCatalog(catalog)) },
+                                onItemClick = handleItemClick,
+                                onSelectPlatform = { platform -> viewModel.onEvent(ExploreUiEvent.DrillIntoPlatform(platform)) },
+                                onNavigate = onNavigate,
                             )
-                        },
-                        dockPosition = dockPosition,
-                    )
-                } else if (uiState.drilledCatalog == null) {
-                    ExploreShelvesView(
-                        shelves = uiState.shelves,
-                        heroItems = uiState.heroItems,
-                        isShelvesLoading = uiState.isShelvesLoading,
-                        searchQuery = uiState.searchQuery,
-                        watchHistoryMap = uiState.watchHistoryMap,
-                        autoCleanTitles = autoCleanTitles,
-                        selectedType = uiState.selectedType,
-                        state = shelvesListState,
-                        onHeroBackgroundChanged = { url -> currentHeroImageUrl = url },
-                        onViewAll = { catalog -> viewModel.onEvent(ExploreUiEvent.DrillIntoCatalog(catalog)) },
-                        onItemClick = handleItemClick,
-                        onSelectPlatform = { platform -> viewModel.onEvent(ExploreUiEvent.DrillIntoPlatform(platform)) },
-                        onNavigate = onNavigate,
-                    )
-                } else {
-                    // Focused Drilled Catalog Grid View (padded down so it does not collide with floating controls)
-                    val gridTopPadding = 118.dp
-                    Column(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .padding(top = gridTopPadding),
-                    ) {
-                        ExploreDrilledCatalogView(
-                            dockPosition = dockPosition,
-                            viewModel = viewModel,
-                            uiState = uiState,
-                            gridState = gridState,
-                            minPosterSize = minPosterSize,
-                            isLandscapeGrid = isLandscapeGrid,
-                            autoCleanTitles = autoCleanTitles,
-                            onItemClick = handleItemClick,
-                        )
+                        }
+
+                        is ExploreViewStage.DrilledCatalog -> {
+                            // Focused Drilled Catalog Grid View (padded down so it does not collide with floating controls)
+                            val gridTopPadding = 118.dp
+                            val catalogUiState = if (uiState.drilledCatalog == null && retainedCatalog.value != null) {
+                                uiState.copy(drilledCatalog = retainedCatalog.value)
+                            } else {
+                                uiState
+                            }
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .padding(top = gridTopPadding),
+                            ) {
+                                ExploreDrilledCatalogView(
+                                    dockPosition = dockPosition,
+                                    viewModel = viewModel,
+                                    uiState = catalogUiState,
+                                    gridState = gridState,
+                                    minPosterSize = minPosterSize,
+                                    isLandscapeGrid = isLandscapeGrid,
+                                    autoCleanTitles = autoCleanTitles,
+                                    onItemClick = handleItemClick,
+                                )
+                            }
+                        }
                     }
                 }
             }
         }
 
         // Floating Header Controls Overlay (Permanently at root level so it is ALWAYS visible)
-        val dockPaddingStart = if (dockPosition == DockPosition.LEFT) 88.dp else 24.dp
-        val dockPaddingEnd = if (dockPosition == DockPosition.RIGHT) 88.dp else 24.dp
         if (uiState.selectedCollection == null) {
             Box(
                 modifier = Modifier
@@ -534,5 +599,22 @@ fun ExploreScreen(
                 )
             },
         )
+    }
+}
+
+private sealed interface ExploreViewStage {
+    data object Initializing : ExploreViewStage
+    data object Empty : ExploreViewStage
+    data object Search : ExploreViewStage
+    data class PlatformLoading(val id: String) : ExploreViewStage
+    data class Platform(val id: String) : ExploreViewStage
+    data class Collection(val id: Int) : ExploreViewStage
+    data class DrilledCatalog(val key: String) : ExploreViewStage
+    data object Shelves : ExploreViewStage
+
+    fun depth(): Int = when (this) {
+        Initializing, Empty, Search, Shelves -> 0
+        is PlatformLoading, is Platform, is Collection -> 1
+        is DrilledCatalog -> 2
     }
 }

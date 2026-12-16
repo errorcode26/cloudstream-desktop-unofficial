@@ -41,11 +41,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
 import com.arkivanov.decompose.extensions.compose.stack.Children
-import com.arkivanov.decompose.extensions.compose.stack.animation.fade
-import com.arkivanov.decompose.extensions.compose.stack.animation.plus
-import com.arkivanov.decompose.extensions.compose.stack.animation.stackAnimation
 import com.arkivanov.decompose.extensions.compose.subscribeAsState
 import com.lagradost.cloudstream3.desktop.platform.DesktopPlatformWindow
+import com.lagradost.cloudstream3.desktop.ui.components.DesktopNavigationTransitions
 import com.lagradost.cloudstream3.desktop.ui.components.FocusLayerBoundary
 import com.lagradost.cloudstream3.desktop.ui.components.RootFocusCoordinator
 import com.lagradost.cloudstream3.desktop.ui.components.desktopDirectionalFocusNavigation
@@ -777,12 +775,13 @@ fun CloudstreamApp(rootComponent: RootComponent) {
                                                 )
                                             }
                                         } else {
+                                            val reducedMotion = DesktopNavigationTransitions.rememberReducedMotion()
                                             Children(
                                                 stack = childStack,
                                                 modifier = androidx.compose.ui.Modifier.fillMaxSize(),
-                                                animation = stackAnimation(
-                                                    fade(tween(160, easing = FastOutSlowInEasing)),
-                                                ),
+                                                animation = remember(reducedMotion) {
+                                                    DesktopNavigationTransitions.rootStackAnimation(reducedMotion)
+                                                },
                                             ) {
                                                 val isChildActive = (it.instance == activeInstance) && rootLayerActive && !isVideoPlayerOpen
                                                 FocusLayerBoundary(
@@ -807,21 +806,10 @@ fun CloudstreamApp(rootComponent: RootComponent) {
                                                         } else {
                                                             androidx.compose.foundation.layout.Box(androidx.compose.ui.Modifier.fillMaxSize(), contentAlignment = androidx.compose.ui.Alignment.Center) {
                                                                 if (isMounting) {
-                                                                    Column(
-                                                                        horizontalAlignment = Alignment.CenterHorizontally,
-                                                                        verticalArrangement = Arrangement.spacedBy(16.dp),
-                                                                    ) {
-                                                                        androidx.compose.material3.CircularProgressIndicator(
-                                                                            modifier = Modifier.size(36.dp),
-                                                                            color = androidx.compose.ui.graphics.Color(0xFF38BDF8),
-                                                                            strokeWidth = 3.dp,
-                                                                        )
-                                                                        Text(
-                                                                            text = "Mounting extension ${child.component.config.providerName}...",
-                                                                            color = androidx.compose.ui.graphics.Color(0xFF94A3B8),
-                                                                            fontSize = 13.sp,
-                                                                        )
-                                                                    }
+                                                                    com.lagradost.cloudstream3.desktop.ui.components.DesktopLoadingIndicator(
+                                                                        label = "Mounting extension ${child.component.config.providerName}...",
+                                                                        size = 36.dp,
+                                                                    )
                                                                 } else {
                                                                     Column(
                                                                         horizontalAlignment = Alignment.CenterHorizontally,
@@ -975,21 +963,10 @@ fun CloudstreamApp(rootComponent: RootComponent) {
                                                         } else {
                                                             androidx.compose.foundation.layout.Box(androidx.compose.ui.Modifier.fillMaxSize(), contentAlignment = androidx.compose.ui.Alignment.Center) {
                                                                 if (isMounting) {
-                                                                    Column(
-                                                                        horizontalAlignment = Alignment.CenterHorizontally,
-                                                                        verticalArrangement = Arrangement.spacedBy(16.dp),
-                                                                    ) {
-                                                                        androidx.compose.material3.CircularProgressIndicator(
-                                                                            modifier = Modifier.size(36.dp),
-                                                                            color = androidx.compose.ui.graphics.Color(0xFF38BDF8),
-                                                                            strokeWidth = 3.dp,
-                                                                        )
-                                                                        Text(
-                                                                            text = "Mounting extension ${child.component.providerName}...",
-                                                                            color = androidx.compose.ui.graphics.Color(0xFF94A3B8),
-                                                                            fontSize = 13.sp,
-                                                                        )
-                                                                    }
+                                                                    com.lagradost.cloudstream3.desktop.ui.components.DesktopLoadingIndicator(
+                                                                        label = "Mounting extension ${child.component.providerName}...",
+                                                                        size = 36.dp,
+                                                                    )
                                                                 } else {
                                                                     Column(
                                                                         horizontalAlignment = Alignment.CenterHorizontally,

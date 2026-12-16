@@ -334,6 +334,10 @@ fun main(args: Array<String> = emptyArray()) {
             window.minimumSize = if (isPipMode) java.awt.Dimension(280, 180) else java.awt.Dimension(980, 640)
             fullscreenHelper.attachToWindow(window)
             setupWindowBackgroundAndListeners(fullscreenHelper.controller)
+            LaunchedEffect(window) {
+                com.lagradost.cloudstream3.desktop.ui.components.installLinuxExtendedMouseButtons()
+            }
+            com.lagradost.cloudstream3.desktop.ui.components.DesktopHandCursorEffect(window)
             CompositionLocalProvider(
                 com.lagradost.cloudstream3.desktop.ui.LocalWindowState provides state,
                 LocalFullscreenController provides fullscreenHelper.controller,
@@ -501,6 +505,7 @@ fun main(args: Array<String> = emptyArray()) {
                 }
 
                 DesktopAwtInputModeEffect()
+                com.lagradost.cloudstream3.desktop.ui.components.MiddleClickAutoscroll {
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
@@ -563,6 +568,7 @@ fun main(args: Array<String> = emptyArray()) {
                             com.lagradost.cloudstream3.desktop.ui.components.AppStartupSplashScreen()
                         }
                     }
+                }
                 }
             }
         }

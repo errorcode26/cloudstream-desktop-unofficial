@@ -1,16 +1,21 @@
 package com.lagradost.cloudstream3.desktop.ui.screens.settings.appearance
 
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.gestures.Orientation
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
 import com.lagradost.cloudstream3.desktop.ui.badges.CardMetadataConfig
 import com.lagradost.cloudstream3.desktop.ui.components.CloudstreamAlertDialog
 import com.lagradost.cloudstream3.desktop.ui.components.DesktopTextButton
 import com.lagradost.cloudstream3.desktop.ui.components.LocalDesktopTheme
+import com.lagradost.cloudstream3.desktop.ui.components.desktopDragScroll
 import com.lagradost.cloudstream3.desktop.ui.theme.AppearanceConfig
 import com.lagradost.cloudstream3.desktop.ui.theme.ContinueWatchingStyle
 import com.lagradost.cloudstream3.desktop.ui.theme.PosterMetadataPosition
@@ -41,7 +46,6 @@ fun SettingsPosterEditorScreen(
     val posterTitleMaxLines by AppearanceConfig.posterTitleMaxLines.collectAsState()
     val continueWatchingStyle by AppearanceConfig.continueWatchingStyle.collectAsState()
     val providerBadgeDisplayMode by AppearanceConfig.providerBadgeDisplayMode.collectAsState()
-    val posterHoverGlowEnabled by AppearanceConfig.posterHoverGlowEnabled.collectAsState()
 
     val autoCleanTitles by CardMetadataConfig.autoCleanTitles.collectAsState()
     val autoDetectSubDub by CardMetadataConfig.autoDetectSubDub.collectAsState()
@@ -75,23 +79,36 @@ fun SettingsPosterEditorScreen(
 
     BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
         val panelWidth = if (maxWidth < 900.dp) 320.dp else 380.dp
+        val controlsScrollState = rememberScrollState()
+        val panelShape = RoundedCornerShape(18.dp)
+        val panelBorder = if (theme.isLightMode) theme.Divider.copy(alpha = 0.7f) else Color.White.copy(alpha = 0.08f)
+        val panelColor = when {
+            theme.isLightMode -> theme.SurfaceCard.copy(alpha = 0.96f)
+            theme.isAmoled -> Color(0xFF0A0A0D)
+            else -> theme.SurfaceElevated.copy(alpha = 0.84f)
+        }
 
         Column(modifier = Modifier.fillMaxSize()) {
             PosterStudioTopBar(
                 onBack = onBack,
                 onReset = { showResetDialog = true },
             )
-            HorizontalDivider(color = theme.Divider.copy(alpha = 0.5f))
 
             Row(modifier = Modifier.weight(1f).fillMaxWidth()) {
                 Surface(
-                    modifier = Modifier.width(panelWidth).fillMaxHeight(),
-                    color = theme.SurfaceElevated.copy(alpha = 0.35f),
+                    modifier = Modifier
+                        .padding(start = 16.dp, bottom = 14.dp)
+                        .width(panelWidth)
+                        .fillMaxHeight(),
+                    shape = panelShape,
+                    color = panelColor,
+                    border = BorderStroke(0.75.dp, panelBorder),
                 ) {
                     Column(
                         modifier = Modifier
                             .fillMaxSize()
-                            .verticalScroll(rememberScrollState())
+                            .desktopDragScroll(controlsScrollState, Orientation.Vertical)
+                            .verticalScroll(controlsScrollState)
                             .padding(16.dp),
                         verticalArrangement = Arrangement.spacedBy(18.dp),
                     ) {
@@ -261,15 +278,10 @@ fun SettingsPosterEditorScreen(
                         }
 
                         StudioSection(
-                            title = "Card Effects",
-                            subtitle = "Subtle depth and motion cues.",
+                            title = "Depth & Edges",
+                            subtitle = "Rim bevels, surface sheen, card borders, and active surfaces.",
                         ) {
-                            StudioToggleControl(
-                                label = "Hover Glow",
-                                subtitle = "Ambient light beneath cards on hover",
-                                checked = posterHoverGlowEnabled,
-                                onCheckedChange = { AppearanceConfig.setPosterHoverGlowEnabled(it) },
-                            )
+                            CardDepthSettingsBody()
                         }
 
                         Text(

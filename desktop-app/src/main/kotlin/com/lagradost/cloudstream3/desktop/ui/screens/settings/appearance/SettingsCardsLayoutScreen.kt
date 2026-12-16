@@ -12,6 +12,7 @@ import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.Orientation
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
@@ -41,6 +42,7 @@ import com.lagradost.cloudstream3.TvType
 import com.lagradost.cloudstream3.desktop.ui.badges.CardMetadataConfig
 import com.lagradost.cloudstream3.desktop.ui.components.DesktopTextButton
 import com.lagradost.cloudstream3.desktop.ui.components.PosterCard
+import com.lagradost.cloudstream3.desktop.ui.components.desktopDragScroll
 import com.lagradost.cloudstream3.desktop.ui.screens.details.contract.DetailsSectionKey
 import com.lagradost.cloudstream3.desktop.ui.screens.settings.SettingsDropdownItem
 import com.lagradost.cloudstream3.desktop.ui.screens.settings.SettingsGroupCard
@@ -64,7 +66,6 @@ fun SettingsCardsLayoutScreen() {
     val posterWidthDp by AppearanceConfig.posterWidthDp.collectAsState()
     val posterRoundingDp by AppearanceConfig.posterRoundingDp.collectAsState()
     val homeSpacingDp by AppearanceConfig.homeSpacingDp.collectAsState()
-    val posterHoverGlowEnabled by AppearanceConfig.posterHoverGlowEnabled.collectAsState()
 
     // Continue Watching
     val showContinueWatching by AppearanceConfig.showContinueWatching.collectAsState()
@@ -93,7 +94,6 @@ fun SettingsCardsLayoutScreen() {
     val elementShadowMultiplier by AppearanceConfig.elementShadowMultiplier.collectAsState()
     val textDropShadowEnabled by AppearanceConfig.textDropShadowEnabled.collectAsState()
     val textDropShadowBlur by AppearanceConfig.textDropShadowBlur.collectAsState()
-    val posterDepthEffectEnabled by AppearanceConfig.posterDepthEffectEnabled.collectAsState()
 
     // Card Metadata
     val autoCleanTitles by CardMetadataConfig.autoCleanTitles.collectAsState()
@@ -173,6 +173,7 @@ fun SettingsCardsLayoutScreen() {
     Column(
         modifier = Modifier
             .fillMaxWidth()
+            .desktopDragScroll(scrollState, Orientation.Vertical)
             .verticalScroll(scrollState)
             .padding(top = 8.dp, bottom = 40.dp),
         verticalArrangement = Arrangement.spacedBy(20.dp),
@@ -348,15 +349,6 @@ fun SettingsCardsLayoutScreen() {
                 onValueChange = { AppearanceConfig.setHomeSpacingDp(it.toInt()) },
                 valueRange = 8f..24f,
                 steps = 7,
-            )
-
-            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
-
-            SettingsToggleItem(
-                label = "Hover Ambient Glow",
-                subtitle = "Subtle accent-tinted glow backlight behind cards when hovered",
-                checked = posterHoverGlowEnabled,
-                onCheckedChange = { AppearanceConfig.setPosterHoverGlowEnabled(it) },
             )
         }
 
@@ -829,12 +821,7 @@ fun SettingsCardsLayoutScreen() {
 
                         HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.3f))
 
-                        SettingsToggleItem(
-                            label = "Poster Depth Effect",
-                            subtitle = "Directional overhead rim light bevel and laminated glass sheen across cards",
-                            checked = posterDepthEffectEnabled,
-                            onCheckedChange = { AppearanceConfig.setPosterDepthEffectEnabled(it) },
-                        )
+                        CardDepthSettingsGroup(embeddedInCard = true)
                     }
                 }
             }

@@ -21,9 +21,13 @@ import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInWindow
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -31,10 +35,14 @@ import androidx.compose.ui.unit.sp
 import coil3.compose.AsyncImage
 import coil3.request.crossfade
 import com.lagradost.cloudstream3.*
+import com.lagradost.cloudstream3.desktop.ui.components.CardBoundsHolder
 import com.lagradost.cloudstream3.desktop.ui.components.DesktopBadgePill
+import com.lagradost.cloudstream3.desktop.ui.components.LocalCardDepthStyle
 import com.lagradost.cloudstream3.desktop.ui.components.collectIsKeyboardFocusedAsState
 import com.lagradost.cloudstream3.desktop.ui.components.desktopFocusableCard
+import com.lagradost.cloudstream3.desktop.ui.components.posterDepthEffect
 import com.lagradost.cloudstream3.desktop.ui.components.shimmerBackground
+import com.lagradost.cloudstream3.desktop.ui.theme.AppearanceConfig
 import com.lagradost.common.storage.WatchHistory
 
 @OptIn(ExperimentalComposeUiApi::class)
@@ -67,6 +75,8 @@ fun EpisodeListItem(
     val isHovered by interactionSource.collectIsHoveredAsState()
     val isFocused by interactionSource.collectIsKeyboardFocusedAsState()
     val isActiveVisual = isHovered || isFocused
+    val posterDepthEffectEnabled by AppearanceConfig.posterDepthEffectEnabled.collectAsState()
+    val thumbnailBoundsHolder = remember { CardBoundsHolder() }
 
     val currentHistory by rememberUpdatedState(history)
     val currentData by rememberUpdatedState(data)
@@ -144,6 +154,7 @@ fun EpisodeListItem(
     val onShowEpisodeMenu: () -> Unit = {
         val latestHistory = currentHistory
         com.lagradost.cloudstream3.desktop.ui.components.GlobalContextMenuState.showForEpisode(
+            bounds = thumbnailBoundsHolder.bounds,
             episode = ep,
             loadResponse = currentData,
             history = latestHistory,
@@ -170,6 +181,7 @@ fun EpisodeListItem(
     } else {
         baseColor.copy(alpha = uiCardOpacity)
     }
+    val restingCardEdgeEnabled = LocalCardDepthStyle.current.restingCardEdgeEnabled
     val borderColor = if (isActiveForPanel) {
         heroColor
     } else if (isEpisodeLocked) {
@@ -178,14 +190,16 @@ fun EpisodeListItem(
         heroColor.copy(alpha = 0.55f)
     } else if (isLatest) {
         heroColor.copy(alpha = 0.35f)
-    } else {
+    } else if (restingCardEdgeEnabled) {
         Color.White.copy(alpha = 0.08f)
+    } else {
+        Color.Transparent
     }
 
     Surface(
         shape = cardShape,
         color = cardBg,
-        border = BorderStroke(if (isActiveForPanel) 2.dp else 1.dp, borderColor),
+        border = borderColor.takeIf { it != Color.Transparent }?.let { BorderStroke(if (isActiveForPanel) 2.dp else 1.dp, it) },
         modifier = modifier
             .fillMaxWidth()
             .clip(cardShape)
@@ -224,11 +238,23 @@ fun EpisodeListItem(
         ) {
             // 1. Thumbnail
             Column(modifier = Modifier.width(340.dp)) {
+            val thumbnailShape = RoundedCornerShape(12.dp)
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
                     .aspectRatio(16f / 9f)
-                    .clip(RoundedCornerShape(12.dp))
+                    .onGloballyPositioned { coordinates ->
+                        thumbnailBoundsHolder.bounds = Rect(
+                            offset = coordinates.positionInWindow(),
+                            size = Size(coordinates.size.width.toFloat(), coordinates.size.height.toFloat()),
+                        )
+                    }
+                    .clip(thumbnailShape)
+                    .posterDepthEffect(
+                        thumbnailShape,
+                        enabled = posterDepthEffectEnabled,
+                        surface = com.lagradost.cloudstream3.desktop.ui.theme.CardDepthSurface.EPISODE_CARDS,
+                    )
                     .then(
                         if (targetUrl == null && uiState?.isEnriching == true) {
                             Modifier.shimmerBackground()

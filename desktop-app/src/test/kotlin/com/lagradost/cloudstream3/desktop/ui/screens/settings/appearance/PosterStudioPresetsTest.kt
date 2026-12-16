@@ -120,7 +120,6 @@ class PosterStudioPresetsTest {
         assertEquals(2, AppearanceConfig.posterTitleMaxLines.value)
         assertEquals(ContinueWatchingStyle.PREMIUM, AppearanceConfig.continueWatchingStyle.value)
         assertEquals(ProviderBadgeDisplayMode.HIDDEN, AppearanceConfig.providerBadgeDisplayMode.value)
-        assertTrue(AppearanceConfig.posterHoverGlowEnabled.value)
         assertTrue(CardMetadataConfig.autoCleanTitles.value)
 
         PosterStudioPresets.applyCinematic()

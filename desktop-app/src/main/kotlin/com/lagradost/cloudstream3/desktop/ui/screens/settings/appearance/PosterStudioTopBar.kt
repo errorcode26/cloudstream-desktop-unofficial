@@ -1,5 +1,6 @@
 package com.lagradost.cloudstream3.desktop.ui.screens.settings.appearance
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -10,6 +11,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.lagradost.cloudstream3.desktop.ui.components.DesktopBadgePill
@@ -23,8 +25,21 @@ fun PosterStudioTopBar(
     onReset: () -> Unit,
 ) {
     val theme = LocalDesktopTheme.current
+    val shape = RoundedCornerShape(16.dp)
+    val borderColor = if (theme.isLightMode) theme.Divider.copy(alpha = 0.7f) else Color.White.copy(alpha = 0.08f)
 
-    Surface(color = theme.SurfaceElevated.copy(alpha = 0.9f)) {
+    Surface(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 8.dp),
+        shape = shape,
+        color = when {
+            theme.isLightMode -> theme.SurfaceCard.copy(alpha = 0.96f)
+            theme.isAmoled -> Color(0xFF0A0A0D)
+            else -> theme.SurfaceElevated.copy(alpha = 0.88f)
+        },
+        border = BorderStroke(0.75.dp, borderColor),
+    ) {
         Row(
             modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp),
             verticalAlignment = Alignment.CenterVertically,

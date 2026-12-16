@@ -20,14 +20,17 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.BlurredEdgeTreatment
 import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInWindow
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -37,9 +40,12 @@ import coil3.request.crossfade
 import com.lagradost.cloudstream3.Episode
 import com.lagradost.cloudstream3.LoadResponse
 import com.lagradost.cloudstream3.MainAPI
+import com.lagradost.cloudstream3.desktop.ui.components.CardBoundsHolder
 import com.lagradost.cloudstream3.desktop.ui.components.collectIsKeyboardFocusedAsState
 import com.lagradost.cloudstream3.desktop.ui.components.desktopFocusableCard
+import com.lagradost.cloudstream3.desktop.ui.components.posterDepthEffect
 import com.lagradost.cloudstream3.desktop.ui.components.shimmerBackground
+import com.lagradost.cloudstream3.desktop.ui.theme.AppearanceConfig
 import com.lagradost.common.storage.WatchHistory
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -63,7 +69,6 @@ fun EpisodeCard(
     compactFooterLabels: Boolean = false,
     thumbnailVersion: Int = 0,
     lockUnreleasedEpisodes: Boolean = true,
-    posterHoverGlowEnabled: Boolean = true,
     modifier: Modifier = Modifier,
     enableDownloadButtons: Boolean = true,
     isContextMenuEnabled: Boolean = true,
@@ -80,6 +85,8 @@ fun EpisodeCard(
     val isHovered by interactionSource.collectIsHoveredAsState()
     val isFocused by interactionSource.collectIsKeyboardFocusedAsState()
     val isActiveVisual = isHovered || isFocused
+
+    val boundsHolder = remember { CardBoundsHolder() }
 
     val currentHistory by rememberUpdatedState(history)
     val currentData by rememberUpdatedState(data)
@@ -120,7 +127,10 @@ fun EpisodeCard(
     val activeHistory = uiState?.activeLinkData?.third
     val isActiveForPanel = isPanelOpen && activeHistory != null && ep.matchesHistory(activeHistory)
 
-    val cardShape = RoundedCornerShape(16.dp)
+    val cardStyle = com.lagradost.cloudstream3.desktop.ui.components.LocalPosterCardStyle.current
+    val cardShape = remember(cardStyle.roundingDp) {
+        RoundedCornerShape(cardStyle.roundingDp.coerceIn(6, 20).dp)
+    }
     val onActivateEpisode: () -> Unit = {
         val hasCachedLinks = com.lagradost.cloudstream3.desktop.ui.screens.player.LinkCache.get(ep.data) != null
         if (isEpisodeLocked && !hasCachedLinks) {
@@ -141,6 +151,7 @@ fun EpisodeCard(
     val onShowEpisodeMenu: () -> Unit = {
         val latestHistory = currentHistory
         com.lagradost.cloudstream3.desktop.ui.components.GlobalContextMenuState.showForEpisode(
+            bounds = boundsHolder.bounds,
             episode = ep,
             loadResponse = currentData,
             history = latestHistory,
@@ -193,7 +204,7 @@ fun EpisodeCard(
         (shouldReserveFooter || hasSyncedTracker || isWatched || (userRating100 ?: 0) > 0)
 
     Column(
-        modifier = modifier.then(if (isActiveForPanel) Modifier.zIndex(25f) else Modifier),
+        modifier = modifier.then(if (isActiveForPanel) Modifier.zIndex(25f) else if (isActiveVisual) Modifier.zIndex(1f) else Modifier),
     ) {
         Box(
             modifier = Modifier
@@ -204,49 +215,53 @@ fun EpisodeCard(
                     scaleY = scale
                 },
         ) {
-        val showGlow = isActiveVisual && posterHoverGlowEnabled && isContextMenuEnabled && !isEpisodeLocked
-        val glowAlpha by animateFloatAsState(if (showGlow) 1f else 0f, animationSpec = tween(180))
-        if (posterHoverGlowEnabled) {
-            Box(
-                modifier = Modifier
-                    .matchParentSize()
-                    .graphicsLayer { alpha = glowAlpha }
-                    .blur(26.dp, edgeTreatment = BlurredEdgeTreatment.Unbounded)
-                    .background(heroColor.copy(alpha = 0.55f), cardShape),
-            )
+        val depthStyle = cardStyle.depthStyle
+        val restingEdgeDp = depthStyle.edgeThicknessDp
+        val activeEdgeDp = maxOf(restingEdgeDp + 0.35f, 1.35f)
+        val episodeBorderWidth = when {
+            isActiveForPanel || (isActiveVisual && isContextMenuEnabled && !isEpisodeLocked) -> activeEdgeDp.dp
+            isEpisodeLocked || depthStyle.restingCardEdgeEnabled -> restingEdgeDp.dp
+            else -> 0.dp
         }
-
+        val episodeBorderColor = when {
+            isActiveForPanel -> Color.White.copy(alpha = 0.50f)
+            isEpisodeLocked -> Color(0xFFFFB74D).copy(alpha = 0.45f)
+            isActiveVisual && isContextMenuEnabled -> Color.White.copy(alpha = 0.34f)
+            depthStyle.restingCardEdgeEnabled -> Color.White.copy(alpha = 0.14f)
+            else -> Color.Transparent
+        }
         BoxWithConstraints(
             modifier = Modifier
                 .fillMaxSize()
                 .shadow(
-                    elevation = if (isActiveVisual && isContextMenuEnabled && !isEpisodeLocked) 12.dp else 4.dp,
+                    elevation = if (isActiveVisual && isContextMenuEnabled && !isEpisodeLocked) 8.dp else 2.dp,
                     shape = cardShape,
-                    spotColor = if (isActiveVisual && isContextMenuEnabled && !isEpisodeLocked) heroColor else Color.Black,
+                    spotColor = Color.Black,
                     ambientColor = Color.Transparent,
                 )
-                .border(
-                    width = if (isActiveForPanel) {
-                        1.5.dp
-                    } else if (isActiveVisual && isContextMenuEnabled && !isEpisodeLocked) {
-                        1.5.dp
-                    } else if (isEpisodeLocked) {
-                        1.dp
+                .then(
+                    if (episodeBorderWidth > 0.dp && episodeBorderColor != Color.Transparent) {
+                        Modifier.border(
+                            width = episodeBorderWidth,
+                            color = episodeBorderColor,
+                            shape = cardShape,
+                        )
                     } else {
-                        0.5.dp
+                        Modifier
                     },
-                    color = if (isActiveForPanel) {
-                        Color.White.copy(alpha = 0.50f)
-                    } else if (isEpisodeLocked) {
-                        Color(0xFFFFB74D).copy(alpha = 0.45f)
-                    } else if (isActiveVisual && isContextMenuEnabled) {
-                        heroColor
-                    } else {
-                        Color.White.copy(alpha = 0.18f)
-                    },
-                    shape = cardShape,
                 )
                 .clip(cardShape)
+                .onGloballyPositioned { coordinates ->
+                    boundsHolder.bounds = Rect(
+                        offset = coordinates.positionInWindow(),
+                        size = Size(coordinates.size.width.toFloat(), coordinates.size.height.toFloat()),
+                    )
+                }
+                .posterDepthEffect(
+                    cardShape,
+                    enabled = cardStyle.depthEffectEnabled,
+                    surface = com.lagradost.cloudstream3.desktop.ui.theme.CardDepthSurface.EPISODE_CARDS,
+                )
                 .hoverable(interactionSource)
                 .desktopFocusableCard(
                     interactionSource = interactionSource,
@@ -285,7 +300,7 @@ fun EpisodeCard(
 
             // Card background image
             val context = coil3.compose.LocalPlatformContext.current
-            val performanceMode by com.lagradost.cloudstream3.desktop.ui.theme.AppearanceConfig.performanceModeEnabled.collectAsState()
+            val performanceMode = cardStyle.performanceModeEnabled
             val displayUrl = targetUrl ?: fallbackUrl
             // Performance mode: skip Skia baking entirely and render the raw thumbnail directly.
             if (performanceMode && displayUrl != null) {
@@ -322,6 +337,7 @@ fun EpisodeCard(
                                 try {
                                     val request = coil3.request.ImageRequest.Builder(context)
                                     .data(url)
+                                    .size(640, 360)
                                     .crossfade(false)
                                     .build()
                                 val result = coil3.SingletonImageLoader.get(context).execute(request)

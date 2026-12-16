@@ -166,7 +166,8 @@ class PersonViewModel : BaseMviViewModel<PersonUiState, PersonUiEvent, PersonUiE
                                     }
                                     if (!sameTitle) updateState { copy(providerMatches = aggregatedMatches.distinctBy { "${it.providerName}-${it.searchResponse.url}" }) }
                                 }
-                            } catch (_: Exception) {
+                            } catch (e: Exception) {
+                                if (e is CancellationException) throw e
                                 // Ignored per provider failure
                             }
                         }

@@ -1,7 +1,9 @@
 package com.lagradost.cloudstream3.desktop.ui.components
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.foundation.background
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.border
@@ -11,15 +13,12 @@ import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.BlurredEdgeTreatment
-import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.zIndex
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
@@ -66,17 +65,17 @@ fun WatchHistoryCard(
     onReLink: (() -> Unit)? = null,
 ) {
     val style = LocalPosterCardStyle.current
-    val posterHoverGlowEnabled = style.hoverGlowEnabled
     val uiCardOpacity = style.cardOpacity
     val shape = remember(style.roundingDp) { RoundedCornerShape(style.roundingDp.dp) }
+    val isLightMode = LocalDesktopTheme.current.isLightMode
 
     val interactionSource = remember { MutableInteractionSource() }
     val isHovered by interactionSource.collectIsHoveredAsState()
     val isFocused by interactionSource.collectIsKeyboardFocusedAsState()
-    val isActiveVisual = isHovered || isFocused
+    val isActiveVisual = isHovered || (isFocused && DesktopKeyboardFocusState.isKeyboardModeActive)
     val scale by animateFloatAsState(
-        targetValue = if (isActiveVisual) 1.03f else 1f,
-        animationSpec = androidx.compose.animation.core.tween(200),
+        targetValue = if (isActiveVisual) 1.035f else 1f,
+        animationSpec = spring(stiffness = 440f, dampingRatio = Spring.DampingRatioNoBouncy),
         label = "scale",
     )
 
@@ -130,26 +129,42 @@ fun WatchHistoryCard(
         DesktopRepositoryManager.getPluginIcon(provider?.name)
     }
 
+    val restingBorder = when {
+        !style.depthStyle.restingCardEdgeEnabled -> Color.Transparent
+        isLightMode -> Color.Black.copy(alpha = 0.10f)
+        else -> Color.White.copy(alpha = 0.11f)
+    }
+    val hoverBorder = if (isLightMode) Color.Black.copy(alpha = 0.28f) else Color.White.copy(alpha = 0.34f)
     Box(
         modifier = modifier
+            .zIndex(if (isActiveVisual) 1f else 0f)
             .graphicsLayer {
                 scaleX = scale
                 scaleY = scale
             },
     ) {
-        if (isActiveVisual && posterHoverGlowEnabled) {
-            Box(
-                modifier = Modifier
-                    .matchParentSize()
-                    .blur(32.dp, edgeTreatment = BlurredEdgeTreatment.Unbounded)
-                    .background(primary.copy(alpha = 0.65f), shape),
-            )
-        }
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .border(2.dp, if (isActiveVisual) MaterialTheme.colorScheme.primary else Color.Transparent, shape)
+                .then(
+                    if (isActiveVisual || style.depthStyle.restingCardEdgeEnabled) {
+                        val restingThickness = style.depthStyle.edgeThicknessDp
+                        val activeThickness = maxOf(restingThickness + 0.35f, 1.35f)
+                        Modifier.border(
+                            width = if (isActiveVisual) activeThickness.dp else restingThickness.dp,
+                            color = if (isActiveVisual) hoverBorder else restingBorder,
+                            shape = shape,
+                        )
+                    } else {
+                        Modifier
+                    },
+                )
                 .clip(shape)
+                .posterDepthEffect(
+                    shape = shape,
+                    enabled = style.depthEffectEnabled,
+                    surface = com.lagradost.cloudstream3.desktop.ui.theme.CardDepthSurface.CONTINUE_WATCHING,
+                )
                 .hoverable(interactionSource)
                 .onGloballyPositioned { coordinates ->
                     boundsHolder.bounds = Rect(
@@ -245,37 +260,6 @@ fun WatchHistoryCard(
                     ),
                 ),
             )
-
-            AnimatedVisibility(
-                visible = isActiveVisual,
-                enter = androidx.compose.animation.fadeIn(),
-                exit = androidx.compose.animation.fadeOut(),
-            ) {
-                Box(modifier = Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.4f)))
-            }
-
-            // Play button overlay on hover
-            AnimatedVisibility(
-                visible = isActiveVisual,
-                modifier = Modifier.align(Alignment.Center),
-                enter = androidx.compose.animation.fadeIn(androidx.compose.animation.core.tween(150)),
-                exit = androidx.compose.animation.fadeOut(androidx.compose.animation.core.tween(150)),
-            ) {
-                Box(
-                    modifier = Modifier
-                        .size(56.dp)
-                        .background(Color.White.copy(alpha = 0.25f), CircleShape)
-                        .border(2.dp, Color.White.copy(alpha = 0.6f), CircleShape),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Icon(
-                        Icons.Default.PlayArrow,
-                        contentDescription = "Play",
-                        tint = Color.White,
-                        modifier = Modifier.size(32.dp),
-                    )
-                }
-            }
 
             // Top-left provider branding (if enabled in appearance settings)
             if (onReLink != null) {
@@ -503,18 +487,18 @@ fun WatchHistoryCardDetailed(
     onReLink: (() -> Unit)? = null,
 ) {
     val style = LocalPosterCardStyle.current
-    val posterHoverGlowEnabled = style.hoverGlowEnabled
     val uiCardOpacity = style.cardOpacity
     val shape = remember(style.roundingDp) { RoundedCornerShape(style.roundingDp.dp) }
     val cardShape = remember(style.roundingDp) { RoundedCornerShape(style.roundingDp.dp + 2.dp) }
+    val isLightMode = LocalDesktopTheme.current.isLightMode
 
     val interactionSource = remember { MutableInteractionSource() }
     val isHovered by interactionSource.collectIsHoveredAsState()
     val isFocused by interactionSource.collectIsKeyboardFocusedAsState()
-    val isActiveVisual = isHovered || isFocused
+    val isActiveVisual = isHovered || (isFocused && DesktopKeyboardFocusState.isKeyboardModeActive)
     val scale by animateFloatAsState(
-        targetValue = if (isActiveVisual) 1.025f else 1f,
-        animationSpec = androidx.compose.animation.core.tween(200),
+        targetValue = if (isActiveVisual) 1.03f else 1f,
+        animationSpec = spring(stiffness = 440f, dampingRatio = Spring.DampingRatioNoBouncy),
         label = "scale",
     )
 
@@ -566,26 +550,36 @@ fun WatchHistoryCardDetailed(
         }
     }
 
+    val restingDetailedBorder = when {
+        !style.depthStyle.restingCardEdgeEnabled -> Color.Transparent
+        isLightMode -> Color.Black.copy(alpha = 0.10f)
+        else -> Color.White.copy(alpha = 0.11f)
+    }
+    val hoverDetailedBorder = if (isLightMode) Color.Black.copy(alpha = 0.28f) else Color.White.copy(alpha = 0.34f)
     Box(
         modifier = modifier
+            .zIndex(if (isActiveVisual) 1f else 0f)
             .graphicsLayer {
                 scaleX = scale
                 scaleY = scale
             },
     ) {
-        if (isActiveVisual && posterHoverGlowEnabled) {
-            Box(
-                modifier = Modifier
-                    .matchParentSize()
-                    .blur(32.dp, edgeTreatment = BlurredEdgeTreatment.Unbounded)
-                    .background(primary.copy(alpha = 0.60f), cardShape),
-            )
-        }
-
         Row(
             modifier = Modifier
                 .fillMaxSize()
-                .border(2.dp, if (isActiveVisual) primary else Color.Transparent, cardShape)
+                .then(
+                    if (isActiveVisual || style.depthStyle.restingCardEdgeEnabled) {
+                        val restingThickness = style.depthStyle.edgeThicknessDp
+                        val activeThickness = maxOf(restingThickness + 0.35f, 1.35f)
+                        Modifier.border(
+                            width = if (isActiveVisual) activeThickness.dp else restingThickness.dp,
+                            color = if (isActiveVisual) hoverDetailedBorder else restingDetailedBorder,
+                            shape = cardShape,
+                        )
+                    } else {
+                        Modifier
+                    },
+                )
                 .clip(cardShape)
                 .background(backgroundColor)
                 .hoverable(interactionSource)
@@ -660,7 +654,12 @@ fun WatchHistoryCardDetailed(
                 modifier = Modifier
                     .fillMaxHeight()
                     .aspectRatio(16f / 9f)
-                    .clip(shape),
+                    .clip(shape)
+                    .posterDepthEffect(
+                        shape = shape,
+                        enabled = style.depthEffectEnabled,
+                        surface = com.lagradost.cloudstream3.desktop.ui.theme.CardDepthSurface.CONTINUE_WATCHING,
+                    ),
             ) {
                 val rawImgUrl = provider?.fixUrlNull(history.episodeThumbnailUrl) ?: history.episodeThumbnailUrl
                     ?: history.screenshotUrl
@@ -689,25 +688,6 @@ fun WatchHistoryCardDetailed(
                         ),
                     ),
                 )
-
-                // Play overlay
-                if (isActiveVisual) {
-                    Box(
-                        modifier = Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.3f)),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Surface(
-                            shape = CircleShape,
-                            color = primary.copy(alpha = 0.9f),
-                            shadowElevation = 6.dp,
-                            modifier = Modifier.size(40.dp),
-                        ) {
-                            Box(contentAlignment = Alignment.Center) {
-                                Icon(Icons.Default.PlayArrow, contentDescription = "Play", tint = Color.White, modifier = Modifier.size(24.dp))
-                            }
-                        }
-                    }
-                }
 
                 // NEW EPISODE / NEW SEASON Badge Overlay
                 if (isNewSeason || isNewEpisode) {

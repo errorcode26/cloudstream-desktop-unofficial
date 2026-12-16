@@ -9,8 +9,13 @@ import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.Orientation
+import androidx.compose.foundation.hoverable
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -28,10 +33,14 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.lagradost.cloudstream3.desktop.ui.components.DesktopIconButton
+import com.lagradost.cloudstream3.desktop.ui.components.DesktopNavigationTransitions
 import com.lagradost.cloudstream3.desktop.ui.components.FocusLayerBoundary
+import com.lagradost.cloudstream3.desktop.ui.components.LocalDesktopTheme
+import com.lagradost.cloudstream3.desktop.ui.components.desktopDragScroll
 import com.lagradost.cloudstream3.desktop.ui.components.desktopFocusZone
 import com.lagradost.cloudstream3.desktop.ui.components.desktopInteractiveFocus
 import com.lagradost.cloudstream3.desktop.ui.components.desktopTextInputFocus
@@ -125,8 +134,26 @@ fun ComposeSettingsScreen(
     var selectedLeaf by SettingsSession::selectedLeaf
     var activeSubScreen by SettingsSession::activeSubScreen
     val settingsViewModel = SettingsSession.settingsViewModel
+    val reducedMotion = DesktopNavigationTransitions.rememberReducedMotion()
+    val isPosterEditorOpen = activeSubScreen == SettingsSubScreen.POSTER_EDITOR
 
-    if (activeSubScreen == SettingsSubScreen.POSTER_EDITOR) {
+    AnimatedContent(
+        targetState = isPosterEditorOpen,
+        transitionSpec = {
+            DesktopNavigationTransitions.focusCanvasTransform(
+                entering = targetState,
+                reducedMotion = reducedMotion,
+            )
+        },
+        label = "SettingsPosterEditorTransition",
+        modifier = Modifier.fillMaxSize(),
+    ) { posterEditorOpen ->
+        FocusLayerBoundary(
+            active = (posterEditorOpen == isPosterEditorOpen),
+            restoreFocus = false,
+            modifier = Modifier.fillMaxSize(),
+        ) {
+    if (posterEditorOpen) {
         Box(
             modifier = Modifier
                 .fillMaxSize()
@@ -156,18 +183,39 @@ fun ComposeSettingsScreen(
             val rightPaneRequester = remember { androidx.compose.ui.focus.FocusRequester() }
 
             Row(modifier = Modifier.fillMaxSize().padding(horizontal = screenHorizontalPadding, vertical = screenVerticalPadding)) {
+                val theme = LocalDesktopTheme.current
+                val sidebarWidth = if (isCompactWidth) 208.dp else 244.dp
+                val railShape = RoundedCornerShape(20.dp)
+                val railColor = when {
+                    theme.isLightMode -> theme.SurfaceCard.copy(alpha = 0.94f)
+                    theme.isAmoled -> Color(0xFF0A0A0D)
+                    else -> theme.SurfaceCard.copy(alpha = theme.cardOpacity.coerceAtLeast(0.76f))
+                }
+                val railBorder = when {
+                    theme.isLightMode -> theme.Divider
+                    theme.isAmoled -> Color.White.copy(alpha = 0.10f)
+                    else -> Color.White.copy(alpha = 0.07f)
+                }
+
                 // ── Left Pane ─────────────────────────────────────────────
-                Column(
+                Surface(
+                    shape = railShape,
+                    color = railColor,
+                    border = BorderStroke(0.75.dp, railBorder),
                     modifier = Modifier
-                        .width(210.dp)
+                        .width(sidebarWidth)
                         .fillMaxHeight()
-                        .padding(end = 12.dp)
                         .desktopFocusZone(
                             zoneRequester = leftPaneRequester,
                             restoreFocus = true,
                             right = rightPaneRequester,
                         ),
                 ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(horizontal = 12.dp, vertical = 14.dp),
+                    ) {
                     Text(
                         text = "Settings",
                         style = if (isCompactHeight) MaterialTheme.typography.titleLarge else MaterialTheme.typography.headlineMedium,
@@ -202,8 +250,13 @@ fun ComposeSettingsScreen(
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(bottom = searchBottomPadding)
+                            .border(
+                                width = 1.dp,
+                                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f),
+                                shape = RoundedCornerShape(12.dp),
+                            )
                             .desktopTextInputFocus(
-                                shape = RoundedCornerShape(10.dp),
+                                shape = RoundedCornerShape(12.dp),
                                 singleLine = true,
                             ) {
                                 if (searchQuery.isNotEmpty()) {
@@ -213,11 +266,11 @@ fun ComposeSettingsScreen(
                                     false
                                 }
                             },
-                        shape = RoundedCornerShape(10.dp),
+                        shape = RoundedCornerShape(12.dp),
                         singleLine = true,
                         colors = TextFieldDefaults.colors(
-                            focusedContainerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.22f),
-                            unfocusedContainerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.22f),
+                            focusedContainerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.28f),
+                            unfocusedContainerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.20f),
                             focusedIndicatorColor = Color.Transparent,
                             unfocusedIndicatorColor = Color.Transparent,
                         ),
@@ -240,7 +293,13 @@ fun ComposeSettingsScreen(
                         } else {
                             val searchScrollState = rememberScrollState()
                             Box(modifier = Modifier.fillMaxSize()) {
-                                Column(modifier = Modifier.fillMaxSize().verticalScroll(searchScrollState).padding(end = 6.dp)) {
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .desktopDragScroll(searchScrollState, Orientation.Vertical)
+                                        .verticalScroll(searchScrollState)
+                                        .padding(end = 6.dp),
+                                ) {
                                     results.forEach { result ->
                                         val breadcrumb = if (result.subScreen != null) "${result.tab.title} > ${result.subScreen.title}" else result.tab.title
 
@@ -291,7 +350,11 @@ fun ComposeSettingsScreen(
                         val navScrollState = rememberScrollState()
                         Box(modifier = Modifier.fillMaxSize()) {
                             Column(
-                                modifier = Modifier.fillMaxSize().verticalScroll(navScrollState).padding(end = 6.dp),
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .desktopDragScroll(navScrollState, Orientation.Vertical)
+                                    .verticalScroll(navScrollState)
+                                    .padding(end = 6.dp),
                                 verticalArrangement = Arrangement.spacedBy(if (isCompactHeight) 1.dp else 2.dp),
                             ) {
                                 MAIN_NAV_ITEMS.forEach { tab ->
@@ -331,13 +394,8 @@ fun ComposeSettingsScreen(
                             )
                         }
                     }
+                    }
                 }
-
-                // ── Divider ───────────────────────────────────────────────
-                VerticalDivider(
-                    modifier = Modifier.fillMaxHeight().padding(vertical = dividerVerticalPadding),
-                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.28f),
-                )
 
                 // ── Right Pane ────────────────────────────────────────────
                 Box(
@@ -357,11 +415,10 @@ fun ComposeSettingsScreen(
                             targetState = activeSubScreen,
                             modifier = Modifier.fillMaxSize(),
                             transitionSpec = {
-                                if (targetState != null) {
-                                    (slideInHorizontally { width -> width } + fadeIn()) togetherWith (slideOutHorizontally { width -> -width } + fadeOut())
-                                } else {
-                                    (slideInHorizontally { width -> -width } + fadeIn()) togetherWith (slideOutHorizontally { width -> width } + fadeOut())
-                                }
+                                DesktopNavigationTransitions.directionalContentTransform(
+                                    isForward = targetState != null,
+                                    reducedMotion = reducedMotion,
+                                )
                             },
                             label = "SettingsSubScreenTransition",
                         ) { currentSubScreen ->
@@ -444,8 +501,7 @@ fun ComposeSettingsScreen(
                                 AnimatedContent(
                                     targetState = selectedLeaf,
                                     transitionSpec = {
-                                        (fadeIn(tween(160)) + slideInVertically(tween(160)) { it / 24 })
-                                            .togetherWith(fadeOut(tween(90)))
+                                        DesktopNavigationTransitions.peerContentTransform(reducedMotion)
                                     },
                                     label = "SettingsLeafTransition",
                                     modifier = Modifier.fillMaxSize(),
@@ -498,6 +554,8 @@ fun ComposeSettingsScreen(
             }
         }
     }
+        }
+    }
 }
 
 @Composable
@@ -509,39 +567,59 @@ private fun SidebarLeafItem(
     onClick: () -> Unit,
 ) {
     val itemInteraction = remember { MutableInteractionSource() }
-    val itemShape = RoundedCornerShape(10.dp)
+    val isHovered by itemInteraction.collectIsHoveredAsState()
+    val itemShape = RoundedCornerShape(12.dp)
+    val primary = MaterialTheme.colorScheme.primary
+    val containerColor = when {
+        isSelected -> primary.copy(alpha = 0.14f)
+        isHovered -> MaterialTheme.colorScheme.onSurface.copy(alpha = 0.05f)
+        else -> Color.Transparent
+    }
     Surface(
         onClick = onClick,
         interactionSource = itemInteraction,
         shape = itemShape,
-        color = if (isSelected) MaterialTheme.colorScheme.secondaryContainer else Color.Transparent,
+        color = containerColor,
         modifier = Modifier
             .fillMaxWidth()
+            .hoverable(itemInteraction)
             .desktopInteractiveFocus(interactionSource = itemInteraction, shape = itemShape),
     ) {
         Row(
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = verticalPadding),
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = verticalPadding),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            Icon(
-                imageVector = icon,
-                contentDescription = null,
-                modifier = Modifier.size(18.dp),
-                tint = if (isSelected) {
-                    MaterialTheme.colorScheme.onSecondaryContainer
-                } else {
-                    MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.72f)
-                },
-            )
+            Box(
+                modifier = Modifier
+                    .size(28.dp)
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(
+                        if (isSelected) primary.copy(alpha = 0.18f) else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.05f),
+                    ),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    imageVector = icon,
+                    contentDescription = null,
+                    modifier = Modifier.size(16.dp),
+                    tint = if (isSelected) {
+                        primary
+                    } else {
+                        MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.78f)
+                    },
+                )
+            }
             Text(
                 text = title,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
                 color = if (isSelected) {
-                    MaterialTheme.colorScheme.onSecondaryContainer
+                    MaterialTheme.colorScheme.onSurface
                 } else {
                     MaterialTheme.colorScheme.onSurfaceVariant
                 },
-                fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
+                fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
                 style = MaterialTheme.typography.bodyMedium,
             )
         }

@@ -1,6 +1,14 @@
 package com.lagradost.cloudstream3.desktop.utils
 
 object ImageUtils {
+    private val IMDB_SX_REGEX = Regex("""_SX\d+_""")
+    private val IMDB_SY_REGEX = Regex("""_SY\d+_""")
+    private val IMDB_UX_REGEX = Regex("""_UX\d+_""")
+    private val IMDB_UY_REGEX = Regex("""_UY\d+_""")
+    private val TMDB_SIZE_PATH_REGEX = Regex("""/t/p/(?:w\d+|h\d+)/""", RegexOption.IGNORE_CASE)
+    private val METAHUB_ORIGINAL_REGEX = Regex("""/logo/(?:small|medium|large)/""", RegexOption.IGNORE_CASE)
+    private val METAHUB_LARGE_REGEX = Regex("""/logo/(?:small|medium)/""", RegexOption.IGNORE_CASE)
+
     /**
      * Upgrades mobile-downsampled thumbnail URLs (TMDB, IMDb, Amazon) to crisp, high-resolution desktop poster URLs.
      */
@@ -18,10 +26,10 @@ object ImageUtils {
 
         // IMDb / Amazon image quality enhancement
         if (url.contains("m.media-amazon.com") || url.contains("images-na.ssl-images-amazon.com")) {
-            return url.replace(Regex("""_SX\d+_"""), "_SX700_")
-                .replace(Regex("""_SY\d+_"""), "_SY850_")
-                .replace(Regex("""_UX\d+_"""), "_UX700_")
-                .replace(Regex("""_UY\d+_"""), "_UY850_")
+            return url.replace(IMDB_SX_REGEX, "_SX700_")
+                .replace(IMDB_SY_REGEX, "_SY850_")
+                .replace(IMDB_UX_REGEX, "_UX700_")
+                .replace(IMDB_UY_REGEX, "_UY850_")
         }
 
         // GitHub / Repo manifest icon template
@@ -49,10 +57,10 @@ object ImageUtils {
 
         // IMDb / Amazon portrait quality enhancement
         if (url.contains("m.media-amazon.com") || url.contains("images-na.ssl-images-amazon.com")) {
-            return url.replace(Regex("""_SX\d+_"""), "_SX700_")
-                .replace(Regex("""_SY\d+_"""), "_SY850_")
-                .replace(Regex("""_UX\d+_"""), "_UX700_")
-                .replace(Regex("""_UY\d+_"""), "_UY850_")
+            return url.replace(IMDB_SX_REGEX, "_SX700_")
+                .replace(IMDB_SY_REGEX, "_SY850_")
+                .replace(IMDB_UX_REGEX, "_UX700_")
+                .replace(IMDB_UY_REGEX, "_UY850_")
         }
 
         // AniList / MyAnimeList avatars
@@ -90,8 +98,7 @@ object ImageUtils {
             normalized = "https://" + normalized.removePrefix("http://")
         }
         if (normalized.contains("image.tmdb.org/t/p/", ignoreCase = true)) {
-            return Regex("/t/p/(?:w\\d+|h\\d+)/", RegexOption.IGNORE_CASE)
-                .replace(normalized, "/t/p/original/")
+            return TMDB_SIZE_PATH_REGEX.replace(normalized, "/t/p/original/")
         }
         return normalized
     }
@@ -102,10 +109,8 @@ object ImageUtils {
     fun logoCandidatesFor(url: String?): List<String> {
         val enhanced = enhanceLogoUrl(url) ?: return emptyList()
         if (enhanced.contains("metahub.space/logo/", ignoreCase = true)) {
-            val original = Regex("/logo/(?:small|medium|large)/", RegexOption.IGNORE_CASE)
-                .replace(enhanced, "/logo/original/")
-            val large = Regex("/logo/(?:small|medium)/", RegexOption.IGNORE_CASE)
-                .replace(enhanced, "/logo/large/")
+            val original = METAHUB_ORIGINAL_REGEX.replace(enhanced, "/logo/original/")
+            val large = METAHUB_LARGE_REGEX.replace(enhanced, "/logo/large/")
             return listOf(original, large, enhanced).distinct()
         }
         return listOf(enhanced)

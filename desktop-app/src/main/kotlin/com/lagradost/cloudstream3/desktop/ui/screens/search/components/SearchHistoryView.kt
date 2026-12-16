@@ -1,10 +1,12 @@
 package com.lagradost.cloudstream3.desktop.ui.screens.search.components
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.gestures.Orientation
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
@@ -18,6 +20,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.lagradost.cloudstream3.desktop.ui.components.desktopDragScroll
 import com.lagradost.cloudstream3.desktop.ui.components.desktopInteractiveFocus
 
 @Composable
@@ -28,8 +31,12 @@ fun SearchHistoryView(
     onClearAll: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val historyListState = rememberLazyListState()
     LazyColumn(
-        modifier = modifier.fillMaxSize(),
+        state = historyListState,
+        modifier = modifier
+            .fillMaxSize()
+            .desktopDragScroll(historyListState, Orientation.Vertical),
         contentPadding = PaddingValues(horizontal = 20.dp, vertical = 12.dp),
     ) {
         item {

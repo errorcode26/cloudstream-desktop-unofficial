@@ -1,5 +1,6 @@
 package com.lagradost.cloudstream3.desktop.ui.screens.settings.appearance
 
+import androidx.compose.foundation.gestures.Orientation
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -23,6 +24,7 @@ import com.lagradost.cloudstream3.desktop.ui.components.PosterCard
 import com.lagradost.cloudstream3.desktop.ui.components.WatchHistoryCard
 import com.lagradost.cloudstream3.desktop.ui.components.WatchHistoryCardDetailed
 import com.lagradost.cloudstream3.desktop.ui.components.WatchHistoryCardWide
+import com.lagradost.cloudstream3.desktop.ui.components.desktopDragScroll
 import com.lagradost.cloudstream3.desktop.ui.theme.ContinueWatchingStyle
 import com.lagradost.common.storage.WatchHistory
 
@@ -126,10 +128,12 @@ fun PosterStudioPreview(
             return@BoxWithConstraints
         }
 
+        val previewScrollState = rememberScrollState()
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .verticalScroll(rememberScrollState())
+                .desktopDragScroll(previewScrollState, Orientation.Vertical)
+                .verticalScroll(previewScrollState)
                 .padding(horizontal = horizontalPadding, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(effectiveRowSpacing),
         ) {

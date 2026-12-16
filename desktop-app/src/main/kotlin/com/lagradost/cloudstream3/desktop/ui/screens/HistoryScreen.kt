@@ -1,6 +1,7 @@
 package com.lagradost.cloudstream3.desktop.ui.screens
 
 import androidx.compose.animation.*
+import androidx.compose.foundation.gestures.Orientation
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
@@ -20,9 +21,13 @@ import com.lagradost.cloudstream3.desktop.ui.DesktopDimens
 import com.lagradost.cloudstream3.desktop.ui.badges.CardMetadataConfig
 import com.lagradost.cloudstream3.desktop.ui.components.AppToastManager
 import com.lagradost.cloudstream3.desktop.ui.components.CloudstreamAlertDialog
+import com.lagradost.cloudstream3.desktop.ui.components.DesktopNavigationTransitions
 import com.lagradost.cloudstream3.desktop.ui.components.DesktopTabHeader
 import com.lagradost.cloudstream3.desktop.ui.components.DesktopTabScaffold
 import com.lagradost.cloudstream3.desktop.ui.components.DesktopVerticalScrollbar
+import com.lagradost.cloudstream3.desktop.ui.components.desktopDragScroll
+import com.lagradost.cloudstream3.desktop.ui.components.FocusLayerBoundary
+import com.lagradost.cloudstream3.desktop.ui.components.SkeletonPosterGrid
 import com.lagradost.cloudstream3.desktop.ui.components.WatchHistoryCard
 import com.lagradost.cloudstream3.desktop.ui.navigation.Config
 import com.lagradost.cloudstream3.desktop.ui.screens.history.HistoryViewModel
@@ -116,81 +121,117 @@ fun ComposeHistoryScreen(
             }
         },
     ) {
-        if (uiState.isLoading) {
-            Box(
+        val reducedMotion = DesktopNavigationTransitions.rememberReducedMotion()
+        val historyStage = when {
+            uiState.isLoading -> HistoryStage.LOADING
+            historyList.isEmpty() -> HistoryStage.EMPTY
+            else -> HistoryStage.GRID
+        }
+        AnimatedContent(
+            targetState = historyStage,
+            transitionSpec = {
+                DesktopNavigationTransitions.peerContentTransform(reducedMotion = reducedMotion)
+            },
+            label = "HistoryStageTransition",
+            modifier = Modifier.fillMaxSize(),
+        ) { stage ->
+            FocusLayerBoundary(
+                active = (stage == historyStage),
+                restoreFocus = false,
                 modifier = Modifier.fillMaxSize(),
-                contentAlignment = Alignment.Center,
             ) {
-                CircularProgressIndicator()
-            }
-        } else if (historyList.isEmpty()) {
-            Column(
-                modifier = Modifier.fillMaxSize(),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.Center,
-            ) {
-                Text(
-                    text = "Your watch history is empty",
-                    style = MaterialTheme.typography.titleLarge,
-                    color = MaterialTheme.colorScheme.onSurface,
-                    modifier = Modifier.padding(bottom = 16.dp),
-                )
-                com.lagradost.cloudstream3.desktop.ui.components.DesktopButton(onClick = { onNavigate(Config.Home) }) {
-                    Text("Browse Home")
-                }
-            }
-        } else {
-            val providerBadgeDisplayMode by AppearanceConfig.providerBadgeDisplayMode.collectAsState()
-            val autoCleanTitles by CardMetadataConfig.autoCleanTitles.collectAsState()
-            val isCleanMode by AppearanceConfig.cleanModeEnabled.collectAsState()
-
-            val providers by ActiveProviderRepository.allRealProviders.collectAsState()
-            val providerMap = remember(historyList, providers) {
-                val mounted = APIHolder.allProviders.toList()
-                historyList.associate { item ->
-                    item.parentId to findWatchHistoryProvider(item, mounted)
-                }
-            }
-
-            // Grid of 16:9 History cards
-            val gridState = rememberLazyGridState()
-            Box(modifier = Modifier.fillMaxSize()) {
-                LazyVerticalGrid(
-                    columns = GridCells.Adaptive(minSize = 340.dp),
-                    state = gridState,
-                    contentPadding = PaddingValues(end = 14.dp, top = 4.dp, bottom = DesktopDimens.WatermarkBottomInset),
-                    horizontalArrangement = Arrangement.spacedBy(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(16.dp),
-                    modifier = Modifier.fillMaxSize(),
-                ) {
-                    items(historyList, key = { it.parentId }) { history ->
-                        val provider = providerMap[history.parentId]
-                        val onOpen = { historyNavigation.open(history, autoPlay = false) }
-                        WatchHistoryCard(
-                            history = history,
-                            provider = provider,
-                            modifier = Modifier
-                                .animateItem()
-                                .fillMaxWidth()
-                                .aspectRatio(16f / 9f),
-                            providerBadgeDisplayMode = providerBadgeDisplayMode,
-                            autoCleanTitles = autoCleanTitles,
-                            isCleanMode = isCleanMode,
-                            onRemove = {
-                                viewModel.onEvent(HistoryUiEvent.RemoveItem(history.parentId))
-                            },
-                            onReLink = onOpen.takeIf { provider == null && historyNavigation.isMissing(history) },
-                            onClick = onOpen,
-                            onPlayClick = { historyNavigation.open(history, autoPlay = true) },
+                when (stage) {
+                    HistoryStage.LOADING -> {
+                        SkeletonPosterGrid(
+                            itemCount = 9,
+                            minItemSize = 340.dp,
+                            aspectRatio = 16f / 9f,
+                            horizontalSpacing = 16.dp,
+                            verticalSpacing = 16.dp,
+                            contentPadding = PaddingValues(end = 14.dp, top = 4.dp, bottom = DesktopDimens.WatermarkBottomInset),
+                            showTitleLines = false,
                         )
                     }
-                }
+                    HistoryStage.EMPTY -> {
+                        Column(
+                            modifier = Modifier.fillMaxSize(),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.Center,
+                        ) {
+                            Text(
+                                text = "Your watch history is empty",
+                                style = MaterialTheme.typography.titleLarge,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                modifier = Modifier.padding(bottom = 16.dp),
+                            )
+                            com.lagradost.cloudstream3.desktop.ui.components.DesktopButton(onClick = { onNavigate(Config.Home) }) {
+                                Text("Browse Home")
+                            }
+                        }
+                    }
+                    HistoryStage.GRID -> {
+                        val providerBadgeDisplayMode by AppearanceConfig.providerBadgeDisplayMode.collectAsState()
+                        val autoCleanTitles by CardMetadataConfig.autoCleanTitles.collectAsState()
+                        val isCleanMode by AppearanceConfig.cleanModeEnabled.collectAsState()
 
-                DesktopVerticalScrollbar(
-                    gridState = gridState,
-                    modifier = Modifier.align(Alignment.CenterEnd).fillMaxHeight(),
-                )
+                        val providers by ActiveProviderRepository.allRealProviders.collectAsState()
+                        val providerMap = remember(historyList, providers) {
+                            val mounted = APIHolder.allProviders.toList()
+                            historyList.associate { item ->
+                                item.parentId to findWatchHistoryProvider(item, mounted)
+                            }
+                        }
+
+                        // Grid of 16:9 History cards
+                        val gridState = rememberLazyGridState()
+                        Box(modifier = Modifier.fillMaxSize()) {
+                            LazyVerticalGrid(
+                                columns = GridCells.Adaptive(minSize = 340.dp),
+                                state = gridState,
+                                contentPadding = PaddingValues(end = 14.dp, top = 4.dp, bottom = DesktopDimens.WatermarkBottomInset),
+                                horizontalArrangement = Arrangement.spacedBy(16.dp),
+                                verticalArrangement = Arrangement.spacedBy(16.dp),
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .desktopDragScroll(gridState, Orientation.Vertical),
+                            ) {
+                                items(historyList, key = { it.parentId }) { history ->
+                                    val provider = providerMap[history.parentId]
+                                    val onOpen = { historyNavigation.open(history, autoPlay = false) }
+                                    WatchHistoryCard(
+                                        history = history,
+                                        provider = provider,
+                                        modifier = Modifier
+                                            .animateItem()
+                                            .fillMaxWidth()
+                                            .aspectRatio(16f / 9f),
+                                        providerBadgeDisplayMode = providerBadgeDisplayMode,
+                                        autoCleanTitles = autoCleanTitles,
+                                        isCleanMode = isCleanMode,
+                                        onRemove = {
+                                            viewModel.onEvent(HistoryUiEvent.RemoveItem(history.parentId))
+                                        },
+                                        onReLink = onOpen.takeIf { provider == null && historyNavigation.isMissing(history) },
+                                        onClick = onOpen,
+                                        onPlayClick = { historyNavigation.open(history, autoPlay = true) },
+                                    )
+                                }
+                            }
+
+                            DesktopVerticalScrollbar(
+                                gridState = gridState,
+                                modifier = Modifier.align(Alignment.CenterEnd).fillMaxHeight(),
+                            )
+                        }
+                    }
+                }
             }
         }
     }
+}
+
+private enum class HistoryStage {
+    LOADING,
+    EMPTY,
+    GRID,
 }
