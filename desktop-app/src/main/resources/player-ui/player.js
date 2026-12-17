@@ -377,20 +377,20 @@
         if (phase === 'buffering') {
             const targetSec = window.isLiveStream ? 3.0 : 5.0;
             const frac = Math.min(1, Math.max(0, _probingBufferedSec / targetSec));
-            rawPct = Math.round(78 + frac * 20);
+            rawPct = Number((78 + frac * 20).toFixed(1));
         } else if (phase === 'failover') {
             if (_probingTotalLinks <= 0 || _probingFailedCount <= 0) {
                 rawPct = 64;
             } else {
                 const windowSize = Math.max(1, Math.min(_probingTotalLinks, 8));
                 const ratio = Math.min(1, _probingFailedCount / windowSize);
-                rawPct = Math.round(54 + ratio * 26);
+                rawPct = Number((54 + ratio * 26).toFixed(1));
             }
         } else if (phase === 'connecting') {
             if (_probingFailedCount > 0) {
                 const windowSize = Math.max(1, Math.min(_probingTotalLinks, 8));
                 const ratio = Math.min(1, _probingFailedCount / windowSize);
-                rawPct = Math.round(54 + ratio * 26);
+                rawPct = Number((54 + ratio * 26).toFixed(1));
             } else {
                 rawPct = 54;
             }
@@ -415,7 +415,7 @@
         }
         const waveBar = document.getElementById('probingWaveBar');
         if (waveBar) {
-            const nextVal = String(progressPct);
+            const nextVal = String(Math.round(progressPct));
             if (waveBar.getAttribute('aria-valuenow') !== nextVal) {
                 waveBar.setAttribute('aria-valuenow', nextVal);
             }
@@ -1973,15 +1973,21 @@
             window._latestStateBufferMs = s.bufferMs;
             const bufAheadSec = Math.max(0, (s.bufferMs - incomingPos) / 1000);
             if (!window.hasDismissedInitialProbing && bufAheadSec > 0.05) {
-                const prevTextKey = `${_probingLivePhase}:${_probingBufferedSec.toFixed(1)}`;
+                const prevSec = _probingBufferedSec;
+                const prevTextKey = `${_probingLivePhase}:${prevSec.toFixed(1)}`;
                 _probingBufferedSec = Math.max(_probingBufferedSec, bufAheadSec);
                 const nextTextKey = `buffering:${_probingBufferedSec.toFixed(1)}`;
                 const pOverlay = document.getElementById('linkProbingOverlay');
                 if (pOverlay && pOverlay.classList.contains('active') && !pOverlay.classList.contains('dismissing')) {
-                    if (_probingLivePhase !== 'exhausted' && prevTextKey !== nextTextKey) {
-                        _probingLivePhase = 'buffering';
-                        _probingPacerCurrentPhase = 'buffering';
-                        renderProbingStatus();
+                    if (_probingLivePhase !== 'exhausted') {
+                        if (prevTextKey !== nextTextKey) {
+                            _probingLivePhase = 'buffering';
+                            _probingPacerCurrentPhase = 'buffering';
+                            renderProbingStatus();
+                        } else if (_probingBufferedSec - prevSec >= 0.02) {
+                            _probingLivePhase = 'buffering';
+                            syncProbingWaveBar();
+                        }
                     }
                 }
             }
@@ -9802,7 +9808,12 @@
     window.__syncOverlayActivity = syncOverlayActivityNow;
 
     if (typeof MutationObserver === 'function' && document.body) {
-        const _ignoredSyncIds = new Set(['seekProgress', 'seekBuffer', 'seekBar', 'curTime', 'totTime', 'pauseElapsed', 'volFill', 'probingWaveFill']);
+        const _ignoredSyncIds = new Set([
+            'seekProgress', 'seekFill', 'seekBuffer', 'seekBar',
+            'curTime', 'totTime', 'timeElapsed', 'timeDuration',
+            'pipProgressFill', 'pipBufferFill', 'pipSeekThumb',
+            'pauseElapsed', 'volFill', 'probingWaveFill'
+        ]);
         const _ovlObserver = new MutationObserver((mutations) => {
             if (!window.__cs3TrackOverlayActivity || !_uiReadyDispatched) return;
             for (let i = 0; i < mutations.length; i++) {

@@ -53,6 +53,27 @@ internal class MpvEventLoop(
         internal const val INITIAL_BUFFER_TARGET_SEC = 5.0
         internal const val LIVE_BUFFER_TARGET_SEC = 3.0
         private val CACHE_EOF_REGEX = Regex(""""eof"\s*:\s*true""")
+        private val FAILED_DECODER_CODEC_REGEX = Regex("""failed to initialize a decoder for codec '([^']+)'""", RegexOption.IGNORE_CASE)
+
+        internal fun extractFailedDecoderCodec(text: String): String? =
+            FAILED_DECODER_CODEC_REGEX.find(text)?.groupValues?.getOrNull(1)?.trim()?.takeIf { it.isNotEmpty() }
+
+        internal fun detectVideoDecoderFailure(
+            prefix: String,
+            text: String,
+            seenOpenH264Failure: Boolean,
+        ): String? {
+            if (prefix != "vd") return null
+            val codec = extractFailedDecoderCodec(text) ?: return null
+            val lowerCodec = codec.lowercase()
+            return if ((lowerCodec == "h264" || lowerCodec.contains("avc")) &&
+                (seenOpenH264Failure || com.lagradost.common.platform.PlatformPaths.currentOS == com.lagradost.common.platform.PlatformPaths.OS.LINUX)
+            ) {
+                "Unsupported video codec '$codec' (system OpenH264/FFmpeg H.264 decoder unavailable or stubbed)"
+            } else {
+                "Unsupported video codec '$codec' (system decoder unavailable)"
+            }
+        }
 
         internal fun isDemuxerCacheEof(cacheStateJson: String?): Boolean =
             !cacheStateJson.isNullOrBlank() && CACHE_EOF_REGEX.containsMatchIn(cacheStateJson)
@@ -189,6 +210,8 @@ internal class MpvEventLoop(
             var hasFiredFinished = false
             var lastStreamErrorReason: String? = null
             var reportedFatalLogError = false
+            var openH264InitFailed = false
+            var failedVideoCodec: String? = null
             var prematureEofSinceMs = 0L
 
             fun refreshCoordinatesFromMpv() {
@@ -239,6 +262,9 @@ internal class MpvEventLoop(
                 val isPausedByUser = MpvLibrary.getPropertyString(handle, "pause") == "yes"
                 val isAudioOnly = (playerState?._isAudioOnlyStream?.value == true) ||
                     (playerState?._isAudioMode?.value == true)
+                if (!isAudioOnly && failedVideoCodec != null && MpvLibrary.getPropertyString(handle, "video-codec").isNullOrBlank()) {
+                    return
+                }
                 val voConfigured = isAudioOnly || MpvLibrary.getPropertyString(handle, "vo-configured") == "yes"
                 val cacheEof = isDemuxerCacheEof(MpvLibrary.getPropertyString(handle, "demuxer-cache-state"))
                 val effectiveLive = isEffectiveLiveState()
@@ -309,6 +335,8 @@ internal class MpvEventLoop(
                                 AppLogger.i("DesktopMpvEngine", "Starting new media stream (MPV_EVENT_START_FILE)")
                                 lastStreamErrorReason = null
                                 reportedFatalLogError = false
+                                openH264InitFailed = false
+                                failedVideoCodec = null
                                 hasStartedCurrentFile = true
                                 waitingForTimePosReset = false
                                 hasEverPlayed = false
@@ -420,6 +448,23 @@ internal class MpvEventLoop(
                                             }
                                             lower.contains("cabac_init_idc overflow") || (lower.contains("slice type") && lower.contains("too large")) -> {
                                                 lastStreamErrorReason = "Encrypted Stream Bitstream Error"
+                                            }
+                                        }
+                                        if (prefix.startsWith("ffmpeg") && lower.contains("libopenh264") && lower.contains("unable to create decoder")) {
+                                            openH264InitFailed = true
+                                        }
+                                        val codecFailure = detectVideoDecoderFailure(prefix, text, openH264InitFailed)
+                                        if (codecFailure != null) {
+                                            lastStreamErrorReason = codecFailure
+                                            failedVideoCodec = extractFailedDecoderCodec(text) ?: failedVideoCodec
+                                            val isAudioOnly = (playerState?._isAudioOnlyStream?.value == true) ||
+                                                (playerState?._isAudioMode?.value == true)
+                                            if (!hasEverPlayed && !reportedFatalLogError && !isAudioOnly &&
+                                                MpvLibrary.getPropertyString(handle, "video-codec").isNullOrBlank()
+                                            ) {
+                                                reportedFatalLogError = true
+                                                AppLogger.e("DesktopMpvEngine", "Video decoder initialization failed: $codecFailure")
+                                                onPlaybackError(codecFailure)
                                             }
                                         }
                                         if (!hasEverPlayed && !reportedFatalLogError &&

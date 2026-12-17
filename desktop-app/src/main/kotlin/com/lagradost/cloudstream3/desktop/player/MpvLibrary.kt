@@ -178,7 +178,7 @@ interface MpvLibrary : Library {
 
         private fun loadOrGetInstance(): MpvLibrary? {
             cachedInstance?.let { return it }
-            synchronized(loadLock) {
+            val result = synchronized(loadLock) {
                 cachedInstance?.let { return it }
 
                 val candidateDirs = candidateSearchDirs()
@@ -246,8 +246,14 @@ interface MpvLibrary : Library {
                 } else {
                     cachedInstance = loaded
                 }
-                return loaded
+                loaded
             }
+            if (result != null) {
+                runCatching {
+                    com.lagradost.cloudstream3.desktop.platform.player.DesktopPlayerNativeHost.current.onBeforeMpvInit()
+                }
+            }
+            return result
         }
 
         val instanceOrNull: MpvLibrary?

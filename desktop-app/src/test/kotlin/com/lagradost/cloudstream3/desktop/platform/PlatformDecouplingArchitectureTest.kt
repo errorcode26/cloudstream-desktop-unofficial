@@ -29,7 +29,7 @@ class PlatformDecouplingArchitectureTest {
         val onWindows = PlatformPaths.currentOS == PlatformPaths.OS.WINDOWS
         val hasPlatformBackend = onWindows || PlatformPaths.currentOS == PlatformPaths.OS.LINUX
         assertEquals(hasPlatformBackend, PlatformBackendRegistry.activeProvider != null)
-        assertEquals(onWindows, DesktopPlatformWindow.backend.supportsOverlayShield)
+        assertEquals(hasPlatformBackend, DesktopPlatformWindow.backend.supportsOverlayShield)
         assertEquals(hasPlatformBackend, DesktopSandboxBackends.default.isSupported)
         assertEquals(onWindows, DesktopBrowserBackends.browser.isSupported)
     }

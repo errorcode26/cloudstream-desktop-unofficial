@@ -124,16 +124,55 @@ class NativePlayerAndBridgeSmokeTest {
             NativePlayerBridge.loadUrl("data:text/html;charset=utf-8,<html><body style='background:transparent'><div style='width:32px;height:32px;background:#ffffff'></div></body></html>")
             NativePlayerBridge.setZoomFactor(1.5)
             NativePlayerBridge.resizeWebView(2560, 1440)
+            NativePlayerBridge.resizeWebView(480, 270)
             NativePlayerBridge.executeScript(
                 "window.chrome && window.chrome.webview && (" +
                     "window.chrome.webview.postMessage(JSON.stringify({type:'overlay_active',value:'false'}))," +
                     "window.chrome.webview.postMessage(JSON.stringify({type:'overlay_active',value:'true'}))," +
+                    "window.chrome.webview.postMessage(JSON.stringify({type:'presentation_painted'}))," +
                     "window.chrome.webview.postMessage(JSON.stringify({type:'ui_ready'}))" +
                     ");",
             )
             assertTrue(readyLatch.await(5, TimeUnit.SECONDS), "Timed out waiting for WebKitGTK shim ui_ready message")
             assertNull(rendererFailure.get(), "WebKitGTK renderer failed unexpectedly: ${rendererFailure.get()}")
             assertFalse(leakedOverlayActive.get(), "overlay_active hint must be consumed natively on Linux")
+
+            if (com.lagradost.cloudstream3.desktop.platform.DesktopPlatformWindow.backend.supportsOverlayShield) {
+                val darkArtwork = java.awt.image.BufferedImage(320, 180, java.awt.image.BufferedImage.TYPE_INT_RGB).apply {
+                    val g = createGraphics()
+                    g.color = java.awt.Color(16, 18, 24)
+                    g.fillRect(0, 0, width, height)
+                    g.dispose()
+                }
+                lateinit var shield: java.awt.Window
+                javax.swing.SwingUtilities.invokeAndWait {
+                    shield = com.lagradost.cloudstream3.desktop.platform.DesktopPlatformWindow.backend
+                        .showOverlayShield(frame, darkArtwork)
+                        ?: error("Expected non-null Linux X11 overlay shield on live frame")
+                }
+                javax.swing.SwingUtilities.invokeAndWait { shield.dispose() }
+            }
+
+            val roundTripLatch = CountDownLatch(1)
+            val roundTripValue = java.util.concurrent.atomic.AtomicReference<String?>(null)
+            NativePlayerBridge.setEventListener(object : NativePlayerBridge.NativePlayerEventListener {
+                override fun onPlayerEvent(type: String, value: String) {
+                    if (type == "message" && value.contains("clientLog")) {
+                        roundTripValue.set(value)
+                        roundTripLatch.countDown()
+                    }
+                }
+            })
+            NativePlayerBridge.executeScript(
+                "window.chrome.webview.addEventListener('message', function(e){" +
+                    "if(e && e.data && e.data.type === 'bridge_ping'){" +
+                    "window.chrome.webview.postMessage(JSON.stringify({type:'clientLog',message:e.data.msg}));" +
+                    "}" +
+                    "});",
+            )
+            NativePlayerBridge.postMessage("{\"type\":\"bridge_ping\",\"msg\":\"ok\u2028\u2029\"}")
+            assertTrue(roundTripLatch.await(3, TimeUnit.SECONDS), "Timed out waiting for direct JSON postMessage roundtrip")
+            assertTrue(roundTripValue.get()?.contains("ok\u2028\u2029") == true)
 
             if (MpvLibrary.isAvailable) {
                 val prevDataDir = System.getProperty("cloudstream.data.dir")

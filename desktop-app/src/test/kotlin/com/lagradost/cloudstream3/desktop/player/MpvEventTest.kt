@@ -26,7 +26,9 @@ class MpvEventTest {
             }
         }
 
-        val mpv = MpvLibrary.INSTANCE.mpv_create()
+        val lib = MpvLibrary.INSTANCE
+        com.lagradost.cloudstream3.desktop.platform.player.DesktopPlayerNativeHost.current.onBeforeMpvInit()
+        val mpv = lib.mpv_create()
         if (mpv == null) {
             throw RuntimeException("mpv_create failed! Returning null.")
         }

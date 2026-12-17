@@ -152,7 +152,6 @@ compose.desktop {
                 "-XX:MinHeapFreeRatio=20",
                 "-XX:MaxHeapFreeRatio=40",
                 "-XX:CICompilerCount=2",
-                "-Djava.security.manager=allow",
                 "-Djava.net.preferIPv6Addresses=true",
                 "-Djava.library.path=\$APPDIR/resources/jni",
                 "-Djna.library.path=\$APPDIR/resources/mpv${File.pathSeparator}\$APPDIR/resources/jni",

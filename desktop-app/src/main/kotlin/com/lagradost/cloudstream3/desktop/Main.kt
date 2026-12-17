@@ -155,6 +155,9 @@ fun main(args: Array<String> = emptyArray()) {
         }
     }
 
+    // Enforce a single running instance per data directory before touching logs, storage, or native bridges.
+    com.lagradost.cloudstream3.desktop.init.SingleInstanceGuard.acquireOrExit(PlatformPaths.appDataDir)
+
     // Archive previous session logs BEFORE Logback initializes and opens app.log for the new run.
     com.lagradost.cloudstream3.desktop.init.CrashRecoveryManager.checkPreviousSession()
     DesktopPlayerNativeHost.current.initPlatformEarly()

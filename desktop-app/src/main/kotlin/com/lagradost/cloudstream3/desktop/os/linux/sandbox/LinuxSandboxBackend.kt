@@ -222,6 +222,8 @@ internal object LinuxSandboxBackend : SandboxedWorkerBackend {
             "/etc/ssl",
             "/etc/ca-certificates",
             "/etc/pki",
+            "/etc/crypto-policies",
+            "/etc/java",
             "/etc/ld.so.cache",
             "/etc/resolv.conf",
             "/etc/hosts",
@@ -245,14 +247,24 @@ internal object LinuxSandboxBackend : SandboxedWorkerBackend {
             "/dev/urandom",
             "/dev/random",
         )
+        val grantedRo = HashSet<String>()
+        fun addRoIfExists(path: String) {
+            if (File(path).exists() && grantedRo.add(path)) {
+                command += listOf("--ro", path)
+            }
+        }
         for (path in rxPaths) {
             if (File(path).exists()) {
                 command += listOf("--rx", path)
             }
         }
         for (path in roPaths) {
-            if (File(path).exists()) {
-                command += listOf("--ro", path)
+            addRoIfExists(path)
+        }
+        // Distros such as Fedora/Debian often symlink $JAVA_HOME/conf and lib/security into /etc/.
+        for (sub in listOf("conf", "lib/security")) {
+            runCatching { File(javaHome, sub).canonicalFile }.getOrNull()?.let { target ->
+                addRoIfExists(target.absolutePath)
             }
         }
         for (path in rwPaths) {

@@ -691,6 +691,13 @@ class EmbeddedPlayerViewModel(
         com.lagradost.cloudstream3.desktop.platform.player.DesktopPlayerNativeHost.current.overlayBridgeError?.let {
             parts += "overlayBridge=$it"
         }
+        val missingDeps = com.lagradost.cloudstream3.desktop.platform.player.DesktopPlayerNativeHost.current
+            .inspectRuntimeDiagnostics()
+            .dependencies
+            .filterNot { it.isAvailable }
+        if (missingDeps.isNotEmpty()) {
+            parts += "missingDeps=" + missingDeps.joinToString("; ") { "${it.name}: ${it.detail}" }
+        }
         return parts.joinToString(" | ")
     }
 

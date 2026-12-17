@@ -61,7 +61,9 @@ object PlayerErrorDiagnostics {
             r.contains("dxgi") ||
             r.contains("encrypted") ||
             r.contains("corrupt stream") ||
-            r.contains("unsupported or unreadable stream format")
+            r.contains("unsupported or unreadable stream format") ||
+            r.contains("unsupported video codec") ||
+            r.contains("decoder unavailable")
     }
 
     fun sanitizePlaybackErrorReason(reason: String): String {
@@ -74,6 +76,8 @@ object PlayerErrorDiagnostics {
                 reason.contains("libplayer_bridge", ignoreCase = true) ||
                 reason.contains("webkitgtk", ignoreCase = true) ||
                 reason.contains("gtk_init", ignoreCase = true) -> "Player Overlay Bridge Failed"
+            reason.contains("openh264", ignoreCase = true) || reason.contains("'h264'", ignoreCase = true) -> "H.264 Codec Missing"
+            reason.contains("unsupported video codec", ignoreCase = true) -> "Unsupported Video Codec"
             reason.contains("403", ignoreCase = true) -> "403 Forbidden"
             reason.contains("404", ignoreCase = true) -> "404 Not Found"
             reason.contains("timed out", ignoreCase = true) || reason.contains("timeout", ignoreCase = true) -> "Connection Timed Out"

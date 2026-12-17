@@ -754,24 +754,56 @@ internal fun ComposeNativeWebPlayer(
         },
         videoRenderer = { videoCanvas, _ ->
             DisposableEffect(videoCanvas) {
+                val syncLayout = {
+                    webViewSession.ifCurrent { NativePlayerBridge.resizeWebViewForComponent(videoCanvas) }
+                }
                 val componentListener = object : ComponentAdapter() {
                     override fun componentResized(e: ComponentEvent) {
-                        webViewSession.ifCurrent { NativePlayerBridge.resizeWebViewForComponent(e.component) }
+                        syncLayout()
                     }
 
                     override fun componentMoved(e: ComponentEvent) {
-                        webViewSession.ifCurrent { NativePlayerBridge.resizeWebViewForComponent(e.component) }
+                        syncLayout()
+                    }
+
+                    override fun componentShown(e: ComponentEvent) {
+                        syncLayout()
                     }
                 }
                 val propertyListener = java.beans.PropertyChangeListener { evt ->
                     if (evt.propertyName == "graphicsConfiguration") {
-                        webViewSession.ifCurrent { NativePlayerBridge.resizeWebViewForComponent(videoCanvas) }
+                        syncLayout()
+                    }
+                }
+                var attachedAncestor: java.awt.Window? = null
+                val ancestorWindowStateListener = java.awt.event.WindowStateListener { syncLayout() }
+                val attachAncestor = {
+                    val next = javax.swing.SwingUtilities.getWindowAncestor(videoCanvas)
+                    if (next !== attachedAncestor) {
+                        attachedAncestor?.removeComponentListener(componentListener)
+                        attachedAncestor?.removeWindowStateListener(ancestorWindowStateListener)
+                        attachedAncestor = next
+                        next?.addComponentListener(componentListener)
+                        next?.addWindowStateListener(ancestorWindowStateListener)
+                    }
+                }
+                val hierarchyListener = java.awt.event.HierarchyListener { evt ->
+                    if ((evt.changeFlags and java.awt.event.HierarchyEvent.PARENT_CHANGED.toLong()) != 0L ||
+                        (evt.changeFlags and java.awt.event.HierarchyEvent.SHOWING_CHANGED.toLong()) != 0L
+                    ) {
+                        attachAncestor()
+                        syncLayout()
                     }
                 }
                 videoCanvas.addComponentListener(componentListener)
                 videoCanvas.addPropertyChangeListener("graphicsConfiguration", propertyListener)
-                webViewSession.ifCurrent { NativePlayerBridge.resizeWebViewForComponent(videoCanvas) }
+                videoCanvas.addHierarchyListener(hierarchyListener)
+                attachAncestor()
+                syncLayout()
                 onDispose {
+                    attachedAncestor?.removeComponentListener(componentListener)
+                    attachedAncestor?.removeWindowStateListener(ancestorWindowStateListener)
+                    videoCanvas.removeHierarchyListener(hierarchyListener)
                     videoCanvas.removeComponentListener(componentListener)
                     videoCanvas.removePropertyChangeListener("graphicsConfiguration", propertyListener)
 

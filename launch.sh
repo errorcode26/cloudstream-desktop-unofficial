@@ -18,8 +18,8 @@ Linux Build & Runtime Requirements:
       pkg-config gcc g++ dpkg-dev fakeroot binutils
 
   Fedora / RHEL:
-    sudo dnf install java-21-openjdk-devel gcc gcc-c++ pkgconf-pkg-config \
-      mpv-libs mpv-libs-devel gtk3-devel webkit2gtk4.1-devel \
+    sudo dnf install --allowerasing java-25-openjdk-devel gcc gcc-c++ pkgconf-pkg-config \
+      mpv-libs mpv-devel openh264 gtk3-devel webkit2gtk4.1-devel \
       libX11-devel libXext-devel libXcomposite-devel xorg-x11-server-Xvfb \
       rpm-build binutils fakeroot
 
@@ -221,7 +221,10 @@ run_gradle() {
 pause_if_interactive() {
     if [ "$INTERACTIVE" -eq 1 ] && [ -t 0 ]; then
         echo ""
-        read -r -p "Press Enter to continue..." _
+        if ! read -r -p "Press Enter to continue..." _; then
+            echo ""
+            exit 0
+        fi
     fi
 }
 
@@ -333,18 +336,33 @@ cmd_setup() {
         fi
         "${elev[@]}" apt-get update && "${elev[@]}" apt-get install -y --no-install-recommends "${pkgs[@]}" || return 1
     elif command -v dnf >/dev/null 2>&1; then
+        local mpv_dev_pkg="mpv-devel"
+        if ! dnf list --available mpv-devel >/dev/null 2>&1 && dnf list --available mpv-libs-devel >/dev/null 2>&1; then
+            mpv_dev_pkg="mpv-libs-devel"
+        fi
         local pkgs=(
-            gcc gcc-c++ pkgconf-pkg-config mpv-libs mpv-libs-devel
+            gcc gcc-c++ pkgconf-pkg-config mpv-libs "$mpv_dev_pkg"
             gtk3-devel webkit2gtk4.1-devel libX11-devel libXext-devel libXcomposite-devel
             xorg-x11-server-Xvfb rpm-build binutils fakeroot
         )
-        [ "$need_jdk" -eq 1 ] && pkgs+=(java-21-openjdk-devel)
+        if dnf list --available openh264 >/dev/null 2>&1; then
+            pkgs+=(openh264)
+        fi
+        if [ "$need_jdk" -eq 1 ]; then
+            if dnf list --available java-21-openjdk-devel >/dev/null 2>&1; then
+                pkgs+=(java-21-openjdk-devel)
+            elif dnf list --available java-25-openjdk-devel >/dev/null 2>&1; then
+                pkgs+=(java-25-openjdk-devel)
+            else
+                pkgs+=(java-latest-openjdk-devel)
+            fi
+        fi
         echo "[INFO] Detected dnf. Packages: ${pkgs[*]}"
         if [ "$auto_yes" -eq 0 ] && [ -t 0 ]; then
             read -r -p "Install Linux build/runtime dependencies via dnf? [Y/n]: " ans
             if [[ "${ans:-Y}" =~ ^[Nn]$ ]]; then return 1; fi
         fi
-        "${elev[@]}" dnf install -y "${pkgs[@]}" || return 1
+        "${elev[@]}" dnf install -y --allowerasing "${pkgs[@]}" || return 1
     elif command -v pacman >/dev/null 2>&1; then
         local pkgs=(
             base-devel pkgconf mpv gtk3 webkit2gtk-4.1
@@ -381,8 +399,12 @@ cmd_safemode() {
 }
 
 show_menu() {
+    if [ ! -t 0 ]; then
+        echo "[ERROR] Interactive menu requires a TTY. Pass an explicit command: $0 [start|dev|build|test|smoke|deps]" >&2
+        exit 1
+    fi
     INTERACTIVE=1
-    while true; do
+    while [ -t 0 ]; do
         echo "==================================================="
         echo "       CloudStream Desktop Linux Launcher"
         echo "==================================================="
@@ -401,7 +423,10 @@ show_menu() {
         echo ""
         echo "  [Q] Exit"
         echo "==================================================="
-        read -r -p "Select option [0-10] (Default is 1): " choice
+        if ! read -r -p "Select option [0-10] (Default is 1): " choice; then
+            echo ""
+            exit 0
+        fi
         case "${choice:-1}" in
             0) cmd_setup; pause_if_interactive ;;
             1) cmd_start; pause_if_interactive ;;
