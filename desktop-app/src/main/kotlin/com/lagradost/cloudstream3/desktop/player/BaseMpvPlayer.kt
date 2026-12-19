@@ -636,26 +636,29 @@ fun BaseMpvPlayer(
                 })
 
                 canvas.addMouseListener(object : MouseAdapter() {
+                    private val isLinuxHost = com.lagradost.common.platform.PlatformPaths.currentOS ==
+                        com.lagradost.common.platform.PlatformPaths.OS.LINUX
+
+                    private fun sideSeekDirection(button: Int): Int = when (button) {
+                        4 -> -1
+                        5 -> 1
+                        6 -> if (isLinuxHost) -1 else 0
+                        7 -> if (isLinuxHost) 1 else 0
+                        else -> 0
+                    }
+
                     override fun mousePressed(e: MouseEvent) {
-                        val seekSecs = PlayerConfig.getSeekDurationSeconds()
-                        if (e.button == 4) {
+                        val sideDir = sideSeekDirection(e.button)
+                        if (sideDir != 0) {
+                            val seekSecs = PlayerConfig.getSeekDurationSeconds()
                             if (playerState?.isSeekable?.value == false) {
                                 playerState.showToast("Stream does not support seeking")
                                 return
                             }
-                            engine.executeCommand("seek -$seekSecs")
+                            engine.executeCommand(if (sideDir < 0) "seek -$seekSecs" else "seek $seekSecs")
+                            val feedbackDir = if (sideDir < 0) "left" else "right"
                             dispatchWindowAction {
-                                NativePlayerBridge.executeScript("if (window.triggerSeekFeedback) window.triggerSeekFeedback('left');")
-                            }
-                            return
-                        } else if (e.button == 5) {
-                            if (playerState?.isSeekable?.value == false) {
-                                playerState.showToast("Stream does not support seeking")
-                                return
-                            }
-                            engine.executeCommand("seek $seekSecs")
-                            dispatchWindowAction {
-                                NativePlayerBridge.executeScript("if (window.triggerSeekFeedback) window.triggerSeekFeedback('right');")
+                                NativePlayerBridge.executeScript("if (window.triggerSeekFeedback) window.triggerSeekFeedback('$feedbackDir');")
                             }
                             return
                         }
@@ -669,7 +672,7 @@ fun BaseMpvPlayer(
                         engine.executeCommand("keydown $btn")
                     }
                     override fun mouseReleased(e: MouseEvent) {
-                        if (e.button == 4 || e.button == 5) return
+                        if (sideSeekDirection(e.button) != 0) return
                         val btn = when (e.button) {
                             MouseEvent.BUTTON1 -> "MBTN_LEFT"
                             MouseEvent.BUTTON2 -> "MBTN_MID"

@@ -26,6 +26,7 @@ class DesktopTrickplayEngine(private val scope: CoroutineScope) {
     private var eventJob: Job? = null
     private val isRunning = AtomicBoolean(false)
     private val isFileLoaded = AtomicBoolean(false)
+    private val previewFailed = AtomicBoolean(false)
     private val seekSignal = Channel<Unit>(Channel.CONFLATED)
     private val engineLock = Mutex()
     private val lruCache = object : LinkedHashMap<Long, String>(64, 0.75f, true) {
@@ -37,6 +38,7 @@ class DesktopTrickplayEngine(private val scope: CoroutineScope) {
     fun start(url: String, headers: Map<String, String>? = null) {
         if (url.isBlank()) return
         stop()
+        previewFailed.set(false)
 
         val lib = MpvLibrary.instanceOrNull
         if (lib == null) {
@@ -118,6 +120,11 @@ class DesktopTrickplayEngine(private val scope: CoroutineScope) {
                             val endFilePtr = event.data
                             val reason = if (endFilePtr != null) MpvLibrary.MpvEventEndFile(endFilePtr).reason else -1
                             AppLogger.w("DesktopTrickplayEngine", "Shadow MPV end file event (reason=$reason)")
+                            if (reason == 0 || reason == 4) {
+                                previewFailed.set(true)
+                                isFileLoaded.set(false)
+                                seekSignal.trySend(Unit)
+                            }
                         }
                     }
                 }
@@ -143,6 +150,8 @@ class DesktopTrickplayEngine(private val scope: CoroutineScope) {
         }
     }
 
+    fun isStarted(): Boolean = isRunning.get()
+
     suspend fun requestThumbnail(timeMs: Long): String? = withContext(Dispatchers.IO) {
         if (!isRunning.get()) return@withContext null
         val bucket = (timeMs / 2000L) * 2000L
@@ -151,8 +160,11 @@ class DesktopTrickplayEngine(private val scope: CoroutineScope) {
             lruCache[bucket]?.let { return@withContext it }
         }
 
-        engineLock.withLock {
-            if (!isRunning.get()) return@withContext null
+        // Pointer hover events can arrive much faster than a network seek. Drop
+        // intermediate requests instead of queuing obsolete CDN range requests.
+        if (previewFailed.get() || !engineLock.tryLock()) return@withContext null
+        try {
+            if (!isRunning.get() || previewFailed.get()) return@withContext null
 
             // Re-check cache under lock
             synchronized(lruCache) {
@@ -165,7 +177,7 @@ class DesktopTrickplayEngine(private val scope: CoroutineScope) {
             // Await file load if initial probe is still settling
             if (!isFileLoaded.get()) {
                 val waitStart = System.currentTimeMillis()
-                while (!isFileLoaded.get() && isRunning.get() && System.currentTimeMillis() - waitStart < 3500) {
+                while (!isFileLoaded.get() && isRunning.get() && !previewFailed.get() && System.currentTimeMillis() - waitStart < 3500) {
                     delay(50)
                 }
                 if (!isFileLoaded.get()) {
@@ -200,10 +212,11 @@ class DesktopTrickplayEngine(private val scope: CoroutineScope) {
                     return@withContext null
                 }
 
-                if (!isRunning.get()) return@withContext null
+                if (!isRunning.get() || previewFailed.get()) return@withContext null
 
                 val actualPosSec = MpvLibrary.getPropertyDouble(handle, "time-pos", -1.0)
                 if (actualPosSec >= 0.0 && kotlin.math.abs(actualPosSec - (bucket / 1000.0)) > 10.0) {
+                    if (MpvLibrary.getPropertyString(handle, "eof-reached") == "yes") previewFailed.set(true)
                     AppLogger.w("DesktopTrickplayEngine", "Shadow MPV position mismatch (${actualPosSec}s vs ${timeSec}s), skipping capture")
                     return@withContext null
                 }
@@ -240,6 +253,8 @@ class DesktopTrickplayEngine(private val scope: CoroutineScope) {
                 }
             }
             null
+        } finally {
+            engineLock.unlock()
         }
     }
 

@@ -142,6 +142,9 @@ class PlayerUiValidationTest {
 
         // Critical global exports used by Kotlin and C++
         assertTrue(js.contains("window.playerUpdate"), "player.js must export window.playerUpdate")
+        assertTrue(js.contains("window.__cs3MouseSideSeek"), "player.js must export window.__cs3MouseSideSeek")
+        assertTrue(js.contains("window.__syncCursorState"), "player.js must export window.__syncCursorState")
+        assertTrue(js.contains("'cursor_state'"), "player.js must post cursor_state updates to native Linux bridge")
 
         // Critical message types handled by player.js
         assertTrue(js.contains("'playback_ready'"), "player.js must accept playback readiness")

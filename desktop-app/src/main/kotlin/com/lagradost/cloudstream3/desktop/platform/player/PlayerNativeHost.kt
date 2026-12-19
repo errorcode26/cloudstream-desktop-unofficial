@@ -30,6 +30,9 @@ interface PlayerNativeHost {
 
     fun loadNativeLibraries()
     fun initPlatformEarly() = Unit
+    fun warmupOverlay() = Unit
+    fun shutdownOverlayWarmup() = Unit
+    fun onMpvCommandReply(replyUserdata: Long) = Unit
     fun onBeforeMpvInit() = Unit
     fun onAfterMpvInit() = Unit
     fun onMpvDestroyed() = Unit

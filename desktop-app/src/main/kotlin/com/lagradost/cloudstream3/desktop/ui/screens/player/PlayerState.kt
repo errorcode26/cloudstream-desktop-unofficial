@@ -179,8 +179,8 @@ class PlayerState {
     private var engine: DesktopMpvEngine? = null
     val attachedEngine: DesktopMpvEngine? get() = engine
 
-    internal var lastSeekTime = 0L
-    internal var targetSeekMs = -1L
+    @Volatile internal var lastSeekTime = 0L
+    @Volatile internal var targetSeekMs = -1L
 
     fun isSeekingInProgress(): Boolean {
         val now = System.currentTimeMillis()
@@ -270,13 +270,13 @@ class PlayerState {
         com.lagradost.player.impl.proxy.LocalStreamProxyState.reset()
     }
 
-    /** Forces exact end-of-file coordinates past any pending seek lock before completion evaluation. */
+    /** Restores verified playback coordinates before completion or failed-seek recovery. */
     fun syncFinalPositionAtEof(posMs: Long, durMs: Long) {
         targetSeekMs = -1L
         if (durMs > 0L) {
             _durationMs.value = durMs
         }
-        if (posMs > 0L) {
+        if (posMs >= 0L) {
             val effectiveDur = _durationMs.value
             val clampedPos = if (effectiveDur > 0L) minOf(posMs, effectiveDur) else posMs
             _positionMs.value = clampedPos
@@ -303,16 +303,15 @@ class PlayerState {
             showToast("Stream does not support seeking")
             return
         }
-        lastSeekTime = System.currentTimeMillis()
-        targetSeekMs = positionMs
-        val currentIntervals = _skipIntervals.value
-        currentIntervals.forEach { inv ->
-            if (positionMs >= inv.startMs && positionMs < inv.endMs) {
-                processedAutoSkipIntervals.add("${inv.startMs}_${inv.endMs}_${inv.type}")
-            }
-        }
-        engine?.seekTo(positionMs)
-        this._positionMs.value = positionMs
+        val target = clampSeekPosition(positionMs)
+        notifySeekTo(target)
+        engine?.seekTo(target)
+    }
+
+    private fun clampSeekPosition(positionMs: Long): Long {
+        val nonNegative = positionMs.coerceAtLeast(0L)
+        val duration = _durationMs.value
+        return if (duration > 0 && !_isLiveStream.value) minOf(nonNegative, duration) else nonNegative
     }
 
     /**
@@ -320,14 +319,15 @@ class PlayerState {
      */
     fun notifySeekTo(positionMs: Long) {
         lastSeekTime = System.currentTimeMillis()
-        targetSeekMs = positionMs
+        val target = clampSeekPosition(positionMs)
+        targetSeekMs = target
         val currentIntervals = _skipIntervals.value
         currentIntervals.forEach { inv ->
-            if (positionMs >= inv.startMs && positionMs < inv.endMs) {
+            if (target >= inv.startMs && target < inv.endMs) {
                 processedAutoSkipIntervals.add("${inv.startMs}_${inv.endMs}_${inv.type}")
             }
         }
-        this._positionMs.value = positionMs
+        this._positionMs.value = target
     }
 
     fun seekBy(offsetMs: Long) {
@@ -335,19 +335,15 @@ class PlayerState {
             showToast("Stream does not support seeking")
             return
         }
-        lastSeekTime = System.currentTimeMillis()
-        targetSeekMs = this.positionMs.value + offsetMs
+        notifySeekBy(offsetMs)
         engine?.seekBy(offsetMs)
-        this._positionMs.value = targetSeekMs
     }
 
     /**
      * Updates internal tracking state when a relative seek was already executed by the native bridge fast-path.
      */
     fun notifySeekBy(offsetMs: Long) {
-        lastSeekTime = System.currentTimeMillis()
-        targetSeekMs = this.positionMs.value + offsetMs
-        this._positionMs.value = targetSeekMs
+        notifySeekTo(this.positionMs.value + offsetMs)
     }
 
     fun setVolume(volume: Float) {
@@ -380,6 +376,9 @@ class PlayerState {
             val elapsedSinceSeekMs = now - lastSeekTime
             val diffMs = kotlin.math.abs(posMs - targetSeekMs)
             val isNearEof = durMs > 0L && posMs >= durMs - 2000L
+            // A seek to the middle of a file must never be acknowledged by a
+            // synthetic EOF position. The engine verifies EOF separately.
+            if (isNearEof && targetSeekMs < durMs - 5000L) return
             val isKeyframeSettled = elapsedSinceSeekMs >= 400L && diffMs < 5000L
             if (diffMs < 2000L || isNearEof || isKeyframeSettled || elapsedSinceSeekMs >= 2500L) {
                 targetSeekMs = -1L

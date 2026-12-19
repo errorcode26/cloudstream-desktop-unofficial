@@ -59,17 +59,15 @@ std::atomic<bool> g_uiReady{false};
 std::atomic<bool> g_overlayDirty{true};
 std::atomic<bool> g_overlayActive{true};
 std::atomic<bool> g_overlayCleared{false};
-std::atomic<int> g_overlayFadeTicks{36};
+gint64 g_captureThroughUs = 0;  // GTK thread; keep sampling through CSS transitions.
 std::atomic<int> g_snapStill{0};
 std::atomic<int> g_snapSkip{0};
 std::atomic<bool> g_snapshotInFlight{false};
-std::atomic<int> g_snapWaitTicks{0};
-std::atomic<uint64_t> g_lastOverlayUploadNs{0};
+gint64 g_snapshotStartedUs = 0;
 std::atomic<int> g_targetDisplayW{1280};
 std::atomic<int> g_targetDisplayH{720};
 std::atomic<bool> g_mpvSupportsOverlayScaling{true};
 std::atomic<bool> g_hasMpvActive{false};
-std::atomic<bool> g_overlayCmdActive{false};
 std::atomic<bool> g_useDirectCompositedOverlay{false};
 std::atomic<bool> g_overlayRevealedOnScreen{false};
 std::atomic<bool> g_presentationPainted{false};
@@ -85,11 +83,47 @@ std::deque<std::string> g_pendingJsCalls;
 
 GtkWidget* g_videoPlug = nullptr;
 GtkWidget* g_videoArea = nullptr;
+GdkWindow* g_snapshotInputWin = nullptr;
 GtkWidget* g_overlayWindow = nullptr;
 GtkWidget* g_overlayFixed = nullptr;
 WebKitWebView* g_webView = nullptr;
 WebKitUserContentManager* g_ucm = nullptr;
 gulong g_scriptMsgSignalId = 0;
+
+struct LinuxCursorCache {
+    GdkDisplay* display = nullptr;
+    GdkCursor* blank = nullptr;
+    GdkCursor* pointer = nullptr;
+    GdkCursor* text = nullptr;
+    GdkCursor* grab = nullptr;
+
+    void reset() {
+        if (blank) { g_object_unref(blank); blank = nullptr; }
+        if (pointer) { g_object_unref(pointer); pointer = nullptr; }
+        if (text) { g_object_unref(text); text = nullptr; }
+        if (grab) { g_object_unref(grab); grab = nullptr; }
+        display = nullptr;
+    }
+
+    GdkCursor* cursorFor(GdkDisplay* dpy, const std::string& kind) {
+        if (!dpy) return nullptr;
+        if (dpy != display) {
+            reset();
+            display = dpy;
+            blank = gdk_cursor_new_for_display(dpy, GDK_BLANK_CURSOR);
+            pointer = gdk_cursor_new_for_display(dpy, GDK_HAND2);
+            text = gdk_cursor_new_for_display(dpy, GDK_XTERM);
+            grab = gdk_cursor_new_for_display(dpy, GDK_FLEUR);
+        }
+        if (kind == "none") return blank;
+        if (kind == "pointer") return pointer;
+        if (kind == "text") return text;
+        if (kind == "grab") return grab;
+        return nullptr;
+    }
+};
+LinuxCursorCache g_cursorCache;
+std::string g_currentCursorKind = "default";
 
 Window g_hostXid = None;
 Window g_topLevelXid = None;
@@ -103,6 +137,10 @@ int g_lastOvPhysH = 0;
 int g_lastHostPhysW = 0;
 int g_lastHostPhysH = 0;
 bool g_lastHostVisibleOnScreen = false;
+int g_overlayFullscreenMonitor = -1;
+Window g_pipOwnerXid = None;
+Atom g_pipOriginalMotifType = None;
+std::vector<unsigned long> g_pipOriginalMotifHints;
 
 guint g_syncTimerId = 0;
 guint g_readyFallbackTimerId = 0;
@@ -294,19 +332,52 @@ bool g_pendingResetDiff = false;
 cairo_surface_t* g_pendingSurf = nullptr;
 uint64_t g_pendingSurfGen = 0;
 uint64_t g_pendingSnapSeq = 0;
-int g_pendingFadeTicks = 0;
+bool g_pendingFade = false;
 int g_pendingTargetDw = 0;
 int g_pendingTargetDh = 0;
 cairo_surface_t* g_uploadedSurf = nullptr;
+cairo_surface_t* g_uploadedSurfPrev = nullptr;
 
-inline void noteOverlayActivity(int fadeTicks = 36) {
+constexpr uint64_t kOverlayReplyTag = 0x6f766c79ULL; // 'ovly'
+std::atomic<uint64_t> g_overlaySeqIssued{0};
+std::atomic<uint64_t> g_overlaySeqDone{0};
+std::atomic<uint64_t> g_overlayAsyncIssuedNs{0};
+std::atomic<bool> g_overlayScalingProbed{false};
+
+GtkWidget* g_warmupWindow = nullptr;
+WebKitWebView* g_warmupView = nullptr;
+WebKitUserContentManager* g_warmupUcm = nullptr;
+bool g_warmupSnapshotMode = false;
+guint g_warmupIdleId = 0;
+
+inline uint64_t monotonicNowNs() {
+    return (uint64_t)std::chrono::duration_cast<std::chrono::nanoseconds>(
+               std::chrono::steady_clock::now().time_since_epoch())
+        .count();
+}
+
+inline bool isOverlayCommandBusy() {
+    return g_overlaySeqIssued.load() > g_overlaySeqDone.load();
+}
+
+inline void markOverlaySeqDone(uint64_t seq) {
+    uint64_t cur = g_overlaySeqDone.load();
+    while (cur < seq && !g_overlaySeqDone.compare_exchange_weak(cur, seq)) {}
+}
+
+gboolean onOverlayTick(GtkWidget*, GdkFrameClock*, gpointer);
+
+void noteOverlayActivity(int animationMs = 600) {
+    if (g_useDirectCompositedOverlay.load()) return;
     g_overlayActivitySeq.fetch_add(1);
     g_snapStill.store(0);
     g_snapSkip.store(0);
     g_overlayDirty.store(true);
-    if (fadeTicks > 0) {
-        int cur = g_overlayFadeTicks.load();
-        while (cur < fadeTicks && !g_overlayFadeTicks.compare_exchange_weak(cur, fadeTicks)) {}
+    if (animationMs > 0) {
+        g_captureThroughUs = std::max(g_captureThroughUs, g_get_monotonic_time() + animationMs * 1000);
+    }
+    if (!g_overlayTickId && g_videoPlug && g_webviewReady.load()) {
+        g_overlayTickId = gtk_widget_add_tick_callback(g_videoPlug, onOverlayTick, nullptr, nullptr);
     }
 }
 
@@ -446,7 +517,6 @@ int querySurfaceScaleFactor(GtkWidget* widget) {
 }
 
 void triggerOverlaySnapshotIfNeeded(bool force);
-void noteOverlayActivity(int fadeTicks);
 
 void applyDarkX11Background(Display* dpy, Window w, unsigned long pixel) {
     if (!dpy || w == None) return;
@@ -522,7 +592,7 @@ void enableWebKitSmoothSettings(WebKitSettings* settings, bool forceSoftwareGl) 
     if (void* cap60 = findFeature(features, "PreferPageRenderingUpdatesNear60FPS")) {
         setFeatureEnabled(settings, cap60, FALSE);
     }
-    if (!forceSoftwareGl) {
+    if (!forceSoftwareGl && !g_getenv("WEBKIT_DISABLE_COMPOSITING_MODE")) {
         if (void* forceComp = findFeature(features, "ForceCompositingMode")) {
             setFeatureEnabled(settings, forceComp, TRUE);
         }
@@ -557,6 +627,24 @@ void setOverlayInteractiveAndVisible(Display* dpy, Window ovXid, bool visible) {
         gtk_widget_set_opacity(g_overlayWindow, 0.0);
         XShapeCombineRectangles(dpy, ovXid, ShapeInput, 0, 0, nullptr, 0, ShapeSet, Unsorted);
     }
+}
+
+bool isWindowFullscreen(Display* dpy, Window xid) {
+    Atom actualType = None;
+    int actualFormat = 0;
+    unsigned long count = 0, bytesAfter = 0;
+    unsigned char* data = nullptr;
+    const Atom wmState = XInternAtom(dpy, "_NET_WM_STATE", False);
+    const Atom fullscreen = XInternAtom(dpy, "_NET_WM_STATE_FULLSCREEN", False);
+    bool found = false;
+    if (XGetWindowProperty(dpy, xid, wmState, 0, 64, False, XA_ATOM,
+                           &actualType, &actualFormat, &count, &bytesAfter, &data) == Success &&
+        actualType == XA_ATOM && actualFormat == 32 && data) {
+        const auto* states = reinterpret_cast<const Atom*>(data);
+        found = std::find(states, states + count, fullscreen) != states + count;
+    }
+    if (data) XFree(data);
+    return found;
 }
 
 void syncCompositedHostGeometry(Display* dpy) {
@@ -626,21 +714,43 @@ void syncCompositedHostGeometry(Display* dpy) {
         GdkWindow* ow = gtk_widget_get_window(g_overlayWindow);
         Window ovXid = ow ? GDK_WINDOW_XID(ow) : None;
         if (ovXid != None) {
+            // KWin constrains managed windows to the panel's work area.
+            // Fullscreen video already covers the monitor, so the transparent
+            // transient must enter fullscreen in its own right as well.
+            const bool hostFullscreen = hostOnScreen && haveTop && relX == 0 && relY == 0 &&
+                physW == topWa.width && physH == topWa.height && isWindowFullscreen(dpy, g_topLevelXid);
+            GdkScreen* overlayScreen = gtk_widget_get_screen(g_overlayWindow);
+            G_GNUC_BEGIN_IGNORE_DEPRECATIONS
+            const int fullscreenMonitor = hostFullscreen ? gdk_screen_get_monitor_at_point(
+                overlayScreen, screenX / gtkScale + areaLogicalW / 2, screenY / gtkScale + areaLogicalH / 2) : -1;
+            G_GNUC_END_IGNORE_DEPRECATIONS
+            if (fullscreenMonitor != g_overlayFullscreenMonitor) {
+                g_overlayFullscreenMonitor = fullscreenMonitor;
+                g_lastOvPhysW = 0;
+                g_lastOvPhysH = 0;
+                if (fullscreenMonitor >= 0) {
+                    gtk_window_fullscreen_on_monitor(GTK_WINDOW(g_overlayWindow), overlayScreen, fullscreenMonitor);
+                } else {
+                    gtk_window_unfullscreen(GTK_WINDOW(g_overlayWindow));
+                }
+            }
+            const bool overlayFullscreen = hostFullscreen ||
+                (gdk_window_get_state(ow) & GDK_WINDOW_STATE_FULLSCREEN);
             if (g_webView) {
                 const double targetWebZoom = std::clamp(g_pendingZoom, 0.25, 3.0);
                 if (hostSizeChanged) {
                     GtkAllocation webAlloc = {0, 0, areaLogicalW, areaLogicalH};
                     gtk_widget_size_allocate(GTK_WIDGET(g_webView), &webAlloc);
-                    gtk_window_resize(GTK_WINDOW(g_overlayWindow), areaLogicalW, areaLogicalH);
                 }
                 webkit_web_view_set_zoom_level(g_webView, targetWebZoom);
             }
-            if (hostOnScreen && (screenX != g_lastOvScreenX || screenY != g_lastOvScreenY ||
+            if (!overlayFullscreen && hostOnScreen && (screenX != g_lastOvScreenX || screenY != g_lastOvScreenY ||
                                  physW != g_lastOvPhysW || physH != g_lastOvPhysH)) {
                 g_lastOvScreenX = screenX;
                 g_lastOvScreenY = screenY;
                 g_lastOvPhysW = physW;
                 g_lastOvPhysH = physH;
+                gtk_window_resize(GTK_WINDOW(g_overlayWindow), areaLogicalW, areaLogicalH);
                 XMoveResizeWindow(dpy, ovXid, screenX, screenY, (unsigned int)physW, (unsigned int)physH);
             }
             const bool readyToReveal = hostOnScreen &&
@@ -665,7 +775,9 @@ GdkFilterReturn onX11WindowEvent(GdkXEvent* xev, GdkEvent*, gpointer) {
     if (evWin == None || (evWin != g_topLevelXid && evWin != g_hostXid)) {
         return GDK_FILTER_CONTINUE;
     }
-    if (ev->type == ConfigureNotify || ev->type == MapNotify || ev->type == UnmapNotify) {
+    if (ev->type == ConfigureNotify || ev->type == MapNotify || ev->type == UnmapNotify ||
+        (ev->type == PropertyNotify && evWin == g_topLevelXid &&
+         ev->xproperty.atom == XInternAtom(ev->xany.display, "_NET_WM_STATE", False))) {
         syncCompositedHostGeometry(ev->xany.display);
     }
     return GDK_FILTER_CONTINUE;
@@ -712,9 +824,6 @@ void applyOverlayLayoutAndScaleLocked() {
             GtkAllocation alloc = {0, 0, areaLogicalW, areaLogicalH};
             gtk_widget_size_allocate(GTK_WIDGET(g_webView), &alloc);
             webkit_web_view_set_zoom_level(g_webView, targetWebZoom);
-        }
-        if (g_overlayWindow) {
-            gtk_window_resize(GTK_WINDOW(g_overlayWindow), areaLogicalW, areaLogicalH);
         }
         if (dpy) {
             syncCompositedHostGeometry(dpy);
@@ -783,6 +892,43 @@ void applyOverlayLayoutAndScaleLocked() {
     }
 }
 
+void overlayBarrierLocked(mpv_handle* handle) {
+    if (!isOverlayCommandBusy()) return;
+    if (handle && ensureMpvSymbolsLocked()) {
+        const char* noop[] = {"ignore", nullptr};
+        g_mpv_command(handle, noop);
+    }
+    markOverlaySeqDone(g_overlaySeqIssued.load());
+}
+
+bool computeUseDirectComposited(Display* dpy, GdkScreen* screen, GdkVisual* rgbaVisual) {
+    if (!dpy || !screen || !rgbaVisual) return false;
+    const char* requestedMode = g_getenv("CS3_LINUX_OVERLAY_MODE");
+    const bool forceSnapshotMode = requestedMode && g_ascii_strcasecmp(requestedMode, "snapshot") == 0;
+    if (forceSnapshotMode || !gdk_screen_is_composited(screen)) return false;
+    if (requestedMode && g_ascii_strcasecmp(requestedMode, "direct") == 0) return true;
+    // A managed WebKit toplevel and the embedded mpv window are separate surfaces
+    // on XWayland. Present the HTML in mpv's own frame so their stacking is atomic.
+    int opcode, eventBase, errorBase;
+    const bool isXWayland = XQueryExtension(dpy, "XWAYLAND", &opcode, &eventBase, &errorBase);
+    return !isXWayland;
+}
+
+bool prepareWebKitCompositingEnv(bool direct) {
+    // The offscreen capture path needs readable pixels. Let WebKit negotiate
+    // its native buffers with the compositor when displaying a separate view.
+    if (!direct) g_setenv("WEBKIT_DISABLE_DMABUF_RENDERER", "1", FALSE);
+    const char* swGlEnv = g_getenv("LIBGL_ALWAYS_SOFTWARE");
+    const bool forceSoftwareGl = swGlEnv && (
+        g_ascii_strcasecmp(swGlEnv, "1") == 0 ||
+        g_ascii_strcasecmp(swGlEnv, "true") == 0 ||
+        g_ascii_strcasecmp(swGlEnv, "yes") == 0);
+    if (forceSoftwareGl) {
+        g_setenv("WEBKIT_DISABLE_COMPOSITING_MODE", "1", FALSE);
+    }
+    return forceSoftwareGl;
+}
+
 void overlayUploadLoop() {
     cairo_surface_t* lastComparedSurf = nullptr;
     auto resetLastCompared = [&]() {
@@ -791,11 +937,22 @@ void overlayUploadLoop() {
             lastComparedSurf = nullptr;
         }
     };
+    auto releaseUploadedSurfacesLocked = [&](mpv_handle* handle) {
+        overlayBarrierLocked(handle);
+        if (g_uploadedSurfPrev) {
+            cairo_surface_destroy(g_uploadedSurfPrev);
+            g_uploadedSurfPrev = nullptr;
+        }
+        if (g_uploadedSurf) {
+            cairo_surface_destroy(g_uploadedSurf);
+            g_uploadedSurf = nullptr;
+        }
+    };
     while (true) {
         cairo_surface_t* surf = nullptr;
         uint64_t frameGen = 0;
         uint64_t snapSeq = 0;
-        int fadeTicks = 0;
+        bool fading = false;
         int targetDw = 0;
         int targetDh = 0;
         bool doUpload = false;
@@ -812,9 +969,9 @@ void overlayUploadLoop() {
                     cairo_surface_destroy(g_pendingSurf);
                     g_pendingSurf = nullptr;
                 }
-                if (g_uploadedSurf) {
-                    cairo_surface_destroy(g_uploadedSurf);
-                    g_uploadedSurf = nullptr;
+                {
+                    std::lock_guard<std::mutex> mpvLk(g_mpvMutex);
+                    releaseUploadedSurfacesLocked(g_mpvHandle);
                 }
                 resetLastCompared();
                 break;
@@ -836,7 +993,7 @@ void overlayUploadLoop() {
                 g_pendingSurf = nullptr;
                 frameGen = g_pendingSurfGen;
                 snapSeq = g_pendingSnapSeq;
-                fadeTicks = g_pendingFadeTicks;
+                fading = g_pendingFade;
                 targetDw = g_pendingTargetDw;
                 targetDh = g_pendingTargetDh;
                 g_hasPendingOverlay = false;
@@ -850,12 +1007,15 @@ void overlayUploadLoop() {
         if (doRemove) {
             {
                 std::lock_guard<std::mutex> mpvLk(g_mpvMutex);
+                overlayBarrierLocked(g_mpvHandle);
                 if (g_mpvHandle && ensureMpvSymbolsLocked()) {
-                    g_overlayCmdActive.store(true);
                     const char* rmArgs[] = {"overlay-remove", "0", nullptr};
                     g_mpv_command(g_mpvHandle, rmArgs);
-                    g_overlayCmdActive.store(false);
                 }
+            }
+            if (g_uploadedSurfPrev) {
+                cairo_surface_destroy(g_uploadedSurfPrev);
+                g_uploadedSurfPrev = nullptr;
             }
             if (g_uploadedSurf) {
                 cairo_surface_destroy(g_uploadedSurf);
@@ -881,19 +1041,17 @@ void overlayUploadLoop() {
                                  std::memcmp(prevData, data, totalBytes) == 0);
                 }
                 if (unchanged) {
-                    if (snapSeq == g_overlayActivitySeq.load() && fadeTicks <= 0) {
+                    if (snapSeq == g_overlayActivitySeq.load() && !fading) {
                         int still = g_snapStill.fetch_add(1) + 1;
-                        if (still >= 15) {
-                            g_snapSkip.store(std::min(4, (still - 12) / 3));
+                        if (still >= 3) {
+                            g_snapSkip.store(std::min(120, still * 4));
                         }
                     }
                     skipReleaseCheck = true;
                 } else {
                     g_snapStill.store(0);
                     g_snapSkip.store(0);
-                    const bool isFadeWindow = (fadeTicks > 0);
-                    const bool transparent = isSurfaceFullyTransparent(data, w, h, stride);
-                    if (!g_overlayActive.load() && transparent && !isFadeWindow) {
+                    if (!g_overlayActive.load() && !fading && isSurfaceFullyTransparent(data, w, h, stride)) {
                         {
                             std::lock_guard<std::mutex> fbLk(g_fallbackMutex);
                             if (g_fallbackSurf) {
@@ -906,12 +1064,15 @@ void overlayUploadLoop() {
                         if (!g_overlayCleared.exchange(true)) {
                             {
                                 std::lock_guard<std::mutex> mpvLk(g_mpvMutex);
+                                overlayBarrierLocked(g_mpvHandle);
                                 if (g_mpvHandle && ensureMpvSymbolsLocked()) {
-                                    g_overlayCmdActive.store(true);
                                     const char* rmArgs[] = {"overlay-remove", "0", nullptr};
                                     g_mpv_command(g_mpvHandle, rmArgs);
-                                    g_overlayCmdActive.store(false);
                                 }
+                            }
+                            if (g_uploadedSurfPrev) {
+                                cairo_surface_destroy(g_uploadedSurfPrev);
+                                g_uploadedSurfPrev = nullptr;
                             }
                             if (g_uploadedSurf) {
                                 cairo_surface_destroy(g_uploadedSurf);
@@ -930,43 +1091,81 @@ void overlayUploadLoop() {
                             g_fallbackGen = frameGen;
                         }
 
+                        if (isOverlayCommandBusy()) {
+                            if (monotonicNowNs() - g_overlayAsyncIssuedNs.load() < 250000000ULL) {
+                                // Previous async overlay-add is still queued in mpv; drop this intermediate
+                                // frame and preserve lastComparedSurf so the next tick captures the delta.
+                                cairo_surface_destroy(surf);
+                                continue;
+                            }
+                            std::lock_guard<std::mutex> mpvLk(g_mpvMutex);
+                            overlayBarrierLocked(g_mpvHandle);
+                        }
+
                         bool hasMpv = false;
                         {
                             std::lock_guard<std::mutex> mpvLk(g_mpvMutex);
                             if (g_mpvHandle && ensureMpvSymbolsLocked()) {
                                 hasMpv = true;
-                                g_overlayCmdActive.store(true);
                                 const int finalDw = (targetDw > 0) ? targetDw : w;
                                 const int finalDh = (targetDh > 0) ? targetDh : h;
-                                std::string addrStr = "&" + std::to_string((uintptr_t)data);
-                                std::string wStr = std::to_string(w);
-                                std::string hStr = std::to_string(h);
-                                std::string strideStr = std::to_string(stride);
+                                char addrBuf[32];
+                                char wBuf[16];
+                                char hBuf[16];
+                                char strideBuf[16];
+                                char dwBuf[16];
+                                char dhBuf[16];
+                                std::snprintf(addrBuf, sizeof(addrBuf), "&%llu", (unsigned long long)(uintptr_t)data);
+                                std::snprintf(wBuf, sizeof(wBuf), "%d", w);
+                                std::snprintf(hBuf, sizeof(hBuf), "%d", h);
+                                std::snprintf(strideBuf, sizeof(strideBuf), "%d", stride);
+                                std::snprintf(dwBuf, sizeof(dwBuf), "%d", finalDw);
+                                std::snprintf(dhBuf, sizeof(dhBuf), "%d", finalDh);
                                 const bool tryScaled = g_mpvSupportsOverlayScaling.load() && (finalDw != w || finalDh != h);
                                 int rc = -1;
                                 bool fellBackFromScaling = false;
-                                if (tryScaled) {
-                                    std::string dwStr = std::to_string(finalDw);
-                                    std::string dhStr = std::to_string(finalDh);
+                                if (tryScaled && !g_overlayScalingProbed.load()) {
+                                    // Probe 11-arg scaling synchronously once so libmpv < 0.39 falls back cleanly.
+                                    overlayBarrierLocked(g_mpvHandle);
                                     const char* addScaledArgs[] = {
-                                        "overlay-add", "0", "0", "0", addrStr.c_str(), "0", "bgra",
-                                        wStr.c_str(), hStr.c_str(), strideStr.c_str(), dwStr.c_str(), dhStr.c_str(), nullptr
+                                        "overlay-add", "0", "0", "0", addrBuf, "0", "bgra",
+                                        wBuf, hBuf, strideBuf, dwBuf, dhBuf, nullptr
                                     };
                                     rc = g_mpv_command(g_mpvHandle, addScaledArgs);
                                     if (rc == -4) {
-                                        // libmpv < 0.39 supports only 9 arguments on overlay-add; disable scaling and re-layout 1:1.
                                         g_mpvSupportsOverlayScaling.store(false);
+                                        g_overlayScalingProbed.store(true);
                                         fellBackFromScaling = true;
+                                        const char* addBaseArgs[] = {
+                                            "overlay-add", "0", "0", "0", addrBuf, "0", "bgra",
+                                            wBuf, hBuf, strideBuf, nullptr
+                                        };
+                                        rc = g_mpv_command(g_mpvHandle, addBaseArgs);
+                                    } else if (rc >= 0) {
+                                        g_overlayScalingProbed.store(true);
+                                    }
+                                } else {
+                                    const char* addScaledArgs[] = {
+                                        "overlay-add", "0", "0", "0", addrBuf, "0", "bgra",
+                                        wBuf, hBuf, strideBuf, dwBuf, dhBuf, nullptr
+                                    };
+                                    const char* addBaseArgs[] = {
+                                        "overlay-add", "0", "0", "0", addrBuf, "0", "bgra",
+                                        wBuf, hBuf, strideBuf, nullptr
+                                    };
+                                    const char** chosenArgs = tryScaled ? addScaledArgs : addBaseArgs;
+                                    if (g_mpv_command_async) {
+                                        uint64_t seq = g_overlaySeqIssued.fetch_add(1) + 1;
+                                        g_overlayAsyncIssuedNs.store(monotonicNowNs());
+                                        uint64_t userdata = (kOverlayReplyTag << 32) | (seq & 0xffffffffULL);
+                                        rc = g_mpv_command_async(g_mpvHandle, userdata, chosenArgs);
+                                        if (rc < 0) {
+                                            markOverlaySeqDone(seq);
+                                        }
+                                    } else {
+                                        rc = g_mpv_command(g_mpvHandle, chosenArgs);
                                     }
                                 }
-                                if (!tryScaled || fellBackFromScaling) {
-                                    const char* addBaseArgs[] = {
-                                        "overlay-add", "0", "0", "0", addrStr.c_str(), "0", "bgra",
-                                        wStr.c_str(), hStr.c_str(), strideStr.c_str(), nullptr
-                                    };
-                                    rc = g_mpv_command(g_mpvHandle, addBaseArgs);
-                                }
-                                g_overlayCmdActive.store(false);
                                 if (fellBackFromScaling) {
                                     postUiTask([]() {
                                         applyOverlayLayoutAndScaleLocked();
@@ -974,7 +1173,7 @@ void overlayUploadLoop() {
                                             std::lock_guard<std::mutex> resetLk(g_overlayUploadMutex);
                                             g_pendingResetDiff = true;
                                         }
-                                        noteOverlayActivity(36);
+                                        noteOverlayActivity();
                                         triggerOverlaySnapshotIfNeeded(true);
                                     });
                                 }
@@ -1010,9 +1209,10 @@ void overlayUploadLoop() {
             if (uploaded && !skipReleaseCheck) {
                 resetLastCompared();
                 lastComparedSurf = cairo_surface_reference(surf);
-                if (g_uploadedSurf && g_uploadedSurf != surf) {
-                    cairo_surface_destroy(g_uploadedSurf);
+                if (g_uploadedSurfPrev && g_uploadedSurfPrev != surf) {
+                    cairo_surface_destroy(g_uploadedSurfPrev);
                 }
+                g_uploadedSurfPrev = g_uploadedSurf;
                 g_uploadedSurf = surf;
             } else {
                 cairo_surface_destroy(surf);
@@ -1212,7 +1412,7 @@ void postJsonMessageToWebView(const std::string& jsonUtf8) {
 struct SnapshotRequestCtx {
     uint64_t generation = 0;
     uint64_t activitySeq = 0;
-    int fadeTicks = 0;
+    bool fading = false;
     GCancellable* cancellable = nullptr;
 };
 
@@ -1222,22 +1422,21 @@ void onSnapshotReady(GObject* sourceObject, GAsyncResult* res, gpointer userData
     std::unique_ptr<SnapshotRequestCtx> ctx((SnapshotRequestCtx*)userData);
     const uint64_t expectedGen = ctx ? ctx->generation : 0;
     const uint64_t snapSeq = ctx ? ctx->activitySeq : 0;
-    const int fadeTicks = ctx ? ctx->fadeTicks : 0;
     const bool currentRequest = ctx && g_snapCancellable == ctx->cancellable;
     if (currentRequest) {
         g_snapCancellable = nullptr;
         g_snapshotInFlight = false;
-        g_snapWaitTicks = 0;
     }
     if (ctx) g_object_unref(ctx->cancellable);
 
-    if (!currentRequest || g_shuttingDown.load()) return;
-    if (expectedGen != g_sessionGen.load() || !g_webView || (WebKitWebView*)sourceObject != g_webView) {
+    GError* err = nullptr;
+    cairo_surface_t* surf = webkit_web_view_get_snapshot_finish(WEBKIT_WEB_VIEW(sourceObject), res, &err);
+    if (!currentRequest || g_shuttingDown.load() || expectedGen != g_sessionGen.load() ||
+        WEBKIT_WEB_VIEW(sourceObject) != g_webView) {
+        if (surf) cairo_surface_destroy(surf);
+        g_clear_error(&err);
         return;
     }
-
-    GError* err = nullptr;
-    cairo_surface_t* surf = webkit_web_view_get_snapshot_finish(g_webView, res, &err);
     if (err) {
         const bool cancelled = g_error_matches(err, G_IO_ERROR, G_IO_ERROR_CANCELLED);
         if (!cancelled) {
@@ -1305,7 +1504,7 @@ void onSnapshotReady(GObject* sourceObject, GAsyncResult* res, gpointer userData
                 g_pendingSurf = surf;
                 g_pendingSurfGen = expectedGen;
                 g_pendingSnapSeq = snapSeq;
-                g_pendingFadeTicks = fadeTicks;
+                g_pendingFade = ctx->fading;
                 g_pendingTargetDw = g_targetDisplayW.load();
                 g_pendingTargetDh = g_targetDisplayH.load();
                 g_requestOverlayRemove = false;
@@ -1321,9 +1520,9 @@ void onSnapshotReady(GObject* sourceObject, GAsyncResult* res, gpointer userData
 void triggerOverlaySnapshotIfNeeded(bool force) {
     if (g_useDirectCompositedOverlay.load() || g_shuttingDown.load() || !g_webView || !g_webviewReady.load()) return;
 
+    const gint64 nowUs = g_get_monotonic_time();
     if (g_snapshotInFlight.load()) {
-        int ticks = g_snapWaitTicks.fetch_add(1) + 1;
-        if (ticks <= 60) return;
+        if (nowUs - g_snapshotStartedUs < G_USEC_PER_SEC) return;
         LOG_TO_FILE("[NativeBridge:Linux] WebKitGTK snapshot watchdog timed out; cancelling in-flight capture");
         if (g_snapCancellable) {
             GCancellable* c = g_snapCancellable;
@@ -1331,38 +1530,23 @@ void triggerOverlaySnapshotIfNeeded(bool force) {
             g_cancellable_cancel(c);
         }
         g_snapshotInFlight = false;
-        g_snapWaitTicks = 0;
+        g_overlayDirty = true;
     }
 
     const bool active = g_overlayActive.load();
     const bool dirty = g_overlayDirty.load();
-    const int fade = g_overlayFadeTicks.load();
-
-    if (!force && !active && fade <= 0 && !dirty) {
-        return;
-    }
-
-    auto nowNs = (uint64_t)std::chrono::duration_cast<std::chrono::nanoseconds>(
-                     std::chrono::steady_clock::now().time_since_epoch())
-                     .count();
-    uint64_t prevNs = g_lastOverlayUploadNs.load();
-    uint64_t minIntervalNs = force ? 4000000ULL : 12000000ULL;
-    if (!force && (nowNs - prevNs < minIntervalNs)) return;
-
-    if (!force && !dirty && fade <= 0) {
+    if (!force && !active && !g_captureThroughUs && !dirty) return;
+    if (!force && !dirty && !g_captureThroughUs) {
         int skip = g_snapSkip.load();
         if (skip > 0) {
             g_snapSkip.fetch_sub(1);
             return;
         }
     }
-    if (fade > 0) {
-        g_overlayFadeTicks.fetch_sub(1);
-    }
-
+    const bool fading = nowUs < g_captureThroughUs;
+    if (!fading) g_captureThroughUs = 0;
     g_overlayDirty = false;
-    g_snapWaitTicks = 0;
-    g_lastOverlayUploadNs = nowNs;
+    g_snapshotStartedUs = nowUs;
     g_snapshotInFlight = true;
 
     GCancellable* cancellable = g_cancellable_new();
@@ -1370,7 +1554,7 @@ void triggerOverlaySnapshotIfNeeded(bool force) {
     auto* ctx = new SnapshotRequestCtx{
         g_sessionGen.load(),
         g_overlayActivitySeq.load(),
-        fade,
+        fading,
         cancellable,
     };
 
@@ -1383,14 +1567,18 @@ void triggerOverlaySnapshotIfNeeded(bool force) {
         ctx);
 }
 
-gboolean onOverlayTick(gpointer) {
-    if (g_shuttingDown.load() || g_useDirectCompositedOverlay.load()) {
+gboolean onOverlayTick(GtkWidget*, GdkFrameClock*, gpointer) {
+    if (g_shuttingDown.load() || g_useDirectCompositedOverlay.load() ||
+        (!g_overlayActive.load() && !g_captureThroughUs && !g_overlayDirty.load() && !g_snapshotInFlight.load())) {
         g_overlayTickId = 0;
         return G_SOURCE_REMOVE;
     }
     if (g_webView && g_webviewReady.load()) {
+        const int pendingSkip = g_snapSkip.load();
         const bool needFrameClock =
-            g_overlayActive.load() || g_overlayFadeTicks.load() > 0 || g_overlayDirty.load();
+            (g_overlayActive.load() && pendingSkip <= 2) ||
+            g_captureThroughUs != 0 ||
+            g_overlayDirty.load();
         if (needFrameClock && g_overlayWindow) {
             if (GdkFrameClock* fc = gtk_widget_get_frame_clock(g_overlayWindow)) {
                 gdk_frame_clock_request_phase(fc, GDK_FRAME_CLOCK_PHASE_UPDATE);
@@ -1403,13 +1591,13 @@ gboolean onOverlayTick(gpointer) {
 
 gboolean onMpvSyncTick(gpointer) {
     if (g_shuttingDown.load()) return G_SOURCE_REMOVE;
-    if (g_webviewReady.load() && g_webView && g_hasMpvActive.load() && !g_overlayCmdActive.load()) {
+    if (g_webviewReady.load() && g_webView && g_hasMpvActive.load()) {
         ensureMpvSymbolsLocked();
         bool dismissProbing = false;
         std::string statsJson;
         std::string stateJson = buildMpvSyncPayloads(&dismissProbing, &statsJson);
         if (dismissProbing) {
-            noteOverlayActivity(36);
+            noteOverlayActivity();
             evalJsInWebView("window.__dismissProbingOverlay && window.__dismissProbingOverlay()");
         }
         if (!stateJson.empty() && stateJson != g_lastSyncStateJson) {
@@ -1442,6 +1630,8 @@ gboolean onReadyFallbackTimeout(gpointer) {
     return G_SOURCE_REMOVE;
 }
 
+void applyLinuxCursorOnGtkThread(const std::string& rawKind, bool force = false);
+
 void onScriptMessageReceived(
     WebKitUserContentManager*,
     WebKitJavascriptResult* jsResult,
@@ -1465,6 +1655,15 @@ void onScriptMessageReceived(
             }
         }
     }
+    if (evType == "cursor_state") {
+        const std::string cursorVal = extractSimpleJsonStringField(jsonUtf8, "value");
+        applyLinuxCursorOnGtkThread(cursorVal, false);
+        return;
+    }
+    if (evType == "overlay_dirty") {
+        noteOverlayActivity(260);
+        return;
+    }
     if (evType == "overlay_active") {
         const std::string activeVal = extractSimpleJsonStringField(jsonUtf8, "value");
         const bool nextActive = (activeVal == "true") ||
@@ -1472,13 +1671,13 @@ void onScriptMessageReceived(
         if (nextActive) {
             g_overlayActive = true;
             g_overlayCleared = false;
-            noteOverlayActivity(36);
+            noteOverlayActivity();
             if (!g_useDirectCompositedOverlay.load()) {
                 triggerOverlaySnapshotIfNeeded(true);
             }
         } else {
             g_overlayActive = false;
-            noteOverlayActivity(44);
+            noteOverlayActivity(720);
         }
         return;
     }
@@ -1503,7 +1702,7 @@ void onScriptMessageReceived(
             g_source_remove(g_readyFallbackTimerId);
             g_readyFallbackTimerId = 0;
         }
-        noteOverlayActivity(40);
+        noteOverlayActivity(650);
         if (g_useDirectCompositedOverlay.load()) {
             GdkDisplay* gd = gdk_display_get_default();
             if (gd && GDK_IS_X11_DISPLAY(gd)) {
@@ -1527,7 +1726,7 @@ void onWebViewLoadChanged(
         g_webviewReady = true;
         applyOverlayLayoutAndScaleLocked();
         flushPendingJsCalls();
-        noteOverlayActivity(40);
+        noteOverlayActivity(650);
         if (!g_useDirectCompositedOverlay.load()) {
             triggerOverlaySnapshotIfNeeded(true);
         }
@@ -1549,6 +1748,52 @@ gboolean onWebProcessTerminated(
     return TRUE;
 }
 
+std::string normalizeCursorKind(const std::string& kind) {
+    if (kind == "none" || kind == "pointer" || kind == "text" || kind == "grab") return kind;
+    return "default";
+}
+
+void applyLinuxCursorOnGtkThread(const std::string& rawKind, bool force) {
+    if (g_shuttingDown.load()) return;
+    const std::string kind = normalizeCursorKind(rawKind);
+    if (!force && kind == g_currentCursorKind) return;
+    g_currentCursorKind = kind;
+
+    GdkDisplay* gdkDisp = gdk_display_get_default();
+    if (!gdkDisp) return;
+    GdkCursor* cursor = g_cursorCache.cursorFor(gdkDisp, kind);
+    const bool isX11 = GDK_IS_X11_DISPLAY(gdkDisp);
+    if (isX11) {
+        gdk_x11_display_error_trap_push(gdkDisp);
+    }
+
+    if (g_snapshotInputWin) {
+        gdk_window_set_cursor(g_snapshotInputWin, cursor);
+    }
+    if (g_videoArea) {
+        if (GdkWindow* aw = gtk_widget_get_window(g_videoArea)) {
+            gdk_window_set_cursor(aw, cursor);
+        }
+    }
+    if (g_videoPlug) {
+        if (GdkWindow* pw = gtk_widget_get_window(g_videoPlug)) {
+            gdk_window_set_cursor(pw, cursor);
+        }
+    }
+    if (g_useDirectCompositedOverlay.load() && g_overlayWindow) {
+        if (GdkWindow* ow = gtk_widget_get_window(g_overlayWindow)) {
+            gdk_window_set_cursor(ow, (kind == "none") ? cursor : nullptr);
+        }
+    }
+
+    if (isX11) {
+        if (Display* dpy = GDK_DISPLAY_XDISPLAY(gdkDisp)) {
+            XFlush(dpy);
+        }
+        gdk_x11_display_error_trap_pop_ignored(gdkDisp);
+    }
+}
+
 void installSnapshotInputWindow(GtkWidget* area) {
     // mpv creates a native child of the drawing area. Keep a separate input-only
     // sibling above it so HTML receives pointer input even while mpv is rendering.
@@ -1563,10 +1808,15 @@ void installSnapshotInputWindow(GtkWidget* area) {
     gdk_window_ensure_native(input);
     gtk_widget_register_window(area, input);
     gdk_window_show(input);
+    g_snapshotInputWin = input;
+    applyLinuxCursorOnGtkThread(g_currentCursorKind, true);
     g_signal_connect(area, "size-allocate", G_CALLBACK(+[](GtkWidget*, GtkAllocation* size, gpointer win) {
         gdk_window_move_resize(GDK_WINDOW(win), size->x, size->y, size->width, size->height);
     }), input);
     g_signal_connect(area, "unrealize", G_CALLBACK(+[](GtkWidget* widget, gpointer win) {
+        if (g_snapshotInputWin == GDK_WINDOW(win)) {
+            g_snapshotInputWin = nullptr;
+        }
         gtk_widget_unregister_window(widget, GDK_WINDOW(win));
         gdk_window_destroy(GDK_WINDOW(win));
     }), input);
@@ -1583,8 +1833,52 @@ void focusSnapshotInput(guint32 timestamp) {
     gdk_x11_display_error_trap_pop_ignored(display);
 }
 
+bool handleLinuxOverlaySideButton(GdkEvent* event) {
+    if (!event) return false;
+    const bool isSidePress = (event->type == GDK_BUTTON_PRESS);
+    const bool isSideMultiOrRelease =
+        (event->type == GDK_2BUTTON_PRESS ||
+         event->type == GDK_3BUTTON_PRESS ||
+         event->type == GDK_BUTTON_RELEASE);
+    if (!isSidePress && !isSideMultiOrRelease) return false;
+
+    const guint btn = event->button.button;
+    // X11 / GDK extra mouse buttons: 8 = thumb Back (X1), 9 = thumb Forward (X2)
+    if (btn != 8 && btn != 9) return false;
+
+    if (isSidePress) {
+        if (!g_useDirectCompositedOverlay.load()) {
+            focusSnapshotInput(event->button.time);
+        }
+        evalJsInWebView(
+            btn == 8
+                ? "window.__cs3MouseSideSeek&&window.__cs3MouseSideSeek(-1)"
+                : "window.__cs3MouseSideSeek&&window.__cs3MouseSideSeek(1)");
+        noteOverlayActivity();
+    }
+    return true;
+}
+
 gboolean onForwardPointerOrScrollEvent(GtkWidget*, GdkEvent* event, gpointer) {
     if (!g_webView || !event) return FALSE;
+    if (handleLinuxOverlaySideButton(event)) {
+        return TRUE;
+    }
+    if (event->type == GDK_MOTION_NOTIFY &&
+        (event->motion.state & (GDK_BUTTON1_MASK | GDK_BUTTON2_MASK | GDK_BUTTON3_MASK)) == 0) {
+        static uint64_t s_lastMotionFwdNs = 0;
+        static double s_lastMotionX = -1e9;
+        static double s_lastMotionY = -1e9;
+        const uint64_t nowNs = monotonicNowNs();
+        const double dx = event->motion.x - s_lastMotionX;
+        const double dy = event->motion.y - s_lastMotionY;
+        if ((nowNs - s_lastMotionFwdNs) < 4000000ULL && (dx * dx + dy * dy) < 9.0) {
+            return FALSE;
+        }
+        s_lastMotionFwdNs = nowNs;
+        s_lastMotionX = event->motion.x;
+        s_lastMotionY = event->motion.y;
+    }
     GdkWindow* targetWin = gtk_widget_get_window(GTK_WIDGET(g_webView));
     if (!targetWin) return FALSE;
     if (event->type == GDK_BUTTON_PRESS && !g_useDirectCompositedOverlay.load()) {
@@ -1632,7 +1926,7 @@ gboolean onForwardPointerOrScrollEvent(GtkWidget*, GdkEvent* event, gpointer) {
 
     gtk_widget_event(GTK_WIDGET(g_webView), copy);
     gdk_event_free(copy);
-    noteOverlayActivity(36);
+    noteOverlayActivity();
     return FALSE;
 }
 
@@ -1643,6 +1937,11 @@ gboolean onPlugKeyPress(GtkWidget* srcWidget, GdkEventKey* event, gpointer) {
                    event->keyval == GDK_KEY_minus || event->keyval == GDK_KEY_0 ||
                    event->keyval == GDK_KEY_KP_0 || event->keyval == GDK_KEY_KP_Add ||
                    event->keyval == GDK_KEY_KP_Subtract)) {
+        return TRUE;
+    }
+    if (g_pipOwnerXid != None && g_pipOwnerXid == g_topLevelXid &&
+        (event->keyval == GDK_KEY_Escape || event->keyval == GDK_KEY_F11)) {
+        dispatchPlayerEventUtf8("{\"type\":\"togglePip\",\"value\":\"\"}");
         return TRUE;
     }
     if (event->keyval == GDK_KEY_Escape) {
@@ -1661,7 +1960,7 @@ gboolean onPlugKeyPress(GtkWidget* srcWidget, GdkEventKey* event, gpointer) {
             copy->any.window = (GdkWindow*)g_object_ref(targetWin);
             gtk_widget_event(GTK_WIDGET(g_webView), copy);
             gdk_event_free(copy);
-            noteOverlayActivity(36);
+            noteOverlayActivity();
         }
     }
     return FALSE;
@@ -1673,14 +1972,15 @@ void destroySessionOnGtkThread() {
     g_uiReady = false;
     g_overlayActive = true;
     g_overlayCleared = false;
-    g_overlayFadeTicks = 0;
+    g_captureThroughUs = 0;
     g_snapStill = 0;
     g_snapSkip = 0;
     g_snapshotInFlight = false;
-    g_snapWaitTicks = 0;
     g_overlayRevealedOnScreen = false;
     g_presentationPainted = false;
     g_useDirectCompositedOverlay = false;
+    g_snapshotInputWin = nullptr;
+    g_currentCursorKind = "default";
     g_lastOvScreenX = -32768;
     g_lastOvScreenY = -32768;
     g_lastOvPhysW = 0;
@@ -1688,6 +1988,7 @@ void destroySessionOnGtkThread() {
     g_lastHostPhysW = 0;
     g_lastHostPhysH = 0;
     g_lastHostVisibleOnScreen = false;
+    g_overlayFullscreenMonitor = -1;
     if (g_x11FilterInstalled) {
         gdk_window_remove_filter(nullptr, onX11WindowEvent, nullptr);
         g_x11FilterInstalled = false;
@@ -1708,7 +2009,7 @@ void destroySessionOnGtkThread() {
         g_syncTimerId = 0;
     }
     if (g_overlayTickId != 0) {
-        g_source_remove(g_overlayTickId);
+        if (g_videoPlug) gtk_widget_remove_tick_callback(g_videoPlug, g_overlayTickId);
         g_overlayTickId = 0;
     }
     if (g_readyFallbackTimerId != 0) {
@@ -1777,6 +2078,9 @@ void destroySessionOnGtkThread() {
 const char* WEBVIEW2_SHIM_SCRIPT = R"JS(
 (function() {
   window.__cs3TrackOverlayActivity = true;
+  if (window.__cs3SnapshotOverlayMode && document.documentElement) {
+    document.documentElement.classList.add('cs3-linux-snapshot-mode');
+  }
   if (window.chrome && window.chrome.webview) return;
   const listeners = [];
   window.chrome = window.chrome || {};
@@ -1815,6 +2119,128 @@ const char* WEBVIEW2_SHIM_SCRIPT = R"JS(
 })();
 )JS";
 
+std::string buildDocumentStartShimScript(bool snapshotMode) {
+    std::string script = snapshotMode
+        ? "window.__cs3SnapshotOverlayMode = true;\n"
+        : "window.__cs3SnapshotOverlayMode = false;\n";
+    script += WEBVIEW2_SHIM_SCRIPT;
+    return script;
+}
+
+void destroyWarmupOnGtkThread() {
+    if (g_warmupIdleId != 0) {
+        g_source_remove(g_warmupIdleId);
+        g_warmupIdleId = 0;
+    }
+    GdkDisplay* gdkDisp = gdk_display_get_default();
+    if (gdkDisp && GDK_IS_X11_DISPLAY(gdkDisp)) {
+        gdk_x11_display_error_trap_push(gdkDisp);
+    }
+    if (!g_shuttingDown.load()) {
+        if (GtkWidget* w = g_warmupWindow) {
+            g_warmupWindow = nullptr;
+            g_warmupView = nullptr;
+            gtk_widget_destroy(w);
+        }
+    } else {
+        g_warmupWindow = nullptr;
+        g_warmupView = nullptr;
+    }
+    if (g_warmupUcm) {
+        g_object_unref(g_warmupUcm);
+        g_warmupUcm = nullptr;
+    }
+    g_warmupSnapshotMode = false;
+    if (g_shuttingDown.load()) {
+        g_cursorCache.reset();
+    }
+    if (gdkDisp && GDK_IS_X11_DISPLAY(gdkDisp)) {
+        gdk_x11_display_error_trap_pop_ignored(gdkDisp);
+    }
+}
+
+void ensureWarmWebViewOnGtkThread() {
+    if (g_shuttingDown.load() || g_warmupView || g_webView) return;
+    GdkDisplay* gdkDisp = gdk_display_get_default();
+    Display* dpy = (gdkDisp && GDK_IS_X11_DISPLAY(gdkDisp)) ? GDK_DISPLAY_XDISPLAY(gdkDisp) : nullptr;
+    if (!dpy) return;
+    GdkScreen* screen = gdk_screen_get_default();
+    GdkVisual* rgbaVisual = screen ? gdk_screen_get_rgba_visual(screen) : nullptr;
+    const bool useDirectComposited = computeUseDirectComposited(dpy, screen, rgbaVisual);
+    const bool forceSoftwareGl = prepareWebKitCompositingEnv(useDirectComposited);
+
+    WebKitUserContentManager* ucm = webkit_user_content_manager_new();
+    webkit_user_content_manager_register_script_message_handler(ucm, "cs3");
+    std::string shimSrc = buildDocumentStartShimScript(!useDirectComposited);
+    WebKitUserScript* shim = webkit_user_script_new(
+        shimSrc.c_str(),
+        WEBKIT_USER_CONTENT_INJECT_ALL_FRAMES,
+        WEBKIT_USER_SCRIPT_INJECT_AT_DOCUMENT_START,
+        nullptr,
+        nullptr);
+    webkit_user_content_manager_add_script(ucm, shim);
+    webkit_user_script_unref(shim);
+
+    WebKitWebContext* sharedCtx = getSharedControlsContext();
+    WebKitSettings* settings = webkit_settings_new();
+    enableWebKitSmoothSettings(settings, forceSoftwareGl);
+    WebKitWebView* view = WEBKIT_WEB_VIEW(g_object_new(
+        WEBKIT_TYPE_WEB_VIEW,
+        "web-context", sharedCtx,
+        "user-content-manager", ucm,
+        "settings", settings,
+        nullptr));
+    g_object_unref(settings);
+
+    GdkRGBA transparent = {0.0, 0.0, 0.0, 0.0};
+    webkit_web_view_set_background_color(view, &transparent);
+
+    GtkWidget* win = gtk_window_new(GTK_WINDOW_POPUP);
+    gtk_window_set_decorated(GTK_WINDOW(win), FALSE);
+    gtk_window_set_accept_focus(GTK_WINDOW(win), FALSE);
+    gtk_window_set_skip_taskbar_hint(GTK_WINDOW(win), TRUE);
+    gtk_window_set_skip_pager_hint(GTK_WINDOW(win), TRUE);
+    gtk_widget_set_app_paintable(win, TRUE);
+    if (rgbaVisual) {
+        gtk_widget_set_visual(win, rgbaVisual);
+    }
+    gtk_window_move(GTK_WINDOW(win), -32000, -32000);
+    gtk_window_resize(GTK_WINDOW(win), 1, 1);
+    gtk_container_add(GTK_CONTAINER(win), GTK_WIDGET(view));
+    g_signal_connect(win, "destroy", G_CALLBACK(+[](GtkWidget* w, gpointer) {
+        if (g_warmupWindow == w) {
+            g_warmupWindow = nullptr;
+            g_warmupView = nullptr;
+        }
+    }), nullptr);
+    gtk_widget_realize(win);
+    gtk_widget_realize(GTK_WIDGET(view));
+
+    // Pre-boot WebKitWebProcess + WebKitNetworkProcess + JS/CSS layout engine while idle.
+    webkit_web_view_load_html(
+        view,
+        "<!DOCTYPE html><html><body style='background:transparent;margin:0'></body></html>",
+        "file:///");
+
+    g_warmupWindow = win;
+    g_warmupView = view;
+    g_warmupUcm = ucm;
+    g_warmupSnapshotMode = !useDirectComposited;
+    LOG_TO_FILE("[NativeBridge:Linux] Pre-warmed WebKitGTK controls renderer (snapshotMode="
+                << g_warmupSnapshotMode << ")");
+}
+
+gboolean onIdleWarmupCallback(gpointer) {
+    g_warmupIdleId = 0;
+    ensureWarmWebViewOnGtkThread();
+    return G_SOURCE_REMOVE;
+}
+
+void scheduleWarmupOnGtkThread() {
+    if (g_shuttingDown.load() || g_warmupIdleId != 0 || g_warmupView || g_webView) return;
+    g_warmupIdleId = g_idle_add(onIdleWarmupCallback, nullptr);
+}
+
 void sendNetWmFullscreen(Window xid, bool fullscreen) {
     if (!xid) return;
     GdkDisplay* gdkDisp = gdk_display_get_default();
@@ -1838,6 +2264,82 @@ void sendNetWmFullscreen(Window xid, bool fullscreen) {
     xev.xclient.data.l[3] = 1;
     XSendEvent(dpy, DefaultRootWindow(dpy), False,
                SubstructureRedirectMask | SubstructureNotifyMask, &xev);
+    XFlush(dpy);
+}
+
+void setPipWindowChrome(Window xid, bool enabled) {
+    GdkDisplay* gd = gdk_display_get_default();
+    if (xid == None || !gd || !GDK_IS_X11_DISPLAY(gd)) return;
+    Display* dpy = GDK_DISPLAY_XDISPLAY(gd);
+    const Atom motifHints = XInternAtom(dpy, "_MOTIF_WM_HINTS", False);
+    gdk_x11_display_error_trap_push(gd);
+    if (enabled && g_pipOwnerXid == None) {
+        int format = 0;
+        unsigned long count = 0, bytesAfter = 0;
+        unsigned char* data = nullptr;
+        Atom actualType = None;
+        if (XGetWindowProperty(dpy, xid, motifHints, 0, 5, False, AnyPropertyType,
+                               &actualType, &format, &count, &bytesAfter, &data) == Success &&
+            (actualType == None || (format == 32 && bytesAfter == 0))) {
+            g_pipOwnerXid = xid;
+            g_pipOriginalMotifType = actualType;
+            g_pipOriginalMotifHints.clear();
+            if (data && count) {
+                const auto* hints = reinterpret_cast<const unsigned long*>(data);
+                g_pipOriginalMotifHints.assign(hints, hints + count);
+            }
+            std::vector<unsigned long> borderlessHints = g_pipOriginalMotifHints;
+            borderlessHints.resize(5, 0);
+            borderlessHints[0] |= 2; // MWM_HINTS_DECORATIONS
+            borderlessHints[2] = 0;
+            XChangeProperty(dpy, xid, motifHints, motifHints, 32, PropModeReplace,
+                            reinterpret_cast<unsigned char*>(borderlessHints.data()), 5);
+        }
+        if (data) XFree(data);
+    } else if (!enabled && xid == g_pipOwnerXid) {
+        if (g_pipOriginalMotifType != None) {
+            XChangeProperty(dpy, xid, motifHints, g_pipOriginalMotifType, 32, PropModeReplace,
+                            reinterpret_cast<unsigned char*>(g_pipOriginalMotifHints.data()),
+                            static_cast<int>(g_pipOriginalMotifHints.size()));
+        } else {
+            XDeleteProperty(dpy, xid, motifHints);
+        }
+        g_pipOwnerXid = None;
+        g_pipOriginalMotifType = None;
+        g_pipOriginalMotifHints.clear();
+    }
+    if (xid == g_topLevelXid && g_useDirectCompositedOverlay.load() && g_overlayWindow) {
+        gtk_window_set_keep_above(GTK_WINDOW(g_overlayWindow), enabled);
+    }
+    XFlush(dpy);
+    gdk_x11_display_error_trap_pop_ignored(gd);
+}
+
+void beginWindowMoveResize(Window xid, int direction) {
+    GdkDisplay* gd = gdk_display_get_default();
+    if (xid == None || xid != g_pipOwnerXid || direction < 0 || direction > 8 ||
+        !gd || !GDK_IS_X11_DISPLAY(gd)) return;
+    Display* dpy = GDK_DISPLAY_XDISPLAY(gd);
+    const Window root = DefaultRootWindow(dpy);
+    Window rootRet, childRet;
+    int rootX, rootY, winX, winY;
+    unsigned int mask;
+    if (!XQueryPointer(dpy, root, &rootRet, &childRet, &rootX, &rootY, &winX, &winY, &mask) ||
+        !(mask & Button1Mask)) return;
+
+    // Release the WebKit pointer grab before handing the drag to the WM.
+    XUngrabPointer(dpy, CurrentTime);
+    XEvent ev = {};
+    ev.xclient.type = ClientMessage;
+    ev.xclient.window = xid;
+    ev.xclient.message_type = XInternAtom(dpy, "_NET_WM_MOVERESIZE", False);
+    ev.xclient.format = 32;
+    ev.xclient.data.l[0] = rootX;
+    ev.xclient.data.l[1] = rootY;
+    ev.xclient.data.l[2] = direction;
+    ev.xclient.data.l[3] = Button1;
+    ev.xclient.data.l[4] = 1; // application request
+    XSendEvent(dpy, root, False, SubstructureRedirectMask | SubstructureNotifyMask, &ev);
     XFlush(dpy);
 }
 
@@ -1870,7 +2372,7 @@ void onMpvSyncStarted() {
     if (!g_gtkBooted || !g_gtkInitOk) return;
     postUiTask([]() {
         if (g_syncTimerId == 0) {
-            g_syncTimerId = g_timeout_add(16, onMpvSyncTick, nullptr);
+            g_syncTimerId = g_timeout_add(100, onMpvSyncTick, nullptr);
         }
         g_lastSyncStateJson.clear();
         g_lastSyncStatsJson.clear();
@@ -1895,7 +2397,7 @@ void onMpvSyncStarted() {
                 g_pendingSurf = cachedRef;
                 g_pendingSurfGen = curGen;
                 g_pendingSnapSeq = g_overlayActivitySeq.load();
-                g_pendingFadeTicks = g_overlayFadeTicks.load();
+                g_pendingFade = g_get_monotonic_time() < g_captureThroughUs;
                 g_pendingTargetDw = g_targetDisplayW.load();
                 g_pendingTargetDh = g_targetDisplayH.load();
                 g_requestOverlayRemove = false;
@@ -1904,9 +2406,17 @@ void onMpvSyncStarted() {
             }
         }
         g_overlayUploadCv.notify_one();
-        noteOverlayActivity(36);
+        noteOverlayActivity();
         triggerOverlaySnapshotIfNeeded(true);
     });
+}
+
+void onMpvSyncWillStopLocked(mpv_handle* handle) {
+    overlayBarrierLocked(handle);
+    g_overlaySeqIssued.store(0);
+    g_overlaySeqDone.store(0);
+    g_overlayAsyncIssuedNs.store(0);
+    g_overlayScalingProbed.store(false);
 }
 
 void onMpvSyncStopped() {
@@ -1931,7 +2441,7 @@ void onMpvSyncStopped() {
         if (g_videoArea) {
             gtk_widget_queue_draw(g_videoArea);
         }
-        noteOverlayActivity(36);
+        noteOverlayActivity();
         triggerOverlaySnapshotIfNeeded(true);
     });
 }
@@ -2024,14 +2534,7 @@ JNIEXPORT jlong JNICALL Java_com_lagradost_cloudstream3_desktop_player_webview_N
         }
         GdkScreen* screen = gdk_screen_get_default();
         GdkVisual* rgbaVisual = screen ? gdk_screen_get_rgba_visual(screen) : nullptr;
-        const char* forceSnapEnv = g_getenv("CS3_LINUX_OVERLAY_MODE");
-        const bool forceSnapshotMode = forceSnapEnv && g_ascii_strcasecmp(forceSnapEnv, "snapshot") == 0;
-        // A managed WebKit toplevel and the embedded mpv window are separate surfaces
-        // on XWayland. Present the HTML in mpv's own frame so their stacking is atomic.
-        int opcode, eventBase, errorBase;
-        const bool isXWayland = XQueryExtension(dpy, "XWAYLAND", &opcode, &eventBase, &errorBase);
-        const bool useDirectComposited = !forceSnapshotMode && !isXWayland &&
-            screen && gdk_screen_is_composited(screen) && rgbaVisual != nullptr;
+        const bool useDirectComposited = computeUseDirectComposited(dpy, screen, rgbaVisual);
 
         if (!useDirectComposited) {
             int compEventBase = 0, compErrorBase = 0;
@@ -2069,7 +2572,7 @@ JNIEXPORT jlong JNICALL Java_com_lagradost_cloudstream3_desktop_player_webview_N
         g_sessionGen.fetch_add(1);
         g_overlayActive = true;
         g_overlayCleared = false;
-        g_overlayFadeTicks = 36;
+        g_captureThroughUs = g_get_monotonic_time() + 600000;
         g_snapStill = 0;
         g_snapSkip = 0;
         g_overlayDirty = true;
@@ -2117,6 +2620,10 @@ JNIEXPORT jlong JNICALL Java_com_lagradost_cloudstream3_desktop_player_webview_N
         gtk_widget_realize(g_videoArea);
 
         GdkWindow* plugGdkWin = gtk_widget_get_window(g_videoPlug);
+        // The reparented popup has no window manager to acknowledge X11 frame sync.
+        if (!useDirectComposited && plugGdkWin) {
+            gdk_x11_window_set_frame_sync_enabled(plugGdkWin, FALSE);
+        }
         GdkWindow* videoGdkWin = gtk_widget_get_window(g_videoArea);
         Window plugXid = plugGdkWin ? GDK_WINDOW_XID(plugGdkWin) : 0;
         Window videoXid = videoGdkWin ? GDK_WINDOW_XID(videoGdkWin) : 0;
@@ -2152,46 +2659,68 @@ JNIEXPORT jlong JNICALL Java_com_lagradost_cloudstream3_desktop_player_webview_N
             XSync(dpy, False);
         }
 
-        // Keep DMABUF disabled so WebKitGTK does not conflict with libmpv x11egl DRI3 buffers,
-        // while keeping accelerated compositing enabled unless software GL is explicitly requested.
-        g_setenv("WEBKIT_DISABLE_DMABUF_RENDERER", "1", FALSE);
-        const char* swGlEnv = g_getenv("LIBGL_ALWAYS_SOFTWARE");
-        const bool forceSoftwareGl = swGlEnv && (
-            g_ascii_strcasecmp(swGlEnv, "1") == 0 ||
-            g_ascii_strcasecmp(swGlEnv, "true") == 0 ||
-            g_ascii_strcasecmp(swGlEnv, "yes") == 0);
-        if (forceSoftwareGl) {
-            g_setenv("WEBKIT_DISABLE_COMPOSITING_MODE", "1", FALSE);
-        }
+        const bool forceSoftwareGl = prepareWebKitCompositingEnv(useDirectComposited);
 
         // WebKitGTK controls overlay (direct composited window on composited desktops, or XComposite snapshot fallback).
-        g_ucm = webkit_user_content_manager_new();
+        bool adoptedWarmView = false;
+        const bool wantSnapshotMode = !useDirectComposited;
+        if (g_warmupView && g_warmupUcm) {
+            if (g_warmupSnapshotMode == wantSnapshotMode) {
+                g_ucm = g_warmupUcm;
+                g_webView = g_warmupView;
+                g_warmupUcm = nullptr;
+                g_warmupView = nullptr;
+                g_object_ref(g_webView);
+                if (g_warmupWindow) {
+                    gtk_container_remove(GTK_CONTAINER(g_warmupWindow), GTK_WIDGET(g_webView));
+                    gtk_widget_destroy(g_warmupWindow);
+                    g_warmupWindow = nullptr;
+                }
+                g_warmupSnapshotMode = false;
+    if (g_shuttingDown.load()) {
+        g_cursorCache.reset();
+    }
+                adoptedWarmView = true;
+            } else {
+                destroyWarmupOnGtkThread();
+            }
+        }
+        if (g_warmupIdleId != 0) {
+            g_source_remove(g_warmupIdleId);
+            g_warmupIdleId = 0;
+        }
+
+        if (!adoptedWarmView) {
+            g_ucm = webkit_user_content_manager_new();
+            webkit_user_content_manager_register_script_message_handler(g_ucm, "cs3");
+
+            std::string shimSrc = buildDocumentStartShimScript(wantSnapshotMode);
+            WebKitUserScript* shim = webkit_user_script_new(
+                shimSrc.c_str(),
+                WEBKIT_USER_CONTENT_INJECT_ALL_FRAMES,
+                WEBKIT_USER_SCRIPT_INJECT_AT_DOCUMENT_START,
+                nullptr,
+                nullptr);
+            webkit_user_content_manager_add_script(g_ucm, shim);
+            webkit_user_script_unref(shim);
+
+            WebKitWebContext* sharedCtx = getSharedControlsContext();
+            WebKitSettings* settings = webkit_settings_new();
+            enableWebKitSmoothSettings(settings, forceSoftwareGl);
+            g_webView = WEBKIT_WEB_VIEW(g_object_new(
+                WEBKIT_TYPE_WEB_VIEW,
+                "web-context", sharedCtx,
+                "user-content-manager", g_ucm,
+                "settings", settings,
+                nullptr));
+            g_object_unref(settings);
+
+            GdkRGBA transparent = {0.0, 0.0, 0.0, 0.0};
+            webkit_web_view_set_background_color(g_webView, &transparent);
+        }
+
         g_scriptMsgSignalId = g_signal_connect(
             g_ucm, "script-message-received::cs3", G_CALLBACK(onScriptMessageReceived), nullptr);
-        webkit_user_content_manager_register_script_message_handler(g_ucm, "cs3");
-
-        WebKitUserScript* shim = webkit_user_script_new(
-            WEBVIEW2_SHIM_SCRIPT,
-            WEBKIT_USER_CONTENT_INJECT_ALL_FRAMES,
-            WEBKIT_USER_SCRIPT_INJECT_AT_DOCUMENT_START,
-            nullptr,
-            nullptr);
-        webkit_user_content_manager_add_script(g_ucm, shim);
-        webkit_user_script_unref(shim);
-
-        WebKitWebContext* sharedCtx = getSharedControlsContext();
-        WebKitSettings* settings = webkit_settings_new();
-        enableWebKitSmoothSettings(settings, forceSoftwareGl);
-        g_webView = WEBKIT_WEB_VIEW(g_object_new(
-            WEBKIT_TYPE_WEB_VIEW,
-            "web-context", sharedCtx,
-            "user-content-manager", g_ucm,
-            "settings", settings,
-            nullptr));
-        g_object_unref(settings);
-
-        GdkRGBA transparent = {0.0, 0.0, 0.0, 0.0};
-        webkit_web_view_set_background_color(g_webView, &transparent);
 
         g_signal_connect(
             g_webView,
@@ -2218,6 +2747,20 @@ JNIEXPORT jlong JNICALL Java_com_lagradost_cloudstream3_desktop_player_webview_N
             }),
             nullptr);
         g_signal_connect(g_webView, "web-process-terminated", G_CALLBACK(onWebProcessTerminated), nullptr);
+        g_signal_connect(
+            GTK_WIDGET(g_webView),
+            "button-press-event",
+            G_CALLBACK(+[](GtkWidget*, GdkEventButton* ev, gpointer) -> gboolean {
+                return g_useDirectCompositedOverlay.load() && handleLinuxOverlaySideButton((GdkEvent*)ev) ? TRUE : FALSE;
+            }),
+            nullptr);
+        g_signal_connect(
+            GTK_WIDGET(g_webView),
+            "button-release-event",
+            G_CALLBACK(+[](GtkWidget*, GdkEventButton* ev, gpointer) -> gboolean {
+                return g_useDirectCompositedOverlay.load() && handleLinuxOverlaySideButton((GdkEvent*)ev) ? TRUE : FALSE;
+            }),
+            nullptr);
 
         if (useDirectComposited) {
             g_overlayWindow = gtk_window_new(GTK_WINDOW_TOPLEVEL);
@@ -2225,13 +2768,27 @@ JNIEXPORT jlong JNICALL Java_com_lagradost_cloudstream3_desktop_player_webview_N
             gtk_window_set_accept_focus(GTK_WINDOW(g_overlayWindow), TRUE);
             gtk_window_set_skip_taskbar_hint(GTK_WINDOW(g_overlayWindow), TRUE);
             gtk_window_set_skip_pager_hint(GTK_WINDOW(g_overlayWindow), TRUE);
-            gtk_window_set_type_hint(GTK_WINDOW(g_overlayWindow), GDK_WINDOW_TYPE_HINT_UTILITY);
+            if (g_pipOwnerXid == g_topLevelXid) gtk_window_set_keep_above(GTK_WINDOW(g_overlayWindow), TRUE);
+            // Utility windows are ineligible for fullscreen in KWin. Keep a
+            // normal, undecorated transient with taskbar and pager entries disabled.
+            gtk_window_set_type_hint(GTK_WINDOW(g_overlayWindow), GDK_WINDOW_TYPE_HINT_NORMAL);
             gtk_widget_set_app_paintable(g_overlayWindow, TRUE);
             gtk_widget_set_visual(g_overlayWindow, rgbaVisual);
             gtk_widget_set_size_request(g_overlayWindow, 1, 1);
             gtk_widget_set_size_request(GTK_WIDGET(g_webView), 1, 1);
 
             g_signal_connect(g_overlayWindow, "draw", G_CALLBACK(onOverlayWindowDraw), nullptr);
+            g_signal_connect(g_overlayWindow, "window-state-event", G_CALLBACK(+[](GtkWidget*, GdkEventWindowState* ev, gpointer) -> gboolean {
+                if (ev->changed_mask & GDK_WINDOW_STATE_FULLSCREEN) {
+                    // The window manager restores the old bounds asynchronously.
+                    // Reapply the current canvas bounds after that transition.
+                    g_lastOvPhysW = 0;
+                    g_lastOvPhysH = 0;
+                    GdkDisplay* gd = gdk_display_get_default();
+                    if (gd && GDK_IS_X11_DISPLAY(gd)) syncCompositedHostGeometry(GDK_DISPLAY_XDISPLAY(gd));
+                }
+                return FALSE;
+            }), nullptr);
             g_signal_connect(g_overlayWindow, "key-press-event", G_CALLBACK(onPlugKeyPress), nullptr);
             g_signal_connect(g_overlayWindow, "button-press-event", G_CALLBACK(+[](GtkWidget*, GdkEventButton*, gpointer) -> gboolean {
                 if (g_webView && gtk_widget_get_realized(GTK_WIDGET(g_webView))) {
@@ -2248,6 +2805,7 @@ JNIEXPORT jlong JNICALL Java_com_lagradost_cloudstream3_desktop_player_webview_N
             }), nullptr);
 
             gtk_container_add(GTK_CONTAINER(g_overlayWindow), GTK_WIDGET(g_webView));
+            if (adoptedWarmView) g_object_unref(g_webView);
             gtk_window_resize(GTK_WINDOW(g_overlayWindow), safeW, safeH);
             gtk_widget_realize(g_overlayWindow);
             GdkWindow* overlayGdkWin = gtk_widget_get_window(g_overlayWindow);
@@ -2280,10 +2838,10 @@ JNIEXPORT jlong JNICALL Java_com_lagradost_cloudstream3_desktop_player_webview_N
             }), nullptr);
             g_overlayFixed = gtk_fixed_new();
             gtk_fixed_put(GTK_FIXED(g_overlayFixed), GTK_WIDGET(g_webView), 0, 0);
+            if (adoptedWarmView) g_object_unref(g_webView);
             gtk_container_add(GTK_CONTAINER(g_overlayWindow), g_overlayFixed);
             gtk_window_move(GTK_WINDOW(g_overlayWindow), -32000, -32000);
-            gtk_widget_show_all(g_overlayWindow);
-
+            gtk_widget_realize(g_overlayWindow);
             GdkWindow* overlayGdkWin = gtk_widget_get_window(g_overlayWindow);
             if (overlayGdkWin) {
                 gdk_window_set_event_compression(overlayGdkWin, FALSE);
@@ -2297,7 +2855,7 @@ JNIEXPORT jlong JNICALL Java_com_lagradost_cloudstream3_desktop_player_webview_N
                     XFlush(dpy);
                 }
             }
-            g_overlayTickId = g_timeout_add(16, onOverlayTick, nullptr);
+            gtk_widget_show_all(g_overlayWindow);
         }
 
         // Preserve AWT's existing X11 masks while subscribing GTK's filter to StructureNotify on host & frame.
@@ -2305,7 +2863,8 @@ JNIEXPORT jlong JNICALL Java_com_lagradost_cloudstream3_desktop_player_webview_N
             if (!dpy || target == None) return;
             XWindowAttributes wa = {};
             if (XGetWindowAttributes(dpy, target, &wa)) {
-                XSelectInput(dpy, target, wa.your_event_mask | StructureNotifyMask);
+                XSelectInput(dpy, target, wa.your_event_mask | StructureNotifyMask |
+                    (target == g_topLevelXid ? PropertyChangeMask : 0));
             }
         };
         gdk_x11_display_error_trap_push(gdkDisp);
@@ -2335,7 +2894,8 @@ JNIEXPORT jlong JNICALL Java_com_lagradost_cloudstream3_desktop_player_webview_N
         resultVideoXid = (jlong)videoXid;
         LOG_TO_FILE("[NativeBridge:Linux] Initialized WebKitGTK "
                     << (useDirectComposited ? "composited overlay" : "snapshot overlay-add")
-                    << " bridge (hostXid=" << hostHwndPtr
+                    << " bridge (adopted=" << adoptedWarmView
+                    << ", hostXid=" << hostHwndPtr
                     << ", topXid=" << g_topLevelXid
                     << ", videoXid=" << resultVideoXid << ")");
         {
@@ -2371,6 +2931,7 @@ JNIEXPORT void JNICALL Java_com_lagradost_cloudstream3_desktop_player_webview_Na
     bool done = false;
     postUiTask([&]() {
         destroySessionOnGtkThread();
+        scheduleWarmupOnGtkThread();
         {
             std::lock_guard<std::mutex> lk(doneMtx);
             done = true;
@@ -2399,8 +2960,12 @@ JNIEXPORT void JNICALL Java_com_lagradost_cloudstream3_desktop_player_webview_Na
 }
 
 JNIEXPORT void JNICALL Java_com_lagradost_cloudstream3_desktop_player_webview_NativePlayerBridge_setPipSubclass(
-    JNIEnv*, jobject, jlong, jboolean)
+    JNIEnv*, jobject, jlong hwndPtr, jboolean enable)
 {
+    if (!g_gtkBooted || !g_gtkInitOk || hwndPtr == 0) return;
+    postUiTask([hwndPtr, enable]() {
+        setPipWindowChrome((Window)hwndPtr, enable == JNI_TRUE);
+    });
 }
 
 JNIEXPORT void JNICALL Java_com_lagradost_cloudstream3_desktop_player_webview_NativePlayerBridge_resizeWebView(
@@ -2416,7 +2981,7 @@ JNIEXPORT void JNICALL Java_com_lagradost_cloudstream3_desktop_player_webview_Na
                 std::lock_guard<std::mutex> lk(g_overlayUploadMutex);
                 g_pendingResetDiff = true;
             }
-            noteOverlayActivity(36);
+            noteOverlayActivity();
             triggerOverlaySnapshotIfNeeded(true);
         }
     });
@@ -2513,7 +3078,7 @@ JNIEXPORT void JNICALL Java_com_lagradost_cloudstream3_desktop_player_webview_Na
             std::lock_guard<std::mutex> lk(g_overlayUploadMutex);
             g_pendingResetDiff = true;
         }
-        noteOverlayActivity(36);
+        noteOverlayActivity();
         triggerOverlaySnapshotIfNeeded(true);
     });
 }
@@ -2526,17 +3091,90 @@ JNIEXPORT void JNICALL Java_com_lagradost_cloudstream3_desktop_player_webview_Na
 JNIEXPORT void JNICALL Java_com_lagradost_cloudstream3_desktop_player_webview_NativePlayerBridge_warmupWebView2(
     JNIEnv*, jobject, jstring)
 {
+    if (g_shuttingDown.load()) return;
+    ensureGtkThreadRunning();
+    if (!g_gtkInitOk) return;
+    postUiTask([]() {
+        ensureWarmWebViewOnGtkThread();
+    });
 }
 
 JNIEXPORT void JNICALL Java_com_lagradost_cloudstream3_desktop_player_webview_NativePlayerBridge_shutdownWebView2Warmup(
     JNIEnv*, jobject)
 {
+    if (!g_gtkBooted || !g_gtkInitOk) return;
+    std::mutex doneMtx;
+    std::condition_variable doneCv;
+    bool done = false;
+    postUiTask([&]() {
+        destroyWarmupOnGtkThread();
+        {
+            std::lock_guard<std::mutex> lk(doneMtx);
+            done = true;
+        }
+        doneCv.notify_all();
+    });
+    std::unique_lock<std::mutex> lk(doneMtx);
+    doneCv.wait_for(lk, std::chrono::milliseconds(500), [&]() { return done || g_shuttingDown.load(); });
 }
 
 JNIEXPORT void JNICALL Java_com_lagradost_cloudstream3_desktop_os_linux_player_LinuxPlayerNativeHost_nativeInitGtkEarly(
     JNIEnv*, jobject)
 {
     ensureGtkThreadRunning();
+}
+
+JNIEXPORT void JNICALL Java_com_lagradost_cloudstream3_desktop_os_linux_player_LinuxPlayerNativeHost_nativeWarmupOverlay(
+    JNIEnv*, jobject)
+{
+    if (g_shuttingDown.load()) return;
+    ensureGtkThreadRunning();
+    if (!g_gtkInitOk) return;
+    postUiTask([]() {
+        ensureWarmWebViewOnGtkThread();
+    });
+}
+
+JNIEXPORT void JNICALL Java_com_lagradost_cloudstream3_desktop_os_linux_player_LinuxPlayerNativeHost_nativeShutdownOverlayWarmup(
+    JNIEnv*, jobject)
+{
+    if (!g_gtkBooted || !g_gtkInitOk) return;
+    std::mutex doneMtx;
+    std::condition_variable doneCv;
+    bool done = false;
+    postUiTask([&]() {
+        destroyWarmupOnGtkThread();
+        {
+            std::lock_guard<std::mutex> lk(doneMtx);
+            done = true;
+        }
+        doneCv.notify_all();
+    });
+    std::unique_lock<std::mutex> lk(doneMtx);
+    doneCv.wait_for(lk, std::chrono::milliseconds(500), [&]() { return done || g_shuttingDown.load(); });
+}
+
+JNIEXPORT void JNICALL Java_com_lagradost_cloudstream3_desktop_os_linux_player_LinuxPlayerNativeHost_nativeOnMpvCommandReply(
+    JNIEnv*, jobject, jlong replyUserdata)
+{
+    const uint64_t ud = static_cast<uint64_t>(replyUserdata);
+    if ((ud >> 32) == kOverlayReplyTag) {
+        uint64_t issued = g_overlaySeqIssued.load();
+        uint64_t seq = (issued & ~0xffffffffULL) | (ud & 0xffffffffULL);
+        if (seq > issued) {
+            seq -= 0x100000000ULL;
+        }
+        markOverlaySeqDone(seq);
+    }
+}
+
+JNIEXPORT void JNICALL Java_com_lagradost_cloudstream3_desktop_os_linux_player_LinuxPlayerNativeHost_nativeBeginWindowMoveResize(
+    JNIEnv*, jobject, jlong ownerXid, jint direction)
+{
+    if (!g_gtkBooted || !g_gtkInitOk || ownerXid == 0) return;
+    postUiTask([ownerXid, direction]() {
+        beginWindowMoveResize((Window)ownerXid, direction);
+    });
 }
 
 JNIEXPORT void JNICALL Java_com_lagradost_cloudstream3_desktop_os_linux_player_LinuxPlayerNativeHost_nativeEnsureMpvLocale(

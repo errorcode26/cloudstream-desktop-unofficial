@@ -26,6 +26,9 @@ object PlayerErrorDiagnostics {
 
     fun isFatalPlaybackError(reason: String): Boolean {
         val r = reason.lowercase(Locale.US)
+        // A previously playable source can reject an individual range request.
+        // Let the existing bounded reconnect policy resume the confirmed position.
+        if (r.startsWith("seek failed:") && !isHostEnvironmentError(reason)) return false
         return isHostEnvironmentError(reason) ||
             r.contains("unsupported stream format") ||
             r.contains("format unsupported") ||

@@ -228,16 +228,95 @@ pause_if_interactive() {
     fi
 }
 
+launch_isolated_dev() {
+    check_prerequisites || return 1
+    run_gradle :desktop-app:stageDevRuntime || return 1
+
+    local repo_dir stage_dir snapshots_root snapshot_dir
+    repo_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+    stage_dir="$repo_dir/desktop-app/build/dev-runtime"
+    snapshots_root="$repo_dir/desktop-app/build/run-snapshots"
+    mkdir -p "$snapshots_root"
+
+    local stale_dir stale_pid
+    for stale_dir in "$snapshots_root"/*; do
+        [ -d "$stale_dir" ] || continue
+        stale_pid="$(basename "$stale_dir")"
+        if [ -f "$stale_dir/.pid" ]; then
+            stale_pid="$(cat "$stale_dir/.pid" 2>/dev/null || true)"
+        fi
+        if [[ "$stale_pid" =~ ^[0-9]+$ ]] && ! kill -0 "$stale_pid" 2>/dev/null; then
+            rm -rf "$stale_dir"
+        fi
+    done
+
+    snapshot_dir="$snapshots_root/$$"
+    rm -rf "$snapshot_dir"
+    mkdir -p "$snapshot_dir"
+    cp -a "$stage_dir/workspace-cp" "$snapshot_dir/workspace-cp"
+    cp -a "$stage_dir/resources" "$snapshot_dir/resources"
+    printf '%s\n' "$$" > "$snapshot_dir/.pid"
+
+    local JAVA_EXE="" MAIN_CLASS=""
+    while IFS='=' read -r k v; do
+        case "$k" in
+            JAVA_EXE) JAVA_EXE="$v" ;;
+            MAIN_CLASS) MAIN_CLASS="$v" ;;
+        esac
+    done < "$stage_dir/metadata.env"
+
+    if [ -z "$JAVA_EXE" ] || [ ! -x "$JAVA_EXE" ] || [ -z "$MAIN_CLASS" ]; then
+        echo "[ERROR] Staged runtime metadata is invalid at $stage_dir"
+        rm -rf "$snapshot_dir"
+        return 1
+    fi
+
+    local -a cp_entries=() jvm_args=()
+    local line
+    while IFS= read -r line; do
+        [ -n "$line" ] || continue
+        while [[ "$line" == *"@SNAPSHOT_DIR@"* ]]; do
+            line="${line%%@SNAPSHOT_DIR@*}${snapshot_dir}${line#*@SNAPSHOT_DIR@}"
+        done
+        cp_entries+=("$line")
+    done < "$stage_dir/classpath.lines"
+
+    while IFS= read -r line; do
+        [ -n "$line" ] || continue
+        while [[ "$line" == *"@SNAPSHOT_DIR@"* ]]; do
+            line="${line%%@SNAPSHOT_DIR@*}${snapshot_dir}${line#*@SNAPSHOT_DIR@}"
+        done
+        jvm_args+=("$line")
+    done < "$stage_dir/jvm-args.lines"
+
+    local old_ifs="$IFS"
+    local cp_str
+    IFS=':'
+    cp_str="${cp_entries[*]}"
+    IFS="$old_ifs"
+
+    cleanup_snapshot() {
+        rm -rf "$snapshot_dir"
+    }
+    trap cleanup_snapshot EXIT INT TERM
+
+    "$JAVA_EXE" "${jvm_args[@]}" -cp "$cp_str" "$MAIN_CLASS" "$@"
+    local exit_code=$?
+    trap - EXIT INT TERM
+    cleanup_snapshot
+    return "$exit_code"
+}
+
 cmd_start() {
     check_prerequisites || return 1
     echo "[INFO] Starting CloudStream Desktop Client..."
-    run_gradle :desktop-app:run
+    launch_isolated_dev "$@"
 }
 
 cmd_dev() {
     check_prerequisites || return 1
     echo "[INFO] Starting CloudStream Desktop with Dev Studio..."
-    run_gradle :desktop-app:run --args="--dev"
+    launch_isolated_dev --dev "$@"
 }
 
 cmd_build() {
@@ -395,7 +474,7 @@ cmd_natives() {
 cmd_safemode() {
     check_prerequisites || return 1
     echo "[INFO] Starting CloudStream Desktop in Safe Mode (plugins bypassed)..."
-    run_gradle :desktop-app:run --args="--safe-mode"
+    launch_isolated_dev --safe-mode "$@"
 }
 
 show_menu() {

@@ -342,7 +342,6 @@ class PlayerInboundDispatcher(
             is PlayerInboundEvent.TogglePip -> {
                 val nextPip = !com.lagradost.cloudstream3.desktop.ui.PipState.isPipMode.value
                 com.lagradost.cloudstream3.desktop.ui.PipState.setPipMode(nextPip)
-                NativePlayerBridge.executeScript("if(window.setPipUi) window.setPipUi($nextPip);")
             }
             is PlayerInboundEvent.StartWindowDrag -> {
                 if (window != null) {
@@ -356,7 +355,11 @@ class PlayerInboundDispatcher(
             }
             is PlayerInboundEvent.ToggleFullscreen -> {
                 scope.launch(Dispatchers.Main) {
-                    onFullscreenToggle?.invoke()
+                    if (com.lagradost.cloudstream3.desktop.ui.PipState.isPipMode.value) {
+                        com.lagradost.cloudstream3.desktop.ui.PipState.setPipMode(false)
+                    } else {
+                        onFullscreenToggle?.invoke()
+                    }
                 }
             }
             is PlayerInboundEvent.FocusWebView -> {
@@ -762,10 +765,11 @@ class PlayerInboundDispatcher(
                 }
             }
             is PlayerInboundEvent.RequestSeekThumbnail -> {
+                if (playerState?.let { it.isBuffering.value || it.targetSeekMs != -1L } == true) return
                 scope.launch(Dispatchers.IO) {
                     val activeEngine = getTrickplayEngine()
                     val dataUri = activeEngine?.requestThumbnail(event.timeMs)
-                    if (dataUri != null) {
+                    if (dataUri != null && activeEngine === getTrickplayEngine()) {
                         val payload = mapOf(
                             "type" to "seek_thumbnail_response",
                             "timeMs" to event.timeMs,

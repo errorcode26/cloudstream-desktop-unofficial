@@ -150,6 +150,7 @@ class EmbeddedPlayerViewModel(
                 val currentData = uiState.value.launchData
                 val currentPhase = uiState.value.phase
                 val isPlayingPhase = currentPhase is PlayerPhase.Playing
+                val pendingSeek = playerState.targetSeekMs != -1L
 
                 if (currentPosSec <= 0L && lastSavedPositionSec > 0L) {
                     return@collect
@@ -162,9 +163,13 @@ class EmbeddedPlayerViewModel(
                     posSec = currentPosSec,
                     durSec = durSec,
                     isPaused = isPaused,
-                    isBuffering = playerState.isBuffering.value,
+                    isBuffering = playerState.isBuffering.value || pendingSeek,
                     isPlayingPhase = true,
                 )
+
+                // An optimistic seek target is not playback progress until mpv
+                // has delivered a confirmed position for it.
+                if (pendingSeek) return@collect
 
                 if (kotlin.math.abs(currentPosSec - lastSavedPositionSec) >= 5) {
                     lastSavedPositionSec = currentPosSec
@@ -447,7 +452,7 @@ class EmbeddedPlayerViewModel(
                 val isProxied = phase.link.url.contains("/proxy") || phase.link.url.contains("/dash")
                 val isTimeoutDisabled = baseTimeoutMs <= 0L && !phase.isRetry && !isP2p
                 val timeoutMs = when {
-                    phase.isRetry -> 3_500L
+                    phase.isRetry -> if (isProxied) 12_000L else 10_000L
                     isP2p || isLocalLoopback -> 45_000L
                     isProxied -> if (baseTimeoutMs > 0L) maxOf(20_000L, baseTimeoutMs) else 0L
                     else -> baseTimeoutMs
@@ -740,8 +745,8 @@ class EmbeddedPlayerViewModel(
         completionGuard.markError()
 
         val isFatal = PlayerErrorDiagnostics.isFatalPlaybackError(reason)
-        val isProbing = currentPhase is PlayerPhase.Probing
-        val maxRetries = if (isProbing) MAX_PROBE_RETRIES else MAX_PLAYING_RETRIES
+        val isInitialProbe = currentPhase is PlayerPhase.Probing && !currentPhase.isRetry
+        val maxRetries = if (isInitialProbe) MAX_PROBE_RETRIES else MAX_PLAYING_RETRIES
 
         val retries = linkRetries.getOrDefault(failedUrl, 0)
         if (!isFatal && retries < maxRetries) {

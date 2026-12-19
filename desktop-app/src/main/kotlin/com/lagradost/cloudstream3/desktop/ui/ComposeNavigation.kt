@@ -31,6 +31,7 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.input.InputMode
 import androidx.compose.ui.input.pointer.PointerButton
+import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
@@ -333,39 +334,135 @@ fun CloudstreamApp(rootComponent: RootComponent) {
                     com.lagradost.cloudstream3.desktop.ui.components.LinuxRuntimeSetupDialog()
                     com.lagradost.cloudstream3.desktop.ui.components.PluginFailureDialog()
                     val isShowingProfileSelector = showStartupProfileSelect || showProfileManagerModal
+                    val currentIsShowingProfileSelector by rememberUpdatedState(isShowingProfileSelector)
+                    val currentShowStartupProfileSelect by rememberUpdatedState(showStartupProfileSelect)
+                    val currentShowProfileManagerModal by rememberUpdatedState(showProfileManagerModal)
+                    val currentIsVideoOpen by rememberUpdatedState(currentVideo != null)
+                    var forwardSettingsSubScreen by remember {
+                        mutableStateOf<com.lagradost.cloudstream3.desktop.ui.screens.settings.SettingsSubScreen?>(null)
+                    }
+                    LaunchedEffect(childStack.active.instance) {
+                        val active = childStack.active.instance
+                        if (active !is RootComponent.Child.Settings) {
+                            forwardSettingsSubScreen = null
+                            return@LaunchedEffect
+                        }
+                        snapshotFlow {
+                            com.lagradost.cloudstream3.desktop.ui.screens.settings.SettingsSession.activeSubScreen
+                        }.collect { subScreen ->
+                            if (subScreen != null) {
+                                forwardSettingsSubScreen = null
+                            }
+                        }
+                    }
                     androidx.compose.foundation.layout.Box(
                         modifier = androidx.compose.ui.Modifier
                             .fillMaxSize()
-                            .pointerInput(isShowingProfileSelector, showStartupProfileSelect, showProfileManagerModal) {
+                            .pointerInput(Unit) {
                                 awaitPointerEventScope {
+                                    var backPressed = false
+                                    var forwardPressed = false
                                     while (true) {
-                                        val event = awaitPointerEvent()
-                                        if (event.type == PointerEventType.Release && event.changes.any { !it.isConsumed }) {
-                                            // Ignore back/forward navigation if the video player is open
-                                            if (currentVideo == null) {
-                                                when (event.button) {
-                                                    PointerButton.Back -> {
-                                                        val activeChild = childStack.active.instance
+                                        val event = awaitPointerEvent(PointerEventPass.Initial)
+                                        if (currentIsVideoOpen) {
+                                            backPressed = false
+                                            forwardPressed = false
+                                            continue
+                                        }
+                                        val activeChild = childStack.active.instance
+                                        if (activeChild is RootComponent.Child.MangaReader) {
+                                            backPressed = false
+                                            forwardPressed = false
+                                            continue
+                                        }
+                                        val btn = event.button
+                                        if (btn != PointerButton.Back && btn != PointerButton.Forward) {
+                                            if (event.type == PointerEventType.Exit) {
+                                                backPressed = false
+                                                forwardPressed = false
+                                            }
+                                            continue
+                                        }
+                                        if (com.lagradost.cloudstream3.desktop.ui.components.GlobalDialogState.isAnyDialogOpen) {
+                                            event.changes.forEach { it.consume() }
+                                            backPressed = false
+                                            forwardPressed = false
+                                            continue
+                                        }
+                                        when (event.type) {
+                                            PointerEventType.Press -> {
+                                                if (btn == PointerButton.Back) backPressed = true else forwardPressed = true
+                                                event.changes.forEach { it.consume() }
+                                            }
+                                            PointerEventType.Release -> {
+                                                val unconsumed = event.changes.any { !it.isConsumed }
+                                                event.changes.forEach { it.consume() }
+                                                if (!unconsumed) {
+                                                    backPressed = false
+                                                    forwardPressed = false
+                                                    continue
+                                                }
+                                                when {
+                                                    btn == PointerButton.Back -> {
+                                                        backPressed = false
                                                         if (com.lagradost.cloudstream3.desktop.ui.components.GlobalContextMenuState.isActive) {
                                                             com.lagradost.cloudstream3.desktop.ui.components.GlobalContextMenuState.dismiss()
-                                                        } else if (isShowingProfileSelector) {
-                                                            if (showProfileManagerModal && !showStartupProfileSelect) {
+                                                        } else if (currentIsShowingProfileSelector) {
+                                                            if (currentShowProfileManagerModal && !currentShowStartupProfileSelect) {
                                                                 showProfileManagerModal = false
                                                             }
                                                         } else if (com.lagradost.cloudstream3.desktop.ui.screens.settings.SettingsSession.activeSubScreen != null) {
+                                                            forwardSettingsSubScreen =
+                                                                com.lagradost.cloudstream3.desktop.ui.screens.settings.SettingsSession.activeSubScreen
                                                             com.lagradost.cloudstream3.desktop.ui.screens.settings.SettingsSession.activeSubScreen = null
-                                                        } else if (activeChild is RootComponent.Child.Explore && activeChild.component.viewModel.uiState.value.drilledCatalog != null) {
-                                                            activeChild.component.viewModel.onEvent(com.lagradost.cloudstream3.desktop.explore.viewmodel.ExploreUiEvent.ReturnToShelves)
+                                                        } else if (activeChild is RootComponent.Child.Explore &&
+                                                            activeChild.component.viewModel.uiState.value.drilledCatalog != null
+                                                        ) {
+                                                            activeChild.component.viewModel.onEvent(
+                                                                com.lagradost.cloudstream3.desktop.explore.viewmodel.ExploreUiEvent.ReturnToShelves,
+                                                            )
+                                                        } else if (activeChild is RootComponent.Child.Details) {
+                                                            val detailsVm = activeChild.component.api?.let {
+                                                                activeChild.component.getOrCreateViewModel(it)
+                                                            }
+                                                            val detailsState = detailsVm?.uiState?.value
+                                                            when {
+                                                                detailsState?.trackers?.isDrawerOpen == true -> {
+                                                                    detailsVm.onEvent(
+                                                                        com.lagradost.cloudstream3.desktop.ui.screens.details.contract.DetailsUiEvent.OnDismissTrackerDrawer,
+                                                                    )
+                                                                }
+                                                                detailsState?.isPanelOpen == true -> {
+                                                                    detailsVm.onEvent(
+                                                                        com.lagradost.cloudstream3.desktop.ui.screens.details.contract.DetailsUiEvent.OnCloseLinksPanel,
+                                                                    )
+                                                                }
+                                                                else -> rootComponent.pop()
+                                                            }
                                                         } else {
                                                             rootComponent.pop()
                                                         }
                                                     }
-                                                    PointerButton.Forward -> {
-                                                        // Decompose doesn't natively have forward stack out of the box unless implemented.
+                                                    btn == PointerButton.Forward && (forwardPressed || unconsumed) -> {
+                                                        forwardPressed = false
+                                                        if (com.lagradost.cloudstream3.desktop.ui.components.GlobalContextMenuState.isActive) {
+                                                            com.lagradost.cloudstream3.desktop.ui.components.GlobalContextMenuState.dismiss()
+                                                        } else if (!currentIsShowingProfileSelector) {
+                                                            val pendingSub = forwardSettingsSubScreen
+                                                            if (activeChild is RootComponent.Child.Settings &&
+                                                                com.lagradost.cloudstream3.desktop.ui.screens.settings.SettingsSession.activeSubScreen == null &&
+                                                                pendingSub != null
+                                                            ) {
+                                                                forwardSettingsSubScreen = null
+                                                                com.lagradost.cloudstream3.desktop.ui.screens.settings.SettingsSession.activeSubScreen = pendingSub
+                                                            } else {
+                                                                rootComponent.forward()
+                                                            }
+                                                        }
                                                     }
-                                                    else -> {}
                                                 }
                                             }
+                                            else -> Unit
                                         }
                                     }
                                 }

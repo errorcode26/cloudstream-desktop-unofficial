@@ -483,7 +483,10 @@ fun LinksSidePanel(
                 awaitPointerEventScope {
                     while (true) {
                         val event = awaitPointerEvent(PointerEventPass.Initial)
-                        if (event.type == PointerEventType.Release && event.button == PointerButton.Back) {
+                        if (event.type == PointerEventType.Release &&
+                            event.button == PointerButton.Back &&
+                            event.changes.any { !it.isConsumed }
+                        ) {
                             onClose()
                             event.changes.forEach { it.consume() }
                         }

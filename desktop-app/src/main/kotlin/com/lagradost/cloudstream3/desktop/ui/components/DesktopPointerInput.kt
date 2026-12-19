@@ -411,16 +411,27 @@ private fun startAutoscrollSession(event: PointerEvent): AutoscrollSession? {
 private const val AWT_WHEEL_LEFT = 4
 private const val AWT_WHEEL_RIGHT = 5
 private const val AWT_THUMB_BACK = 6
+private const val AWT_THUMB_FORWARD = 7
 private const val COMPOSE_BACK_BUTTON = 4
+private const val COMPOSE_FORWARD_BUTTON = 5
 private const val HORIZONTAL_WHEEL_SCROLL_AMOUNT = 3
+
+private fun maskForButtonSafe(button: Int): Int =
+    runCatching { InputEvent.getMaskForButton(button) }.getOrDefault(0)
+
+private val AWT_THUMB_BACK_MASK by lazy { maskForButtonSafe(AWT_THUMB_BACK) }
+private val AWT_THUMB_FORWARD_MASK by lazy { maskForButtonSafe(AWT_THUMB_FORWARD) }
+private val COMPOSE_BACK_MASK by lazy { maskForButtonSafe(COMPOSE_BACK_BUTTON) }
+private val COMPOSE_FORWARD_MASK by lazy { maskForButtonSafe(COMPOSE_FORWARD_BUTTON) }
+private val LINUX_THUMB_BUTTON_MASK by lazy { AWT_THUMB_BACK_MASK or AWT_THUMB_FORWARD_MASK }
 
 @Volatile
 private var extendedMouseButtonsInstalled = false
 private object ExtendedMouseButtonsLock
 
 /**
- * Remaps X11/AWT horizontal wheel buttons (4/5 -> shifted wheel) and thumb Back button (6 -> 4)
- * once the window peer exists so Linux mouse navigation aligns with Compose Desktop expectations.
+ * Remaps X11/AWT horizontal wheel buttons (4/5 -> shifted wheel) and thumb Back/Forward buttons
+ * (6/7 -> 4/5) once the window peer exists so Linux mouse navigation aligns with Compose Desktop.
  */
 fun installLinuxExtendedMouseButtons() {
     if (PlatformPaths.currentOS != PlatformPaths.OS.LINUX || GraphicsEnvironment.isHeadless()) return
@@ -433,46 +444,75 @@ fun installLinuxExtendedMouseButtons() {
     }
 }
 
+private fun remapThumbModifiers(modifiersEx: Int, targetMask: Int, isPress: Boolean): Int {
+    val cleared = modifiersEx and LINUX_THUMB_BUTTON_MASK.inv()
+    return if (isPress && targetMask != 0) cleared or targetMask else cleared
+}
+
+private fun buildRemappedMouseEvent(
+    component: Component,
+    source: MouseEvent,
+    modifiersEx: Int,
+    targetButton: Int,
+): MouseEvent = runCatching {
+    MouseEvent(
+        component,
+        source.id,
+        source.`when`,
+        modifiersEx,
+        source.x,
+        source.y,
+        source.xOnScreen,
+        source.yOnScreen,
+        source.clickCount,
+        source.isPopupTrigger,
+        targetButton,
+    )
+}.getOrElse {
+    object : MouseEvent(
+        component,
+        source.id,
+        source.`when`,
+        modifiersEx,
+        source.x,
+        source.y,
+        source.xOnScreen,
+        source.yOnScreen,
+        source.clickCount,
+        source.isPopupTrigger,
+        MouseEvent.NOBUTTON,
+    ) {
+        override fun getButton(): Int = targetButton
+    }
+}
+
 internal fun translateLinuxExtendedMouseEvent(event: AWTEvent): AWTEvent? {
     if (event !is MouseEvent || event is MouseWheelEvent) return event
+    val btn = event.button
+    val hasThumbMask = (event.modifiersEx and LINUX_THUMB_BUTTON_MASK) != 0
+    if (btn in 0..3 && !hasThumbMask) return event
+
+    val component = event.component ?: return event
     if (event.id != MouseEvent.MOUSE_PRESSED &&
         event.id != MouseEvent.MOUSE_RELEASED &&
         event.id != MouseEvent.MOUSE_CLICKED
     ) {
-        return event
+        if (!hasThumbMask) return event
+        var mappedMods = event.modifiersEx and LINUX_THUMB_BUTTON_MASK.inv()
+        if ((event.modifiersEx and AWT_THUMB_BACK_MASK) != 0) mappedMods = mappedMods or COMPOSE_BACK_MASK
+        if ((event.modifiersEx and AWT_THUMB_FORWARD_MASK) != 0) mappedMods = mappedMods or COMPOSE_FORWARD_MASK
+        return buildRemappedMouseEvent(component, event, mappedMods, btn)
     }
-    val component = event.component ?: return event
-    return when (event.button) {
-        AWT_THUMB_BACK -> runCatching {
-            MouseEvent(
-                component,
-                event.id,
-                event.`when`,
-                event.modifiersEx,
-                event.x,
-                event.y,
-                event.xOnScreen,
-                event.yOnScreen,
-                event.clickCount,
-                event.isPopupTrigger,
-                COMPOSE_BACK_BUTTON,
-            )
-        }.getOrElse {
-            object : MouseEvent(
-                component,
-                event.id,
-                event.`when`,
-                event.modifiersEx,
-                event.x,
-                event.y,
-                event.xOnScreen,
-                event.yOnScreen,
-                event.clickCount,
-                event.isPopupTrigger,
-                MouseEvent.NOBUTTON,
-            ) {
-                override fun getButton(): Int = COMPOSE_BACK_BUTTON
-            }
+
+    val isPress = event.id == MouseEvent.MOUSE_PRESSED
+    return when (btn) {
+        AWT_THUMB_BACK -> {
+            val mappedMods = remapThumbModifiers(event.modifiersEx, COMPOSE_BACK_MASK, isPress)
+            buildRemappedMouseEvent(component, event, mappedMods, COMPOSE_BACK_BUTTON)
+        }
+        AWT_THUMB_FORWARD -> {
+            val mappedMods = remapThumbModifiers(event.modifiersEx, COMPOSE_FORWARD_MASK, isPress)
+            buildRemappedMouseEvent(component, event, mappedMods, COMPOSE_FORWARD_BUTTON)
         }
         AWT_WHEEL_LEFT -> linuxHorizontalScrollEvent(event, component, rotation = -1)
         AWT_WHEEL_RIGHT -> linuxHorizontalScrollEvent(event, component, rotation = 1)

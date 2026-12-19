@@ -38,11 +38,43 @@ class AppShellNavigationTest {
         assertEquals(Config.Search, searchStack.items[1].configuration)
         assertTrue(searchStack.active.instance is RootComponent.Child.Search)
 
-        // 3. Popping Search returns directly to Home
+        // 3. Popping Search returns directly to Home and records Forward history
         root.pop()
         val poppedStack = root.childStack.value
         assertEquals(1, poppedStack.items.size)
         assertTrue(poppedStack.active.instance is RootComponent.Child.Home)
+        assertTrue(root.canGoForward)
+
+        // Navigating Forward restores Search
+        assertTrue(root.forward())
+        assertTrue(root.childStack.value.active.instance is RootComponent.Child.Search)
+        assertFalse(root.canGoForward)
+
+        // Navigating Back twice across pushed Details + Search restores both in order via Forward
+        val detailsConfig = Config.Details(providerName = "Test", url = "https://example.invalid/movie/1", preloadedName = "Movie")
+        root.bringToFront(detailsConfig)
+        assertEquals(3, root.childStack.value.items.size)
+        root.pop()
+        root.pop()
+        assertEquals(Config.Home, root.childStack.value.active.configuration)
+        assertTrue(root.forward())
+        assertEquals(Config.Search, root.childStack.value.active.configuration)
+        assertTrue(root.forward())
+        assertEquals(detailsConfig, root.childStack.value.active.configuration)
+        assertFalse(root.forward())
+
+        // Going Back and branching to a new destination clears Forward history
+        root.pop()
+        assertTrue(root.canGoForward)
+        root.bringToFront(Config.Downloads)
+        assertFalse(root.canGoForward)
+        assertFalse(root.forward())
+
+        // Reset back to Home
+        root.pop()
+        assertEquals(Config.Home, root.childStack.value.active.configuration)
+        root.forward() // ignore for flow below: clear via Home bringToFront
+        root.bringToFront(Config.Home)
 
         // 4. Navigating to Library, then switching to Extensions anchors back to Home
         root.bringToFront(Config.Library)

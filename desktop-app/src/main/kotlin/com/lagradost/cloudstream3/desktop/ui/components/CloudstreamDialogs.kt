@@ -23,6 +23,8 @@ import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.defaultMinSize
@@ -77,7 +79,9 @@ private fun CloudstreamDialogHost(
     DisposableEffect(isVisible) {
         if (isVisible) GlobalDialogState.activeDialogCount++
         onDispose {
-            if (isVisible) GlobalDialogState.activeDialogCount--
+            if (isVisible) {
+                GlobalDialogState.activeDialogCount = (GlobalDialogState.activeDialogCount - 1).coerceAtLeast(0)
+            }
         }
     }
 
@@ -171,6 +175,7 @@ private fun rememberDialogSurfacePalette(): DialogSurfacePalette {
  * @param onDismissRequest Called on outside click or Escape.
  * @param modifier Optional sizing/layout constraint. Defaults to a balanced desktop width when omitted.
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun CloudstreamAlertDialog(
     show: Boolean,
@@ -241,12 +246,13 @@ fun CloudstreamAlertDialog(
 
                 HorizontalDivider(thickness = 1.dp, color = palette.dividerColor)
 
-                Row(
+                FlowRow(
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(horizontal = 20.dp, vertical = 14.dp),
                     horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.End),
-                    verticalAlignment = Alignment.CenterVertically,
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                    itemVerticalAlignment = Alignment.CenterVertically,
                 ) {
                     dismissButton?.invoke()
                     confirmButton()

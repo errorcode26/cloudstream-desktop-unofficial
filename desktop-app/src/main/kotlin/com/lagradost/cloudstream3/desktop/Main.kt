@@ -271,6 +271,7 @@ fun main(args: Array<String> = emptyArray()) {
             if (progressFlushed == null) AppLogger.w("Timed out flushing reader progress during shutdown.")
             com.lagradost.cloudstream3.desktop.init.CrashRecoveryManager.markCleanShutdown()
             com.lagradost.cloudstream3.desktop.discord.DiscordRpcManager.shutdown()
+            runCatching { DesktopPlayerNativeHost.current.shutdownOverlayWarmup() }
         },
     )
 
@@ -323,6 +324,7 @@ fun main(args: Array<String> = emptyArray()) {
             onCloseRequest = {
                 com.lagradost.cloudstream3.desktop.init.CrashRecoveryManager.markCleanShutdown()
                 com.lagradost.cloudstream3.desktop.discord.DiscordRpcManager.shutdown()
+                runCatching { DesktopPlayerNativeHost.current.shutdownOverlayWarmup() }
                 exitApplication()
             },
             title = "CloudStream - Unofficial Desktop Client (Alpha)",
@@ -332,6 +334,13 @@ fun main(args: Array<String> = emptyArray()) {
         ) {
             LaunchedEffect(isPipMode) {
                 DesktopPlatformWindow.backend.setNativePipMode(window, isPipMode)
+                if (DesktopPlayerNativeHost.current.isOverlayBridgeAvailable) {
+                    runCatching {
+                        com.lagradost.cloudstream3.desktop.player.webview.NativePlayerBridge.executeScript(
+                            "if(window.setPipUi) window.setPipUi($isPipMode);",
+                        )
+                    }
+                }
             }
 
             window.minimumSize = if (isPipMode) java.awt.Dimension(280, 180) else java.awt.Dimension(980, 640)
@@ -440,16 +449,23 @@ fun main(args: Array<String> = emptyArray()) {
                         } finally {
                             // UI splash dismissal is guaranteed, ensuring the user is never stuck on startup screen
                             kotlinx.coroutines.withContext(Dispatchers.Main) {
+                                // Initialize SettingsSession before flipping isAppReady so its SnapshotMutableStates
+                                // exist in a committed snapshot before CloudstreamApp begins composing.
+                                runCatching {
+                                    Class.forName("com.lagradost.cloudstream3.desktop.ui.screens.settings.SettingsSession")
+                                }
                                 AppReadyState.markReady()
                                 isAppReady = true
                             }
                         }
 
-                        // Pre-warm settings and appearance classes in background
+                        // Pre-warm appearance config and player overlay in background
                         try {
-                            Class.forName("com.lagradost.cloudstream3.desktop.ui.screens.settings.SettingsSession")
-                            Class.forName("com.lagradost.cloudstream3.desktop.ui.screens.settings.AppearanceConfig")
+                            Class.forName("com.lagradost.cloudstream3.desktop.ui.theme.AppearanceConfig")
                         } catch (e: Throwable) { AppLogger.d("Main", "Startup pre-init note: ${e.message}") }
+                        if (!smokeOptions.enabled) {
+                            runCatching { DesktopPlayerNativeHost.current.warmupOverlay() }
+                        }
                     }
 
                     // If offline at boot, alert user that offline mode is active

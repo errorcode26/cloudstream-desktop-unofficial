@@ -104,5 +104,6 @@ void postUiTask(std::function<void()> task);
 void processUiTasks();
 #ifndef _WIN32
 void onMpvSyncStarted();
+void onMpvSyncWillStopLocked(mpv_handle* handle);
 void onMpvSyncStopped();
 #endif

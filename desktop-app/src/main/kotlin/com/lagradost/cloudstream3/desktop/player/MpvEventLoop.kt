@@ -34,15 +34,7 @@ internal class MpvEventLoop(
 ) {
     companion object {
         private const val LIVE_STALL_MS = 12_000L
-        private const val MIN_GENUINE_EOF_DURATION_SEC = 60.0
-
-        /**
-         * Declared durations are frequently longer than the playable content (missing final
-         * segment, padding, ad slate). Requiring 85% here rejected genuine end-of-file and
-         * routed it to the premature-error path, so completion never ran. 75% still rejects
-         * mid-stream drops while accepting a real end-of-file on an inflated timeline.
-         */
-        private const val MIN_GENUINE_EOF_RATIO = 0.75
+        private const val EOF_SETTLE_MS = 750L
 
         /** Stale samples emitted by an outgoing file before MPV_EVENT_START_FILE must be ignored. */
         internal fun shouldIgnoreSampleDuringTransition(
@@ -77,6 +69,17 @@ internal class MpvEventLoop(
 
         internal fun isDemuxerCacheEof(cacheStateJson: String?): Boolean =
             !cacheStateJson.isNullOrBlank() && CACHE_EOF_REGEX.containsMatchIn(cacheStateJson)
+
+        internal fun isReadFailure(prefix: String, text: String): Boolean {
+            val source = prefix.lowercase()
+            if (!(source.startsWith("ffmpeg") || source.startsWith("stream") ||
+                    source.startsWith("mkv") || source.startsWith("lavf") || source.startsWith("demux"))) return false
+            val message = text.lowercase()
+            return listOf("seek failed", "corrupt file detected", "http error", "server returned",
+                "connection reset", "connection refused", "broken pipe", "failed to read",
+                "read error", "input/output error", "unexpected eof", "premature eof",
+                "expected element", "connection timed out").any(message::contains)
+        }
 
         internal fun resolveInitialBufferTargetSec(
             durSec: Double,
@@ -127,12 +130,6 @@ internal class MpvEventLoop(
             if (hasEverPlayed && posSec > 1.0) return true
             return currentLive
         }
-    }
-
-    private fun isGenuineEndOfFile(posSec: Double, durSec: Double): Boolean {
-        if (durSec < MIN_GENUINE_EOF_DURATION_SEC) return false
-        return posSec >= durSec * MIN_GENUINE_EOF_RATIO ||
-            (durSec > 120.0 && posSec >= durSec - 10.0)
     }
 
     @Volatile
@@ -212,43 +209,63 @@ internal class MpvEventLoop(
             var reportedFatalLogError = false
             var openH264InitFailed = false
             var failedVideoCodec: String? = null
-            var prematureEofSinceMs = 0L
+            val endTracker = MpvPlaybackEndTracker()
+            var eofReported = false
+            var eofSinceMs = -1L
+            var terminalEof = false
 
-            fun refreshCoordinatesFromMpv() {
-                val polledDur = MpvLibrary.getPropertyDouble(handle, "duration", -1.0)
-                if (polledDur > 0.0) {
-                    lastDur = polledDur
-                }
-                val polledPos = MpvLibrary.getPropertyDouble(handle, "time-pos", -1.0)
-                if (polledPos > 0.0 || (polledPos >= 0.0 && lastPos <= 0.0)) {
-                    lastPos = polledPos
-                }
-            }
-
-            fun syncEofCoordinates() {
-                refreshCoordinatesFromMpv()
-                val posMs = (lastPos * 1000.0).toLong()
+            fun syncConfirmedCoordinates() {
+                val confirmedPosition = endTracker.confirmedPositionSec ?: return
+                lastPos = confirmedPosition
+                val posMs = (confirmedPosition * 1000.0).toLong()
                 val durMs = (lastDur * 1000.0).toLong()
                 playerState?.syncFinalPositionAtEof(posMs, durMs)
                 onPositionChange(posMs, durMs)
             }
 
-            fun fireGenuineEofIfReady(source: String): Boolean {
-                refreshCoordinatesFromMpv()
-                if (!isGenuineEndOfFile(lastPos, lastDur)) return false
+            fun reportPlaybackFailure(reason: String) {
+                if (hasFiredFinished) return
                 hasFiredFinished = true
-                prematureEofSinceMs = 0L
-                syncEofCoordinates()
-                AppLogger.i("DesktopMpvEngine", "Stream reached genuine EOF ($source) at ${lastPos}s of ${lastDur}s.")
-                onFinished()
-                return true
+                eofSinceMs = -1L
+                syncConfirmedCoordinates()
+                val failure = if (hasEverPlayed && endTracker.awaitingRestart) "Seek failed: $reason" else reason
+                onPlaybackError(failure)
             }
 
             fun isEffectiveLiveState(): Boolean =
                 isLiveProvider() || (playerState?._isLiveStream?.value == true)
 
+            fun noteEof(terminal: Boolean = false) {
+                if (hasFiredFinished || waitingForTimePosReset || !hasStartedCurrentFile || isEffectiveLiveState()) return
+                if (eofSinceMs < 0L) eofSinceMs = System.nanoTime() / 1_000_000L
+                terminalEof = terminalEof || terminal
+            }
+
+            fun evaluatePendingEof() {
+                val nowMs = System.nanoTime() / 1_000_000L
+                if (eofSinceMs < 0L || nowMs - eofSinceMs < EOF_SETTLE_MS || hasFiredFinished ||
+                    waitingForTimePosReset || !hasStartedCurrentFile) return
+                if (!terminalEof && !eofReported) {
+                    eofSinceMs = -1L
+                    return
+                }
+                if (hasEverPlayed && endTracker.canFinish(lastDur, nowMs)) {
+                    hasFiredFinished = true
+                    eofSinceMs = -1L
+                    syncConfirmedCoordinates()
+                    AppLogger.i("DesktopMpvEngine", "Stream reached verified EOF at ${lastPos}s of ${lastDur}s.")
+                    onFinished()
+                } else {
+                    val reason = endTracker.readFailureReason ?: lastStreamErrorReason
+                        ?: "Stream interrupted at ${lastPos.toInt()}s of ${lastDur.toInt()}s"
+                    AppLogger.w("DesktopMpvEngine", "Unverified EOF at ${lastPos}s of ${lastDur}s: $reason")
+                    reportPlaybackFailure(reason)
+                }
+            }
+
             fun evaluateInitialPlaybackReady() {
-                if (hasEverPlayed || !hasStartedCurrentFile || waitingForTimePosReset) return
+                if (hasEverPlayed || !hasStartedCurrentFile || waitingForTimePosReset ||
+                    endTracker.awaitingRestart || eofReported) return
                 val polledCache = MpvLibrary.getPropertyDouble(handle, "demuxer-cache-duration", -1.0)
                 if (polledCache >= 0.0) {
                     lastDemuxerCacheSec = polledCache
@@ -327,6 +344,10 @@ internal class MpvEventLoop(
                     if (eventPtr != null) {
                         val event = MpvLibrary.MpvEvent(eventPtr)
                         when (event.event_id) {
+                            5 -> { // MPV_EVENT_COMMAND_REPLY
+                                com.lagradost.cloudstream3.desktop.platform.player.DesktopPlayerNativeHost.current
+                                    .onMpvCommandReply(event.reply_userdata)
+                            }
                             1 -> { // MPV_EVENT_SHUTDOWN
                                 AppLogger.i("DesktopMpvEngine", "MPV Engine shutting down (MPV_EVENT_SHUTDOWN)")
                                 break
@@ -349,7 +370,10 @@ internal class MpvEventLoop(
                                 diagnosticLogged = false
                                 voConfigLogged = false
                                 hasFiredFinished = false
-                                prematureEofSinceMs = 0L
+                                endTracker.reset()
+                                eofReported = false
+                                eofSinceMs = -1L
+                                terminalEof = false
                                 trackManager.reset()
                                 playerState?._positionMs?.value = 0L
                                 playerState?._durationMs?.value = 0L
@@ -359,11 +383,12 @@ internal class MpvEventLoop(
                                 playerState?._isLiveStream?.value = false
                             }
                             7 -> { // MPV_EVENT_END_FILE
+                                if (shouldIgnoreSampleDuringTransition(waitingForTimePosReset, hasStartedCurrentFile)) continue
                                 val endFilePtr = event.data
                                 if (endFilePtr != null) {
                                     val endFile = MpvLibrary.MpvEventEndFile(endFilePtr)
                                     AppLogger.i("DesktopMpvEngine", "Media ended (reason=${endFile.reason}, error=${endFile.error})")
-                                    val isLive = isLiveProvider()
+                                    val isLive = isEffectiveLiveState()
                                     if (endFile.reason == 4) { // MPV_END_FILE_REASON_ERROR
                                         val errDesc = lastStreamErrorReason ?: when (endFile.error) {
                                             -2 -> "Failed to load stream (Dead link or HTTP Error)"
@@ -375,7 +400,7 @@ internal class MpvEventLoop(
                                         AppLogger.e("DesktopMpvEngine", "Stream error: $errDesc")
                                         if (!reportedFatalLogError) {
                                             reportedFatalLogError = true
-                                            onPlaybackError(errDesc)
+                                            reportPlaybackFailure(errDesc)
                                         }
                                     } else if (endFile.reason == 0) { // MPV_END_FILE_REASON_EOF
                                         if (isLive) {
@@ -385,23 +410,7 @@ internal class MpvEventLoop(
                                                 AppLogger.e("DesktopMpvEngine", "Live recovery failed", e)
                                             }
                                         } else {
-                                            if (hasEverPlayed && !waitingForTimePosReset) {
-                                                refreshCoordinatesFromMpv()
-                                            }
-                                            if (!hasEverPlayed || lastDur < MIN_GENUINE_EOF_DURATION_SEC || (lastPos < 1.0 && lastStreamErrorReason != null)) {
-                                                val errDesc = lastStreamErrorReason ?: "Stream ended before minimum valid playback (dur=${lastDur.toInt()}s)"
-                                                AppLogger.e("DesktopMpvEngine", "Stream ended before valid playback: $errDesc")
-                                                onPlaybackError(errDesc)
-                                            } else {
-                                                val isPremature = !isGenuineEndOfFile(lastPos, lastDur)
-                                                if (isPremature) {
-                                                    val errDesc = lastStreamErrorReason ?: "Stream ended prematurely at ${lastPos.toInt()}s"
-                                                    AppLogger.w("DesktopMpvEngine", "Premature EOF at ${lastPos}s of ${lastDur}s: $errDesc")
-                                                    onPlaybackError(errDesc)
-                                                } else if (!hasFiredFinished) {
-                                                    fireGenuineEofIfReady("end-file")
-                                                }
-                                            }
+                                            noteEof(terminal = true)
                                         }
                                     }
                                 }
@@ -426,29 +435,17 @@ internal class MpvEventLoop(
                                         ) {
                                             AppLogger.w("DesktopMpvEngine:mpv", "[$prefix] $text")
                                         }
-                                        when {
-                                            lower.contains("403") || lower.contains("forbidden") -> lastStreamErrorReason = "HTTP 403 Forbidden"
-                                            lower.contains("404") || lower.contains("not found") -> lastStreamErrorReason = "HTTP 404 Not Found"
-                                            lower.contains("401") || lower.contains("unauthorized") -> lastStreamErrorReason = "HTTP 401 Unauthorized"
-                                            lower.contains("429") || lower.contains("too many requests") -> lastStreamErrorReason = "HTTP 429 Rate Limited"
-                                            lower.contains("502") || lower.contains("bad gateway") -> lastStreamErrorReason = "HTTP 502 Bad Gateway"
-                                            lower.contains("503") || lower.contains("service unavailable") -> lastStreamErrorReason = "HTTP 503 Service Unavailable"
-                                            lower.contains("500") || lower.contains("internal server error") -> lastStreamErrorReason = "HTTP 500 Server Error"
-                                            lower.contains("timed out") || lower.contains("timeout") -> lastStreamErrorReason = "Connection Timed Out"
-                                            lower.contains("certificate") || lower.contains("tls") || lower.contains("ssl") -> lastStreamErrorReason = "SSL/TLS Handshake Error"
-                                            lower.contains("connection refused") -> lastStreamErrorReason = "Connection Refused"
-                                            lower.contains("could not resolve") || lower.contains("name resolution") -> lastStreamErrorReason = "DNS / Host Resolution Failed"
-                                            lower.contains("invalid data") || lower.contains("unsupported") -> lastStreamErrorReason = "Unsupported Stream Format"
-                                            lower.contains("dxgi_error_device_removed") || lower.contains("0x887a0005") -> {
-                                                lastStreamErrorReason = "GPU Decoder Device Reset (Corrupted/Encrypted Bitstream)"
-                                                if (!hasEverPlayed) {
-                                                    AppLogger.e("DesktopMpvEngine", "Hardware decoder crashed before playback started: $lastStreamErrorReason")
-                                                    onPlaybackError(lastStreamErrorReason)
-                                                }
+                                        MpvStreamLogClassifier.classify(prefix, text)?.let { classified ->
+                                            lastStreamErrorReason = classified.reason
+                                            if (classified.isImmediateHardwareReset && !hasEverPlayed) {
+                                                AppLogger.e("DesktopMpvEngine", "Hardware decoder crashed before playback started: $lastStreamErrorReason")
+                                                reportPlaybackFailure(classified.reason)
                                             }
-                                            lower.contains("cabac_init_idc overflow") || (lower.contains("slice type") && lower.contains("too large")) -> {
-                                                lastStreamErrorReason = "Encrypted Stream Bitstream Error"
-                                            }
+                                        }
+                                        if (isReadFailure(prefix, text)) {
+                                            val reason = lastStreamErrorReason?.takeIf { it.startsWith("HTTP ") }
+                                                ?: "Stream read or seek failed"
+                                            endTracker.recordReadFailure(reason, System.nanoTime() / 1_000_000L)
                                         }
                                         if (prefix.startsWith("ffmpeg") && lower.contains("libopenh264") && lower.contains("unable to create decoder")) {
                                             openH264InitFailed = true
@@ -464,7 +461,7 @@ internal class MpvEventLoop(
                                             ) {
                                                 reportedFatalLogError = true
                                                 AppLogger.e("DesktopMpvEngine", "Video decoder initialization failed: $codecFailure")
-                                                onPlaybackError(codecFailure)
+                                                reportPlaybackFailure(codecFailure)
                                             }
                                         }
                                         if (!hasEverPlayed && !reportedFatalLogError &&
@@ -475,7 +472,7 @@ internal class MpvEventLoop(
                                             reportedFatalLogError = true
                                             val fatalReason = lastStreamErrorReason ?: "Unsupported or unreadable stream format"
                                             AppLogger.e("DesktopMpvEngine", "Immediate fatal demux error: $fatalReason")
-                                            onPlaybackError(fatalReason)
+                                            reportPlaybackFailure(fatalReason)
                                         }
                                     }
                                 }
@@ -504,9 +501,29 @@ internal class MpvEventLoop(
                                     AppLogger.i("DesktopMpvEngine", "Video reconfig -> vo=$curVo, hwdec=$curHwdec, border-background=$borderBg")
                                 }
                             }
+                            20 -> { // MPV_EVENT_SEEK
+                                if (shouldIgnoreSampleDuringTransition(waitingForTimePosReset, hasStartedCurrentFile)) continue
+                                endTracker.seekStarted()
+                                if (!terminalEof) eofSinceMs = -1L
+                            }
                             21 -> { // MPV_EVENT_PLAYBACK_RESTART
                                 if (shouldIgnoreSampleDuringTransition(waitingForTimePosReset, hasStartedCurrentFile)) continue
                                 waitingForTimePosReset = false
+                                eofReported = MpvLibrary.getPropertyString(handle, "eof-reached") == "yes"
+                                val restartDuration = MpvLibrary.getPropertyDouble(handle, "duration", -1.0)
+                                if (restartDuration > 0.0) lastDur = restartDuration
+                                val restartPosition = MpvLibrary.getPropertyDouble(handle, "time-pos", -1.0)
+                                if (endTracker.playbackRestarted(restartPosition, lastDur, eofReported)) {
+                                    lastPos = restartPosition
+                                    if (!eofReported) {
+                                        terminalEof = false
+                                        eofSinceMs = -1L
+                                    }
+                                    if (!terminalEof) {
+                                        eofSinceMs = -1L
+                                        if (lastDur <= 0.0 || lastPos < lastDur - 5.0) hasFiredFinished = false
+                                    }
+                                }
                                 lastTrackPollMs = System.currentTimeMillis()
                                 trackManager.pollTracksAndChapters(handle)
                                 evaluateInitialPlaybackReady()
@@ -523,7 +540,8 @@ internal class MpvEventLoop(
                                                 if (prop.format == 5) {
                                                     if (shouldIgnoreSampleDuringTransition(waitingForTimePosReset, hasStartedCurrentFile)) continue
                                                     val newPos = propData.getDouble(0)
-                                                    if (newPos >= 0.0) lastPos = newPos
+                                                    if (!endTracker.recordPosition(newPos, lastDur, eofReported)) continue
+                                                    lastPos = newPos
                                                     if (hasStartedCurrentFile && lastPos > 0.1) waitingForTimePosReset = false
                                                     evaluateInitialPlaybackReady()
 
@@ -620,13 +638,9 @@ internal class MpvEventLoop(
                                             }
                                             "eof-reached" -> {
                                                 if (prop.format == 3) {
-                                                    val isEof = propData.getInt(0) != 0
-                                                    if (isEof && hasEverPlayed && !hasFiredFinished && !waitingForTimePosReset) {
-                                                        fireGenuineEofIfReady("property")
-                                                    } else if (!isEof && lastDur > 0 && lastPos < lastDur - 5.0) {
-                                                        hasFiredFinished = false
-                                                        prematureEofSinceMs = 0L
-                                                    }
+                                                    eofReported = propData.getInt(0) != 0
+                                                    if (eofReported) noteEof()
+                                                    else if (!terminalEof) eofSinceMs = -1L
                                                 }
                                             }
                                         }
@@ -646,7 +660,10 @@ internal class MpvEventLoop(
                             playerState?._durationMs?.value = (currentDur * 1000).toLong()
                         }
                         val pollPos = MpvLibrary.getPropertyDouble(handle, "time-pos", -1.0)
-                        if (pollPos >= 0.0 && !shouldIgnoreSampleDuringTransition(waitingForTimePosReset, hasStartedCurrentFile)) {
+                        eofReported = MpvLibrary.getPropertyString(handle, "eof-reached") == "yes"
+                        val acceptedPosition = !shouldIgnoreSampleDuringTransition(waitingForTimePosReset, hasStartedCurrentFile) &&
+                            endTracker.recordPosition(pollPos, lastDur, eofReported)
+                        if (acceptedPosition) {
                             lastPos = pollPos
                             if (hasStartedCurrentFile && lastPos > 0.1) waitingForTimePosReset = false
                         }
@@ -656,7 +673,7 @@ internal class MpvEventLoop(
 
                         if (now - lastUiPositionEmit >= 100) {
                             lastUiPositionEmit = now
-                            if (!waitingForTimePosReset && hasEverPlayed) {
+                            if (!waitingForTimePosReset && hasEverPlayed && acceptedPosition) {
                                 val posMs = (lastPos * 1000).toLong()
                                 playerState?.updatePositionFromPlayer(posMs)
                                 onPositionChange(posMs, (lastDur * 1000).toLong())
@@ -685,27 +702,10 @@ internal class MpvEventLoop(
                                     }
                                 }
                             }
-                            val isEofPolled = MpvLibrary.getPropertyString(handle, "eof-reached") == "yes"
-                            if (isEofPolled && hasEverPlayed && !hasFiredFinished && !waitingForTimePosReset) {
-                                if (!fireGenuineEofIfReady("polled") && !isLive) {
-                                    // With keep-open=yes, a mid-stream connection drop holds eof-reached=yes without END_FILE.
-                                    if (prematureEofSinceMs == 0L) {
-                                        prematureEofSinceMs = now
-                                    } else if (now - prematureEofSinceMs >= 1500L) {
-                                        hasFiredFinished = true
-                                        prematureEofSinceMs = 0L
-                                        val errDesc = lastStreamErrorReason ?: "Stream stalled at premature EOF (${lastPos.toInt()}s / ${lastDur.toInt()}s)"
-                                        AppLogger.w("DesktopMpvEngine", errDesc)
-                                        onPlaybackError(errDesc)
-                                    }
-                                }
-                            } else if (!isEofPolled) {
-                                prematureEofSinceMs = 0L
-                                if (lastDur > 0 && lastPos < lastDur - 5.0) {
-                                    hasFiredFinished = false
-                                }
-                            }
                         }
+                        if (eofReported) noteEof()
+                        else if (!terminalEof) eofSinceMs = -1L
+                        evaluatePendingEof()
                     }
 
                     // 500ms stats poll when Stats for Nerds overlay is active

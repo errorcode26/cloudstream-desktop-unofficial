@@ -7833,3 +7833,48 @@ body[data-player-theme="horizon_cinema"] .ctrl-group:not(.center):not(.right) {
     border-color: var(--cs-border-default);
     color: #ffffff;
 }
+
+/* Linux X11/XWayland snapshot overlay mode: skip expensive Gaussian backdrop blurs so captures stay smooth */
+html.cs3-linux-snapshot-mode,
+html.cs3-linux-snapshot-mode * {
+    --player-drawer-backdrop-filter: none !important;
+    backdrop-filter: none !important;
+    -webkit-backdrop-filter: none !important;
+}
+html.cs3-linux-snapshot-mode .rbtn.secondary,
+html.cs3-linux-snapshot-mode .audio-station-action-btn,
+html.cs3-linux-snapshot-mode .audio-station-tab-switcher {
+    background: rgba(16, 18, 26, 0.86);
+}
+html.cs3-linux-snapshot-mode .audio-station-backdrop {
+    filter: blur(28px) brightness(0.5) saturate(1.6);
+}
+html.cs3-linux-snapshot-mode .audio-station-ambient-glow {
+    filter: none;
+}
+
+/* WebKitGTK direct rendering: keep episode scrolling in a regular clipped
+   scroll layer rather than masking it and compositing every individual row. */
+html.cs3-linux-direct-mode .ep-cards-stream,
+html.cs3-linux-direct-mode .ep-seasons-list,
+html.cs3-linux-direct-mode .chunk-chips-scroll {
+    -webkit-mask-image: none;
+    mask-image: none;
+}
+html.cs3-linux-direct-mode #episodesPanel.ep-fullscreen-drawer.open {
+    transform: none !important;
+    will-change: auto;
+    backface-visibility: visible;
+}
+html.cs3-linux-direct-mode .ep-row-desk {
+    backface-visibility: visible;
+}
+html.cs3-linux-direct-mode .ep-row-desk:hover {
+    transform: translate(-6px, -5px);
+}
+html.cs3-linux-direct-mode .ep-row-desk:active {
+    transform: translate(-4px, -3px);
+}
+html.cs3-linux-direct-mode .ep-cards-stream:hover .ep-row-desk:not(:hover):not(.active):not(.locked) {
+    opacity: 1;
+}

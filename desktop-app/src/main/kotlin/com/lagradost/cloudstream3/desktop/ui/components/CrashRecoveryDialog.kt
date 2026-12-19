@@ -2,10 +2,13 @@ package com.lagradost.cloudstream3.desktop.ui.components
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.filled.Backup
@@ -36,6 +39,7 @@ import kotlinx.coroutines.launch
  * Startup dialog displayed when an abnormal termination or crash is detected from the prior session.
  * Uses shared CloudstreamAlertDialog wrapper to ensure strict Amoled/Dark consistency.
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun CrashRecoveryDialog() {
     val quarantinedFile = DatabaseFactory.lastQuarantinedBackupFile
@@ -46,6 +50,7 @@ fun CrashRecoveryDialog() {
 
     CloudstreamAlertDialog(
         show = true,
+        modifier = Modifier.widthIn(min = 440.dp, max = 620.dp),
         onDismissRequest = {
             CrashRecoveryManager.dismiss()
             DatabaseFactory.clearLastQuarantinedBackupNotice()
@@ -83,9 +88,10 @@ fun CrashRecoveryDialog() {
             }
         },
         confirmButton = {
-            Row(
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically,
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+                itemVerticalAlignment = Alignment.CenterVertically,
             ) {
                 DesktopOutlinedButton(
                     onClick = {
@@ -104,7 +110,7 @@ fun CrashRecoveryDialog() {
                         modifier = Modifier.size(16.dp),
                     )
                     Spacer(Modifier.width(6.dp))
-                    Text("Backups")
+                    Text("Backups", maxLines = 1, softWrap = false)
                 }
 
                 DesktopOutlinedButton(
@@ -122,7 +128,7 @@ fun CrashRecoveryDialog() {
                         modifier = Modifier.size(16.dp),
                     )
                     Spacer(Modifier.width(6.dp))
-                    Text("Open Logs")
+                    Text("Open Logs", maxLines = 1, softWrap = false)
                 }
 
                 DesktopButton(
@@ -159,11 +165,13 @@ fun CrashRecoveryDialog() {
                     )
                     Spacer(Modifier.width(6.dp))
                     Text(
-                        when {
+                        text = when {
                             copyingLogs -> "Copying…"
                             recoveringCrash -> "Copy Crash Report"
                             else -> "Copy Diagnostics"
                         },
+                        maxLines = 1,
+                        softWrap = false,
                     )
                 }
             }
@@ -175,7 +183,7 @@ fun CrashRecoveryDialog() {
                     DatabaseFactory.clearLastQuarantinedBackupNotice()
                 },
             ) {
-                Text("Dismiss")
+                Text("Dismiss", maxLines = 1, softWrap = false)
             }
         },
     )

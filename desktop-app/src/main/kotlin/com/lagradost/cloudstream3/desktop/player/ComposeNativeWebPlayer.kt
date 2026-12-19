@@ -241,8 +241,9 @@ internal fun ComposeNativeWebPlayer(
     }
     val currentTrickplayEngine by rememberUpdatedState(trickplayEngine)
 
-    LaunchedEffect(trickplayEngine, link, title) {
-        if (trickplayEngine != null && link != null) {
+    val canStartTrickplay = !isLoading && !isProbing
+    LaunchedEffect(trickplayEngine, link, title, canStartTrickplay) {
+        if (canStartTrickplay && trickplayEngine != null && link != null && !trickplayEngine.isStarted()) {
             withContext(Dispatchers.IO) {
                 runCatching {
                     val validated = com.lagradost.player.impl.PlayerLinkHandler.validate(link, title).getOrNull()

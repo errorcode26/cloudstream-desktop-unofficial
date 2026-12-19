@@ -321,6 +321,14 @@ try {
         throw new Error('Playback readiness did not start the backdrop fade');
     }
 
+    const confirmedElapsed = domElements.get('timeElapsed').innerText;
+    deliverMessage({ type: 'state_update', positionMs: 7200000, durationMs: 7200000, isSeeking: true, isPlaying: true, isLoading: true });
+    deliverMessage({ type: 'state_update', positionMs: 7200000, durationMs: 7200000, eofReached: true, isPlaying: false, isLoading: false });
+    if (domElements.get('timeElapsed').innerText !== confirmedElapsed) {
+        throw new Error('The player accepted an unconfirmed seek/EOF position');
+    }
+    deliverMessage({ type: 'state_update', positionMs: 15000, durationMs: 7200000, isPlaying: true, isLoading: false });
+
     // Verify showControls() and interactive button/slider event dispatch
     if (typeof mockWindow.showControls === 'function') {
         mockWindow.showControls();
@@ -857,6 +865,35 @@ sprite.jpg#xywh=160,0,160,90
     const epHtmlUnmasked = domElements.get('episodesList').innerHTML;
     if (!epHtmlUnmasked.includes('Secret second episode synopsis.')) {
         throw new Error('Episode synopsis stayed hidden after disabling Anti-Spoiler: ' + epHtmlUnmasked);
+    }
+
+    // Playback history updates should preserve the mounted episode rows.
+    const episodeList = domElements.get('episodesList');
+    const episodeListHtml = Object.getOwnPropertyDescriptor(episodeList, 'innerHTML');
+    let episodeListWrites = 0;
+    Object.defineProperty(episodeList, 'innerHTML', {
+        ...episodeListHtml,
+        set(value) {
+            episodeListWrites++;
+            episodeListHtml.set.call(this, value);
+        }
+    });
+    episodeList.children.push({}, {});
+    try {
+        const metadata = mockWindow.lastMeta;
+        deliverMessage({
+            type: 'metadata_update',
+            value: {
+                ...metadata,
+                episodes: metadata.episodes.map(ep => ep.isActive ? { ...ep, watchedPercentage: 41 } : ep)
+            }
+        });
+        if (episodeListWrites !== 0) {
+            throw new Error('Active episode progress replaced the mounted episode list');
+        }
+    } finally {
+        episodeList.children.length = 0;
+        Object.defineProperty(episodeList, 'innerHTML', episodeListHtml);
     }
 
     mockWindow.renderFilteredEpisodes(0);

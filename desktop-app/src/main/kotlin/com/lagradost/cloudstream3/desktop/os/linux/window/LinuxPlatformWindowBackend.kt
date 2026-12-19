@@ -2,9 +2,14 @@ package com.lagradost.cloudstream3.desktop.os.linux.window
 
 import com.lagradost.cloudstream3.desktop.os.linux.player.LinuxPlayerNativeHost
 import com.lagradost.cloudstream3.desktop.platform.PlatformWindowBackend
+import com.lagradost.cloudstream3.desktop.player.webview.NativePlayerBridge
 import com.lagradost.common.logging.AppLogger
 import com.sun.jna.Native
+import java.awt.Frame
+import java.awt.GraphicsDevice
 import java.awt.GraphicsEnvironment
+import java.awt.Rectangle
+import java.awt.Toolkit
 import java.awt.Window
 import java.awt.image.BufferedImage
 import java.util.concurrent.atomic.AtomicBoolean
@@ -15,6 +20,17 @@ import kotlin.math.roundToInt
 
 internal class LinuxPlatformWindowBackend : PlatformWindowBackend {
     override val supportsOverlayShield: Boolean = true
+
+    private data class PipWindowState(
+        val window: Window,
+        var bounds: Rectangle,
+        val extendedState: Int,
+        val alwaysOnTop: Boolean,
+        val fullscreenDevice: GraphicsDevice?,
+    )
+
+    private var prePipState: PipWindowState? = null
+    private var pipTransition = 0L
 
     override fun initEnvironment() {
         System.setProperty("sun.awt.noerasebackground", "true")
@@ -50,11 +66,120 @@ internal class LinuxPlatformWindowBackend : PlatformWindowBackend {
 
     override fun applyDarkWindowChrome(window: Window) = Unit
 
-    override fun setNativePipMode(window: Window, enabled: Boolean) = Unit
+    override fun setNativePipMode(window: Window, enabled: Boolean) {
+        if (!window.isDisplayable) return
+        try {
+            val xid = Native.getComponentID(window)
+            val frame = window as? Frame
+            if (enabled) {
+                if (prePipState?.window === window) return
+                val config = window.graphicsConfiguration
+                val fullscreenDevice = config.device.takeIf { it.fullScreenWindow === window }
+                fullscreenDevice?.fullScreenWindow = null
+                val saved = PipWindowState(
+                    window, window.bounds, frame?.extendedState ?: Frame.NORMAL,
+                    window.isAlwaysOnTop, fullscreenDevice,
+                )
+                prePipState = saved
+                pipTransition++
 
-    override fun beginWindowDrag(window: Window) = Unit
+                val workArea = Rectangle(config.bounds)
+                val insets = Toolkit.getDefaultToolkit().getScreenInsets(config)
+                workArea.x += insets.left
+                workArea.y += insets.top
+                workArea.width -= insets.left + insets.right
+                workArea.height -= insets.top + insets.bottom
+                val pipWidth = 400
+                val pipHeight = 225
+                val margin = 20
+                val target = Rectangle(
+                    workArea.x + workArea.width - pipWidth - margin,
+                    workArea.y + workArea.height - pipHeight - margin,
+                    pipWidth, pipHeight,
+                )
 
-    override fun beginWindowResize(window: Window, direction: String) = Unit
+                val enterFloatingWindow = {
+                    // Change the existing X11 peer in place so the embedded mpv
+                    // and WebKit windows survive the transition.
+                    saved.bounds = window.bounds
+                    NativePlayerBridge.setPipSubclass(xid, true)
+                    window.isAlwaysOnTop = true
+                    // AWT keeps its original decoration insets because we did
+                    // not recreate the peer. Size the client area explicitly.
+                    val placePipWindow = {
+                        val awtInsets = window.insets
+                        window.setBounds(
+                            target.x, target.y,
+                            target.width + awtInsets.left + awtInsets.right,
+                            target.height + awtInsets.top + awtInsets.bottom,
+                        )
+                    }
+                    placePipWindow()
+                    SwingUtilities.invokeLater {
+                        if (prePipState === saved && window.isDisplayable) placePipWindow()
+                    }
+                }
+                if (frame != null && (saved.extendedState and Frame.MAXIMIZED_BOTH) != 0) {
+                    // Wait for the window manager's unmaximize geometry before
+                    // storing the normal bounds or applying the floating size.
+                    val maximizedBounds = Rectangle(window.bounds)
+                    frame.extendedState = Frame.NORMAL
+                    val deadline = System.nanoTime() + 500_000_000L
+                    javax.swing.Timer(20, null).apply {
+                        addActionListener {
+                            if (prePipState !== saved || !window.isDisplayable) {
+                                stop()
+                            } else if (((frame.extendedState and Frame.MAXIMIZED_BOTH) == 0 && window.bounds != maximizedBounds) ||
+                                System.nanoTime() >= deadline) {
+                                stop()
+                                enterFloatingWindow()
+                            }
+                        }
+                        start()
+                    }
+                } else {
+                    enterFloatingWindow()
+                }
+            } else {
+                val saved = prePipState?.takeIf { it.window === window } ?: return
+                prePipState = null
+                val transition = ++pipTransition
+                NativePlayerBridge.setPipSubclass(xid, false)
+                window.isAlwaysOnTop = saved.alwaysOnTop
+                window.bounds = saved.bounds
+                // AWT's resize request can clear a simultaneous maximize request.
+                // Restore the original placement after applying the normal bounds.
+                SwingUtilities.invokeLater {
+                    if (pipTransition == transition && window.isDisplayable) {
+                        frame?.extendedState = saved.extendedState
+                        saved.fullscreenDevice?.fullScreenWindow = window
+                    }
+                }
+            }
+        } catch (e: Throwable) {
+            AppLogger.w("LinuxWindowBackend", "Picture-in-Picture transition failed: ${e.message}")
+        }
+    }
+
+    override fun beginWindowDrag(window: Window) {
+        if (window.isDisplayable) LinuxPlayerNativeHost.beginWindowMoveResize(Native.getComponentID(window), 8)
+    }
+
+    override fun beginWindowResize(window: Window, direction: String) {
+        if (!window.isDisplayable) return
+        val edge = when (direction) {
+            "top-left" -> 0
+            "top" -> 1
+            "top-right" -> 2
+            "right" -> 3
+            "bottom-right" -> 4
+            "bottom" -> 5
+            "bottom-left" -> 6
+            "left" -> 7
+            else -> return
+        }
+        LinuxPlayerNativeHost.beginWindowMoveResize(Native.getComponentID(window), edge)
+    }
 
     override fun showOverlayShield(owner: Window, artwork: BufferedImage): Window? {
         if (GraphicsEnvironment.isHeadless() || !owner.isShowing) return null

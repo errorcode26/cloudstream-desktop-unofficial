@@ -69,6 +69,15 @@ internal object LinuxPlayerNativeHost : PlayerNativeHost {
     private external fun nativeInitGtkEarly()
 
     @JvmStatic
+    private external fun nativeWarmupOverlay()
+
+    @JvmStatic
+    private external fun nativeShutdownOverlayWarmup()
+
+    @JvmStatic
+    private external fun nativeOnMpvCommandReply(replyUserdata: Long)
+
+    @JvmStatic
     private external fun nativeIsGtkReady(): Boolean
 
     @JvmStatic
@@ -94,6 +103,9 @@ internal object LinuxPlayerNativeHost : PlayerNativeHost {
 
     @JvmStatic
     private external fun nativeHidePlaybackWindow()
+
+    @JvmStatic
+    private external fun nativeBeginWindowMoveResize(ownerXid: Long, direction: Int)
 
     @JvmStatic
     private external fun nativeCreateOverlayShield(
@@ -296,9 +308,38 @@ internal object LinuxPlayerNativeHost : PlayerNativeHost {
         }
     }
 
+    override fun warmupOverlay() {
+        if (java.awt.GraphicsEnvironment.isHeadless()) return
+        if (!nativeBridgeLoaded) {
+            loadNativeLibraries(logStatus = false)
+        }
+        if (nativeBridgeLoaded) {
+            runCatching { nativeWarmupOverlay() }
+        }
+    }
+
+    override fun shutdownOverlayWarmup() {
+        if (nativeBridgeLoaded) {
+            runCatching { nativeShutdownOverlayWarmup() }
+        }
+    }
+
+    override fun onMpvCommandReply(replyUserdata: Long) {
+        if (nativeBridgeLoaded) {
+            runCatching { nativeOnMpvCommandReply(replyUserdata) }
+        }
+    }
+
     override fun hidePlaybackWindow(windowHandle: Long) {
         if (nativeBridgeLoaded) {
             runCatching { nativeHidePlaybackWindow() }
+        }
+    }
+
+    fun beginWindowMoveResize(ownerXid: Long, direction: Int) {
+        if (nativeBridgeLoaded && ownerXid != 0L) {
+            runCatching { nativeBeginWindowMoveResize(ownerXid, direction) }
+                .onFailure { AppLogger.w("LinuxPlayerNativeHost", "Window move/resize failed: ${it.message}") }
         }
     }
 

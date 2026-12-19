@@ -40,6 +40,8 @@ An unofficial, experimental desktop client for [CloudStream-3](https://github.co
    ```
    See [CONTRIBUTING.md](CONTRIBUTING.md) for full details.
 
+On XWayland, the player normally composites HTML snapshots into mpv to keep controls attached to the video. For smoother controls on a composited desktop, launch with `CS3_LINUX_OVERLAY_MODE=direct ./launch.sh start`. This displays WebKit in a transparent window over the video and lets the compositor present UI animations independently. If your window manager flickers or misplaces this window, restart with the usual `./launch.sh start` command. Displays without a compositor use the snapshot path automatically.
+
 ## License & Credits
 
 Distributed under [GPLv3](LICENSE) as-is with no warranty.

@@ -53,6 +53,7 @@ class NativePlayerAndBridgeSmokeTest {
         )
 
         try {
+            nativeHost.warmupOverlay()
             nativeHost.onBeforeMpvInit()
             NativePlayerBridge.setZoomFactor(1.25)
             NativePlayerBridge.stopMpvSync(0L)
@@ -104,11 +105,17 @@ class NativePlayerAndBridgeSmokeTest {
             )
 
             val leakedOverlayActive = java.util.concurrent.atomic.AtomicBoolean(false)
+            val leakedOverlayDirty = java.util.concurrent.atomic.AtomicBoolean(false)
+            val leakedCursorState = java.util.concurrent.atomic.AtomicBoolean(false)
             NativePlayerBridge.setEventListener(object : NativePlayerBridge.NativePlayerEventListener {
                 override fun onPlayerEvent(type: String, value: String) {
                     if (type == "message") {
                         if (value.contains("\"overlay_active\"")) {
                             leakedOverlayActive.set(true)
+                        } else if (value.contains("\"overlay_dirty\"")) {
+                            leakedOverlayDirty.set(true)
+                        } else if (value.contains("\"cursor_state\"")) {
+                            leakedCursorState.set(true)
                         } else if (value.contains("\"ui_ready\"") || value.contains("\"presentation_ready\"")) {
                             readyLatch.countDown()
                         } else if (value.contains("\"player_renderer_exited\"")) {
@@ -127,6 +134,10 @@ class NativePlayerAndBridgeSmokeTest {
             NativePlayerBridge.resizeWebView(480, 270)
             NativePlayerBridge.executeScript(
                 "window.chrome && window.chrome.webview && (" +
+                    "window.chrome.webview.postMessage(JSON.stringify({type:'cursor_state',value:'pointer'}))," +
+                    "window.chrome.webview.postMessage(JSON.stringify({type:'cursor_state',value:'none'}))," +
+                    "window.chrome.webview.postMessage(JSON.stringify({type:'cursor_state',value:'default'}))," +
+                    "window.chrome.webview.postMessage(JSON.stringify({type:'overlay_dirty'}))," +
                     "window.chrome.webview.postMessage(JSON.stringify({type:'overlay_active',value:'false'}))," +
                     "window.chrome.webview.postMessage(JSON.stringify({type:'overlay_active',value:'true'}))," +
                     "window.chrome.webview.postMessage(JSON.stringify({type:'presentation_painted'}))," +
@@ -136,6 +147,8 @@ class NativePlayerAndBridgeSmokeTest {
             assertTrue(readyLatch.await(5, TimeUnit.SECONDS), "Timed out waiting for WebKitGTK shim ui_ready message")
             assertNull(rendererFailure.get(), "WebKitGTK renderer failed unexpectedly: ${rendererFailure.get()}")
             assertFalse(leakedOverlayActive.get(), "overlay_active hint must be consumed natively on Linux")
+            assertFalse(leakedOverlayDirty.get(), "overlay_dirty hint must be consumed natively on Linux")
+            assertFalse(leakedCursorState.get(), "cursor_state hint must be consumed natively on Linux")
 
             if (com.lagradost.cloudstream3.desktop.platform.DesktopPlatformWindow.backend.supportsOverlayShield) {
                 val darkArtwork = java.awt.image.BufferedImage(320, 180, java.awt.image.BufferedImage.TYPE_INT_RGB).apply {
@@ -216,6 +229,100 @@ class NativePlayerAndBridgeSmokeTest {
                 session.close()
             }
             NativePlayerBridge.setEventListener(null)
+            nativeHost.shutdownOverlayWarmup()
+            javax.swing.SwingUtilities.invokeAndWait { frame.dispose() }
+        }
+    }
+
+    @Test
+    fun `Linux picture in picture resizes the existing player and restores its window`() {
+        val os = System.getProperty("os.name").lowercase()
+        Assumptions.assumeTrue(os.contains("nux") || os.contains("nix"))
+        Assumptions.assumeFalse(java.awt.GraphicsEnvironment.isHeadless())
+        val nativeHost = DesktopPlayerNativeHost.current
+        nativeHost.initPlatformEarly()
+        assertTrue(nativeHost.isOverlayBridgeAvailable, nativeHost.overlayBridgeError)
+
+        lateinit var frame: javax.swing.JFrame
+        lateinit var canvas: java.awt.Canvas
+        javax.swing.SwingUtilities.invokeAndWait {
+            canvas = java.awt.Canvas()
+            frame = javax.swing.JFrame("CS3-PiP-Smoke").apply {
+                add(canvas)
+                minimumSize = java.awt.Dimension(280, 180)
+                setBounds(40, 40, 800, 450)
+                isVisible = true
+            }
+        }
+
+        fun waitForWindow(condition: () -> Boolean): Boolean {
+            val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(4)
+            while (System.nanoTime() < deadline) {
+                var matches = false
+                javax.swing.SwingUtilities.invokeAndWait { matches = condition() }
+                if (matches) return true
+                Thread.sleep(25)
+            }
+            return false
+        }
+
+        val backend = com.lagradost.cloudstream3.desktop.platform.DesktopPlatformWindow.backend
+        val session = NativePlayerBridge.newSession()
+        var videoXid = 0L
+        try {
+            val canvasXid = com.sun.jna.Native.getComponentID(canvas)
+            videoXid = runBlocking { session.awaitWindow(canvasXid, canvas.width, canvas.height) }
+            assertTrue(videoXid != 0L, "Expected native playback surface")
+            val originalBounds = frame.bounds
+            val originalAlwaysOnTop = frame.isAlwaysOnTop
+            fun enterPip() {
+                javax.swing.SwingUtilities.invokeAndWait { backend.setNativePipMode(frame, true) }
+                assertTrue(waitForWindow { canvas.width == 400 && canvas.height == 225 },
+                    "PiP should have a 400x225 borderless video canvas, got ${canvas.width}x${canvas.height}")
+                assertTrue(frame.isAlwaysOnTop, "PiP should stay above other windows")
+                assertEquals(canvasXid, com.sun.jna.Native.getComponentID(canvas), "PiP must preserve the video canvas peer")
+            }
+
+            enterPip()
+            javax.swing.SwingUtilities.invokeAndWait { backend.setNativePipMode(frame, false) }
+            assertTrue(waitForWindow { frame.bounds == originalBounds }, "PiP should restore the previous window bounds")
+            assertEquals(originalAlwaysOnTop, frame.isAlwaysOnTop)
+
+            if (java.awt.Toolkit.getDefaultToolkit().isFrameStateSupported(java.awt.Frame.MAXIMIZED_BOTH)) {
+                javax.swing.SwingUtilities.invokeAndWait { frame.extendedState = java.awt.Frame.MAXIMIZED_BOTH }
+                if (waitForWindow { frame.extendedState == java.awt.Frame.MAXIMIZED_BOTH && canvas.width > originalBounds.width }) {
+                    enterPip()
+                    javax.swing.SwingUtilities.invokeAndWait { backend.setNativePipMode(frame, false) }
+                    assertTrue(waitForWindow { frame.extendedState == java.awt.Frame.MAXIMIZED_BOTH && canvas.width > originalBounds.width },
+                        "PiP should restore maximized playback")
+                }
+                javax.swing.SwingUtilities.invokeAndWait { frame.extendedState = java.awt.Frame.NORMAL }
+            }
+
+            val device = frame.graphicsConfiguration.device
+            if (device.isFullScreenSupported) {
+                javax.swing.SwingUtilities.invokeAndWait { device.fullScreenWindow = frame }
+                assertTrue(waitForWindow { canvas.width == frame.graphicsConfiguration.bounds.width }, "Expected fullscreen playback")
+                enterPip()
+                assertNull(device.fullScreenWindow, "PiP must release exclusive fullscreen")
+                javax.swing.SwingUtilities.invokeAndWait { backend.setNativePipMode(frame, false) }
+                assertTrue(waitForWindow { device.fullScreenWindow === frame && canvas.width == frame.graphicsConfiguration.bounds.width },
+                    "PiP should restore fullscreen playback")
+            }
+        } finally {
+            javax.swing.SwingUtilities.invokeAndWait {
+                backend.setNativePipMode(frame, false)
+                val device = frame.graphicsConfiguration.device
+                if (device.fullScreenWindow === frame) device.fullScreenWindow = null
+            }
+            if (videoXid != 0L) {
+                val closeLatch = CountDownLatch(1)
+                session.close { closeLatch.countDown() }
+                closeLatch.await(3, TimeUnit.SECONDS)
+            } else {
+                session.close()
+            }
+            nativeHost.shutdownOverlayWarmup()
             javax.swing.SwingUtilities.invokeAndWait { frame.dispose() }
         }
     }

@@ -66,6 +66,92 @@ class ProxyHandlersAndTransferE2ETest {
     }
 
     @Test
+    fun `nonzero range retries and range-ignorant origins deliver the exact requested bytes`() {
+        val data = ByteArray(4096) { ((it * 17) % 251).toByte() }
+        val resumeCalls = AtomicInteger()
+        val resumedRanges = mutableListOf<String>()
+        val origin = HttpServer.create(InetSocketAddress(InetAddress.getLoopbackAddress(), 0), 0)
+        origin.createContext("/bounded") { exchange ->
+            exchange.responseHeaders.add("Content-Type", "application/octet-stream")
+            exchange.sendResponseHeaders(200, data.size.toLong())
+            exchange.responseBody.use { it.write(data) }
+        }
+        origin.createContext("/resumable") { exchange ->
+            val range = exchange.requestHeaders.getFirst("Range")
+            synchronized(resumedRanges) { resumedRanges.add(range.orEmpty()) }
+            exchange.responseHeaders.add("Content-Type", "application/octet-stream")
+            if (resumeCalls.incrementAndGet() == 1) {
+                exchange.responseHeaders.add("Content-Range", "bytes 100-399/${data.size}")
+                exchange.sendResponseHeaders(206, 300)
+                exchange.responseBody.write(data, 100, 80)
+                exchange.responseBody.flush()
+                Thread.sleep(100)
+                exchange.close()
+            } else {
+                // The origin ignores the resume Range. The proxy must skip from
+                // the absolute media offset, and stop at the original range end.
+                exchange.sendResponseHeaders(200, data.size.toLong())
+                exchange.responseBody.use { it.write(data) }
+            }
+        }
+        origin.createContext("/overshoot-star") { exchange ->
+            exchange.responseHeaders.add("Content-Type", "application/octet-stream")
+            exchange.responseHeaders.add("Content-Range", "bytes 100-500/*")
+            exchange.sendResponseHeaders(206, 401)
+            exchange.responseBody.use { it.write(data, 100, 401) }
+        }
+        origin.createContext("/guarded") { exchange ->
+            if (exchange.requestHeaders.getFirst("Authorization") != "Bearer test-token") {
+                exchange.sendResponseHeaders(401, -1)
+            } else if (exchange.requestHeaders.getFirst("Range") != null) {
+                exchange.sendResponseHeaders(403, -1)
+            } else {
+                exchange.sendResponseHeaders(200, data.size.toLong())
+                exchange.responseBody.use { it.write(data) }
+            }
+            exchange.close()
+        }
+        origin.start()
+        try {
+            val session = LocalStreamProxy.registerSession(mapOf("Authorization" to "Bearer test-token"))
+            val base = "http://127.0.0.1:${origin.address.port}"
+            fun assertRange(path: String, range: String, start: Int, end: Int) {
+                val url = LocalStreamProxy.buildProxyUrl(session, "$base/$path")
+                client.newCall(Request.Builder().url(url).header("Range", range).build()).execute().use { response ->
+                    assertEquals(206, response.code)
+                    assertEquals("bytes $start-$end/${data.size}", response.header("Content-Range"))
+                    assertEquals((end - start + 1).toString(), response.header("Content-Length"))
+                    assertArrayEquals(data.copyOfRange(start, end + 1), response.body.bytes())
+                }
+            }
+            assertRange("bounded", "bytes=100-399", 100, 399)
+            assertRange("bounded", "bytes=-32", data.size - 32, data.size - 1)
+            assertRange("resumable", "bytes=100-399", 100, 399)
+            assertEquals(listOf("bytes=100-399", "bytes=180-399"), synchronized(resumedRanges) { resumedRanges.toList() })
+            assertRange("guarded", "bytes=100-399", 100, 399)
+            val lowercaseSession = LocalStreamProxy.registerSession(
+                mapOf("Authorization" to "Bearer test-token", "range" to "bytes=10-20"),
+            )
+            val guardedLowerUrl = LocalStreamProxy.buildProxyUrl(lowercaseSession, "$base/guarded")
+            client.newCall(Request.Builder().url(guardedLowerUrl).build()).execute().use { response ->
+                assertEquals(200, response.code)
+                assertArrayEquals(data, response.body.bytes())
+            }
+            val overshootUrl = LocalStreamProxy.buildProxyUrl(session, "$base/overshoot-star")
+            client.newCall(Request.Builder().url(overshootUrl).header("Range", "bytes=100-199").build()).execute().use { response ->
+                assertEquals(502, response.code)
+            }
+            val invalid = LocalStreamProxy.buildProxyUrl(session, "$base/bounded")
+            client.newCall(Request.Builder().url(invalid).header("Range", "bytes=9999-").build()).execute().use { response ->
+                assertEquals(416, response.code)
+                assertEquals("bytes */${data.size}", response.header("Content-Range"))
+            }
+        } finally {
+            origin.stop(0)
+        }
+    }
+
+    @Test
     fun `proxy serves local files with Range flatvtt subtitles two-char URLs images and escaped trailers`() {
         val localFile = tempDir.resolve("sample.bin").toFile()
         localFile.writeBytes("0123456789ABCDEF".toByteArray())
@@ -111,7 +197,9 @@ class ProxyHandlersAndTransferE2ETest {
                 ex.responseHeaders.add("Content-Type", "video/mp2t")
                 ex.sendResponseHeaders(200, fullStream.size.toLong())
                 ex.responseBody.write(fullStream, 0, 400)
-                ex.responseBody.close()
+                ex.responseBody.flush()
+                Thread.sleep(100)
+                ex.close()
             } else {
                 val start = range?.removePrefix("bytes=")?.substringBefore("-")?.toIntOrNull() ?: 0
                 val tail = fullStream.copyOfRange(start, fullStream.size)

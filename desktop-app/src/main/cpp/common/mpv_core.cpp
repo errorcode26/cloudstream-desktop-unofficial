@@ -209,6 +209,7 @@ bool handleCommonMpvWebMessage(
     std::string evType = extractJsonStringField(jsonUtf8, "type");
     std::string valUtf8 = extractJsonStringField(jsonUtf8, "value");
     bool handled = false;
+    bool notifySeek = false;
 
     if (g_mpv_command_string && g_mpv_set_property_string) {
         if (evType == "seekTo" || evType == "seekBy") {
@@ -218,20 +219,17 @@ bool handleCommonMpvWebMessage(
                 double sec = ms / 1000.0;
                 char buf[64];
                 if (evType == "seekTo") {
-                    char startBuf[32];
-                    std::snprintf(startBuf, sizeof(startBuf), "%.3f", sec);
                     std::snprintf(buf, sizeof(buf), "seek %.3f absolute", sec);
                     std::lock_guard<std::mutex> lk(g_mpvMutex);
                     if (g_mpvHandle) {
-                        g_mpv_set_property_string(g_mpvHandle, "start", startBuf);
-                        g_mpv_command_string(g_mpvHandle, buf);
+                        notifySeek = g_mpv_command_string(g_mpvHandle, buf) >= 0;
                         handled = true;
                     }
                 } else {
                     std::snprintf(buf, sizeof(buf), "seek %.3f relative", sec);
                     std::lock_guard<std::mutex> lk(g_mpvMutex);
                     if (g_mpvHandle) {
-                        g_mpv_command_string(g_mpvHandle, buf);
+                        notifySeek = g_mpv_command_string(g_mpvHandle, buf) >= 0;
                         handled = true;
                     }
                 }
@@ -361,7 +359,7 @@ bool handleCommonMpvWebMessage(
         if (onUiReadyShow) onUiReadyShow();
     }
 
-    if (!handled) {
+    if (!handled || notifySeek) {
         dispatchPlayerEventUtf8(jsonUtf8);
     }
     return handled;
@@ -380,13 +378,16 @@ std::string buildMpvSyncPayloads(
     double duration = 0.0;
     g_mpv_get_property(g_mpvHandle, "duration", MPV_FORMAT_DOUBLE, &duration);
     double position = 0.0;
-    g_mpv_get_property(g_mpvHandle, "time-pos", MPV_FORMAT_DOUBLE, &position);
+    const bool positionAvailable = g_mpv_get_property(g_mpvHandle, "time-pos", MPV_FORMAT_DOUBLE, &position) >= 0;
     int pauseFlag = 0;
     g_mpv_get_property(g_mpvHandle, "pause", MPV_FORMAT_FLAG, &pauseFlag);
     int coreIdle = 0;
     g_mpv_get_property(g_mpvHandle, "core-idle", MPV_FORMAT_FLAG, &coreIdle);
     int pausedForCache = 0;
     g_mpv_get_property(g_mpvHandle, "paused-for-cache", MPV_FORMAT_FLAG, &pausedForCache);
+    int seeking = 0, eofReached = 0;
+    g_mpv_get_property(g_mpvHandle, "seeking", MPV_FORMAT_FLAG, &seeking);
+    g_mpv_get_property(g_mpvHandle, "eof-reached", MPV_FORMAT_FLAG, &eofReached);
 
     bool isBuffering = (pausedForCache != 0) || ((coreIdle != 0) && (pauseFlag == 0));
 
@@ -394,17 +395,22 @@ std::string buildMpvSyncPayloads(
     g_mpv_get_property(g_mpvHandle, "demuxer-cache-duration", MPV_FORMAT_DOUBLE, &demuxerCache);
     double bufferPos = position + demuxerCache;
 
-    if (isBuffering || position < 0.05) {
+    if (isBuffering || seeking || eofReached || position < 0.05) {
         g_hasFiredDismiss = false;
     } else if (!g_hasFiredDismiss.load() && (demuxerCache >= 3.0 || position > 0.5)) {
         g_hasFiredDismiss = true;
         if (outShouldDismissProbing) *outShouldDismissProbing = true;
     }
 
-    std::string stateJson =
-        "{\"type\":\"state_update\",\"positionMs\":" + std::to_string((long long)(position * 1000)) +
-        ",\"bufferMs\":" + std::to_string((long long)(bufferPos * 1000)) +
+    std::string stateJson = "{\"type\":\"state_update\"";
+    if (positionAvailable && !seeking && !eofReached) {
+        stateJson += ",\"positionMs\":" + std::to_string((long long)(position * 1000)) +
+            ",\"bufferMs\":" + std::to_string((long long)(bufferPos * 1000));
+    }
+    stateJson +=
         ",\"durationMs\":" + std::to_string((long long)(duration * 1000)) +
+        ",\"isSeeking\":" + (seeking ? "true" : "false") +
+        ",\"eofReached\":" + (eofReached ? "true" : "false") +
         ",\"isLoading\":" + (isBuffering ? "true" : "false") +
         ",\"isPlaying\":" + (pauseFlag ? "false" : "true") + "}";
 
@@ -502,6 +508,9 @@ JNIEXPORT void JNICALL Java_com_lagradost_cloudstream3_desktop_player_webview_Na
     {
         std::lock_guard<std::mutex> lock(g_mpvMutex);
         if (g_mpvHandle != reinterpret_cast<mpv_handle*>(mpvPtr)) return;
+#ifndef _WIN32
+        onMpvSyncWillStopLocked(g_mpvHandle);
+#endif
         g_mpvHandle = nullptr; // Null out immediately to prevent timer from using a destroyed handle
         g_hasFiredDismiss = false;
     }

@@ -380,6 +380,14 @@ class CardDepthAndNavigationTest {
         val remappedBack = assertIs<MouseEvent>(translateLinuxExtendedMouseEvent(thumbBackPress))
         assertEquals(4, remappedBack.button)
 
+        val thumbForwardPress = mousePress(7)
+        val remappedForward = assertIs<MouseEvent>(translateLinuxExtendedMouseEvent(thumbForwardPress))
+        assertEquals(5, remappedForward.button)
+
+        val thumbForwardRelease = mousePress(7, id = MouseEvent.MOUSE_RELEASED)
+        val remappedForwardRelease = assertIs<MouseEvent>(translateLinuxExtendedMouseEvent(thumbForwardRelease))
+        assertEquals(5, remappedForwardRelease.button)
+
         val wheelLeftPress = mousePress(4)
         val remappedLeft = assertIs<MouseWheelEvent>(translateLinuxExtendedMouseEvent(wheelLeftPress))
         assertEquals(-1, remappedLeft.wheelRotation)

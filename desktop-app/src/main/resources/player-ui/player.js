@@ -1161,7 +1161,7 @@
 
         if (shouldShow) {
             const timeElem = document.getElementById('resumeTime');
-            if (timeElem) timeElem.innerText = fmt(pendingResumeMs);
+            if (timeElem && timeElem.innerText !== fmt(pendingResumeMs)) timeElem.innerText = fmt(pendingResumeMs);
             if (resumeOverlay && resumeOverlay.style.display !== 'flex') {
                 resumeOverlay.classList.remove('dismissing');
                 resumeOverlay.style.display = 'flex';
@@ -1173,7 +1173,7 @@
                 }, 7000);
             }
         } else {
-            if (resumeOverlay && !resumeOverlay.classList.contains('dismissing')) {
+            if (resumeOverlay && resumeOverlay.style.display !== 'none' && !resumeOverlay.classList.contains('dismissing')) {
                 resumeOverlay.style.display = 'none';
             }
         }
@@ -1362,6 +1362,42 @@
     let lastMouseX = -1;
     let lastMouseY = -1;
     let isHoveringControls = false;
+    let _lastSentCursorState = null;
+    let _lastCursorTarget = null;
+
+    const resolveTargetCursorKind = (target) => {
+        const body = document.body;
+        if (!body) return 'default';
+        if (body.classList.contains('hidden-controls') && !body.classList.contains('is-pip')) {
+            return 'none';
+        }
+        if (!target || typeof target.closest !== 'function') {
+            return 'default';
+        }
+        if (target.closest('input[type="text"], input[type="search"], textarea, [contenteditable]')) {
+            return 'text';
+        }
+        if (target.closest('.pip-drag-handle')) {
+            return 'grab';
+        }
+        if (target.closest('button, a, [role="button"], input[type="range"], input[type="checkbox"], select, .clickable, .source-item, .episode-item, .ep-card, .ctx-item, .panel-item, .chapter-item, .track-item, .speed-option, .aspect-option')) {
+            return 'pointer';
+        }
+        return 'default';
+    };
+
+    const syncCursorState = (target = _lastCursorTarget) => {
+        if (!window.__cs3TrackOverlayActivity) return;
+        if (target !== undefined) {
+            _lastCursorTarget = target;
+        }
+        const nextCursor = resolveTargetCursorKind(_lastCursorTarget);
+        if (nextCursor !== _lastSentCursorState) {
+            _lastSentCursorState = nextCursor;
+            send('cursor_state', nextCursor);
+        }
+    };
+    window.__syncCursorState = syncCursorState;
 
     // Do not hide controls if the user's mouse is actively resting on the top bar, bottom bar, or open panels
     document.querySelectorAll('.top-bar, .bottom-bar, .panel').forEach(el => {
@@ -1377,6 +1413,9 @@
             isHoveringControls = false;
         }
         if (e && e.type === 'mousemove') {
+            if (!document.body.classList.contains('hidden-controls') && e.target && e.target !== _lastCursorTarget) {
+                syncCursorState(e.target);
+            }
             const dist = Math.hypot(e.clientX - lastMouseX, e.clientY - lastMouseY);
             if (dist < 3) {
                 return; // Ignore synthesized mousemove where mouse didn't actually move
@@ -1384,11 +1423,13 @@
             lastMouseX = e.clientX;
             lastMouseY = e.clientY;
         }
+        const hoverTarget = (e && e.target) ? e.target : undefined;
         const pOverlay = document.getElementById('linkProbingOverlay');
         const isProbing = pOverlay && pOverlay.classList.contains('active');
         if (isProbing && !userDismissedProbing && !globalIsPlaying && currentPosMs <= 50) {
             clearTimeout(hideTimer);
             document.body.classList.remove('hidden-controls');
+            syncCursorState(hoverTarget);
             updateSubtitleOffset(true);
             return;
         }
@@ -1398,6 +1439,7 @@
         overlay.classList.remove('hidden-controls');
         overlay.classList.remove('hide-main-ui');
         document.body.classList.remove('hidden-controls');
+        syncCursorState(hoverTarget);
         updateSubtitleOffset(true);
         const sBtn = document.getElementById('skipBtn');
         if (sBtn) {
@@ -1414,6 +1456,7 @@
                 if (!isHoveringControls && !isSeeking && !isMenuOpen) {
                     overlay.classList.add('hidden-controls');
                     document.body.classList.add('hidden-controls');
+                    syncCursorState();
                     updateSubtitleOffset(false);
                 }
             }, 3500);
@@ -1445,20 +1488,38 @@
         }
     };
 
-    window.addEventListener('pointerdown', (e) => {
+    const triggerMouseSideSeek = (dir) => {
         const seekMs = window.seekDurationMs || 10000;
+        doRelativeSeek(dir < 0 ? -seekMs : seekMs);
+    };
+    window.__cs3MouseSideSeek = triggerMouseSideSeek;
+
+    const consumeSideMouseEvent = (e) => {
+        if (e.button === 3 || e.button === 4) {
+            e.preventDefault();
+            e.stopPropagation();
+            return true;
+        }
+        return false;
+    };
+
+    window.addEventListener('pointerdown', (e) => {
         if (e.button === 3) {
             // Mouse 4 (Back) -> Relative seek backward
             e.preventDefault();
             e.stopPropagation();
-            doRelativeSeek(-seekMs);
+            triggerMouseSideSeek(-1);
         } else if (e.button === 4) {
             // Mouse 5 (Forward) -> Relative seek forward
             e.preventDefault();
             e.stopPropagation();
-            doRelativeSeek(seekMs);
+            triggerMouseSideSeek(1);
         }
-    });
+    }, true);
+    window.addEventListener('pointerup', consumeSideMouseEvent, true);
+    window.addEventListener('mousedown', consumeSideMouseEvent, true);
+    window.addEventListener('mouseup', consumeSideMouseEvent, true);
+    window.addEventListener('auxclick', consumeSideMouseEvent, true);
 
     document.addEventListener('mousemove', showControls);
 
@@ -1890,8 +1951,35 @@
 
     let lastRenderedSeekPct = -1;
     let lastRenderedBufferPct = -1;
+    let playbackPositionPending = false;
+
+    function updateAudioTimeline(bufferMs) {
+        const audioCur = document.getElementById('audioCurrentTime');
+        const audioTot = document.getElementById('audioTotalDuration');
+        const audioScrubProg = document.getElementById('audioScrubProgress');
+        const audioScrubBuf = document.getElementById('audioScrubBuffered');
+        if (!isAudioScrubbing) {
+            const curStr = fmt(currentPosMs);
+            const totStr = fmt(durationMs);
+            if (audioCur && audioCur.textContent !== curStr) audioCur.textContent = curStr;
+            if (audioTot && audioTot.textContent !== totStr) audioTot.textContent = totStr;
+            if (audioScrubProg && durationMs > 0) {
+                const ratio = Math.max(0, Math.min(1, currentPosMs / durationMs));
+                audioScrubProg.style.width = `${ratio * 100}%`;
+                lastRenderedWaveformPct = ratio;
+                if (!globalIsPlaying) renderAudioWaveform(ratio);
+            }
+        }
+        if (audioScrubBuf && durationMs > 0 && typeof bufferMs === 'number') {
+            const bufPct = Math.max(0, Math.min(100, (bufferMs / durationMs) * 100));
+            audioScrubBuf.style.width = `${bufPct}%`;
+        }
+        updateSyncedLyrics(currentPosMs);
+    }
 
     const handleStateUpdate = (s) => {
+        playbackPositionPending = s.isSeeking === true || s.eofReached === true;
+        const hasConfirmedPosition = !playbackPositionPending && typeof s.positionMs === 'number';
         if (typeof s.durationMs === 'number' && s.durationMs > 0 && s.durationMs !== durationMs) {
             durationMs = s.durationMs;
             renderSeekbarChapters(_cachedChapters, _cachedSkipIntervals);
@@ -1900,7 +1988,7 @@
         }
         const incomingPos = (typeof s.positionMs === 'number') ? s.positionMs : currentPosMs;
 
-        if (isSeeking) {
+        if (isSeeking && hasConfirmedPosition) {
             // While seeking, ignore MPV position updates (they lag behind)
             // But if MPV sends a position close to what we requested, release the lock
             if (Math.abs(incomingPos - currentPosMs) < 2000 && incomingPos >= 0) {
@@ -1929,7 +2017,7 @@
                 }
             }
             // Otherwise keep ignoring (MPV is still catching up)
-        } else {
+        } else if (!isSeeking && hasConfirmedPosition) {
             currentPosMs = incomingPos;
             if (durationMs > 0) {
                 let pct = (currentPosMs / durationMs) * 100;
@@ -2012,43 +2100,9 @@
         const pipTime = document.getElementById('pipTimeDisplay');
         if (pipTime && !window.isPipSeeking) {
             const pipFormatted = window.isLiveStream ? (currentPosMs > 0 ? fmt(currentPosMs) : 'LIVE') : `${fmt(currentPosMs)} / ${fmt(durationMs)}`;
-            pipTime.innerText = pipFormatted;
+            if (pipTime.textContent !== pipFormatted) pipTime.textContent = pipFormatted;
         }
-        /*
-        }
-
-            }
-            }
-        }
-        
-        */
-        // Update Audio Station scrub bar & timestamps
-        const audioCur = document.getElementById('audioCurrentTime');
-        const audioTot = document.getElementById('audioTotalDuration');
-        const audioScrubProg = document.getElementById('audioScrubProgress');
-        const audioScrubBuf = document.getElementById('audioScrubBuffered');
-        if (typeof isAudioScrubbing === 'undefined' || !isAudioScrubbing) {
-            const curStr = fmt(currentPosMs);
-            const totStr = fmt(durationMs);
-            if (audioCur && audioCur.innerText !== curStr) audioCur.innerText = curStr;
-            if (audioTot && audioTot.innerText !== totStr) audioTot.innerText = totStr;
-            if (audioScrubProg && durationMs > 0) {
-                const audioPct = Math.max(0, Math.min(100, (currentPosMs / durationMs) * 100));
-                audioScrubProg.style.width = `${audioPct}%`;
-                if (typeof renderAudioWaveform === 'function') {
-                    renderAudioWaveform(audioPct / 100);
-                }
-            }
-        }
-        if (audioScrubBuf && durationMs > 0 && typeof s.bufferMs === 'number') {
-            const bufPct = Math.max(0, Math.min(100, (s.bufferMs / durationMs) * 100));
-            audioScrubBuf.style.width = `${bufPct}%`;
-        }
-
-        // Update Synced Lyrics active line
-        if (typeof updateSyncedLyrics === 'function') {
-            updateSyncedLyrics(currentPosMs);
-        }
+        if (document.body.classList.contains('audio-mode-active')) updateAudioTimeline(s.bufferMs);
 
         // Update active chapter in real time
         if (_cachedChapters && _cachedChapters.length > 0) {
@@ -2075,7 +2129,7 @@
         const skipBtn = document.getElementById('skipBtn');
         const skipBtnLabel = document.getElementById('skipBtnLabel');
         if (skipBtn) {
-            if (_cachedSkipIntervals && _cachedSkipIntervals.length > 0 && !isSeeking) {
+            if (_cachedSkipIntervals && _cachedSkipIntervals.length > 0 && !isSeeking && hasConfirmedPosition) {
                 const hasOpenPanel = isMenuOpen || document.body.classList.contains('panel-open') || !!document.querySelector('.panel.open, .ep-fullscreen-drawer.open');
                 const activeInv = !hasOpenPanel && _cachedSkipIntervals.find(inv =>
                     inv.startMs >= 0 &&
@@ -2094,21 +2148,21 @@
                             else if (typeName === 'PREVIEW') label = 'Skip Preview';
                             else label = 'Skip Intro';
                         }
-                        skipBtnLabel.innerText = label;
+                        if (skipBtnLabel.innerText !== label) skipBtnLabel.innerText = label;
                     }
                     if (skipBtn.style.display !== 'inline-flex') {
                         skipBtn.style.display = 'inline-flex';
                     }
-                } else {
+                } else if (skipBtn.style.display !== 'none') {
                     skipBtn.style.display = 'none';
                 }
-            } else {
+            } else if (skipBtn.style.display !== 'none') {
                 skipBtn.style.display = 'none';
             }
         }
 
         // ── Up Next Card (15s Pre-Roll Evaluation) ───────────────────────
-        if (!isSeeking && durationMs > 30000 && typeof currentEpisodeId !== 'undefined') {
+        if (!isSeeking && hasConfirmedPosition && durationMs > 30000 && typeof currentEpisodeId !== 'undefined') {
             const isAudioMode = !!(document.body.classList.contains('audio-mode-active') || (window.lastMeta && window.lastMeta.isAudioMode));
             const activeEpIdx = (episodesData || []).findIndex(e => e.isActive);
             const nextCandidate = (activeEpIdx !== -1 && activeEpIdx < (episodesData || []).length - 1) ? episodesData[activeEpIdx + 1] : null;
@@ -2165,6 +2219,10 @@
             
             if (!endTimeContainer) return;
 
+            const setDisplay = (element, display) => {
+                if (element && element.style.display !== display) element.style.display = display;
+            };
+
             let hasClock = false;
             let hasEnd = false;
             let hasServer = false;
@@ -2172,10 +2230,10 @@
             if (showClock && clockSegment && clockValue) {
                 let clockStr = new Date().toLocaleTimeString([], {hour: 'numeric', minute:'2-digit', hour12: true});
                 if (clockValue.innerText !== clockStr) clockValue.innerText = clockStr;
-                clockSegment.style.display = 'inline-flex';
+                setDisplay(clockSegment, 'inline-flex');
                 hasClock = true;
             } else if (clockSegment) {
-                clockSegment.style.display = 'none';
+                setDisplay(clockSegment, 'none');
             }
             
             if (showEndTime && durationMs > 0 && currentPosMs < durationMs && endTimeSegment && endTimeValue) {
@@ -2191,10 +2249,10 @@
                 let msLeft = (durationMs - currentPosMs) / currentSpeed;
                 let endStr = new Date(Date.now() + msLeft).toLocaleTimeString([], {hour: 'numeric', minute:'2-digit', hour12: true});
                 if (endTimeValue.innerText !== endStr) endTimeValue.innerText = endStr;
-                endTimeSegment.style.display = 'inline-flex';
+                setDisplay(endTimeSegment, 'inline-flex');
                 hasEnd = true;
             } else if (endTimeSegment) {
-                endTimeSegment.style.display = 'none';
+                setDisplay(endTimeSegment, 'none');
             }
 
             if (showServerQuality && serverQualitySegment && serverQualityValue) {
@@ -2294,23 +2352,23 @@
                 }
 
                 if (serverQualityValue.innerHTML !== chipsHtml) serverQualityValue.innerHTML = chipsHtml;
-                serverQualitySegment.style.display = 'inline-flex';
+                setDisplay(serverQualitySegment, 'inline-flex');
                 hasServer = true;
             } else if (serverQualitySegment) {
-                serverQualitySegment.style.display = 'none';
+                setDisplay(serverQualitySegment, 'none');
             }
 
             if (timeDivider1) {
-                timeDivider1.style.display = (hasClock && hasEnd) ? 'block' : 'none';
+                setDisplay(timeDivider1, (hasClock && hasEnd) ? 'block' : 'none');
             }
             if (timeDivider2) {
-                timeDivider2.style.display = 'none';
+                setDisplay(timeDivider2, 'none');
             }
             
             if (hasClock || hasEnd) {
-                endTimeContainer.style.display = 'inline-flex';
+                setDisplay(endTimeContainer, 'inline-flex');
             } else {
-                endTimeContainer.style.display = 'none';
+                setDisplay(endTimeContainer, 'none');
             }
         };
 
@@ -2322,6 +2380,7 @@
         }
 
         if (wasPlaying !== globalIsPlaying) {
+            syncWaveformAnimation();
             playPauseBtn.classList.toggle('is-playing', globalIsPlaying);
             if (typeof window.updatePipPlayPauseIcon === 'function') {
                 window.updatePipPlayPauseIcon();
@@ -3003,7 +3062,9 @@
             const isAudioActive = !!(document.body.classList.contains('audio-mode-active') || (window.lastMeta && window.lastMeta.isAudioMode));
             const spoilerActive = typeof antiSpoilerEnabled !== 'undefined' ? antiSpoilerEnabled : true;
             const spoilerRevealed = typeof isEpisodesSpoilerRevealed !== 'undefined' ? isEpisodesSpoilerRevealed : false;
-            const epSignature = `${selectedSeason}:${currentSelectedChunk}:${chunkSize}:${isAudioActive}:${spoilerActive}:${spoilerRevealed}:${episodesToRender.map(e => `${e.id}:${e.isActive}:${e.isSeen}:${Math.round(e.watchedPercentage || 0)}:${!!e.isLocked}:${!!e.isUnreleased}:${!!e.isMissingFromProvider}:${e.formattedReleaseDate || ''}:${e.releaseDateText || ''}:${e.description || ''}:${e.date || ''}:${e.runTime || ''}:${e.posterUrl || ''}`).join('|')}`;
+            // Active playback progress is updated in place. History sync must not
+            // replace every visible episode row and restart thumbnail loading.
+            const epSignature = `${selectedSeason}:${currentSelectedChunk}:${chunkSize}:${isAudioActive}:${spoilerActive}:${spoilerRevealed}:${episodesToRender.map(e => `${e.id}:${e.isActive}:${e.isActive ? '' : e.isSeen}:${e.isActive ? '' : Math.round(e.watchedPercentage || 0)}:${!!e.isLocked}:${!!e.isUnreleased}:${!!e.isMissingFromProvider}:${e.formattedReleaseDate || ''}:${e.releaseDateText || ''}:${e.description || ''}:${e.date || ''}:${e.runTime || ''}:${e.posterUrl || ''}`).join('|')}`;
             if (listEl._lastEpSignature === epSignature && listEl.children.length === episodesToRender.length) {
                 // Update active episode progress fill in-place without destroying DOM under hover cursor
                 const activeEp = episodesToRender.find(e => e.isActive);
@@ -3016,12 +3077,11 @@
                         } else if (typeof activeEp.watchedPercentage === 'number') {
                             pct = Math.min(100, Math.max(0, Math.round(activeEp.watchedPercentage)));
                         }
-                        activeProgEl.style.width = `${pct}%`;
-                        if (pct >= 85) {
-                            activeProgEl.classList.add('completed');
-                            const activeCard = listEl.querySelector('.ep-row-desk.active, .ep-card-desk.active');
-                            if (activeCard) activeCard.classList.add('watched');
-                        }
+                        const width = `${pct}%`;
+                        if (activeProgEl.style.width !== width) activeProgEl.style.width = width;
+                        activeProgEl.classList.toggle('completed', pct >= 85);
+                        const activeCard = listEl.querySelector('.ep-row-desk.active, .ep-card-desk.active');
+                        if (activeCard) activeCard.classList.toggle('watched', pct >= 85);
                     }
                 }
                 if (shouldScroll) {
@@ -4138,7 +4198,7 @@
             if (isEpPanelOpen && listEl && listEl.children.length > 0) {
                 const savedScrollTop = listEl.scrollTop;
                 renderFilteredEpisodes(currentSelectedSeason, typeof currentSelectedChunk !== 'undefined' ? currentSelectedChunk : -1, false);
-                listEl.scrollTop = savedScrollTop;
+                if (listEl.scrollTop !== savedScrollTop) listEl.scrollTop = savedScrollTop;
             } else {
                 renderFilteredEpisodes(currentSelectedSeason, -1, false);
             }
@@ -4609,8 +4669,10 @@
         const isAudioActive = !!meta.isAudioMode;
         const audioStationEl = document.getElementById('audioStation');
         if (isAudioActive) {
+            const enteringAudioMode = !document.body.classList.contains('audio-mode-active');
             document.body.classList.add('audio-mode-active');
             if (audioStationEl) audioStationEl.style.display = 'flex';
+            if (enteringAudioMode) updateAudioTimeline(window._latestStateBufferMs);
             if (typeof updateAudioRepeatUI === 'function') updateAudioRepeatUI();
             if (typeof updateAudioPlayPauseIcon === 'function') updateAudioPlayPauseIcon();
             if (globalIsPlaying || currentPosMs > 50 || meta.isProbing === false) {
@@ -4628,6 +4690,7 @@
             if (audioStationEl) audioStationEl.style.display = 'none';
         }
 
+        syncWaveformAnimation();
         const audioModeBtn = document.getElementById('audioModeBtn');
         if (audioModeBtn) {
             audioModeBtn.classList.toggle('active', isAudioActive);
@@ -5115,6 +5178,7 @@
             overlay.classList.add('hidden-controls');
         }
         document.body.classList.add('hidden-controls');
+        syncCursorState();
         if (typeof updateSubtitleOffset === 'function') updateSubtitleOffset(false);
         evaluateUIStates();
         triggerMaturityAdvisory();
@@ -7365,14 +7429,14 @@
     };
     window.renderAudioWaveform = renderAudioWaveform;
 
-    const runWaveformLoop = () => {
-        if (document.body.classList.contains('audio-mode-active') && globalIsPlaying) {
+    function syncWaveformAnimation() {
+        if (waveformAnimFrame !== null || !globalIsPlaying || !document.body.classList.contains('audio-mode-active')) return;
+        waveformAnimFrame = requestAnimationFrame(() => {
+            waveformAnimFrame = null;
+            if (!globalIsPlaying || !document.body.classList.contains('audio-mode-active')) return;
             renderAudioWaveform(lastRenderedWaveformPct);
-        }
-        waveformAnimFrame = requestAnimationFrame(runWaveformLoop);
-    };
-    if (!waveformAnimFrame) {
-        waveformAnimFrame = requestAnimationFrame(runWaveformLoop);
+            syncWaveformAnimation();
+        });
     }
 
     window.addEventListener('resize', () => {
@@ -8279,7 +8343,7 @@
             typeof currentSelectedChunk !== 'undefined' ? currentSelectedChunk : -1,
             false
         );
-        if (listEl) listEl.scrollTop = prevScroll;
+        if (listEl && listEl.scrollTop !== prevScroll) listEl.scrollTop = prevScroll;
     }
 
     function applyAntiSpoilerState(enabled) {
@@ -9361,7 +9425,7 @@
 
             endCountdownTimer = setInterval(() => {
                 if (isUpNextHovered) return; // Pause countdown while reading synopsis on hover
-                if (!isPostEofPreRoll && (!globalIsPlaying || globalIsLoading)) return;
+                if (!isPostEofPreRoll && (!globalIsPlaying || globalIsLoading || isSeeking || playbackPositionPending)) return;
 
                 currentEndCountdown--;
                 const elapsed = totalDuration - currentEndCountdown;
@@ -9494,8 +9558,9 @@
 
     window.setPipUi = (active) => {
         if (active) {
-            document.body.classList.add('is-pip');
             if (typeof closeContextMenu === 'function') closeContextMenu();
+            closeAllPanels();
+            document.body.classList.add('is-pip');
             updatePipPlayPauseIcon();
             updatePipTitle();
             updatePipVolumeUI(currentVolume, isMuted);
@@ -9511,11 +9576,13 @@
                 }
             }
             showPipControls();
+            syncCursorState();
         } else {
             document.body.classList.remove('is-pip');
             const overlay = document.getElementById('pipOverlay');
             if (overlay) overlay.classList.remove('controls-visible');
             clearTimeout(pipControlsHideTimer);
+            syncCursorState();
         }
     };
 
@@ -9749,6 +9816,9 @@
         }
         const fb = document.getElementById('actionFeedback');
         if (fb && fb.classList.contains('animate')) return true;
+        if (document.getElementById('volumeOsd')?.classList.contains('show') ||
+            document.getElementById('holdSpeedHud')?.classList.contains('show') ||
+            document.getElementById('playerHudToast')?.classList.contains('visible')) return true;
         const toastOvl = document.getElementById('toastOverlay');
         if (toastOvl && toastOvl.children && toastOvl.children.length > 0) return true;
         if (isElementDisplayed(document.getElementById('skipBtn'))) return true;
@@ -9788,8 +9858,15 @@
     };
     window.__isPlayerOverlayActive = isPlayerOverlayActive;
 
+    if (window.__cs3SnapshotOverlayMode && document.documentElement) {
+        document.documentElement.classList.add('cs3-linux-snapshot-mode');
+    } else if (window.__cs3TrackOverlayActivity && document.documentElement) {
+        document.documentElement.classList.add('cs3-linux-direct-mode');
+    }
+
     let _lastSentOverlayActive = null;
     let _overlaySyncRaf = 0;
+    let _overlayDirtyRaf = 0;
     const syncOverlayActivityNow = () => {
         _overlaySyncRaf = 0;
         if (!window.__cs3TrackOverlayActivity || !_uiReadyDispatched) return;
@@ -9805,30 +9882,53 @@
         const raf = typeof requestAnimationFrame === 'function' ? requestAnimationFrame : (fn => setTimeout(fn, 0));
         _overlaySyncRaf = raf(syncOverlayActivityNow);
     };
+    const scheduleOverlayDirty = () => {
+        if (!window.__cs3SnapshotOverlayMode || !_uiReadyDispatched) return;
+        if (_overlayDirtyRaf) return;
+        const raf = typeof requestAnimationFrame === 'function' ? requestAnimationFrame : (fn => setTimeout(fn, 0));
+        _overlayDirtyRaf = raf(() => {
+            _overlayDirtyRaf = 0;
+            if (!window.__cs3TrackOverlayActivity || !_uiReadyDispatched) return;
+            send('overlay_dirty');
+        });
+    };
     window.__syncOverlayActivity = syncOverlayActivityNow;
 
     if (typeof MutationObserver === 'function' && document.body) {
         const _ignoredSyncIds = new Set([
             'seekProgress', 'seekFill', 'seekBuffer', 'seekBar',
-            'curTime', 'totTime', 'timeElapsed', 'timeDuration',
+            'curTime', 'totTime', 'timeElapsed', 'timeDuration', 'timeDisplay', 'pipTimeDisplay',
             'pipProgressFill', 'pipBufferFill', 'pipSeekThumb',
             'pauseElapsed', 'volFill', 'probingWaveFill'
         ]);
         const _ovlObserver = new MutationObserver((mutations) => {
             if (!window.__cs3TrackOverlayActivity || !_uiReadyDispatched) return;
             for (let i = 0; i < mutations.length; i++) {
+                if (mutations[i].target === document.body) {
+                    syncCursorState();
+                }
+            }
+            if (!window.__cs3SnapshotOverlayMode) return;
+            for (let i = 0; i < mutations.length; i++) {
                 const tid = mutations[i].target && mutations[i].target.id;
                 if (!tid || !_ignoredSyncIds.has(tid)) {
                     scheduleOverlayActivitySync();
+                    scheduleOverlayDirty();
                     return;
                 }
             }
         });
         _ovlObserver.observe(document.body, {
-            subtree: true,
+            subtree: Boolean(window.__cs3SnapshotOverlayMode),
             childList: true,
             attributes: true,
             attributeFilter: ['class', 'style']
+        });
+    }
+    if (window.__cs3SnapshotOverlayMode && typeof document.addEventListener === 'function') {
+        const onVisualWake = () => scheduleOverlayDirty();
+        ['transitionrun', 'transitionend', 'animationstart', 'animationend', 'scroll', 'input', 'load'].forEach((evt) => {
+            document.addEventListener(evt, onVisualWake, { passive: true, capture: true });
         });
     }
 
@@ -9838,6 +9938,7 @@
             _uiReadyDispatched = true;
             send('ui_ready');
             syncOverlayActivityNow();
+            syncCursorState();
             signalPresentationReady();
             if (_readyRetryInterval) {
                 clearInterval(_readyRetryInterval);

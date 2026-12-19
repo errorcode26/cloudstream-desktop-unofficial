@@ -219,20 +219,15 @@ internal object ProxyRequestHandler {
                 }
             }
 
-            if (response != null && !response.isSuccessful && mergedHeaders.containsKey("Range")) {
+            val hasRangeHeader = mergedHeaders.keys.any { it.equals("Range", ignoreCase = true) }
+            if (response != null && !response.isSuccessful && hasRangeHeader) {
                 val code = response.code
                 if (code == 403 || code == 400 || code == 416 || code == 405) {
                     AppLogger.w("Proxy:LocalStream", "Range request failed with HTTP $code, retrying WITHOUT Range header for URL: $url")
                     response.body?.close()
                     val retryHeaders = mergedHeaders.toMutableMap()
-                    retryHeaders.remove("Range")
-                    if (code == 403) {
-                        retryHeaders.keys.filter { key ->
-                            key.equals("Cookie", ignoreCase = true) ||
-                                key.equals("Authorization", ignoreCase = true)
-                        }.forEach { retryHeaders.remove(it) }
-                    }
-                    val retryBuilder = Request.Builder().url(url)
+                    retryHeaders.keys.filter { it.equals("Range", ignoreCase = true) }.toList().forEach { retryHeaders.remove(it) }
+                    val retryBuilder = Request.Builder().url(url).cacheControl(CacheControl.FORCE_NETWORK)
                     retryHeaders.forEach { (k, v) -> retryBuilder.safeHeader(k, v) }
 
                     var retryResponse: okhttp3.Response? = null
@@ -265,6 +260,7 @@ internal object ProxyRequestHandler {
 
             if (!response.isSuccessful) {
                 AppLogger.e("Proxy:LocalStream", "Proxy Request Failed! Code: ${response.code} URL: $url")
+                if (response.code == 416) response.header("Content-Range")?.let { call.response.header("Content-Range", it) }
                 response.body?.close()
                 call.respond(HttpStatusCode.fromValue(response.code))
                 return
@@ -410,18 +406,22 @@ internal object ProxyRequestHandler {
                 return
             } else {
                 stage = "media transfer"
-                var finalCode = response.code
-                var skipBytes = 0L
                 val origRange = call.request.headers["Range"]
-                if (origRange != null && origRange.startsWith("bytes=", ignoreCase = true) && response.code == 200) {
-                    skipBytes = origRange.substringAfter("=").substringBefore("-").toLongOrNull() ?: 0L
-                    if (skipBytes > 0) {
-                        finalCode = 206
+                val transferRange = StreamTransferEngine.resolveTransferRange(response, origRange)
+                if (transferRange == null) {
+                    val size = response.body?.contentLength() ?: -1L
+                    response.close()
+                    if (response.code == 200 && size >= 0) {
+                        call.response.header("Content-Range", "bytes */$size")
+                        call.respond(HttpStatusCode.fromValue(416))
+                    } else {
+                        call.respond(HttpStatusCode.BadGateway)
                     }
+                    return
                 }
 
                 var detectedTsOffset = 0
-                if (skipBytes == 0L) {
+                if (origRange == null && response.code == 200) {
                     try {
                         val peekSource = response.body?.source()?.peek()
                         if (peekSource != null) {
@@ -440,12 +440,7 @@ internal object ProxyRequestHandler {
                     }
                 }
 
-                val cl = response.body?.contentLength() ?: -1L
-                val contentLengthParam = if (skipBytes == 0L && cl >= 0) {
-                    if (detectedTsOffset > 0) cl - detectedTsOffset else cl
-                } else {
-                    null
-                }
+                val contentLengthParam = transferRange.length?.let { maxOf(0L, it - detectedTsOffset) }
 
                 val parsedContentType = try {
                     ContentType.parse(contentTypeStr)
@@ -453,13 +448,7 @@ internal object ProxyRequestHandler {
                     ContentType.Application.OctetStream
                 }
 
-                if (skipBytes > 0) {
-                    val endPart = origRange?.substringAfter("-")
-                    val endPos = if (endPart.isNullOrBlank()) (if (cl > 0) cl - 1 else "") else endPart
-                    call.response.header("Content-Range", "bytes $skipBytes-$endPos/${if (cl > 0) cl else "*"}")
-                } else {
-                    response.header("Content-Range")?.let { call.response.header("Content-Range", it) }
-                }
+                transferRange.contentRange?.let { call.response.header("Content-Range", it) }
 
                 call.response.header("Accept-Ranges", response.header("Accept-Ranges") ?: "bytes")
 
@@ -467,13 +456,12 @@ internal object ProxyRequestHandler {
                     call = call,
                     response = response,
                     parsedContentType = parsedContentType,
-                    finalCode = finalCode,
+                    finalCode = transferRange.status,
                     contentLengthParam = contentLengthParam,
-                    skipBytes = skipBytes,
+                    skipBytes = transferRange.skipBytes,
                     detectedTsOffset = detectedTsOffset,
                     url = url,
                     requestBuilder = requestBuilder,
-                    mergedHeaders = mergedHeaders,
                     client = client,
                     tracksListener = tracksListener,
                 )
