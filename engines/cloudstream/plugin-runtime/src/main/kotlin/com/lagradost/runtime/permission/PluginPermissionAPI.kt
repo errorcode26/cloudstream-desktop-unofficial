@@ -35,10 +35,10 @@ object PluginPermissionAPI : PluginPermissionHandler {
         if (perm != null) {
             return hasPermission(pluginId, perm)
         }
-        // Fallback for custom or legacy string permissions not yet in enum
+        // Custom or legacy string permissions not in the enum: exact match only.
         val grantedMap = getGrantedMap()
         val pluginPermissions = grantedMap[pluginId] ?: return false
-        return pluginPermissions.contains(permissionName) || pluginPermissions.contains("Network Sockets")
+        return pluginPermissions.contains(permissionName)
     }
 
     override fun grantPermission(pluginId: String, permission: PluginPermission) {
