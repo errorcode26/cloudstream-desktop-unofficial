@@ -244,6 +244,13 @@ fun CloudstreamApp(rootComponent: RootComponent) {
     }
     val childStack by rootComponent.childStack.subscribeAsState()
 
+    androidx.compose.runtime.DisposableEffect(rootComponent) {
+        val unregister = com.lagradost.cloudstream3.desktop.ui.GlobalSearchHandler.register {
+            rootComponent.bringToFront(com.lagradost.cloudstream3.desktop.ui.navigation.Config.Search)
+        }
+        onDispose { unregister() }
+    }
+
     val isLightMode by com.lagradost.cloudstream3.desktop.ui.theme.AppearanceConfig.isLightMode.collectAsState()
     val amoledMode by com.lagradost.cloudstream3.desktop.ui.theme.AppearanceConfig.amoledMode.collectAsState()
     val themeAccent by com.lagradost.cloudstream3.desktop.ui.theme.AppearanceConfig.themeAccent.collectAsState()

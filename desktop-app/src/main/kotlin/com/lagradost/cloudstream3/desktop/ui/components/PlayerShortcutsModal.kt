@@ -19,53 +19,11 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
-data class ShortcutItem(val key: String, val description: String)
-data class ShortcutSection(val category: String, val items: List<ShortcutItem>)
-
 @Composable
 fun PlayerShortcutsModal(
     show: Boolean,
     onDismissRequest: () -> Unit,
 ) {
-    val sections = listOf(
-        ShortcutSection(
-            category = "Playback & Speed",
-            items = listOf(
-                ShortcutItem("Space / K", "Play / Pause"),
-                ShortcutItem("+ / ]", "Speed up (+0.25x)"),
-                ShortcutItem("- / [", "Slow down (-0.25x)"),
-                ShortcutItem("Backspace", "Reset speed to 1.0x"),
-                ShortcutItem("F / Double Click", "Toggle Fullscreen"),
-                ShortcutItem("Esc / Q", "Exit Player"),
-            ),
-        ),
-        ShortcutSection(
-            category = "Navigation & Seeking",
-            items = listOf(
-                ShortcutItem("← / →", "Seek ±10 seconds"),
-                ShortcutItem("Shift + ← / →", "Micro-seek ±2 seconds"),
-                ShortcutItem("Ctrl + →", "Skip 85s (OP / Intro)"),
-                ShortcutItem("0 – 9", "Jump to 0% – 90%"),
-            ),
-        ),
-        ShortcutSection(
-            category = "Audio & Volume",
-            items = listOf(
-                ShortcutItem("↑ / ↓", "Volume ±5%"),
-                ShortcutItem("M", "Mute / Unmute"),
-                ShortcutItem("# / A", "Cycle Audio Tracks"),
-            ),
-        ),
-        ShortcutSection(
-            category = "Subtitles & Sync",
-            items = listOf(
-                ShortcutItem("C", "Cycle Subtitle Tracks"),
-                ShortcutItem("V", "Toggle Subtitles On / Off"),
-                ShortcutItem("Z / X", "Subtitle Delay (±100ms sync)"),
-            ),
-        ),
-    )
-
     CloudstreamCustomDialog(
         show = show,
         onDismissRequest = onDismissRequest,
@@ -112,17 +70,17 @@ fun PlayerShortcutsModal(
             HorizontalDivider(color = Color.White.copy(alpha = 0.08f))
             Spacer(modifier = Modifier.height(16.dp))
 
-            // Scrollable Grid of Sections
+            // Scrollable sections from the shared player shortcut catalog
             Column(
                 modifier = Modifier
                     .fillMaxSize()
                     .verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(20.dp),
             ) {
-                sections.forEach { section ->
+                PlayerShortcutCatalog.sections.forEach { section ->
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text(
-                            text = section.category.uppercase(),
+                            text = section.title.uppercase(),
                             color = MaterialTheme.colorScheme.primary,
                             fontSize = 11.sp,
                             fontWeight = FontWeight.Bold,
@@ -137,7 +95,7 @@ fun PlayerShortcutsModal(
                                 .border(1.dp, Color.White.copy(alpha = 0.06f), RoundedCornerShape(10.dp))
                                 .padding(horizontal = 14.dp, vertical = 6.dp),
                         ) {
-                            section.items.forEachIndexed { index, item ->
+                            section.shortcuts.forEachIndexed { index, item ->
                                 Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
@@ -160,14 +118,14 @@ fun PlayerShortcutsModal(
                                             .padding(horizontal = 8.dp, vertical = 3.dp),
                                     ) {
                                         Text(
-                                            text = item.key,
+                                            text = item.keys.joinToString(" + "),
                                             color = Color.White,
                                             fontSize = 11.sp,
                                             fontWeight = FontWeight.SemiBold,
                                         )
                                     }
                                 }
-                                if (index < section.items.lastIndex) {
+                                if (index < section.shortcuts.lastIndex) {
                                     HorizontalDivider(color = Color.White.copy(alpha = 0.04f))
                                 }
                             }

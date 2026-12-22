@@ -122,10 +122,10 @@ class DownloadsViewModelTest {
         val completed = createSampleTask("4", "Show D", status = DownloadStatus.COMPLETED)
 
         val state = DownloadsUiState(tasks = listOf(downloading, paused, failed, completed))
-        assertEquals(2, state.activeTasks.size)
+        assertEquals(3, state.activeTasks.size)
         assertTrue(state.activeTasks.any { it.id == "1" })
         assertTrue(state.activeTasks.any { it.id == "2" })
-        assertFalse(state.activeTasks.any { it.id == "3" })
+        assertTrue(state.activeTasks.any { it.id == "3" })
         assertFalse(state.activeTasks.any { it.id == "4" })
     }
 

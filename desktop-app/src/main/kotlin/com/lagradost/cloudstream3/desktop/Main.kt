@@ -315,12 +315,25 @@ fun main(args: Array<String> = emptyArray()) {
         val isPipMode by com.lagradost.cloudstream3.desktop.ui.PipState.isPipMode.collectAsState()
         val buttonShapes = com.lagradost.cloudstream3.desktop.ui.theme.rememberDesktopButtonShapes()
         val profileShapes = com.lagradost.cloudstream3.desktop.ui.theme.rememberDesktopProfileShapes()
+        val downloadTasks by com.lagradost.cloudstream3.desktop.downloader.DesktopDownloadManager.tasks.collectAsState()
+        var closeConfirmCount by remember { mutableStateOf<Int?>(null) }
+        val quitApp = {
+            com.lagradost.cloudstream3.desktop.init.CrashRecoveryManager.markCleanShutdown()
+            com.lagradost.cloudstream3.desktop.discord.DiscordRpcManager.shutdown()
+            exitApplication()
+        }
 
         Window(
             onCloseRequest = {
-                com.lagradost.cloudstream3.desktop.init.CrashRecoveryManager.markCleanShutdown()
-                com.lagradost.cloudstream3.desktop.discord.DiscordRpcManager.shutdown()
-                exitApplication()
+                val activeDownloads = downloadTasks.count {
+                    it.status == com.lagradost.cloudstream3.desktop.downloader.DownloadStatus.DOWNLOADING ||
+                        it.status == com.lagradost.cloudstream3.desktop.downloader.DownloadStatus.QUEUED
+                }
+                if (activeDownloads > 0) {
+                    closeConfirmCount = activeDownloads
+                } else {
+                    quitApp()
+                }
             },
             title = "CloudStream - Unofficial Desktop Client (Alpha)",
             state = state,
@@ -562,6 +575,39 @@ fun main(args: Array<String> = emptyArray()) {
                         } else {
                             com.lagradost.cloudstream3.desktop.ui.components.AppStartupSplashScreen()
                         }
+                    }
+
+                    closeConfirmCount?.let { count ->
+                        com.lagradost.cloudstream3.desktop.ui.components.CloudstreamAlertDialog(
+                            show = true,
+                            onDismissRequest = { closeConfirmCount = null },
+                            title = { androidx.compose.material3.Text("Downloads are still running") },
+                            text = {
+                                androidx.compose.material3.Text(
+                                    "$count download${if (count == 1) " is" else "s are"} still running. " +
+                                        "Closing the app pauses ${if (count == 1) "it" else "them"}. " +
+                                        "You can resume later from Downloads.",
+                                )
+                            },
+                            confirmButton = {
+                                com.lagradost.cloudstream3.desktop.ui.components.DesktopButton(
+                                    onClick = {
+                                        closeConfirmCount = null
+                                        com.lagradost.cloudstream3.desktop.downloader.DesktopDownloadManager.pauseAll()
+                                        quitApp()
+                                    },
+                                ) {
+                                    androidx.compose.material3.Text("Pause and Close")
+                                }
+                            },
+                            dismissButton = {
+                                com.lagradost.cloudstream3.desktop.ui.components.DesktopTextButton(
+                                    onClick = { closeConfirmCount = null },
+                                ) {
+                                    androidx.compose.material3.Text("Keep Downloading")
+                                }
+                            },
+                        )
                     }
                 }
             }

@@ -33,7 +33,9 @@ data class DownloadsUiState(
     val maxConcurrent: Float = 2f,
 ) : UiState {
     val activeTasks: List<DownloadTask>
-        get() = tasks.filter { it.status in listOf(DownloadStatus.DOWNLOADING, DownloadStatus.QUEUED, DownloadStatus.PAUSED) }
+        get() = tasks.filter {
+            it.status in listOf(DownloadStatus.DOWNLOADING, DownloadStatus.QUEUED, DownloadStatus.PAUSED, DownloadStatus.FAILED)
+        }
 
     val activeMangaTasks: List<MangaChapterDownloadTask>
         get() = mangaTasks.filter {
