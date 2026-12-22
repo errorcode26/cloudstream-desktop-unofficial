@@ -627,7 +627,7 @@ object NetworkConfig {
                         response = chain.proceed(retryReq)
                     }
                     if (!response.isSuccessful && response.code !in listOf(404)) {
-                        AppLogger.w("ImageLoader: HTTP ${response.code} for ${request.url}, Sent-Cookie=${finalReq.header("Cookie")}")
+                        AppLogger.w("ImageLoader: HTTP ${response.code} for ${request.url}")
                     }
                     response
                 },
