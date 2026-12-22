@@ -29,7 +29,9 @@ internal fun ActiveQueueCard(
     onCancel: (String) -> Unit,
     onViewAll: () -> Unit,
 ) {
-    val topTask = tasks.firstOrNull() ?: return
+    val topTask = tasks.firstOrNull { it.status == DownloadStatus.DOWNLOADING || it.status == DownloadStatus.QUEUED }
+        ?: tasks.firstOrNull()
+        ?: return
 
     Surface(
         modifier = Modifier.fillMaxWidth(),
