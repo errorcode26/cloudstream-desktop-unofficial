@@ -574,26 +574,47 @@ object DesktopDownloadManager {
     }
 
     fun pauseAll() {
+        val targets = pauseAllInMemory()
+        scope.launch(Dispatchers.IO) { persistPausedTasks(targets) }
+    }
+
+    suspend fun pauseAllAndPersist() {
+        val targets = pauseAllInMemory()
+        withContext(Dispatchers.IO) { persistPausedTasks(targets) }
+    }
+
+    private fun pauseAllInMemory(): List<DownloadTask> {
         val targets = _tasks.value.filter { it.status == DownloadStatus.DOWNLOADING || it.status == DownloadStatus.QUEUED }
         for (t in targets) {
             cancelledTasks.add(t.id)
             activeJobs[t.id]?.cancel()
             activeJobs.remove(t.id)
-            updateTaskStatus(t.id, DownloadStatus.PAUSED)
-        }
-        scope.launch(Dispatchers.IO) {
-            for (t in targets) {
-                try {
-                    DatabaseFactory.database.cloudstreamDBQueries.updateDownloadProgress(
-                        downloadedBytes = t.downloadedBytes,
-                        totalBytes = t.totalBytes,
-                        status = DownloadStatus.PAUSED.name,
-                        id = t.id,
-                    )
-                } catch (e: Exception) { AppLogger.d("DesktopDownloadManager", "Download progress persistence note: ${e.message}") }
+            _tasks.update { current ->
+                current.map { task ->
+                    if (task.id == t.id) task.copy(status = DownloadStatus.PAUSED, speedBytesSec = 0L, errorMessage = null) else task
+                }
             }
         }
         recalculateTotalSpeed()
+        return targets
+    }
+
+    private fun persistPausedTasks(targets: List<DownloadTask>) {
+        for (t in targets) {
+            try {
+                DatabaseFactory.database.cloudstreamDBQueries.updateDownloadProgress(
+                    downloadedBytes = t.downloadedBytes,
+                    totalBytes = t.totalBytes,
+                    status = DownloadStatus.PAUSED.name,
+                    id = t.id,
+                )
+                DatabaseFactory.database.cloudstreamDBQueries.updateDownloadStatus(
+                    status = DownloadStatus.PAUSED.name,
+                    dateCompleted = null,
+                    id = t.id,
+                )
+            } catch (e: Exception) { AppLogger.d("DesktopDownloadManager", "Download progress persistence note: ${e.message}") }
+        }
     }
 
     fun resumeAll() {

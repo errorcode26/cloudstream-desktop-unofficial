@@ -702,6 +702,10 @@ fun BaseMpvPlayer(
                             currentOnCloseRequest()
                             return@KeyEventDispatcher true
                         }
+                        if (e.keyCode == KeyEvent.VK_F1) {
+                            currentOnShowShortcuts()
+                            return@KeyEventDispatcher true
+                        }
                         // When native WebView is active, player.js handles all player shortcuts directly.
                         // Avoid executing duplicate commands to MPV.
                         if (onPreInitialize != null) {

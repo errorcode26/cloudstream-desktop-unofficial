@@ -9024,12 +9024,6 @@
             if (e.key === 'Escape') return;
         }
 
-        const shortcutsModal = document.getElementById('shortcutsModalOverlay');
-        if (shortcutsModal && shortcutsModal.style.display === 'flex') {
-            if (e.key === 'Escape') { closeShortcutsModal(); }
-            return;
-        }
-
         const pauseModal = document.getElementById('pauseInfoModalOverlay');
         if (pauseModal && pauseModal.style.display === 'flex') {
             if (e.key === 'Escape') { closePauseInfoModal(); }
@@ -9187,14 +9181,8 @@
                 send('toggleSubVisibility');
                 showHudToast('Toggled Subtitles');
                 break;
-            case 'Slash': case 'F1': case 'KeyH':
-                if (e.key === '?' || e.code === 'F1' || e.code === 'KeyH') {
-                    openShortcutsModal();
-                }
-                break;
             case 'Escape':
                 closeContextMenu();
-                closeShortcutsModal();
                 closeAllPanels();
                 if (typeof hideUpNextCard === 'function' && isUpNextPreRollActive) {
                     hideUpNextCard(true);
@@ -9848,7 +9836,6 @@
             isElementDisplayed(document.getElementById('videoEndedOverlay')) ||
             isElementDisplayed(document.getElementById('inactivityOverlay')) ||
             isElementDisplayed(document.getElementById('contextMenuOverlay')) ||
-            isElementDisplayed(document.getElementById('shortcutsModalOverlay')) ||
             isElementDisplayed(document.getElementById('pauseInfoModalOverlay')) ||
             isElementDisplayed(document.getElementById('subSearchSuggestionsPopover')) ||
             isElementDisplayed(document.getElementById('customLangPopover'))) {

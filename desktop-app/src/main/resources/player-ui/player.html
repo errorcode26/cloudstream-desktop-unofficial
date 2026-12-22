@@ -1778,51 +1778,6 @@
     </div>
 </div>
 
-<!-- ── Keyboard Shortcuts Modal ─────────────────────────────────────── -->
-<div id="shortcutsModalOverlay" onclick="closeShortcutsModal(event)" style="display: none;">
-    <div class="shortcuts-dialog" onclick="event.stopPropagation()">
-        <div class="shortcuts-header">
-            <h3>
-                <svg viewBox="0 0 24 24" fill="var(--accent-color)" width="22" height="22"><path d="M20 5H4c-1.1 0-1.99.9-1.99 2L2 17c0 1.1.9 2 2 2h16c1.1 0 2-.9 2-2V7c0-1.1-.9-2-2-2zm-9 3h2v2h-2V8zm0 3h2v2h-2v-2zM8 8h2v2H8V8zm0 3h2v2H8v-2zm-1 2H5v-2h2v2zm0-3H5V8h2v2zm9 7H8v-2h8v2zm0-4h-2v-2h2v2zm0-3h-2V8h2v2zm3 3h-2v-2h2v2zm0-3h-2V8h2v2z"/></svg>
-                Keyboard Shortcuts
-            </h3>
-            <button class="shortcuts-close-btn" onclick="closeShortcutsModal()">&times;</button>
-        </div>
-        <div class="shortcuts-content">
-            <div class="shortcut-group">
-                <div class="shortcut-group-title">Playback & Speed</div>
-                <div class="shortcut-row"><span>Play / Pause</span><span class="kbd">Space</span></div>
-                <div class="shortcut-row"><span>Speed Up (+0.25x)</span><span class="kbd">+</span></div>
-                <div class="shortcut-row"><span>Slow Down (-0.25x)</span><span class="kbd">-</span></div>
-                <div class="shortcut-row"><span>Reset Speed (1.0x)</span><span class="kbd">Backspace</span></div>
-                <div class="shortcut-row"><span>Toggle Fullscreen</span><span class="kbd">F</span></div>
-                <div class="shortcut-row"><span>Picture-in-Picture</span><span class="kbd">P</span></div>
-                <div class="shortcut-row"><span>Diagnostics HUD</span><span class="kbd">Shift + I</span></div>
-                <div class="shortcut-row"><span>Exit Player</span><span class="kbd">Esc</span></div>
-            </div>
-            <div class="shortcut-group">
-                <div class="shortcut-group-title">Seeking & Navigation</div>
-                <div class="shortcut-row"><span>Seek ±10s</span><span class="kbd">← / →</span></div>
-                <div class="shortcut-row"><span>Micro-seek ±2s</span><span class="kbd">Shift + ← / →</span></div>
-                <div class="shortcut-row"><span>Skip Intro / OP (85s)</span><span class="kbd">Ctrl + →</span></div>
-                <div class="shortcut-row"><span>Jump to 0% – 90%</span><span class="kbd">0 – 9</span></div>
-            </div>
-            <div class="shortcut-group">
-                <div class="shortcut-group-title">Audio & Volume</div>
-                <div class="shortcut-row"><span>Volume ±5%</span><span class="kbd">↑ / ↓</span></div>
-                <div class="shortcut-row"><span>Mute / Unmute</span><span class="kbd">M</span></div>
-                <div class="shortcut-row"><span>Audio Only Mode</span><span class="kbd">A</span></div>
-            </div>
-            <div class="shortcut-group">
-                <div class="shortcut-group-title">Subtitles & Sync</div>
-                <div class="shortcut-row"><span>Cycle Subtitles</span><span class="kbd">C</span></div>
-                <div class="shortcut-row"><span>Toggle Visibility</span><span class="kbd">V</span></div>
-                <div class="shortcut-row"><span>Delay Sync (±100ms)</span><span class="kbd">Z / X</span></div>
-            </div>
-        </div>
-    </div>
-</div>
-
 <!-- ── Pause Info Selection Modal ────────────────────────────────────── -->
 <div id="pauseInfoModalOverlay" onclick="closePauseInfoModal(event)" style="display: none;">
     <div class="pause-info-modal-dialog" onclick="event.stopPropagation()">

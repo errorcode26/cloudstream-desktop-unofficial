@@ -617,7 +617,9 @@ fun main(args: Array<String> = emptyArray()) {
                                 com.lagradost.cloudstream3.desktop.ui.components.DesktopButton(
                                     onClick = {
                                         closeConfirmCount = null
-                                        com.lagradost.cloudstream3.desktop.downloader.DesktopDownloadManager.pauseAll()
+                                        runBlocking {
+                                            com.lagradost.cloudstream3.desktop.downloader.DesktopDownloadManager.pauseAllAndPersist()
+                                        }
                                         quitApp()
                                     },
                                 ) {
