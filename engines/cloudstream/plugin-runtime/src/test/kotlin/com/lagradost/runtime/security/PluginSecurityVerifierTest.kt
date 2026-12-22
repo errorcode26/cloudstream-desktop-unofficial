@@ -267,6 +267,20 @@ class PluginSecurityVerifierTest {
     }
 
     @Test
+    fun `raw multicast socket call asks for Network Sockets permission`() {
+        val classBytes = buildClassWithCall(
+            "MulticastSocketPlugin",
+            "java/net/MulticastSocket",
+            "getInputStream",
+            "()Ljava/io/InputStream;",
+        )
+        val jar = jarWith("MulticastSocketPlugin", classBytes)
+        assertFailsWith<RequiresPermissionException> {
+            PluginSecurityVerifier.verifyJar(jar, "multicast-socket-plugin")
+        }
+    }
+
+    @Test
     fun `verify real installed extensions pass pure whitelist verification`() {
         val appData = System.getenv("APPDATA") ?: return
         val extRoot = File(appData, "CloudStreamDesktop/Extensions")

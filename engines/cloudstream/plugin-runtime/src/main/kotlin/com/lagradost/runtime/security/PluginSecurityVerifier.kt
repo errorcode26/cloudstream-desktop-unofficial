@@ -91,7 +91,7 @@ object PluginSecurityVerifier {
                                         }
                                     }
 
-                                    if (owner == "java/net/Socket" || owner == "java/net/ServerSocket" || owner == "java/net/DatagramSocket") {
+                                    if (owner == "java/net/Socket" || owner == "java/net/ServerSocket" || owner == "java/net/DatagramSocket" || owner == "java/net/MulticastSocket") {
                                         if (!hasSocketPermission) {
                                             throw RequiresPermissionException(com.lagradost.runtime.permission.PluginPermission.NETWORK_SOCKETS.displayName, "Raw socket access in ${classNode.name.replace('/', '.')}. Requires '${com.lagradost.runtime.permission.PluginPermission.NETWORK_SOCKETS.displayName}' permission.")
                                         }
