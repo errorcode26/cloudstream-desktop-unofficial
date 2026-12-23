@@ -49,7 +49,11 @@ extern std::mutex g_logMutex;
 #endif
 
 // MPV Type Definitions
+#ifdef CS3_ENABLE_WAYLAND
+#include <mpv/client.h>
+#endif
 extern "C" {
+#ifndef CS3_ENABLE_WAYLAND
 typedef struct mpv_handle mpv_handle;
 typedef enum mpv_format {
     MPV_FORMAT_NONE             = 0,
@@ -63,6 +67,7 @@ typedef enum mpv_format {
     MPV_FORMAT_NODE_MAP         = 8,
     MPV_FORMAT_BYTE_ARRAY       = 9
 } mpv_format;
+#endif
 typedef int  (*mpv_get_property_fn)(mpv_handle *ctx, const char *name, mpv_format format, void *data);
 typedef char*(*mpv_get_property_string_fn)(mpv_handle *ctx, const char *name);
 typedef void (*mpv_free_fn)(void *data);
@@ -80,6 +85,10 @@ extern jmethodID g_listenerMethod;
 extern mpv_handle* g_mpvHandle;
 extern std::mutex  g_mpvMutex;
 extern bool        g_statsVisible;
+#ifndef _WIN32
+extern std::atomic<uint64_t> g_mpvSyncGeneration;
+extern std::atomic<bool> g_mpvSymbolsReady;
+#endif
 
 // Function pointers for MPV
 extern mpv_get_property_fn        g_mpv_get_property;
@@ -97,7 +106,8 @@ bool handleCommonMpvWebMessage(
     const std::string& jsonUtf8,
     bool* outUiReady,
     const std::function<void()>& onUiReadyShow);
-std::string buildMpvSyncPayloads(
+// Caller holds g_mpvMutex; a non-null stats output requests a stats sample.
+std::string buildMpvSyncPayloadsLocked(
     bool* outShouldDismissProbing,
     std::string* outStatsJson);
 void postUiTask(std::function<void()> task);

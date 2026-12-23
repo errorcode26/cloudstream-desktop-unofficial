@@ -119,7 +119,8 @@ internal object StreamTransferEngine {
                 var bytesForwarded = 0L
                 var lastResumeOffset = -1L
                 var retriesWithoutProgress = 0
-                val buffer = ByteArray(65536)
+                val buffer = ByteArray(131072)
+                var bytesSinceFlush = 0L
 
                 try {
                     if (totalSkip > 0) withContext(Dispatchers.IO) { streamSource.skip(totalSkip) }
@@ -150,8 +151,12 @@ internal object StreamTransferEngine {
 
                                     try {
                                         ktorChannel.writeFully(buffer, 0, readBytes)
-                                        ktorChannel.flush()
                                         bytesForwarded += readBytes
+                                        bytesSinceFlush += readBytes
+                                        if (bytesSinceFlush >= 524288L) {
+                                            ktorChannel.flush()
+                                            bytesSinceFlush = 0L
+                                        }
                                     } catch (e: CancellationException) {
                                         throw e
                                     } catch (e: Exception) {

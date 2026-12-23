@@ -274,6 +274,7 @@ internal object ProxyRequestHandler {
                 ProxyPrefetchEngine.rawInitSegmentCache[url] = InitCacheEntry(rawBytes, System.currentTimeMillis())
                 val cleaned = StreamDecryptor.cleanInitSegment(rawBytes)
                 ProxyPrefetchEngine.initSegmentCache[url] = InitCacheEntry(cleaned, System.currentTimeMillis())
+                ProxyPrefetchEngine.cleanupSegmentCache()
                 call.response.header("Content-Type", "video/mp4")
                 call.response.header("Accept-Ranges", "bytes")
                 call.respondBytes(cleaned, status = HttpStatusCode.OK)
@@ -301,6 +302,7 @@ internal object ProxyRequestHandler {
                                 ProxyPrefetchEngine.rawInitSegmentCache[initUrl] = InitCacheEntry(fetchedRaw, System.currentTimeMillis())
                                 val cleaned = StreamDecryptor.cleanInitSegment(fetchedRaw)
                                 ProxyPrefetchEngine.initSegmentCache[initUrl] = InitCacheEntry(cleaned, System.currentTimeMillis())
+                                ProxyPrefetchEngine.cleanupSegmentCache()
                             }
                         } catch (e: Exception) {
                             AppLogger.w("Proxy:LocalStream", "Failed to fetch init segment: ${e.message}")
@@ -421,22 +423,36 @@ internal object ProxyRequestHandler {
                 }
 
                 var detectedTsOffset = 0
-                if (origRange == null && response.code == 200) {
-                    try {
-                        val peekSource = response.body?.source()?.peek()
-                        if (peekSource != null) {
-                            val peekBuf = ByteArray(32768)
-                            val n = peekSource.read(peekBuf)
-                            if (n > 188 * 3 && peekBuf[0] != 0x47.toByte()) {
-                                val offset = StreamTransferEngine.findTsSyncOffset(peekBuf, n)
-                                if (offset > 0) {
-                                    detectedTsOffset = offset
-                                    AppLogger.i("Proxy:LocalStream", "Stripping $detectedTsOffset bytes of prepended header from segment: $url")
+                val lowerContentType = contentTypeStr.lowercase()
+                val mayBeTs = lowerContentType.contains("mp2t") ||
+                    lowerContentType.contains("mpegts") ||
+                    lowerContentType.contains("octet-stream") ||
+                    url.substringBefore('?').lowercase().endsWith(".ts")
+                if (origRange == null && response.code == 200 && mayBeTs) {
+                    detectedTsOffset = withContext(Dispatchers.IO) {
+                        try {
+                            val peekSource = response.body?.source()?.peek()
+                            if (peekSource != null) {
+                                val peekBuf = ByteArray(32768)
+                                val n = peekSource.read(peekBuf)
+                                if (n > 188 * 3 && peekBuf[0] != 0x47.toByte()) {
+                                    val offset = StreamTransferEngine.findTsSyncOffset(peekBuf, n)
+                                    if (offset > 0) {
+                                        AppLogger.i("Proxy:LocalStream", "Stripping $offset bytes of prepended header from segment: $url")
+                                        offset
+                                    } else {
+                                        0
+                                    }
+                                } else {
+                                    0
                                 }
+                            } else {
+                                0
                             }
+                        } catch (e: Exception) {
+                            AppLogger.d("Proxy:LocalStream", "TS sync offset probe note: ${e.message}")
+                            0
                         }
-                    } catch (e: Exception) {
-                        AppLogger.d("Proxy:LocalStream", "TS sync offset probe note: ${e.message}")
                     }
                 }
 

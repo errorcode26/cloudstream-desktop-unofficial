@@ -5,6 +5,7 @@ import com.lagradost.common.logging.AppLogger
 import com.lagradost.common.storage.DesktopDataStore
 import kotlinx.coroutines.*
 import kotlinx.coroutines.channels.Channel
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 
 object DiscordRpcManager {
@@ -63,7 +64,13 @@ object DiscordRpcManager {
 
     @Volatile private var lastBrowsingExtra: String? = null
 
+    private val initialized = AtomicBoolean(false)
+    private val shutDown = AtomicBoolean(false)
+    private var monitorJob: Job? = null
+
     fun init() {
+        if (!initialized.compareAndSet(false, true)) return
+        shutDown.set(false)
         // Single dispatcher worker — all IPC calls are serialized here
         scope.launch {
             AppLogger.d(TAG, "Starting DiscordRpcManager dispatcher worker...")
@@ -77,12 +84,16 @@ object DiscordRpcManager {
         }
 
         // Reconnect monitor serializes connection attempts through updateChannel and backs off while offline
-        CoroutineScope(Dispatchers.IO + SupervisorJob()).launch {
-            var retryDelayMs = 8_000L
+        monitorJob = scope.launch {
+            var retryDelayMs = 15_000L
             while (isActive) {
                 delay(retryDelayMs)
+                if (!isRpcEnabled()) {
+                    retryDelayMs = 30_000L
+                    continue
+                }
                 val state = currentState
-                if (isRpcEnabled() && state !is PresenceState.None) {
+                if (state !is PresenceState.None) {
                     if (client.isConnected()) {
                         retryDelayMs = 15_000L
                     } else {
@@ -220,9 +231,16 @@ object DiscordRpcManager {
     }
 
     fun shutdown() {
+        if (!shutDown.compareAndSet(false, true)) return
+        monitorJob?.cancel()
+        monitorJob = null
+        updateChannel.close()
+        scope.cancel()
         try {
-            client.clearActivity()
-            Thread.sleep(60)
+            if (client.isConnected()) {
+                client.clearActivity()
+                Thread.sleep(40)
+            }
         } catch (e: Exception) { AppLogger.d(TAG, "Shutdown cleanup note: ${e.message}") }
         try {
             client.close()

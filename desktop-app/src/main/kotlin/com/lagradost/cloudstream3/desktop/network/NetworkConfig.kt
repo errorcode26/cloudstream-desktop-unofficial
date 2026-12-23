@@ -73,8 +73,26 @@ fun DohProvider.getServerDisplay(customEndpoint: String? = null): String {
 class RateLimitInterceptor(private val minDelayMs: Long = 500L) : okhttp3.Interceptor {
     private val lastRequestTimes = java.util.concurrent.ConcurrentHashMap<String, Long>()
     private val hostLocks = java.util.concurrent.ConcurrentHashMap<String, Any>()
+    private val maxTrackedHosts = 256
 
     private val imageExtensions = listOf(".jpg", ".jpeg", ".png", ".webp", ".gif", ".avif", ".svg")
+
+    private fun pruneIfNeeded(now: Long) {
+        if (lastRequestTimes.size <= maxTrackedHosts) return
+        val cutoff = now - 60_000L
+        val it = lastRequestTimes.entries.iterator()
+        while (it.hasNext()) {
+            val entry = it.next()
+            if (entry.value < cutoff) {
+                it.remove()
+                hostLocks.remove(entry.key)
+            }
+        }
+        if (lastRequestTimes.size > maxTrackedHosts * 2) {
+            lastRequestTimes.clear()
+            hostLocks.clear()
+        }
+    }
 
     override fun intercept(chain: okhttp3.Interceptor.Chain): okhttp3.Response {
         val request = chain.request()
@@ -102,6 +120,7 @@ class RateLimitInterceptor(private val minDelayMs: Long = 500L) : okhttp3.Interc
 
         synchronized(lock) {
             val now = System.currentTimeMillis()
+            pruneIfNeeded(now)
             val last = lastRequestTimes[host] ?: 0L
             val elapsed = now - last
             if (elapsed < minDelayMs) {
@@ -635,8 +654,13 @@ object NetworkConfig {
         com.lagradost.cloudstream3.desktop.network.ssl.AuthorityCertificateTrust.install(imgBuilder)
         _imageClient = imgBuilder.build()
 
-        java.util.logging.Logger.getLogger(OkHttpClient::class.java.name).level = java.util.logging.Level.ALL
-        java.util.logging.Logger.getLogger(okhttp3.internal.platform.Platform::class.java.name).level = java.util.logging.Level.ALL
+        val okHttpLogLevel = if (java.lang.Boolean.getBoolean("cs3.okhttp.verbose")) {
+            java.util.logging.Level.ALL
+        } else {
+            java.util.logging.Level.WARNING
+        }
+        java.util.logging.Logger.getLogger(OkHttpClient::class.java.name).level = okHttpLogLevel
+        java.util.logging.Logger.getLogger(okhttp3.internal.platform.Platform::class.java.name).level = okHttpLogLevel
 
         AppLogger.i("Initialized global NiceHttp clients with DoH Provider: ${provider.title}")
 

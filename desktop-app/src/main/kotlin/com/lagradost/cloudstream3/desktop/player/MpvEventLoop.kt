@@ -45,6 +45,8 @@ internal class MpvEventLoop(
 
         internal const val INITIAL_BUFFER_TARGET_SEC = 5.0
         internal const val LIVE_BUFFER_TARGET_SEC = 3.0
+        private val LOG_LEVELS_WARN_OR_HIGHER = setOf("error", "fatal", "warn")
+        private val LOG_LEVELS_ERROR_OR_FATAL = setOf("error", "fatal")
         private val CACHE_EOF_REGEX = Regex(""""eof"\s*:\s*true""")
         private val FAILED_DECODER_CODEC_REGEX = Regex("""failed to initialize a decoder for codec '([^']+)'""", RegexOption.IGNORE_CASE)
 
@@ -188,6 +190,7 @@ internal class MpvEventLoop(
     }
 
     fun start(handle: Pointer) {
+        cancelAndDetachJob()
         onEventLoopReady?.invoke(handle)
 
         eventJob = scope.launch(Dispatchers.IO) {
@@ -433,9 +436,9 @@ internal class MpvEventLoop(
                                     val prefix = logMsg.prefix?.trim().orEmpty()
                                     val text = logMsg.text?.trimEnd('\r', '\n') ?: ""
                                     val level = logMsg.level?.lowercase()
-                                    if (level in listOf("error", "fatal", "warn")) {
+                                    if (level in LOG_LEVELS_WARN_OR_HIGHER) {
                                         val lower = text.lowercase()
-                                        if (level in listOf("error", "fatal")) {
+                                        if (level in LOG_LEVELS_ERROR_OR_FATAL) {
                                             AppLogger.e("DesktopMpvEngine:mpv", "[$prefix] $text")
                                         } else if (
                                             prefix.contains("vo") ||
@@ -483,7 +486,7 @@ internal class MpvEventLoop(
                                             }
                                         }
                                         if (!hasEverPlayed && !reportedFatalLogError &&
-                                            level in listOf("error", "fatal") &&
+                                            level in LOG_LEVELS_ERROR_OR_FATAL &&
                                             (prefix == "lavf" || prefix.startsWith("ffmpeg")) &&
                                             lower.contains("fatal error")
                                         ) {
@@ -668,9 +671,15 @@ internal class MpvEventLoop(
                         }
                     }
 
-                    // 100ms fallback position poll
+                    // Fallback position poll: keep 100ms while starting up; relax to 500ms while active
+                    // (1000ms when paused) because time-pos/duration/eof-reached are already observed.
                     val now = System.currentTimeMillis()
-                    if (now - lastPositionPollMs >= 100L) {
+                    val pollIntervalMs = when {
+                        !hasEverPlayed -> 100L
+                        isPausedFlow.value -> 1000L
+                        else -> 500L
+                    }
+                    if (now - lastPositionPollMs >= pollIntervalMs) {
                         lastPositionPollMs = now
                         val currentDur = MpvLibrary.getPropertyDouble(handle, "duration", -1.0)
                         if (currentDur > 0.0 && !shouldIgnoreSampleDuringTransition(waitingForTimePosReset, hasStartedCurrentFile)) {

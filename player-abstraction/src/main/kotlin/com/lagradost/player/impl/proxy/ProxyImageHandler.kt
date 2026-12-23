@@ -16,7 +16,7 @@ import java.util.Base64
 
 internal object ProxyImageHandler {
 
-    private val imageProxyClient by lazy {
+    private val imageProxyClientDelegate = lazy {
         val cacheDir = File(PlatformPaths.appDataDir, "image_cache_http").also { it.mkdirs() }
         app.baseClient.newBuilder()
             .fastFallback(false)
@@ -24,7 +24,7 @@ internal object ProxyImageHandler {
             .followSslRedirects(true)
             .connectTimeout(15, java.util.concurrent.TimeUnit.SECONDS)
             .readTimeout(20, java.util.concurrent.TimeUnit.SECONDS)
-            .cache(Cache(cacheDir, 256L * 1024 * 1024))
+            .cache(Cache(cacheDir, 128L * 1024 * 1024))
             .apply {
                 interceptors().removeAll {
                     it.javaClass.simpleName == "RateLimitInterceptor" ||
@@ -32,6 +32,13 @@ internal object ProxyImageHandler {
                 }
             }
             .build()
+    }
+    private val imageProxyClient by imageProxyClientDelegate
+
+    fun shutdownIfInitialized() {
+        if (!imageProxyClientDelegate.isInitialized()) return
+        runCatching { imageProxyClient.cache?.close() }
+        runCatching { imageProxyClient.connectionPool.evictAll() }
     }
 
     fun buildImageUrl(port: Int, url: String): String {

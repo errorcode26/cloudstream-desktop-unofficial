@@ -58,6 +58,7 @@ import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
 import coil3.compose.AsyncImage
@@ -665,6 +666,16 @@ fun LinksSidePanel(
     }
 }
 
+internal fun resolveLinksPanelWidth(rootMaxWidth: Dp): Dp = when {
+    rootMaxWidth >= 1000.dp -> rootMaxWidth * 0.50f
+    rootMaxWidth <= 0.dp -> 0.dp
+    else -> {
+        val maxPanelWidth = rootMaxWidth * 0.85f
+        val minPanelWidth = minOf(480.dp, maxPanelWidth)
+        (rootMaxWidth * 0.60f).coerceIn(minPanelWidth, maxPanelWidth)
+    }
+}
+
 @Composable
 fun ComposeLinksScreen(
     provider: MainAPI,
@@ -735,7 +746,7 @@ fun ComposeLinksScreen(
         val bodyRequester = remember { FocusRequester() }
 
         Box(modifier = Modifier.fillMaxSize()) {
-            val panelWidth = if (rootMaxWidth >= 1000.dp) rootMaxWidth * 0.50f else (rootMaxWidth * 0.60f).coerceIn(480.dp, rootMaxWidth * 0.85f)
+            val panelWidth = resolveLinksPanelWidth(rootMaxWidth)
             val leftZoneWidth = rootMaxWidth - panelWidth
 
             Box(

@@ -60,7 +60,7 @@ class EmbeddedPlayerViewModel(
     private val historyPersistenceMutex = Mutex()
     private val scraper = PlayerStreamScraper(viewModelScope)
 
-    private val linkRetries = mutableMapOf<String, Int>()
+    private val linkRetries = ConcurrentHashMap<String, Int>()
     private enum class AutoSyncAttemptState {
         IN_FLIGHT,
         RETRYABLE,
@@ -203,13 +203,6 @@ class EmbeddedPlayerViewModel(
                 } else if (percentage < 0.85f && scraper.isPreScrapeActive) {
                     scraper.cancelPreScrape()
                 }
-
-                DiscordRpcCoordinator.updatePlaying(
-                    launchData = currentData,
-                    positionSeconds = currentPosSec,
-                    durationSeconds = durSec,
-                    isPaused = isPaused,
-                )
             }
         }
 
@@ -514,8 +507,9 @@ class EmbeddedPlayerViewModel(
             }
         }
         updateState {
-            if (currentPhase is PlayerPhase.Probing) {
-                copy(phase = PlayerPhase.Playing(currentPhase.link, currentPhase.stillScraping))
+            val latestPhase = phase
+            if (latestPhase is PlayerPhase.Probing) {
+                copy(phase = PlayerPhase.Playing(latestPhase.link, latestPhase.stillScraping))
             } else {
                 this
             }

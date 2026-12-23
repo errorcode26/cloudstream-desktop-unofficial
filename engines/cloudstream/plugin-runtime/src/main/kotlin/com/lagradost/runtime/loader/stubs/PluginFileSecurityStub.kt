@@ -47,8 +47,16 @@ object PluginFileSecurityStub {
 
     fun getStorageRootForPlugin(pluginName: String): File {
         val base = customBaseDir ?: PlatformPaths.appDataDir
-        val safePluginDirName = pluginName.replace(Regex("[^a-zA-Z0-9._-]"), "_")
-        val root = File(base, "Extensions/$safePluginDirName/storage").canonicalFile
+        val safePluginDirName = pluginName
+            .replace(Regex("[^a-zA-Z0-9._-]"), "_")
+            .replace(Regex("\\.{2,}"), "_")
+            .trim('.', '_', ' ')
+            .ifBlank { "UnknownPlugin" }
+        val extensionsRoot = File(base, "Extensions").canonicalFile
+        val root = File(extensionsRoot, "$safePluginDirName/storage").canonicalFile
+        require(isPathInside(root, extensionsRoot)) {
+            "Plugin Security: Invalid plugin storage path for '$pluginName'"
+        }
         if (!root.exists()) {
             root.mkdirs()
         }

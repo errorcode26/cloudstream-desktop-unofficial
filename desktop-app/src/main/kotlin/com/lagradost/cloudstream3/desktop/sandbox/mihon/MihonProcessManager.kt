@@ -5,10 +5,13 @@ import com.lagradost.cloudstream3.desktop.platform.sandbox.SandboxDirectoryGrant
 import com.lagradost.cloudstream3.desktop.platform.sandbox.SandboxedProcessHandle
 import com.lagradost.cloudstream3.desktop.platform.sandbox.SandboxedWorkerBackend
 import com.lagradost.cloudstream3.desktop.platform.sandbox.SandboxedWorkerLaunchSpec
+import com.lagradost.cloudstream3.desktop.sandbox.host.SandboxCallbackSlots
+import com.lagradost.cloudstream3.desktop.sandbox.host.SandboxResourceLimits
 import com.lagradost.cloudstream3.desktop.sandbox.host.SandboxSecurityPolicy
 import com.lagradost.cloudstream3.desktop.sandbox.host.SandboxStderrLevel
 import com.lagradost.cloudstream3.desktop.sandbox.host.classifyWorkerStderrLine
 import com.lagradost.cloudstream3.desktop.sandbox.host.logNonJsonWorkerStdoutLine
+import com.lagradost.cloudstream3.desktop.sandbox.host.readWorkerLine
 import com.lagradost.cloudstream3.desktop.sandbox.host.solveForWorker
 import com.lagradost.cloudstream3.desktop.sandbox.host.verificationTarget
 import com.lagradost.common.logging.AppLogger
@@ -183,7 +186,6 @@ class MihonProcessManager(
         val grants = buildList {
             add(SandboxDirectoryGrant(workerLibsDir, readOnly = true, allowExecute = false))
             add(SandboxDirectoryGrant(extensionsDir, readOnly = true, allowExecute = false))
-            add(SandboxDirectoryGrant(mihonRoot, readOnly = false, allowExecute = false))
             if (javaHome.exists()) {
                 add(SandboxDirectoryGrant(javaHome, readOnly = true, allowExecute = true))
             }
@@ -196,7 +198,7 @@ class MihonProcessManager(
             displayName = "Mihon Extension Sandbox",
             description = "Sandboxed low-privilege runtime for Mihon manga extensions",
             memoryLimitBytes = memoryLimitBytes,
-            workingDir = mihonRoot,
+            workingDir = workerCompatDir,
             jvmArgs = listOf(
                 "-Djava.awt.headless=true",
                 "-Dmihon.sandbox.worker=true",
@@ -220,7 +222,7 @@ class MihonProcessManager(
             classpath = "${workerLibsDir.absolutePath}${File.separator}*",
             mainClass = WORKER_MAIN_CLASS,
             readWriteTempDir = workerTmp,
-            sandboxHomeDir = mihonRoot,
+            sandboxHomeDir = workerCompatDir,
             grants = grants,
         )
 
@@ -255,7 +257,7 @@ class MihonProcessManager(
             val errReader = process.stderr.source().buffer()
             try {
                 while (isActive) {
-                    val line = errReader.readUtf8Line() ?: break
+                    val line = errReader.readWorkerLine(SandboxResourceLimits.LOG_LINE_BYTES) ?: break
                     val trimmed = line.trim()
                     if (trimmed.isNotEmpty()) {
                         synchronized(stderrTail) {
@@ -274,11 +276,12 @@ class MihonProcessManager(
             }
         }
 
+        val callbackSlots = SandboxCallbackSlots()
         scope.launch {
             val reader = process.stdout.source().buffer()
             try {
                 while (isActive) {
-                    val line = reader.readUtf8Line() ?: break
+                    val line = reader.readWorkerLine(SandboxResourceLimits.MESSAGE_BYTES) ?: break
                     val trimmed = line.trim()
                     if (!trimmed.startsWith("{") || !trimmed.endsWith("}")) {
                         logNonJsonWorkerStdoutLine("Mihon:Worker", trimmed, logger)
@@ -289,8 +292,17 @@ class MihonProcessManager(
                         is MihonProtocolSerializer.HostInboundMessage.Callback -> {
                             val cbReq = inbound.value
                             if (callbackJob.isActive) {
-                                callbackScope.launch {
+                                val launched = callbackSlots.tryLaunch(callbackScope) {
                                     handleCallback(cbReq, reply)
+                                }
+                                if (!launched) {
+                                    reply(
+                                        MihonWorkerCallbackResponse(
+                                            callbackId = cbReq.callbackId,
+                                            success = false,
+                                            error = "Too many concurrent sandbox callbacks",
+                                        ),
+                                    )
                                 }
                             }
                         }

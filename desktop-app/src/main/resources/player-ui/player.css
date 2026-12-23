@@ -7845,12 +7845,14 @@ body[data-player-theme="horizon_cinema"] .ctrl-group:not(.center):not(.right) {
     color: #ffffff;
 }
 
-/* Linux X11/XWayland snapshot overlay mode: skip expensive Gaussian backdrop blurs so captures stay smooth */
+/* Linux X11/XWayland snapshot overlay mode: skip expensive Gaussian blurs, masks, and decorative animations so captures stay smooth */
 html.cs3-linux-snapshot-mode,
 html.cs3-linux-snapshot-mode * {
     --player-drawer-backdrop-filter: none !important;
     backdrop-filter: none !important;
     -webkit-backdrop-filter: none !important;
+    will-change: auto !important;
+    backface-visibility: visible !important;
 }
 html.cs3-linux-snapshot-mode .rbtn.secondary,
 html.cs3-linux-snapshot-mode .audio-station-action-btn,
@@ -7858,10 +7860,33 @@ html.cs3-linux-snapshot-mode .audio-station-tab-switcher {
     background: rgba(16, 18, 26, 0.86);
 }
 html.cs3-linux-snapshot-mode .audio-station-backdrop {
-    filter: blur(28px) brightness(0.5) saturate(1.6);
+    filter: brightness(0.45) saturate(1.2);
 }
 html.cs3-linux-snapshot-mode .audio-station-ambient-glow {
     filter: none;
+}
+html.cs3-linux-snapshot-mode .ep-row-desk.spoiler-blurred .ep-row-thumb {
+    filter: brightness(0.18) saturate(0.2);
+}
+html.cs3-linux-snapshot-mode #linkProbingBackdrop {
+    filter: brightness(0.55);
+}
+html.cs3-linux-snapshot-mode .ep-cards-stream,
+html.cs3-linux-snapshot-mode .ep-seasons-list,
+html.cs3-linux-snapshot-mode .chunk-chips-scroll,
+html.cs3-linux-snapshot-mode .pause-cast-strip,
+html.cs3-linux-snapshot-mode .probing-backdrop-layer,
+html.cs3-linux-snapshot-mode .audio-lyrics-scroll {
+    -webkit-mask-image: none;
+    mask-image: none;
+}
+html.cs3-linux-snapshot-mode .ep-eq-bar,
+html.cs3-linux-snapshot-mode .audio-station-pulse,
+html.cs3-linux-snapshot-mode .probing-silk-a,
+html.cs3-linux-snapshot-mode .probing-silk-b,
+html.cs3-linux-snapshot-mode .p2p-dot,
+html.cs3-linux-snapshot-mode .live-dot {
+    animation: none !important;
 }
 
 /* WebKitGTK direct rendering: keep episode scrolling in a regular clipped

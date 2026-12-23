@@ -1,4 +1,5 @@
 #include "../include/player_bridge_common.h"
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -23,6 +24,10 @@ mpv_handle* g_mpvHandle = nullptr;
 std::mutex  g_mpvMutex;
 bool        g_statsVisible = false;
 static std::atomic<bool> g_hasFiredDismiss{false};
+#ifndef _WIN32
+std::atomic<uint64_t> g_mpvSyncGeneration{0};
+std::atomic<bool> g_mpvSymbolsReady{false};
+#endif
 
 mpv_get_property_fn        g_mpv_get_property        = nullptr;
 mpv_get_property_string_fn g_mpv_get_property_string = nullptr;
@@ -211,26 +216,34 @@ bool handleCommonMpvWebMessage(
     bool handled = false;
     bool notifySeek = false;
 
+#ifndef _WIN32
+    // The Linux worker publishes the resolved function pointers as a group.
+    if (g_mpvSymbolsReady.load()) {
+#else
     if (g_mpv_command_string && g_mpv_set_property_string) {
+#endif
         if (evType == "seekTo" || evType == "seekBy") {
             std::string sval = extractJsonScalarField(jsonUtf8, "value");
             if (!sval.empty()) {
-                double ms = std::strtod(sval.c_str(), nullptr);
-                double sec = ms / 1000.0;
-                char buf[64];
-                if (evType == "seekTo") {
-                    std::snprintf(buf, sizeof(buf), "seek %.3f absolute", sec);
-                    std::lock_guard<std::mutex> lk(g_mpvMutex);
-                    if (g_mpvHandle) {
-                        notifySeek = g_mpv_command_string(g_mpvHandle, buf) >= 0;
-                        handled = true;
-                    }
-                } else {
-                    std::snprintf(buf, sizeof(buf), "seek %.3f relative", sec);
-                    std::lock_guard<std::mutex> lk(g_mpvMutex);
-                    if (g_mpvHandle) {
-                        notifySeek = g_mpv_command_string(g_mpvHandle, buf) >= 0;
-                        handled = true;
+                char* end = nullptr;
+                double ms = std::strtod(sval.c_str(), &end);
+                if (end != sval.c_str() && std::isfinite(ms)) {
+                    double sec = ms / 1000.0;
+                    char buf[64];
+                    if (evType == "seekTo") {
+                        std::snprintf(buf, sizeof(buf), "seek %.3f absolute", sec);
+                        std::lock_guard<std::mutex> lk(g_mpvMutex);
+                        if (g_mpvHandle) {
+                            notifySeek = g_mpv_command_string(g_mpvHandle, buf) >= 0;
+                            handled = true;
+                        }
+                    } else {
+                        std::snprintf(buf, sizeof(buf), "seek %.3f relative", sec);
+                        std::lock_guard<std::mutex> lk(g_mpvMutex);
+                        if (g_mpvHandle) {
+                            notifySeek = g_mpv_command_string(g_mpvHandle, buf) >= 0;
+                            handled = true;
+                        }
                     }
                 }
             }
@@ -261,32 +274,46 @@ bool handleCommonMpvWebMessage(
         } else if (evType == "setVolume") {
             std::string sval = extractJsonScalarField(jsonUtf8, "value");
             if (!sval.empty()) {
-                char buf[64];
-                std::snprintf(buf, sizeof(buf), "set volume %.1f", std::strtod(sval.c_str(), nullptr));
-                std::lock_guard<std::mutex> lk(g_mpvMutex);
-                if (g_mpvHandle) {
-                    g_mpv_command_string(g_mpvHandle, buf);
-                    handled = true;
+                char* end = nullptr;
+                double vol = std::strtod(sval.c_str(), &end);
+                if (end != sval.c_str() && std::isfinite(vol)) {
+                    char buf[64];
+                    std::snprintf(buf, sizeof(buf), "set volume %.1f", vol);
+                    std::lock_guard<std::mutex> lk(g_mpvMutex);
+                    if (g_mpvHandle) {
+                        g_mpv_command_string(g_mpvHandle, buf);
+                        handled = true;
+                    }
                 }
             }
         } else if (evType == "setSpeed") {
             std::string sval = extractJsonScalarField(jsonUtf8, "value");
             if (!sval.empty()) {
-                std::lock_guard<std::mutex> lk(g_mpvMutex);
-                if (g_mpvHandle) {
-                    g_mpv_set_property_string(g_mpvHandle, "speed", sval.c_str());
-                    handled = true;
+                char* end = nullptr;
+                double spd = std::strtod(sval.c_str(), &end);
+                if (end != sval.c_str() && std::isfinite(spd) && spd > 0.0 && spd <= 16.0) {
+                    char buf[32];
+                    std::snprintf(buf, sizeof(buf), "%.4f", spd);
+                    std::lock_guard<std::mutex> lk(g_mpvMutex);
+                    if (g_mpvHandle) {
+                        g_mpv_set_property_string(g_mpvHandle, "speed", buf);
+                        handled = true;
+                    }
                 }
             }
         } else if (evType == "setSubDelay") {
             std::string sval = extractJsonScalarField(jsonUtf8, "value");
             if (!sval.empty()) {
-                char buf[64];
-                std::snprintf(buf, sizeof(buf), "add sub-delay %.3f", std::strtod(sval.c_str(), nullptr));
-                std::lock_guard<std::mutex> lk(g_mpvMutex);
-                if (g_mpvHandle) {
-                    g_mpv_command_string(g_mpvHandle, buf);
-                    handled = true;
+                char* end = nullptr;
+                double delay = std::strtod(sval.c_str(), &end);
+                if (end != sval.c_str() && std::isfinite(delay)) {
+                    char buf[64];
+                    std::snprintf(buf, sizeof(buf), "add sub-delay %.3f", delay);
+                    std::lock_guard<std::mutex> lk(g_mpvMutex);
+                    if (g_mpvHandle) {
+                        g_mpv_command_string(g_mpvHandle, buf);
+                        handled = true;
+                    }
                 }
             }
         } else if (evType == "cycleSubtitles") {
@@ -315,17 +342,23 @@ bool handleCommonMpvWebMessage(
             dispatchPlayerEventUtf8(jsonUtf8);
             handled = true;
         } else if (evType == "setAudioTrack") {
-            std::lock_guard<std::mutex> lk(g_mpvMutex);
-            if (g_mpvHandle) {
-                g_mpv_set_property_string(g_mpvHandle, "aid", valUtf8.c_str());
-                handled = true;
+            {
+                std::lock_guard<std::mutex> lk(g_mpvMutex);
+                if (g_mpvHandle) {
+                    g_mpv_set_property_string(g_mpvHandle, "aid", valUtf8.c_str());
+                }
             }
+            dispatchPlayerEventUtf8(jsonUtf8);
+            handled = true;
         } else if (evType == "setVideoTrack") {
-            std::lock_guard<std::mutex> lk(g_mpvMutex);
-            if (g_mpvHandle) {
-                g_mpv_set_property_string(g_mpvHandle, "vid", valUtf8.c_str());
-                handled = true;
+            {
+                std::lock_guard<std::mutex> lk(g_mpvMutex);
+                if (g_mpvHandle) {
+                    g_mpv_set_property_string(g_mpvHandle, "vid", valUtf8.c_str());
+                }
             }
+            dispatchPlayerEventUtf8(jsonUtf8);
+            handled = true;
         } else if (evType == "setAspect") {
             std::lock_guard<std::mutex> lk(g_mpvMutex);
             if (g_mpvHandle) {
@@ -365,20 +398,22 @@ bool handleCommonMpvWebMessage(
     return handled;
 }
 
-std::string buildMpvSyncPayloads(
+std::string buildMpvSyncPayloadsLocked(
     bool* outShouldDismissProbing,
     std::string* outStatsJson)
 {
     if (outShouldDismissProbing) *outShouldDismissProbing = false;
     if (outStatsJson) outStatsJson->clear();
 
-    std::lock_guard<std::mutex> lock(g_mpvMutex);
     if (!g_mpvHandle || !g_mpv_get_property) return "";
 
     double duration = 0.0;
     g_mpv_get_property(g_mpvHandle, "duration", MPV_FORMAT_DOUBLE, &duration);
     double position = 0.0;
-    const bool positionAvailable = g_mpv_get_property(g_mpvHandle, "time-pos", MPV_FORMAT_DOUBLE, &position) >= 0;
+    const bool positionAvailable = g_mpv_get_property(g_mpvHandle, "time-pos", MPV_FORMAT_DOUBLE, &position) >= 0 &&
+        std::isfinite(position);
+    if (!std::isfinite(duration)) duration = 0.0;
+    if (!positionAvailable) position = 0.0;
     int pauseFlag = 0;
     g_mpv_get_property(g_mpvHandle, "pause", MPV_FORMAT_FLAG, &pauseFlag);
     int coreIdle = 0;
@@ -393,11 +428,11 @@ std::string buildMpvSyncPayloads(
 
     double demuxerCache = 0.0;
     g_mpv_get_property(g_mpvHandle, "demuxer-cache-duration", MPV_FORMAT_DOUBLE, &demuxerCache);
+    if (!std::isfinite(demuxerCache)) demuxerCache = 0.0;
     double bufferPos = position + demuxerCache;
 
-    if (isBuffering || seeking || eofReached || position < 0.05) {
-        g_hasFiredDismiss = false;
-    } else if (!g_hasFiredDismiss.load() && (demuxerCache >= 3.0 || position > 0.5)) {
+    if (!g_hasFiredDismiss.load() && !isBuffering && !seeking && !eofReached &&
+        (demuxerCache >= 3.0 || position > 0.5)) {
         g_hasFiredDismiss = true;
         if (outShouldDismissProbing) *outShouldDismissProbing = true;
     }
@@ -414,7 +449,7 @@ std::string buildMpvSyncPayloads(
         ",\"isLoading\":" + (isBuffering ? "true" : "false") +
         ",\"isPlaying\":" + (pauseFlag ? "false" : "true") + "}";
 
-    if (outStatsJson && g_statsVisible && g_mpv_get_property_string && g_mpv_free) {
+    if (outStatsJson && g_mpv_get_property_string && g_mpv_free) {
         auto readStrFree = [&](const char* prop) -> std::string {
             char* v = g_mpv_get_property_string(g_mpvHandle, prop);
             if (!v) return "\"N/A\"";
@@ -436,16 +471,20 @@ std::string buildMpvSyncPayloads(
         g_mpv_get_property(g_mpvHandle, "vo-drop-frame-count", MPV_FORMAT_INT64, &vodrop);
         g_mpv_get_property(g_mpvHandle, "audio-params/samplerate", MPV_FORMAT_INT64, &asamprate);
 
+        // Some libmpv properties are non-finite while idle or reconfiguring.
+        // JavaScript requires valid numeric literals in the outgoing payload.
+        auto finiteOrZero = [](double value) { return std::isfinite(value) ? value : 0.0; };
+
         *outStatsJson = "{\"type\":\"stats_update\""
             ",\"videoCodec\":" + readStrFree("video-codec") +
             ",\"audioCodec\":" + readStrFree("audio-codec") +
             ",\"width\":" + std::to_string(vw) +
             ",\"height\":" + std::to_string(vh) +
-            ",\"videoBitrate\":" + std::to_string((long long)vbitrate) +
-            ",\"audioBitrate\":" + std::to_string((long long)abitrate) +
-            ",\"fps\":" + std::to_string(vfps) +
-            ",\"displayFps\":" + std::to_string(dispfps) +
-            ",\"avsync\":" + std::to_string(avsync) +
+            ",\"videoBitrate\":" + std::to_string((long long)finiteOrZero(vbitrate)) +
+            ",\"audioBitrate\":" + std::to_string((long long)finiteOrZero(abitrate)) +
+            ",\"fps\":" + std::to_string(finiteOrZero(vfps)) +
+            ",\"displayFps\":" + std::to_string(finiteOrZero(dispfps)) +
+            ",\"avsync\":" + std::to_string(finiteOrZero(avsync)) +
             ",\"droppedFrames\":" + std::to_string(drop) +
             ",\"voDroppedFrames\":" + std::to_string(vodrop) +
             ",\"hwdec\":" + readStrFree("hwdec-current") +
@@ -488,6 +527,9 @@ JNIEXPORT void JNICALL Java_com_lagradost_cloudstream3_desktop_player_webview_Na
         std::lock_guard<std::mutex> lock(g_mpvMutex);
         g_mpvHandle = (mpv_handle*)mpvPtr;
         g_hasFiredDismiss = false;
+#ifndef _WIN32
+        g_mpvSyncGeneration.fetch_add(1);
+#endif
     }
 #ifdef _WIN32
     postUiTask([]() {
@@ -510,6 +552,7 @@ JNIEXPORT void JNICALL Java_com_lagradost_cloudstream3_desktop_player_webview_Na
         if (g_mpvHandle != reinterpret_cast<mpv_handle*>(mpvPtr)) return;
 #ifndef _WIN32
         onMpvSyncWillStopLocked(g_mpvHandle);
+        g_mpvSyncGeneration.fetch_add(1);
 #endif
         g_mpvHandle = nullptr; // Null out immediately to prevent timer from using a destroyed handle
         g_hasFiredDismiss = false;

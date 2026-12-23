@@ -1,7 +1,9 @@
 package com.lagradost.cloudstream3.desktop.ui.screens.links
 
+import androidx.compose.ui.unit.dp
 import com.lagradost.cloudstream3.desktop.player.QualityDataHelper
 import com.lagradost.cloudstream3.desktop.ui.screens.StreamFormatFilter
+import com.lagradost.cloudstream3.desktop.ui.screens.resolveLinksPanelWidth
 import com.lagradost.cloudstream3.desktop.ui.screens.links.contract.StreamSpecFilter
 import com.lagradost.cloudstream3.utils.ExtractorLink
 import com.lagradost.cloudstream3.utils.ExtractorLinkType
@@ -290,5 +292,15 @@ class StreamFilterAndTagsTest {
         assertTrue(isHls, "hlsLink must be recognized as HLS")
         assertTrue(isDash, "dashLink must be recognized as DASH")
         assertTrue(!directLink.url.contains(".m3u8") && !directLink.url.contains(".mpd"), "directLink is direct video")
+    }
+
+    @Test
+    fun testResolveLinksPanelWidth_NarrowAndWideViewports() {
+        assertEquals(0.dp, resolveLinksPanelWidth(0.dp))
+        val narrow = resolveLinksPanelWidth(413.22.dp)
+        assertTrue(narrow <= 413.22.dp && narrow > 0.dp, "Expected clamped width for narrow viewport, got $narrow")
+        assertEquals(480.dp, resolveLinksPanelWidth(700.dp))
+        assertEquals(540.dp, resolveLinksPanelWidth(900.dp))
+        assertEquals(600.dp, resolveLinksPanelWidth(1200.dp))
     }
 }

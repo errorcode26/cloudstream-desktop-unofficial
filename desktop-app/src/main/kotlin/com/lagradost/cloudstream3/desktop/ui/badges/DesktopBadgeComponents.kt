@@ -444,7 +444,13 @@ object DesktopBadgeComponents {
         }
     }
 
-    private val badgeBitmapCache = ConcurrentHashMap<String, ImageBitmap>()
+    private val badgeBitmapCache = java.util.Collections.synchronizedMap(
+        object : java.util.LinkedHashMap<String, ImageBitmap>(64, 0.75f, true) {
+            override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, ImageBitmap>?): Boolean {
+                return size > 128
+            }
+        },
+    )
 
     @Composable
     fun rememberSharpBadgePainter(resourcePath: String): Painter {

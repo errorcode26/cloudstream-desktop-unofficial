@@ -29,15 +29,33 @@ class DesktopTrickplayEngine(private val scope: CoroutineScope) {
     private val previewFailed = AtomicBoolean(false)
     private val seekSignal = Channel<Unit>(Channel.CONFLATED)
     private val engineLock = Mutex()
-    private val lruCache = object : LinkedHashMap<Long, String>(64, 0.75f, true) {
+    @Volatile
+    private var pendingUrl: String? = null
+    @Volatile
+    private var pendingHeaders: Map<String, String>? = null
+    private val stoppedPermanently = AtomicBoolean(false)
+    private val lruCache = object : LinkedHashMap<Long, String>(32, 0.75f, true) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<Long, String>?): Boolean {
-            return size > 128
+            return size > 64
         }
+    }
+
+    /**
+     * Records the stream target so the shadow libmpv instance is only spawned
+     * on the first seekbar hover thumbnail request.
+     */
+    fun configureLazy(url: String, headers: Map<String, String>? = null) {
+        if (url.isBlank() || stoppedPermanently.get()) return
+        pendingUrl = url
+        pendingHeaders = headers
     }
 
     fun start(url: String, headers: Map<String, String>? = null) {
         if (url.isBlank()) return
-        stop()
+        pendingUrl = url
+        pendingHeaders = headers
+        stoppedPermanently.set(false)
+        stopInternal(resetStopped = false)
         previewFailed.set(false)
 
         val lib = MpvLibrary.instanceOrNull
@@ -106,7 +124,7 @@ class DesktopTrickplayEngine(private val scope: CoroutineScope) {
             // Start event listener loop
             eventJob = scope.launch(Dispatchers.IO) {
                 while (isRunning.get()) {
-                    val eventPtr = lib.mpv_wait_event(handle, 0.05) ?: continue
+                    val eventPtr = lib.mpv_wait_event(handle, 0.2) ?: continue
                     val event = MpvLibrary.MpvEvent(eventPtr)
                     when (event.event_id) {
                         8 -> { // MPV_EVENT_FILE_LOADED
@@ -131,8 +149,7 @@ class DesktopTrickplayEngine(private val scope: CoroutineScope) {
             }
 
             val safeUrl = url.replace("\\", "/")
-            val loadCmd = "loadfile \"$safeUrl\" replace"
-            val loadRes = lib.mpv_command_string(handle, loadCmd)
+            val loadRes = lib.mpv_command(handle, arrayOf("loadfile", safeUrl, "replace", null))
             AppLogger.i("DesktopTrickplayEngine", "Shadow MPV loading stream (res=$loadRes): $safeUrl")
         } catch (e: Throwable) {
             AppLogger.e("DesktopTrickplayEngine", "Exception starting shadow MPV: ${e.message}", e)
@@ -153,7 +170,7 @@ class DesktopTrickplayEngine(private val scope: CoroutineScope) {
     fun isStarted(): Boolean = isRunning.get()
 
     suspend fun requestThumbnail(timeMs: Long): String? = withContext(Dispatchers.IO) {
-        if (!isRunning.get()) return@withContext null
+        if (stoppedPermanently.get() || previewFailed.get()) return@withContext null
         val bucket = (timeMs / 2000L) * 2000L
 
         synchronized(lruCache) {
@@ -162,9 +179,16 @@ class DesktopTrickplayEngine(private val scope: CoroutineScope) {
 
         // Pointer hover events can arrive much faster than a network seek. Drop
         // intermediate requests instead of queuing obsolete CDN range requests.
-        if (previewFailed.get() || !engineLock.tryLock()) return@withContext null
+        if (!engineLock.tryLock()) return@withContext null
         try {
-            if (!isRunning.get() || previewFailed.get()) return@withContext null
+            if (stoppedPermanently.get() || previewFailed.get()) return@withContext null
+
+            if (!isRunning.get()) {
+                val url = pendingUrl ?: return@withContext null
+                val headers = pendingHeaders
+                startWithoutStop(url, headers)
+                if (!isRunning.get()) return@withContext null
+            }
 
             // Re-check cache under lock
             synchronized(lruCache) {
@@ -221,9 +245,8 @@ class DesktopTrickplayEngine(private val scope: CoroutineScope) {
                     return@withContext null
                 }
 
-                // Capture snapshot
-                val snapCmd = "screenshot-to-file \"$tempPath\" video"
-                val snapRes = lib.mpv_command_string(handle, snapCmd)
+                // Capture snapshot via argv to avoid command-string injection/quoting issues
+                val snapRes = lib.mpv_command(handle, arrayOf("screenshot-to-file", tempPath, "video", null))
                 if (snapRes < 0) {
                     AppLogger.w("DesktopTrickplayEngine", "screenshot-to-file returned error: $snapRes")
                 }
@@ -258,7 +281,117 @@ class DesktopTrickplayEngine(private val scope: CoroutineScope) {
         }
     }
 
+    private fun startWithoutStop(url: String, headers: Map<String, String>? = null) {
+        if (url.isBlank() || stoppedPermanently.get()) return
+        previewFailed.set(false)
+
+        val lib = MpvLibrary.instanceOrNull ?: return
+        runCatching { DesktopPlayerNativeHost.current.onBeforeMpvInit() }
+        val handle = try {
+            lib.mpv_create()
+        } catch (e: Throwable) {
+            AppLogger.e("DesktopTrickplayEngine", "Failed to create lazy shadow MPV instance: ${e.message}")
+            null
+        } ?: return
+
+        try {
+            val surface = DesktopPlayerNativeHost.current.createTrickplaySurface()
+            headlessSurface = surface
+            surface.configureMpv { key, value -> lib.mpv_set_option_string(handle, key, value) }
+
+            lib.mpv_set_option_string(handle, "ao", "null")
+            lib.mpv_set_option_string(handle, "audio", "no")
+            lib.mpv_set_option_string(handle, "sub", "no")
+            lib.mpv_set_option_string(handle, "pause", "yes")
+            lib.mpv_set_option_string(handle, "keep-open", "yes")
+            lib.mpv_set_option_string(handle, "idle", "yes")
+            lib.mpv_set_option_string(handle, "load-scripts", "no")
+            lib.mpv_set_option_string(handle, "ytdl", "no")
+            lib.mpv_set_option_string(handle, "cache", "yes")
+            lib.mpv_set_option_string(handle, "cache-secs", "6")
+            lib.mpv_set_option_string(handle, "demuxer-readahead-secs", "6")
+            lib.mpv_set_option_string(handle, "cache-pause", "no")
+            lib.mpv_set_option_string(handle, "demuxer-max-bytes", "16777216") // 16MiB
+            lib.mpv_set_option_string(handle, "vd-lavc-threads", "1")
+            lib.mpv_set_option_string(handle, "vf", "scale=240:-2")
+            lib.mpv_set_option_string(handle, "screenshot-format", "jpg")
+            lib.mpv_set_option_string(handle, "screenshot-jpeg-quality", "72")
+            lib.mpv_set_option_string(handle, "hr-seek", "no")
+
+            val initCode = lib.mpv_initialize(handle)
+            if (initCode < 0) {
+                runCatching { lib.mpv_terminate_destroy(handle) }
+                runCatching { DesktopPlayerNativeHost.current.onMpvDestroyed() }
+                headlessSurface?.let { s -> headlessSurface = null; runCatching { s.close() } }
+                return
+            }
+            runCatching { DesktopPlayerNativeHost.current.onAfterMpvInit() }
+
+            headers?.forEach { (k, v) ->
+                if (k.equals("user-agent", ignoreCase = true)) {
+                    lib.mpv_set_property_string(handle, "user-agent", v)
+                } else if (k.equals("referer", ignoreCase = true) || k.equals("referrer", ignoreCase = true)) {
+                    lib.mpv_set_property_string(handle, "referrer", v)
+                }
+            }
+            val headerList = headers?.entries?.joinToString(",") { "${it.key}: ${it.value.replace(",", "\\,")}" }
+            if (!headerList.isNullOrBlank()) {
+                lib.mpv_set_property_string(handle, "http-header-fields", headerList)
+            }
+
+            shadowHandle = handle
+            isRunning.set(true)
+            isFileLoaded.set(false)
+            eventJob = scope.launch(Dispatchers.IO) {
+                while (isRunning.get()) {
+                    val eventPtr = lib.mpv_wait_event(handle, 0.2) ?: continue
+                    val event = MpvLibrary.MpvEvent(eventPtr)
+                    when (event.event_id) {
+                        8 -> {
+                            isFileLoaded.set(true)
+                            AppLogger.i("DesktopTrickplayEngine", "Shadow MPV stream loaded successfully")
+                        }
+                        21 -> seekSignal.trySend(Unit)
+                        7 -> {
+                            val endFilePtr = event.data
+                            val reason = if (endFilePtr != null) MpvLibrary.MpvEventEndFile(endFilePtr).reason else -1
+                            if (reason == 0 || reason == 4) {
+                                previewFailed.set(true)
+                                isFileLoaded.set(false)
+                                seekSignal.trySend(Unit)
+                            }
+                        }
+                    }
+                }
+            }
+            val safeUrl = url.replace("\\", "/")
+            val loadRes = lib.mpv_command(handle, arrayOf("loadfile", safeUrl, "replace", null))
+            AppLogger.i("DesktopTrickplayEngine", "Lazy shadow MPV loading stream (res=$loadRes)")
+        } catch (e: Throwable) {
+            AppLogger.e("DesktopTrickplayEngine", "Exception starting lazy shadow MPV: ${e.message}", e)
+            isRunning.set(false)
+            shadowHandle = null
+            val job = eventJob
+            eventJob = null
+            job?.cancel()
+            seekSignal.trySend(Unit)
+            runCatching { lib.mpv_wakeup(handle) }
+            runCatching { runBlocking { withTimeoutOrNull(1000L) { job?.join() } } }
+            runCatching { lib.mpv_terminate_destroy(handle) }
+            runCatching { DesktopPlayerNativeHost.current.onMpvDestroyed() }
+            headlessSurface?.let { s -> headlessSurface = null; runCatching { s.close() } }
+        }
+    }
+
     fun stop() {
+        stoppedPermanently.set(true)
+        pendingUrl = null
+        pendingHeaders = null
+        stopInternal(resetStopped = false)
+    }
+
+    private fun stopInternal(resetStopped: Boolean) {
+        if (resetStopped) stoppedPermanently.set(false)
         isRunning.set(false)
         isFileLoaded.set(false)
         val job = eventJob

@@ -145,7 +145,7 @@ fun main(args: Array<String> = emptyArray()) {
                     System.err.flush()
                     AppLogger.e("SmokeTest", "Timed out after ${smokeOptions.timeoutMs}ms waiting for startup readiness.")
                     runCatching { com.lagradost.cloudstream3.desktop.sandbox.SandboxedPluginManager.close() }
-                    runCatching { com.lagradost.cloudstream3.desktop.sandbox.mihon.MihonSandboxedHost.instance.close() }
+                    runCatching { com.lagradost.cloudstream3.desktop.sandbox.mihon.MihonSandboxedHost.closeIfInitialized() }
                     exitProcess(1)
                 }
             } catch (_: InterruptedException) {
@@ -272,6 +272,11 @@ fun main(args: Array<String> = emptyArray()) {
             }
             if (progressFlushed == null) AppLogger.w("Timed out flushing reader progress during shutdown.")
             com.lagradost.cloudstream3.desktop.init.CrashRecoveryManager.markCleanShutdown()
+            com.lagradost.cloudstream3.desktop.network.NetworkMonitor.stop()
+            runCatching { com.lagradost.cloudstream3.desktop.player.SubtitleExtractionService.clearActiveTracks() }
+            runCatching { com.lagradost.player.impl.proxy.LocalStreamProxy.stop() }
+            runCatching { com.lagradost.cloudstream3.desktop.sandbox.SandboxedPluginManager.close() }
+            runCatching { com.lagradost.cloudstream3.desktop.sandbox.mihon.MihonSandboxedHost.closeIfInitialized() }
             com.lagradost.cloudstream3.desktop.discord.DiscordRpcManager.shutdown()
             runCatching { DesktopPlayerNativeHost.current.shutdownOverlayWarmup() }
         },
@@ -327,6 +332,11 @@ fun main(args: Array<String> = emptyArray()) {
         val closeScope = rememberCoroutineScope()
         val quitApp = {
             com.lagradost.cloudstream3.desktop.init.CrashRecoveryManager.markCleanShutdown()
+            com.lagradost.cloudstream3.desktop.network.NetworkMonitor.stop()
+            runCatching { com.lagradost.cloudstream3.desktop.player.SubtitleExtractionService.clearActiveTracks() }
+            runCatching { com.lagradost.player.impl.proxy.LocalStreamProxy.stop() }
+            runCatching { com.lagradost.cloudstream3.desktop.sandbox.SandboxedPluginManager.close() }
+            runCatching { com.lagradost.cloudstream3.desktop.sandbox.mihon.MihonSandboxedHost.closeIfInitialized() }
             com.lagradost.cloudstream3.desktop.discord.DiscordRpcManager.shutdown()
             runCatching { DesktopPlayerNativeHost.current.shutdownOverlayWarmup() }
             exitApplication()

@@ -80,13 +80,15 @@ object SubtitleExtractionService {
             var finalFile: File? = null
 
             if (fileUrl.startsWith("http", ignoreCase = true)) {
-                val resp = com.lagradost.cloudstream3.app.get(fileUrl, timeout = 15000L).okhttpResponse
-                if (!resp.isSuccessful) {
-                    AppLogger.w(TAG, "HTTP download failed with status ${resp.code} for $fileUrl")
-                    return@withContext null
+                val rawBytes = com.lagradost.cloudstream3.app.get(fileUrl, timeout = 15000L).okhttpResponse.use { resp ->
+                    if (!resp.isSuccessful) {
+                        AppLogger.w(TAG, "HTTP download failed with status ${resp.code} for $fileUrl")
+                        return@withContext null
+                    }
+                    val bytes = resp.body.bytes()
+                    AppLogger.i(TAG, "Downloaded ${bytes.size} bytes from $fileUrl (HTTP ${resp.code})")
+                    bytes
                 }
-                val rawBytes = resp.body.bytes()
-                AppLogger.i(TAG, "Downloaded ${rawBytes.size} bytes from $fileUrl (HTTP ${resp.code})")
 
                 if (rawBytes.isEmpty()) {
                     AppLogger.w(TAG, "Downloaded subtitle payload is empty")
@@ -130,7 +132,15 @@ object SubtitleExtractionService {
     private val activeNormalizedTracks = java.util.concurrent.ConcurrentHashMap<String, CachedSubtitleTrack>()
 
     fun clearActiveTracks() {
+        val files = activeNormalizedTracks.values.map { it.currentFile }.distinctBy { it.absolutePath }
         activeNormalizedTracks.clear()
+        files.forEach { file ->
+            runCatching {
+                if (file.exists() && file.name.startsWith("sub_norm_")) {
+                    file.delete()
+                }
+            }
+        }
     }
 
     fun reloadActiveTracksWithUppercase(uppercase: Boolean): Boolean {
@@ -146,20 +156,24 @@ object SubtitleExtractionService {
                 val parent = track.currentFile.parentFile
                 if (parent != null) {
                     val tempFile = File.createTempFile("sub_up_", ".${track.formatExt}", parent)
-                    tempFile.writeText(newText, Charsets.UTF_8)
                     try {
-                        java.nio.file.Files.move(
-                            tempFile.toPath(),
-                            track.currentFile.toPath(),
-                            java.nio.file.StandardCopyOption.REPLACE_EXISTING,
-                            java.nio.file.StandardCopyOption.ATOMIC_MOVE,
-                        )
-                    } catch (e: Exception) {
-                        java.nio.file.Files.move(
-                            tempFile.toPath(),
-                            track.currentFile.toPath(),
-                            java.nio.file.StandardCopyOption.REPLACE_EXISTING,
-                        )
+                        tempFile.writeText(newText, Charsets.UTF_8)
+                        try {
+                            java.nio.file.Files.move(
+                                tempFile.toPath(),
+                                track.currentFile.toPath(),
+                                java.nio.file.StandardCopyOption.REPLACE_EXISTING,
+                                java.nio.file.StandardCopyOption.ATOMIC_MOVE,
+                            )
+                        } catch (e: Exception) {
+                            java.nio.file.Files.move(
+                                tempFile.toPath(),
+                                track.currentFile.toPath(),
+                                java.nio.file.StandardCopyOption.REPLACE_EXISTING,
+                            )
+                        }
+                    } finally {
+                        if (tempFile.exists()) tempFile.delete()
                     }
                 } else {
                     track.currentFile.writeText(newText, Charsets.UTF_8)
@@ -180,12 +194,13 @@ object SubtitleExtractionService {
     ): String? = withContext(Dispatchers.IO) {
         try {
             val rawBytes = if (url.startsWith("http://", ignoreCase = true) || url.startsWith("https://", ignoreCase = true)) {
-                val resp = com.lagradost.cloudstream3.app.get(url, timeout = 15000L).okhttpResponse
-                if (!resp.isSuccessful) {
-                    AppLogger.w(TAG, "Failed to fetch subtitle at $url (status: ${resp.code})")
-                    return@withContext null
+                com.lagradost.cloudstream3.app.get(url, timeout = 15000L).okhttpResponse.use { resp ->
+                    if (!resp.isSuccessful) {
+                        AppLogger.w(TAG, "Failed to fetch subtitle at $url (status: ${resp.code})")
+                        return@withContext null
+                    }
+                    resp.body.bytes()
                 }
-                resp.body.bytes()
             } else if (url.startsWith("file://", ignoreCase = true)) {
                 val f = File(URI(url))
                 if (!f.exists()) return@withContext null
@@ -245,10 +260,8 @@ object SubtitleExtractionService {
             rawContent = unformattedText,
             currentFile = tmpFile,
         )
-        activeNormalizedTracks[tmpFile.absolutePath.replace("\\", "/")] = cachedTrack
-        if (sourceUrl != null) {
-            activeNormalizedTracks[sourceUrl] = cachedTrack
-        }
+        val normalizedKey = sourceUrl ?: tmpFile.absolutePath.replace("\\", "/")
+        activeNormalizedTracks[normalizedKey] = cachedTrack
 
         return tmpFile
     }

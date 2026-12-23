@@ -48,12 +48,15 @@ class SandboxHostCallbackHandler(
 
     private val proxyClient by lazy {
         okhttp3.OkHttpClient.Builder()
+            .proxy(java.net.Proxy.NO_PROXY)
             .followRedirects(false)
             .followSslRedirects(false)
             .connectTimeout(15, java.util.concurrent.TimeUnit.SECONDS)
             .readTimeout(30, java.util.concurrent.TimeUnit.SECONDS)
             .build()
     }
+    private val allowedProxyMethods = setOf("GET", "HEAD", "POST", "PUT", "DELETE", "PATCH", "OPTIONS")
+    private val maxSettingValueBytes = 256 * 1024
     private val lastSolveAttempts = LinkedHashMap<String, Long>()
 
     @Synchronized
@@ -67,7 +70,7 @@ class SandboxHostCallbackHandler(
     }
 
     private fun isSettingKeyAllowed(key: String): Boolean {
-        if (SandboxSecurityPolicy.PROTECTED_HOST_KEYS.any { key.equals(it, ignoreCase = true) }) {
+        if (SandboxSecurityPolicy.isProtectedHostKey(key)) {
             logger.error("Rejected unauthorized worker write to protected host key: $key")
             return false
         }
@@ -82,8 +85,7 @@ class SandboxHostCallbackHandler(
             if (clean.length >= 3) "${clean}_" else null
         }.toSet()
 
-        return (key.startsWith("cf_silenced_") && key.length > "cf_silenced_".length) ||
-            validPrefixes.any { p -> key.startsWith(p) && key.length > p.length } ||
+        return validPrefixes.any { p -> key.startsWith(p) && key.length > p.length } ||
             com.lagradost.common.storage.PluginSettingsSchemaRegistry.schemas.values.flatMap { it.values }.any { it.storageKey == key }
     }
 
@@ -126,6 +128,10 @@ class SandboxHostCallbackHandler(
         if (cbReq.action == WorkerCallbackRequest.ACTION_SAVE_SETTING) {
             val key = cbReq.key ?: return
             val valueJson = cbReq.valueJson ?: return
+            if (valueJson.length > maxSettingValueBytes) {
+                logger.warn("Rejected oversized worker setting write to key: $key (len=${valueJson.length})")
+                return
+            }
             if (isSettingKeyAllowed(key)) {
                 com.lagradost.common.storage.DesktopDataStore.setRawJson(key, valueJson)
             } else {
@@ -147,8 +153,20 @@ class SandboxHostCallbackHandler(
         if (cbReq.action == WorkerCallbackRequest.ACTION_PROXY_FETCH) {
             val url = cbReq.url ?: return
             val headers = cbReq.headers ?: emptyMap()
-            val method = cbReq.method ?: "GET"
+            val method = (cbReq.method ?: "GET").uppercase()
             val body = cbReq.body
+
+            if (method !in allowedProxyMethods) {
+                logger.warn("Rejected unauthorized proxy HTTP method: $method")
+                sendCallbackResponse(
+                    WorkerCallbackResponse(
+                        callbackId = cbReq.callbackId ?: return,
+                        success = false,
+                        error = "Disallowed HTTP method: $method",
+                    ),
+                )
+                return
+            }
 
             if (SandboxSecurityPolicy.isBlockedOrPrivateUrl(url)) {
                 logger.warn("Rejected unauthorized SSRF/private proxy fetch callback to: $url")

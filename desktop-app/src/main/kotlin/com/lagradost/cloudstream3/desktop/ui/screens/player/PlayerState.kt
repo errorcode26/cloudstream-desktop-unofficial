@@ -517,10 +517,14 @@ class PlayerState {
         engine?.executeCommand(command)
     }
 
+    fun executeCommandArray(args: Array<String?>) {
+        engine?.executeCommandArray(args)
+    }
+
     fun takeScreenshot(filepath: String) {
         // "screenshot-to-file" takes two arguments: <filename> [subtitles/video/window]
         // We use 'window' to get exactly what the user sees (or 'video' for raw frames).
-        engine?.executeCommand("screenshot-to-file \"$filepath\" window")
+        engine?.executeCommandArray(arrayOf("screenshot-to-file", filepath, "window", null))
     }
 
     fun toggleMute() {

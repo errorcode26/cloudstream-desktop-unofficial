@@ -29,6 +29,13 @@ internal class LinuxPlatformWindowBackend : PlatformWindowBackend {
         val fullscreenDevice: GraphicsDevice?,
     )
 
+    private data class FullscreenWindowState(
+        val window: JFrame,
+        val device: GraphicsDevice?,
+        val previousExtendedState: Int,
+    )
+
+    private var fullscreenState: FullscreenWindowState? = null
     private var prePipState: PipWindowState? = null
     private var pipTransition = 0L
 
@@ -40,12 +47,16 @@ internal class LinuxPlatformWindowBackend : PlatformWindowBackend {
 
     override fun enterFullscreen(frame: JFrame) {
         try {
+            if (fullscreenState?.window === frame) return
             val device = frame.graphicsConfiguration?.device
                 ?: GraphicsEnvironment.getLocalGraphicsEnvironment().defaultScreenDevice
+            val previousExtendedState = frame.extendedState
             if (device.isFullScreenSupported) {
                 device.fullScreenWindow = frame
+                fullscreenState = FullscreenWindowState(frame, device, previousExtendedState)
             } else {
                 frame.extendedState = frame.extendedState or JFrame.MAXIMIZED_BOTH
+                fullscreenState = FullscreenWindowState(frame, null, previousExtendedState)
             }
         } catch (e: Throwable) {
             AppLogger.w("LinuxWindowBackend", "Fullscreen enter fallback failed: ${e.message}")
@@ -54,14 +65,26 @@ internal class LinuxPlatformWindowBackend : PlatformWindowBackend {
 
     override fun exitFullscreen(frame: JFrame) {
         try {
-            val device = frame.graphicsConfiguration?.device
-                ?: GraphicsEnvironment.getLocalGraphicsEnvironment().defaultScreenDevice
-            if (device.fullScreenWindow === frame) {
+            val saved = fullscreenState?.takeIf { it.window === frame }
+            val device = findFullscreenDevice(frame)
+            if (device != null) {
                 device.fullScreenWindow = null
+            } else if (saved != null && saved.device == null) {
+                frame.extendedState = saved.previousExtendedState
             }
+            if (saved != null) fullscreenState = null
         } catch (e: Throwable) {
             AppLogger.w("LinuxWindowBackend", "Fullscreen exit fallback failed: ${e.message}")
         }
+    }
+
+    private fun findFullscreenDevice(window: Window): GraphicsDevice? {
+        // A window can acquire a different graphics configuration while the
+        // original device still owns the AWT fullscreen session.
+        val savedDevice = fullscreenState?.takeIf { it.window === window }?.device
+        return savedDevice?.takeIf { it.fullScreenWindow === window }
+            ?: GraphicsEnvironment.getLocalGraphicsEnvironment().screenDevices
+                .firstOrNull { it.fullScreenWindow === window }
     }
 
     override fun applyDarkWindowChrome(window: Window) = Unit
@@ -74,7 +97,7 @@ internal class LinuxPlatformWindowBackend : PlatformWindowBackend {
             if (enabled) {
                 if (prePipState?.window === window) return
                 val config = window.graphicsConfiguration
-                val fullscreenDevice = config.device.takeIf { it.fullScreenWindow === window }
+                val fullscreenDevice = findFullscreenDevice(window)
                 fullscreenDevice?.fullScreenWindow = null
                 val saved = PipWindowState(
                     window, window.bounds, frame?.extendedState ?: Frame.NORMAL,

@@ -25,6 +25,7 @@
 #include <deque>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <thread>
 #include <vector>
@@ -64,6 +65,21 @@ std::atomic<int> g_snapStill{0};
 std::atomic<int> g_snapSkip{0};
 std::atomic<bool> g_snapshotInFlight{false};
 gint64 g_snapshotStartedUs = 0;
+gint64 g_lastSnapshotAttemptUs = 0;
+gint64 g_snapshotRetryAfterUs = 0;
+int g_snapshotTimeoutStreak = 0;
+double g_lastAppliedWebZoom = -1.0;
+std::atomic<bool> g_syncPollInFlight{false}; // At most one outstanding poll.
+int resolveSnapshotIntervalUs() {
+    static const int intervalUs = []() {
+        const char* env = g_getenv("CS3_LINUX_SNAPSHOT_FPS");
+        int fps = env && *env ? std::atoi(env) : 60;
+        if (fps <= 0) fps = 60;
+        fps = std::clamp(fps, 15, 144);
+        return (int)(G_USEC_PER_SEC / fps);
+    }();
+    return intervalUs;
+}
 std::atomic<int> g_targetDisplayW{1280};
 std::atomic<int> g_targetDisplayH{720};
 std::atomic<bool> g_mpvSupportsOverlayScaling{true};
@@ -76,6 +92,17 @@ std::atomic<bool> g_presentationPainted{false};
 GCancellable* g_snapCancellable = nullptr;
 std::string g_lastSyncStateJson;
 std::string g_lastSyncStatsJson;
+gint64 g_lastStatsSyncUs = 0;
+
+struct MpvSyncRequest {
+    uint64_t sessionGen;
+    uint64_t mpvGen;
+    bool readStats;
+};
+std::mutex g_syncWorkerMutex;
+std::condition_variable g_syncWorkerCv;
+std::optional<MpvSyncRequest> g_syncRequest;
+std::thread g_syncWorker;
 
 std::mutex g_pendingUrlMutex;
 std::string g_pendingUrl;
@@ -402,17 +429,32 @@ void initX11AndWaylandEnvOnce() {
         std::atexit([]() {
             g_shuttingDown.store(true);
             g_acceptUiTasks.store(false);
+            std::thread syncToJoin;
+            {
+                std::lock_guard<std::mutex> lk(g_syncWorkerMutex);
+                g_syncRequest.reset();
+                if (g_syncWorker.joinable()) {
+                    syncToJoin = std::move(g_syncWorker);
+                }
+            }
+            g_syncWorkerCv.notify_all();
+            if (syncToJoin.joinable()) syncToJoin.join();
+            std::thread overlayToJoin;
             {
                 std::lock_guard<std::mutex> lk(g_overlayUploadMutex);
                 g_overlayThreadRunning = false;
+                if (g_overlayThread.joinable()) {
+                    overlayToJoin = std::move(g_overlayThread);
+                }
             }
             g_overlayUploadCv.notify_all();
+            if (overlayToJoin.joinable()) overlayToJoin.join();
         });
     });
 }
 
 bool ensureMpvSymbolsLocked() {
-    if (g_mpv_get_property && g_mpv_command && g_mpv_command_string && g_mpv_set_property_string) {
+    if (g_mpvSymbolsReady.load()) {
         return true;
     }
     if (!g_libMpvSo) {
@@ -465,6 +507,7 @@ bool ensureMpvSymbolsLocked() {
         }
     } else {
         g_loggedMpvSymFail = false;
+        g_mpvSymbolsReady.store(true);
     }
     return ok;
 }
@@ -629,13 +672,34 @@ void setOverlayInteractiveAndVisible(Display* dpy, Window ovXid, bool visible) {
     }
 }
 
+struct CachedXAtoms {
+    Display* dpy = nullptr;
+    Atom wmState = None;
+    Atom wmStateFullscreen = None;
+    Atom motifHints = None;
+    Atom netWmMoveResize = None;
+};
+
+const CachedXAtoms& getCachedXAtoms(Display* dpy) {
+    static CachedXAtoms cache;
+    if (dpy && cache.dpy != dpy) {
+        cache.dpy = dpy;
+        cache.wmState = XInternAtom(dpy, "_NET_WM_STATE", False);
+        cache.wmStateFullscreen = XInternAtom(dpy, "_NET_WM_STATE_FULLSCREEN", False);
+        cache.motifHints = XInternAtom(dpy, "_MOTIF_WM_HINTS", False);
+        cache.netWmMoveResize = XInternAtom(dpy, "_NET_WM_MOVERESIZE", False);
+    }
+    return cache;
+}
+
 bool isWindowFullscreen(Display* dpy, Window xid) {
     Atom actualType = None;
     int actualFormat = 0;
     unsigned long count = 0, bytesAfter = 0;
     unsigned char* data = nullptr;
-    const Atom wmState = XInternAtom(dpy, "_NET_WM_STATE", False);
-    const Atom fullscreen = XInternAtom(dpy, "_NET_WM_STATE_FULLSCREEN", False);
+    const CachedXAtoms& atoms = getCachedXAtoms(dpy);
+    const Atom wmState = atoms.wmState;
+    const Atom fullscreen = atoms.wmStateFullscreen;
     bool found = false;
     if (XGetWindowProperty(dpy, xid, wmState, 0, 64, False, XA_ATOM,
                            &actualType, &actualFormat, &count, &bytesAfter, &data) == Success &&
@@ -742,7 +806,10 @@ void syncCompositedHostGeometry(Display* dpy) {
                     GtkAllocation webAlloc = {0, 0, areaLogicalW, areaLogicalH};
                     gtk_widget_size_allocate(GTK_WIDGET(g_webView), &webAlloc);
                 }
-                webkit_web_view_set_zoom_level(g_webView, targetWebZoom);
+                if (std::abs(targetWebZoom - g_lastAppliedWebZoom) > 1e-4) {
+                    webkit_web_view_set_zoom_level(g_webView, targetWebZoom);
+                    g_lastAppliedWebZoom = targetWebZoom;
+                }
             }
             if (!overlayFullscreen && hostOnScreen && (screenX != g_lastOvScreenX || screenY != g_lastOvScreenY ||
                                  physW != g_lastOvPhysW || physH != g_lastOvPhysH)) {
@@ -777,7 +844,7 @@ GdkFilterReturn onX11WindowEvent(GdkXEvent* xev, GdkEvent*, gpointer) {
     }
     if (ev->type == ConfigureNotify || ev->type == MapNotify || ev->type == UnmapNotify ||
         (ev->type == PropertyNotify && evWin == g_topLevelXid &&
-         ev->xproperty.atom == XInternAtom(ev->xany.display, "_NET_WM_STATE", False))) {
+         ev->xproperty.atom == getCachedXAtoms(ev->xany.display).wmState)) {
         syncCompositedHostGeometry(ev->xany.display);
     }
     return GDK_FILTER_CONTINUE;
@@ -873,17 +940,21 @@ void applyOverlayLayoutAndScaleLocked() {
         gtk_widget_set_size_request(GTK_WIDGET(g_webView), webLogicalW, webLogicalH);
         GtkAllocation alloc = {0, 0, webLogicalW, webLogicalH};
         gtk_widget_size_allocate(GTK_WIDGET(g_webView), &alloc);
-        webkit_web_view_set_zoom_level(g_webView, targetWebZoom);
+        if (std::abs(targetWebZoom - g_lastAppliedWebZoom) > 1e-4) {
+            webkit_web_view_set_zoom_level(g_webView, targetWebZoom);
+            g_lastAppliedWebZoom = targetWebZoom;
+        }
     }
     if (g_overlayWindow) {
         gtk_window_resize(GTK_WINDOW(g_overlayWindow), webLogicalW, webLogicalH);
         gtk_window_move(GTK_WINDOW(g_overlayWindow), -32000, -32000);
         if (GdkWindow* ow = gtk_widget_get_window(g_overlayWindow)) {
-            gdk_window_move_resize(ow, -32000, -32000, webLogicalW, webLogicalH);
             if (dpy) {
                 const int ovPhysW = std::max(1, webLogicalW * gtkScale);
                 const int ovPhysH = std::max(1, webLogicalH * gtkScale);
                 XMoveResizeWindow(dpy, GDK_WINDOW_XID(ow), -32000, -32000, (unsigned int)ovPhysW, (unsigned int)ovPhysH);
+            } else {
+                gdk_window_move_resize(ow, -32000, -32000, webLogicalW, webLogicalH);
             }
         }
     }
@@ -915,14 +986,19 @@ bool computeUseDirectComposited(Display* dpy, GdkScreen* screen, GdkVisual* rgba
 }
 
 bool prepareWebKitCompositingEnv(bool direct) {
-    // The offscreen capture path needs readable pixels. Let WebKit negotiate
-    // its native buffers with the compositor when displaying a separate view.
-    if (!direct) g_setenv("WEBKIT_DISABLE_DMABUF_RENDERER", "1", FALSE);
+    // Match NuvioDesktop's stable XComposite snapshot path: disable DMABUF and
+    // accelerated compositing offscreen so snapshots retain correct alpha and
+    // avoid driver-specific stalls or opaque walls over mpv. Explicit user env
+    // vars win because overwrite=FALSE.
+    if (!direct) {
+        g_setenv("WEBKIT_DISABLE_DMABUF_RENDERER", "1", FALSE);
+        g_setenv("WEBKIT_DISABLE_COMPOSITING_MODE", "1", FALSE);
+    }
     const char* swGlEnv = g_getenv("LIBGL_ALWAYS_SOFTWARE");
-    const bool forceSoftwareGl = swGlEnv && (
+    const bool forceSoftwareGl = !direct || (swGlEnv && (
         g_ascii_strcasecmp(swGlEnv, "1") == 0 ||
         g_ascii_strcasecmp(swGlEnv, "true") == 0 ||
-        g_ascii_strcasecmp(swGlEnv, "yes") == 0);
+        g_ascii_strcasecmp(swGlEnv, "yes") == 0));
     if (forceSoftwareGl) {
         g_setenv("WEBKIT_DISABLE_COMPOSITING_MODE", "1", FALSE);
     }
@@ -1044,7 +1120,7 @@ void overlayUploadLoop() {
                     if (snapSeq == g_overlayActivitySeq.load() && !fading) {
                         int still = g_snapStill.fetch_add(1) + 1;
                         if (still >= 3) {
-                            g_snapSkip.store(std::min(120, still * 4));
+                            g_snapSkip.store(std::min(30, still * 2));
                         }
                     }
                     skipReleaseCheck = true;
@@ -1225,8 +1301,9 @@ void ensureOverlayThreadStarted() {
     std::lock_guard<std::mutex> lk(g_overlayUploadMutex);
     if (!g_overlayThreadRunning) {
         g_overlayThreadRunning = true;
-        g_overlayThread = std::thread(overlayUploadLoop);
-        g_overlayThread.detach();
+        if (!g_overlayThread.joinable()) {
+            g_overlayThread = std::thread(overlayUploadLoop);
+        }
     }
 }
 
@@ -1363,8 +1440,9 @@ void postJsonMessageToWebView(const std::string& jsonUtf8) {
         LOG_TO_FILE("[NativeBridge:Linux] postJson -> metadata frame bytes=" << jsonUtf8.size()
                     << " ready=" << g_webviewReady.load());
     }
-    if (g_overlayActive.load() || isMetadataMsg ||
-        jsonUtf8.find("\"state_update\"") == std::string::npos) {
+    // Do not reset idle snapshot backoff on periodic state_update payloads;
+    // visual mutations in the controls overlay signal overlay_dirty explicitly.
+    if (isMetadataMsg || jsonUtf8.find("\"state_update\"") == std::string::npos) {
         noteOverlayActivity(0);
     }
     size_t firstNonWs = 0;
@@ -1465,6 +1543,8 @@ void onSnapshotReady(GObject* sourceObject, GAsyncResult* res, gpointer userData
         return;
     }
     g_snapshotErrCount = 0;
+    g_snapshotTimeoutStreak = 0;
+    g_snapshotRetryAfterUs = 0;
 
     cairo_surface_flush(surf);
     if (cairo_surface_get_type(surf) == CAIRO_SURFACE_TYPE_IMAGE &&
@@ -1523,29 +1603,49 @@ void triggerOverlaySnapshotIfNeeded(bool force) {
     const gint64 nowUs = g_get_monotonic_time();
     if (g_snapshotInFlight.load()) {
         if (nowUs - g_snapshotStartedUs < G_USEC_PER_SEC) return;
-        LOG_TO_FILE("[NativeBridge:Linux] WebKitGTK snapshot watchdog timed out; cancelling in-flight capture");
+        g_snapshotTimeoutStreak = std::min(g_snapshotTimeoutStreak + 1, 5);
+        const gint64 backoffUs = std::min<gint64>(
+            G_USEC_PER_SEC * 2,
+            (G_USEC_PER_SEC / 8) * (1 << (g_snapshotTimeoutStreak - 1)));
+        g_snapshotRetryAfterUs = nowUs + backoffUs;
+        LOG_TO_FILE("[NativeBridge:Linux] WebKitGTK snapshot watchdog timed out (streak="
+                    << g_snapshotTimeoutStreak << ", backoffMs=" << (backoffUs / 1000)
+                    << "); cancelling in-flight capture");
         if (g_snapCancellable) {
             GCancellable* c = g_snapCancellable;
             g_snapCancellable = nullptr;
+            g_object_ref(c);
             g_cancellable_cancel(c);
+            g_object_unref(c);
         }
         g_snapshotInFlight = false;
         g_overlayDirty = true;
+        return;
+    }
+    if (!force && g_snapshotRetryAfterUs != 0 && nowUs < g_snapshotRetryAfterUs) {
+        return;
     }
 
     const bool active = g_overlayActive.load();
     const bool dirty = g_overlayDirty.load();
     if (!force && !active && !g_captureThroughUs && !dirty) return;
-    if (!force && !dirty && !g_captureThroughUs) {
+    const bool fading = nowUs < g_captureThroughUs;
+    if (!fading) g_captureThroughUs = 0;
+    // Pace snapshots evenly (default 60 fps, override with CS3_LINUX_SNAPSHOT_FPS)
+    // so software WebKitGTK has breathing room between frames for CSS animations and input.
+    if (!force && g_lastSnapshotAttemptUs != 0 &&
+        (nowUs - g_lastSnapshotAttemptUs) < resolveSnapshotIntervalUs()) {
+        return;
+    }
+    if (!force && !dirty && !fading) {
         int skip = g_snapSkip.load();
+        while (skip > 0 && !g_snapSkip.compare_exchange_weak(skip, skip - 1)) {}
         if (skip > 0) {
-            g_snapSkip.fetch_sub(1);
             return;
         }
     }
-    const bool fading = nowUs < g_captureThroughUs;
-    if (!fading) g_captureThroughUs = 0;
     g_overlayDirty = false;
+    g_lastSnapshotAttemptUs = nowUs;
     g_snapshotStartedUs = nowUs;
     g_snapshotInFlight = true;
 
@@ -1576,9 +1676,10 @@ gboolean onOverlayTick(GtkWidget*, GdkFrameClock*, gpointer) {
     if (g_webView && g_webviewReady.load()) {
         const int pendingSkip = g_snapSkip.load();
         const bool needFrameClock =
-            (g_overlayActive.load() && pendingSkip <= 2) ||
-            g_captureThroughUs != 0 ||
-            g_overlayDirty.load();
+            !g_useDirectCompositedOverlay.load() ? false :
+            ((g_overlayActive.load() && pendingSkip <= 2) ||
+             g_captureThroughUs != 0 ||
+             g_overlayDirty.load());
         if (needFrameClock && g_overlayWindow) {
             if (GdkFrameClock* fc = gtk_widget_get_frame_clock(g_overlayWindow)) {
                 gdk_frame_clock_request_phase(fc, GDK_FRAME_CLOCK_PHASE_UPDATE);
@@ -1589,25 +1690,91 @@ gboolean onOverlayTick(GtkWidget*, GdkFrameClock*, gpointer) {
     return G_SOURCE_CONTINUE;
 }
 
+void mpvSyncWorkerLoop() {
+    uint64_t cachedSessionGen = 0;
+    uint64_t cachedMpvGen = 0;
+    std::string cachedStateJson;
+    std::string cachedStatsJson;
+    for (;;) {
+        MpvSyncRequest request;
+        {
+            std::unique_lock<std::mutex> lk(g_syncWorkerMutex);
+            g_syncWorkerCv.wait(lk, []() {
+                return g_shuttingDown.load() || g_syncRequest.has_value();
+            });
+            if (g_shuttingDown.load()) return;
+            request = *g_syncRequest;
+            g_syncRequest.reset();
+        }
+
+        if (request.sessionGen != cachedSessionGen || request.mpvGen != cachedMpvGen) {
+            cachedSessionGen = request.sessionGen;
+            cachedMpvGen = request.mpvGen;
+            cachedStateJson.clear();
+            cachedStatsJson.clear();
+        }
+
+        bool dismissProbing = false;
+        std::string stateJson;
+        std::string statsJson;
+        {
+            // Keep libmpv property reads off GTK's frame clock.
+            std::lock_guard<std::mutex> lk(g_mpvMutex);
+            if (!g_shuttingDown.load() && request.sessionGen == g_sessionGen.load() &&
+                request.mpvGen == g_mpvSyncGeneration.load() && g_mpvHandle && ensureMpvSymbolsLocked()) {
+                stateJson = buildMpvSyncPayloadsLocked(&dismissProbing, request.readStats ? &statsJson : nullptr);
+            }
+        }
+
+        const bool stateChanged = !stateJson.empty() && stateJson != cachedStateJson;
+        const bool statsChanged = request.readStats && !statsJson.empty() && statsJson != cachedStatsJson;
+        if (stateChanged) cachedStateJson = stateJson;
+        if (statsChanged) cachedStatsJson = statsJson;
+
+        if (!dismissProbing && !stateChanged && !statsChanged) {
+            g_syncPollInFlight.store(false);
+            continue;
+        }
+
+        std::string stateToSend = stateChanged ? std::move(stateJson) : std::string();
+        std::string statsToSend = statsChanged ? std::move(statsJson) : std::string();
+        postUiTask([request, dismissProbing, stateChanged, statsChanged,
+                    stateToSend = std::move(stateToSend), statsToSend = std::move(statsToSend)]() {
+            g_syncPollInFlight.store(false);
+            if (request.sessionGen != g_sessionGen.load() || request.mpvGen != g_mpvSyncGeneration.load() ||
+                !g_webviewReady.load() || !g_webView || !g_hasMpvActive.load()) return;
+            if (dismissProbing) {
+                noteOverlayActivity();
+                evalJsInWebView("window.__dismissProbingOverlay && window.__dismissProbingOverlay()");
+            }
+            if (stateChanged && stateToSend != g_lastSyncStateJson) {
+                g_lastSyncStateJson = stateToSend;
+                postJsonMessageToWebView(stateToSend);
+            }
+            if (g_statsVisible && statsChanged) {
+                g_lastStatsSyncUs = g_get_monotonic_time();
+                if (statsToSend != g_lastSyncStatsJson) {
+                    g_lastSyncStatsJson = statsToSend;
+                    postJsonMessageToWebView(statsToSend);
+                }
+            }
+        });
+    }
+}
+
 gboolean onMpvSyncTick(gpointer) {
     if (g_shuttingDown.load()) return G_SOURCE_REMOVE;
-    if (g_webviewReady.load() && g_webView && g_hasMpvActive.load()) {
-        ensureMpvSymbolsLocked();
-        bool dismissProbing = false;
-        std::string statsJson;
-        std::string stateJson = buildMpvSyncPayloads(&dismissProbing, &statsJson);
-        if (dismissProbing) {
-            noteOverlayActivity();
-            evalJsInWebView("window.__dismissProbingOverlay && window.__dismissProbingOverlay()");
+    if (g_webviewReady.load() && g_webView && g_hasMpvActive.load() && !g_syncPollInFlight.load()) {
+        const bool readStats = g_statsVisible &&
+            (g_get_monotonic_time() - g_lastStatsSyncUs >= 500 * 1000);
+        {
+            std::lock_guard<std::mutex> lk(g_syncWorkerMutex);
+            if (g_shuttingDown.load()) return G_SOURCE_REMOVE;
+            if (!g_syncWorker.joinable()) g_syncWorker = std::thread(mpvSyncWorkerLoop);
+            g_syncPollInFlight.store(true);
+            g_syncRequest = MpvSyncRequest{g_sessionGen.load(), g_mpvSyncGeneration.load(), readStats};
         }
-        if (!stateJson.empty() && stateJson != g_lastSyncStateJson) {
-            g_lastSyncStateJson = stateJson;
-            postJsonMessageToWebView(stateJson);
-        }
-        if (!statsJson.empty() && statsJson != g_lastSyncStatsJson) {
-            g_lastSyncStatsJson = statsJson;
-            postJsonMessageToWebView(statsJson);
-        }
+        g_syncWorkerCv.notify_one();
     }
     return G_SOURCE_CONTINUE;
 }
@@ -2009,10 +2176,18 @@ void destroySessionOnGtkThread() {
     if (g_snapCancellable) {
         GCancellable* c = g_snapCancellable;
         g_snapCancellable = nullptr;
+        g_object_ref(c);
         g_cancellable_cancel(c);
+        g_object_unref(c);
     }
     g_lastSyncStateJson.clear();
     g_lastSyncStatsJson.clear();
+    g_lastStatsSyncUs = 0;
+    g_lastSnapshotAttemptUs = 0;
+    g_snapshotRetryAfterUs = 0;
+    g_snapshotTimeoutStreak = 0;
+    g_lastAppliedWebZoom = -1.0;
+    g_syncPollInFlight.store(false);
     g_pendingJsCalls.clear();
 
     if (g_syncTimerId != 0) {
@@ -2259,8 +2434,9 @@ void sendNetWmFullscreen(Window xid, bool fullscreen) {
     Display* dpy = GDK_DISPLAY_XDISPLAY(gdkDisp);
     if (!dpy) return;
 
-    Atom wmState = XInternAtom(dpy, "_NET_WM_STATE", False);
-    Atom wmFs = XInternAtom(dpy, "_NET_WM_STATE_FULLSCREEN", False);
+    const CachedXAtoms& atoms = getCachedXAtoms(dpy);
+    Atom wmState = atoms.wmState;
+    Atom wmFs = atoms.wmStateFullscreen;
     if (wmState == None || wmFs == None) return;
 
     XEvent xev;
@@ -2282,7 +2458,7 @@ void setPipWindowChrome(Window xid, bool enabled) {
     GdkDisplay* gd = gdk_display_get_default();
     if (xid == None || !gd || !GDK_IS_X11_DISPLAY(gd)) return;
     Display* dpy = GDK_DISPLAY_XDISPLAY(gd);
-    const Atom motifHints = XInternAtom(dpy, "_MOTIF_WM_HINTS", False);
+    const Atom motifHints = getCachedXAtoms(dpy).motifHints;
     gdk_x11_display_error_trap_push(gd);
     if (enabled && g_pipOwnerXid == None) {
         int format = 0;
@@ -2343,7 +2519,7 @@ void beginWindowMoveResize(Window xid, int direction) {
     XEvent ev = {};
     ev.xclient.type = ClientMessage;
     ev.xclient.window = xid;
-    ev.xclient.message_type = XInternAtom(dpy, "_NET_WM_MOVERESIZE", False);
+    ev.xclient.message_type = getCachedXAtoms(dpy).netWmMoveResize;
     ev.xclient.format = 32;
     ev.xclient.data.l[0] = rootX;
     ev.xclient.data.l[1] = rootY;
@@ -2424,8 +2600,10 @@ void onMpvSyncStarted() {
 
 void onMpvSyncWillStopLocked(mpv_handle* handle) {
     overlayBarrierLocked(handle);
-    g_overlaySeqIssued.store(0);
-    g_overlaySeqDone.store(0);
+    // Keep sequence counters monotonic across mpv instances so stale async replies
+    // from a torn-down handle can never underflow g_overlaySeqDone past g_overlaySeqIssued.
+    const uint64_t issued = g_overlaySeqIssued.load();
+    markOverlaySeqDone(issued);
     g_overlayAsyncIssuedNs.store(0);
     g_overlayScalingProbed.store(false);
 }
@@ -2511,6 +2689,8 @@ JNIEXPORT jlong JNICALL Java_com_lagradost_cloudstream3_desktop_player_webview_N
     }
     setOverlayDiagnostic("");
     g_snapshotErrCount = 0;
+    g_snapshotTimeoutStreak = 0;
+    g_snapshotRetryAfterUs = 0;
     ensureGtkThreadRunning();
     if (!g_gtkInitOk) {
         std::lock_guard<std::mutex> gtkLk(g_gtkLifecycleMutex);
@@ -2520,14 +2700,17 @@ JNIEXPORT jlong JNICALL Java_com_lagradost_cloudstream3_desktop_player_webview_N
         return 0L;
     }
 
-    std::mutex initMtx;
-    std::condition_variable initCv;
-    bool done = false;
-    jlong resultVideoXid = 0L;
+    struct InitWaitState {
+        std::mutex mtx;
+        std::condition_variable cv;
+        bool done = false;
+        jlong resultVideoXid = 0L;
+    };
+    auto waitState = std::make_shared<InitWaitState>();
     int safeW = (width > 0) ? (int)width : 1280;
     int safeH = (height > 0) ? (int)height : 720;
 
-    postUiTask([&]() {
+    postUiTask([waitState, hostHwndPtr, safeW, safeH]() mutable {
         destroySessionOnGtkThread();
         g_acceptUiTasks = true;
         GdkDisplay* gdkDisp = gdk_display_get_default();
@@ -2537,10 +2720,10 @@ JNIEXPORT jlong JNICALL Java_com_lagradost_cloudstream3_desktop_player_webview_N
             LOG_TO_FILE("[NativeBridge:Linux] " << msg);
             setOverlayDiagnostic(msg);
             {
-                std::lock_guard<std::mutex> lk(initMtx);
-                done = true;
+                std::lock_guard<std::mutex> lk(waitState->mtx);
+                waitState->done = true;
             }
-            initCv.notify_all();
+            waitState->cv.notify_all();
             return;
         }
         GdkScreen* screen = gdk_screen_get_default();
@@ -2554,10 +2737,10 @@ JNIEXPORT jlong JNICALL Java_com_lagradost_cloudstream3_desktop_player_webview_N
                 LOG_TO_FILE("[NativeBridge:Linux] " << msg);
                 setOverlayDiagnostic(msg);
                 {
-                    std::lock_guard<std::mutex> lk(initMtx);
-                    done = true;
+                    std::lock_guard<std::mutex> lk(waitState->mtx);
+                    waitState->done = true;
                 }
-                initCv.notify_all();
+                waitState->cv.notify_all();
                 return;
             }
             ensureOverlayThreadStarted();
@@ -2644,10 +2827,10 @@ JNIEXPORT jlong JNICALL Java_com_lagradost_cloudstream3_desktop_player_webview_N
             setOverlayDiagnostic(msg);
             destroySessionOnGtkThread();
             {
-                std::lock_guard<std::mutex> lk(initMtx);
-                done = true;
+                std::lock_guard<std::mutex> lk(waitState->mtx);
+                waitState->done = true;
             }
-            initCv.notify_all();
+            waitState->cv.notify_all();
             return;
         }
         applyDarkX11Background(dpy, plugXid, BlackPixel(dpy, DefaultScreen(dpy)));
@@ -2745,6 +2928,10 @@ JNIEXPORT jlong JNICALL Java_com_lagradost_cloudstream3_desktop_player_webview_N
             g_webView,
             "load-failed",
             G_CALLBACK(+[](WebKitWebView* view, WebKitLoadEvent, gchar* uri, GError* error, gpointer) -> gboolean {
+                if (error && (g_error_matches(error, WEBKIT_NETWORK_ERROR, WEBKIT_NETWORK_ERROR_CANCELLED) ||
+                              g_error_matches(error, G_IO_ERROR, G_IO_ERROR_CANCELLED))) {
+                    return FALSE;
+                }
                 std::string errMsg = error && error->message ? error->message : "unknown";
                 LOG_TO_FILE("[NativeBridge:Linux] WEBKIT_LOAD_FAILED uri="
                             << (uri ? uri : "<null>")
@@ -2830,6 +3017,9 @@ JNIEXPORT jlong JNICALL Java_com_lagradost_cloudstream3_desktop_player_webview_N
                 XShapeCombineRectangles(dpy, ovXid, ShapeInput, 0, 0, nullptr, 0, ShapeSet, Unsorted);
             }
             gtk_widget_show_all(g_overlayWindow);
+            if (GdkWindow* wvWin = gtk_widget_get_window(GTK_WIDGET(g_webView))) {
+                gdk_window_set_event_compression(wvWin, FALSE);
+            }
         } else {
             g_overlayWindow = gtk_window_new(GTK_WINDOW_POPUP);
             gtk_window_set_decorated(GTK_WINDOW(g_overlayWindow), FALSE);
@@ -2867,6 +3057,9 @@ JNIEXPORT jlong JNICALL Java_com_lagradost_cloudstream3_desktop_player_webview_N
                 }
             }
             gtk_widget_show_all(g_overlayWindow);
+            if (GdkWindow* wvWin = gtk_widget_get_window(GTK_WIDGET(g_webView))) {
+                gdk_window_set_event_compression(wvWin, FALSE);
+            }
         }
 
         // Preserve AWT's existing X11 masks while subscribing GTK's filter to StructureNotify on host & frame.
@@ -2902,28 +3095,28 @@ JNIEXPORT jlong JNICALL Java_com_lagradost_cloudstream3_desktop_player_webview_N
             webkit_web_view_load_uri(g_webView, urlToLoad.c_str());
         }
 
-        resultVideoXid = (jlong)videoXid;
+        waitState->resultVideoXid = (jlong)videoXid;
         LOG_TO_FILE("[NativeBridge:Linux] Initialized WebKitGTK "
                     << (useDirectComposited ? "composited overlay" : "snapshot overlay-add")
                     << " bridge (adopted=" << adoptedWarmView
                     << ", hostXid=" << hostHwndPtr
                     << ", topXid=" << g_topLevelXid
-                    << ", videoXid=" << resultVideoXid << ")");
+                    << ", videoXid=" << waitState->resultVideoXid << ")");
         {
-            std::lock_guard<std::mutex> lk(initMtx);
-            done = true;
+            std::lock_guard<std::mutex> lk(waitState->mtx);
+            waitState->done = true;
         }
-        initCv.notify_all();
+        waitState->cv.notify_all();
     });
 
-    std::unique_lock<std::mutex> waitLk(initMtx);
-    if (!initCv.wait_for(waitLk, std::chrono::seconds(5), [&]() { return done; })) {
+    std::unique_lock<std::mutex> waitLk(waitState->mtx);
+    if (!waitState->cv.wait_for(waitLk, std::chrono::seconds(5), [&]() { return waitState->done; })) {
         std::string msg = "Timed out waiting 5s for GTK3/WebKitGTK overlay initialization";
         LOG_TO_FILE("[NativeBridge:Linux] " << msg);
         setOverlayDiagnostic(msg);
         return 0L;
     }
-    return resultVideoXid;
+    return waitState->resultVideoXid;
 }
 
 JNIEXPORT void JNICALL Java_com_lagradost_cloudstream3_desktop_player_webview_NativePlayerBridge_destroyWebView(
@@ -2937,20 +3130,23 @@ JNIEXPORT void JNICALL Java_com_lagradost_cloudstream3_desktop_player_webview_Na
     }
 
     if (!g_gtkBooted || !g_gtkInitOk) return;
-    std::mutex doneMtx;
-    std::condition_variable doneCv;
-    bool done = false;
-    postUiTask([&]() {
+    struct DoneState {
+        std::mutex mtx;
+        std::condition_variable cv;
+        bool done = false;
+    };
+    auto doneState = std::make_shared<DoneState>();
+    postUiTask([doneState]() {
         destroySessionOnGtkThread();
         scheduleWarmupOnGtkThread();
         {
-            std::lock_guard<std::mutex> lk(doneMtx);
-            done = true;
+            std::lock_guard<std::mutex> lk(doneState->mtx);
+            doneState->done = true;
         }
-        doneCv.notify_all();
+        doneState->cv.notify_all();
     });
-    std::unique_lock<std::mutex> lk(doneMtx);
-    doneCv.wait_for(lk, std::chrono::seconds(3), [&]() { return done || g_shuttingDown.load(); });
+    std::unique_lock<std::mutex> lk(doneState->mtx);
+    doneState->cv.wait_for(lk, std::chrono::seconds(3), [&]() { return doneState->done || g_shuttingDown.load(); });
     LOG_TO_FILE("[NativeBridge:Linux] destroyWebView completed.");
 }
 
@@ -3116,19 +3312,22 @@ JNIEXPORT void JNICALL Java_com_lagradost_cloudstream3_desktop_player_webview_Na
     JNIEnv*, jobject)
 {
     if (!g_gtkBooted || !g_gtkInitOk) return;
-    std::mutex doneMtx;
-    std::condition_variable doneCv;
-    bool done = false;
-    postUiTask([&]() {
+    struct DoneState {
+        std::mutex mtx;
+        std::condition_variable cv;
+        bool done = false;
+    };
+    auto doneState = std::make_shared<DoneState>();
+    postUiTask([doneState]() {
         destroyWarmupOnGtkThread();
         {
-            std::lock_guard<std::mutex> lk(doneMtx);
-            done = true;
+            std::lock_guard<std::mutex> lk(doneState->mtx);
+            doneState->done = true;
         }
-        doneCv.notify_all();
+        doneState->cv.notify_all();
     });
-    std::unique_lock<std::mutex> lk(doneMtx);
-    doneCv.wait_for(lk, std::chrono::milliseconds(500), [&]() { return done || g_shuttingDown.load(); });
+    std::unique_lock<std::mutex> lk(doneState->mtx);
+    doneState->cv.wait_for(lk, std::chrono::milliseconds(500), [&]() { return doneState->done || g_shuttingDown.load(); });
 }
 
 JNIEXPORT void JNICALL Java_com_lagradost_cloudstream3_desktop_os_linux_player_LinuxPlayerNativeHost_nativeInitGtkEarly(
@@ -3152,19 +3351,22 @@ JNIEXPORT void JNICALL Java_com_lagradost_cloudstream3_desktop_os_linux_player_L
     JNIEnv*, jobject)
 {
     if (!g_gtkBooted || !g_gtkInitOk) return;
-    std::mutex doneMtx;
-    std::condition_variable doneCv;
-    bool done = false;
-    postUiTask([&]() {
+    struct DoneState {
+        std::mutex mtx;
+        std::condition_variable cv;
+        bool done = false;
+    };
+    auto doneState = std::make_shared<DoneState>();
+    postUiTask([doneState]() {
         destroyWarmupOnGtkThread();
         {
-            std::lock_guard<std::mutex> lk(doneMtx);
-            done = true;
+            std::lock_guard<std::mutex> lk(doneState->mtx);
+            doneState->done = true;
         }
-        doneCv.notify_all();
+        doneState->cv.notify_all();
     });
-    std::unique_lock<std::mutex> lk(doneMtx);
-    doneCv.wait_for(lk, std::chrono::milliseconds(500), [&]() { return done || g_shuttingDown.load(); });
+    std::unique_lock<std::mutex> lk(doneState->mtx);
+    doneState->cv.wait_for(lk, std::chrono::milliseconds(500), [&]() { return doneState->done || g_shuttingDown.load(); });
 }
 
 JNIEXPORT void JNICALL Java_com_lagradost_cloudstream3_desktop_os_linux_player_LinuxPlayerNativeHost_nativeOnMpvCommandReply(
@@ -3175,6 +3377,7 @@ JNIEXPORT void JNICALL Java_com_lagradost_cloudstream3_desktop_os_linux_player_L
         uint64_t issued = g_overlaySeqIssued.load();
         uint64_t seq = (issued & ~0xffffffffULL) | (ud & 0xffffffffULL);
         if (seq > issued) {
+            if (issued < 0x100000000ULL) return;
             seq -= 0x100000000ULL;
         }
         markOverlaySeqDone(seq);
@@ -3400,12 +3603,21 @@ JNIEXPORT jlong JNICALL Java_com_lagradost_cloudstream3_desktop_os_linux_player_
         std::mutex mtx;
         std::condition_variable cv;
         bool done = false;
+        bool cancelled = false;
         Window shield = None;
     };
     auto st = std::make_shared<ShieldWait>();
 
     postUiTask([st, ownerWin = (Window)ownerXid, relX, relY, w = (int)width, h = (int)height,
                 buf = std::move(pixels)]() {
+        {
+            std::lock_guard<std::mutex> lk(st->mtx);
+            if (st->cancelled) {
+                st->done = true;
+                st->cv.notify_all();
+                return;
+            }
+        }
         GdkDisplay* gdkDisp = gdk_display_get_default();
         Display* dpy = (gdkDisp && GDK_IS_X11_DISPLAY(gdkDisp)) ? GDK_DISPLAY_XDISPLAY(gdkDisp) : nullptr;
         if (dpy && !g_shuttingDown.load()) {
@@ -3475,12 +3687,26 @@ JNIEXPORT jlong JNICALL Java_com_lagradost_cloudstream3_desktop_os_linux_player_
                         0, depth, InputOutput, vis,
                         CWBackPixmap | CWOverrideRedirect | CWBorderPixel | CWColormap, &swa);
                     if (shieldWin != None) {
-                        XSetTransientForHint(dpy, shieldWin, ownerWin);
-                        XMapRaised(dpy, shieldWin);
-                        XSync(dpy, False);
-                        g_activeShieldWin = shieldWin;
-                        g_activeShieldPixmap = pix;
-                        st->shield = shieldWin;
+                        bool shouldMap = false;
+                        {
+                            std::lock_guard<std::mutex> lk(st->mtx);
+                            shouldMap = !st->cancelled && !g_shuttingDown.load();
+                            if (shouldMap) {
+                                st->shield = shieldWin;
+                            }
+                        }
+                        if (shouldMap) {
+                            XSetTransientForHint(dpy, shieldWin, ownerWin);
+                            XMapRaised(dpy, shieldWin);
+                            XSync(dpy, False);
+                            g_activeShieldWin = shieldWin;
+                            g_activeShieldPixmap = pix;
+                        } else {
+                            // Caller already timed out; never map an orphaned shield window.
+                            XDestroyWindow(dpy, shieldWin);
+                            XFreePixmap(dpy, pix);
+                            XSync(dpy, False);
+                        }
                     } else {
                         XFreePixmap(dpy, pix);
                     }
@@ -3500,7 +3726,11 @@ JNIEXPORT jlong JNICALL Java_com_lagradost_cloudstream3_desktop_os_linux_player_
     });
 
     std::unique_lock<std::mutex> lk(st->mtx);
-    st->cv.wait_for(lk, std::chrono::milliseconds(800), [&]() { return st->done || g_shuttingDown.load(); });
+    if (!st->cv.wait_for(lk, std::chrono::milliseconds(800), [&]() { return st->done || g_shuttingDown.load(); })) {
+        st->cancelled = true;
+        LOG_TO_FILE("[NativeBridge:Linux] createOverlayShield timed out after 800ms; cancelled orphan shield");
+        return 0L;
+    }
     return (jlong)st->shield;
 }
 

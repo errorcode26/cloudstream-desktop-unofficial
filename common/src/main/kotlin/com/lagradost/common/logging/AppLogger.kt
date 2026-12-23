@@ -72,20 +72,29 @@ object AppLogger {
     private fun logAndRecord(level: LogLevel, tag: String?, message: String, t: Throwable?) {
         if ((level == LogLevel.WARN || level == LogLevel.ERROR) && isIgnorableException(t)) return
         val safeMessage = LogBuffer.sanitize(message)
-        val slf4jText = if (tag != null) "[$tag] $safeMessage" else safeMessage
-        val rawTrace = t?.let { LogBuffer.rawStackTrace(it) }
-        val safeTrace = rawTrace?.let { LogBuffer.sanitize(it) }
-        // Omit raw Throwable when its formatted trace needed redaction so SLF4J appenders never write secrets.
-        val passThrowable = t != null && safeTrace == rawTrace
-        val finalSlf4jText = if (t != null && !passThrowable) "$slf4jText\n$safeTrace" else slf4jText
-
-        when (level) {
-            LogLevel.VERBOSE -> if (passThrowable) logger.trace(finalSlf4jText, t) else logger.trace(finalSlf4jText)
-            LogLevel.DEBUG -> if (passThrowable) logger.debug(finalSlf4jText, t) else logger.debug(finalSlf4jText)
-            LogLevel.INFO -> if (passThrowable) logger.info(finalSlf4jText, t) else logger.info(finalSlf4jText)
-            LogLevel.WARN -> if (passThrowable) logger.warn(finalSlf4jText, t) else logger.warn(finalSlf4jText)
-            LogLevel.ERROR -> if (passThrowable) logger.error(finalSlf4jText, t) else logger.error(finalSlf4jText)
+        val slf4jEnabled = when (level) {
+            LogLevel.VERBOSE -> logger.isTraceEnabled
+            LogLevel.DEBUG -> logger.isDebugEnabled
+            LogLevel.INFO -> logger.isInfoEnabled
+            LogLevel.WARN -> logger.isWarnEnabled
+            LogLevel.ERROR -> logger.isErrorEnabled
         }
-        LogBuffer.record(level, tag ?: "General", safeMessage, t)
+        if (slf4jEnabled) {
+            val slf4jText = if (tag != null) "[$tag] $safeMessage" else safeMessage
+            val rawTrace = t?.let { LogBuffer.rawStackTrace(it) }
+            val safeTrace = rawTrace?.let { LogBuffer.sanitize(it) }
+            // Omit raw Throwable when its formatted trace needed redaction so SLF4J appenders never write secrets.
+            val passThrowable = t != null && safeTrace == rawTrace
+            val finalSlf4jText = if (t != null && !passThrowable) "$slf4jText\n$safeTrace" else slf4jText
+
+            when (level) {
+                LogLevel.VERBOSE -> if (passThrowable) logger.trace(finalSlf4jText, t) else logger.trace(finalSlf4jText)
+                LogLevel.DEBUG -> if (passThrowable) logger.debug(finalSlf4jText, t) else logger.debug(finalSlf4jText)
+                LogLevel.INFO -> if (passThrowable) logger.info(finalSlf4jText, t) else logger.info(finalSlf4jText)
+                LogLevel.WARN -> if (passThrowable) logger.warn(finalSlf4jText, t) else logger.warn(finalSlf4jText)
+                LogLevel.ERROR -> if (passThrowable) logger.error(finalSlf4jText, t) else logger.error(finalSlf4jText)
+            }
+        }
+        LogBuffer.record(level, tag ?: "General", safeMessage, t, alreadySanitized = true)
     }
 }

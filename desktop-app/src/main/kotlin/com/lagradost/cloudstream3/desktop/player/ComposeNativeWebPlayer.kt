@@ -241,7 +241,7 @@ internal fun ComposeNativeWebPlayer(
     }
     val currentTrickplayEngine by rememberUpdatedState(trickplayEngine)
 
-    val canStartTrickplay = !isLoading && !isProbing
+    val canStartTrickplay = !isLoading && !isProbing && !isAudioOnlyStream && !isAudioMode
     LaunchedEffect(trickplayEngine, link, title, canStartTrickplay) {
         if (canStartTrickplay && trickplayEngine != null && link != null && !trickplayEngine.isStarted()) {
             withContext(Dispatchers.IO) {
@@ -249,7 +249,7 @@ internal fun ComposeNativeWebPlayer(
                     val validated = com.lagradost.player.impl.PlayerLinkHandler.validate(link, title).getOrNull()
                     val targetUrl = validated?.url ?: link.url
                     val targetHeaders = validated?.headers ?: link.headers
-                    trickplayEngine.start(targetUrl, targetHeaders)
+                    trickplayEngine.configureLazy(targetUrl, targetHeaders)
                 }
             }
         }
@@ -495,8 +495,10 @@ internal fun ComposeNativeWebPlayer(
     }
 
     val p2pTelemetry by com.lagradost.cloudstream3.desktop.torrent.DesktopTorrentEngine.telemetry.collectAsState()
+    var lastSentP2pActive by remember(webViewSession) { mutableStateOf(false) }
     LaunchedEffect(isUiReady, p2pTelemetry) {
-        if (isUiReady) {
+        if (isUiReady && (p2pTelemetry.active || lastSentP2pActive)) {
+            lastSentP2pActive = p2pTelemetry.active
             val payload = P2pStatsUpdatePayload(
                 active = p2pTelemetry.active,
                 downloadSpeed = p2pTelemetry.downloadSpeed,

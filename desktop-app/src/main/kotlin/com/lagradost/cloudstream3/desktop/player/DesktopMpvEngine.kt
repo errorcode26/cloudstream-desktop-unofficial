@@ -274,6 +274,7 @@ class DesktopMpvEngine(
                 runCatching { DesktopPlayerNativeHost.current.onMpvDestroyed() }
                 LinuxInitOutcome(null, -1, "software-gl")
             } else {
+                lib.mpv_request_log_messages(handle, "info")
                 runCatching { DesktopPlayerNativeHost.current.onAfterMpvInit() }
                 LinuxInitOutcome(handle, initCode)
             }

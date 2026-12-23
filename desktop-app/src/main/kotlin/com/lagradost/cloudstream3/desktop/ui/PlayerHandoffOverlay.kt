@@ -259,6 +259,7 @@ internal fun BoxScope.PlayerHandoffOverlay(
     val currentBakedBackdrop by rememberUpdatedState((bakedBackdropState as? HandoffBackdropState.Baked)?.backdrop)
     val currentBackdrop by rememberUpdatedState((backdropState as? HandoffBackdrop.Ready)?.image)
     val currentLogo by rememberUpdatedState((brand as? HandoffLogo.Ready)?.image)
+    val currentHoldNativeShield by rememberUpdatedState(holdNativeShield)
     LaunchedEffect(recordReturnArtwork, returnCoverDrawn) {
         if (recordReturnArtwork && returnCoverDrawn != null) {
             artworkRecorded.await()
@@ -284,7 +285,14 @@ internal fun BoxScope.PlayerHandoffOverlay(
                         playerZoom = playerZoom,
                     )
                 }
-                nativeShield[0] = DesktopPlatformWindow.backend.showOverlayShield(owner, image)
+                val shield = DesktopPlatformWindow.backend.showOverlayShield(owner, image)
+                if (shield != null) {
+                    if (currentHoldNativeShield) {
+                        nativeShield[0] = shield
+                    } else {
+                        shield.dispose()
+                    }
+                }
             }
             returnCoverDrawn.complete(Unit)
         }

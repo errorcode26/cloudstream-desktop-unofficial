@@ -38,6 +38,39 @@
             .replace(/'/g, '&#39;');
     };
 
+    const safeImageUrl = (url) => {
+        if (!url) return '';
+        const trimmed = String(url).trim();
+        if (!trimmed) return '';
+        try {
+            const parsed = new URL(trimmed, window.location.href);
+            if (parsed.protocol === 'http:' || parsed.protocol === 'https:' || parsed.protocol === 'data:' || parsed.protocol === 'file:') {
+                if (parsed.protocol === 'data:' && !/^data:image\/(png|jpeg|jpg|webp|gif|bmp);base64,/i.test(trimmed)) {
+                    return '';
+                }
+                return escapeHtml(trimmed);
+            }
+        } catch (_) {}
+        return '';
+    };
+
+    document.addEventListener('click', (e) => {
+        const el = e.target && typeof e.target.closest === 'function'
+            ? e.target.closest('[data-cs3-action]')
+            : null;
+        if (!el) return;
+        const action = el.getAttribute('data-cs3-action');
+        const value = el.getAttribute('data-cs3-value') || '';
+        const closeMode = el.getAttribute('data-cs3-close');
+        if (action) {
+            // Capture phase runs before panel/context-menu stopPropagation() listeners.
+            e.stopPropagation();
+            send(action, value);
+            if (closeMode === 'panels') closeAllPanels();
+            else if (closeMode === 'ctx') closeContextMenu();
+        }
+    }, true);
+
     const normalizeAudioName = (name) => {
         if (!name) return '';
         return String(name)
@@ -1330,8 +1363,9 @@
     // Auto-hide Controls & Subtitle Clearance Engine
     window.userBaseSubPos = 100;
     window.currentAppliedSubPos = 100;
+    let _cachedBottomBarHeight = 0;
 
-    const updateSubtitleOffset = (controlsVisible) => {
+    const updateSubtitleOffset = (controlsVisible, forceMeasure = false) => {
         const isAudio = (typeof isAudioStationActive !== 'undefined' && !!isAudioStationActive) ||
                         (typeof isAudioActive !== 'undefined' && !!isAudioActive) ||
                         (typeof isAudioMode !== 'undefined' && !!isAudioMode) ||
@@ -1343,8 +1377,11 @@
         const basePos = (typeof window.userBaseSubPos === 'number' && !isNaN(window.userBaseSubPos)) ? window.userBaseSubPos : 100;
         let targetSubPos = basePos;
         if (controlsVisible) {
-            const bBar = document.getElementById('bottomBar');
-            const barHeight = (bBar && bBar.offsetHeight > 0) ? bBar.offsetHeight : 124;
+            if (forceMeasure || _cachedBottomBarHeight <= 0) {
+                const bBar = document.getElementById('bottomBar');
+                if (bBar && bBar.offsetHeight > 0) _cachedBottomBarHeight = bBar.offsetHeight;
+            }
+            const barHeight = _cachedBottomBarHeight > 0 ? _cachedBottomBarHeight : 124;
             const winH = (window.innerHeight > 0) ? window.innerHeight : 1080;
             // Calculate proportional percentage lift needed to clear the bottom controls dock plus 12px breathing margin
             const requiredLiftPx = barHeight + 12;
@@ -1357,6 +1394,7 @@
         }
     };
     window.updateSubtitleOffset = updateSubtitleOffset;
+    window.addEventListener('resize', () => { _cachedBottomBarHeight = 0; }, { passive: true });
 
     let hideTimer;
     let lastMouseX = -1;
@@ -1426,11 +1464,12 @@
         const hoverTarget = (e && e.target) ? e.target : undefined;
         const pOverlay = document.getElementById('linkProbingOverlay');
         const isProbing = pOverlay && pOverlay.classList.contains('active');
+        const wasHidden = document.body.classList.contains('hidden-controls') || overlay.classList.contains('hidden-controls');
         if (isProbing && !userDismissedProbing && !globalIsPlaying && currentPosMs <= 50) {
             clearTimeout(hideTimer);
             document.body.classList.remove('hidden-controls');
             syncCursorState(hoverTarget);
-            updateSubtitleOffset(true);
+            if (wasHidden) updateSubtitleOffset(true);
             return;
         }
         if (overlay.style.opacity === '0' && videoEndedOverlay.style.display !== 'flex') {
@@ -1440,7 +1479,7 @@
         overlay.classList.remove('hide-main-ui');
         document.body.classList.remove('hidden-controls');
         syncCursorState(hoverTarget);
-        updateSubtitleOffset(true);
+        if (wasHidden) updateSubtitleOffset(true);
         const sBtn = document.getElementById('skipBtn');
         if (sBtn) {
             sBtn.classList.remove('idle-faded');
@@ -1977,6 +2016,171 @@
         updateSyncedLyrics(currentPosMs);
     }
 
+    const updateClockDisplay = () => {
+        const endTimeContainer = document.getElementById('endTimeContainer');
+        const clockSegment = document.getElementById('clockSegment');
+        const clockValue = document.getElementById('clockValue');
+        const timeDivider1 = document.getElementById('timeDivider1') || document.getElementById('timeDivider');
+        const endTimeSegment = document.getElementById('endTimeSegment');
+        const endTimeValue = document.getElementById('endTimeValue');
+        const timeDivider2 = document.getElementById('timeDivider2');
+        const serverQualitySegment = document.getElementById('serverQualitySegment');
+        const serverQualityValue = document.getElementById('serverQualityValue');
+
+        const showEndTime = document.getElementById('btnToggleEndTime')?.classList.contains('active') ?? false;
+        const showClock = document.getElementById('btnToggleClock')?.classList.contains('active') ?? false;
+        const showServerQuality = document.getElementById('btnToggleServerQuality')?.classList.contains('active') ?? false;
+
+        if (!endTimeContainer) return;
+
+        const setDisplay = (element, display) => {
+            if (element && element.style.display !== display) element.style.display = display;
+        };
+
+        let hasClock = false;
+        let hasEnd = false;
+
+        if (showClock && clockSegment && clockValue) {
+            const clockStr = new Date().toLocaleTimeString([], {hour: 'numeric', minute:'2-digit', hour12: true});
+            if (clockValue.textContent !== clockStr) clockValue.textContent = clockStr;
+            setDisplay(clockSegment, 'inline-flex');
+            hasClock = true;
+        } else if (clockSegment) {
+            setDisplay(clockSegment, 'none');
+        }
+
+        if (showEndTime && durationMs > 0 && currentPosMs < durationMs && endTimeSegment && endTimeValue) {
+            let currentSpeed = window.currentSpeed || 1.0;
+
+            const holdSpeedHud = document.getElementById('holdSpeedHud');
+            if (holdSpeedHud && holdSpeedHud.classList.contains('show')) {
+                const hudText = document.getElementById('holdSpeedHudText')?.textContent || "";
+                if (hudText.includes('0.5x')) currentSpeed = 0.5;
+                else if (hudText.includes('2x')) currentSpeed = 2.0;
+            }
+
+            const msLeft = (durationMs - currentPosMs) / currentSpeed;
+            const endStr = new Date(Date.now() + msLeft).toLocaleTimeString([], {hour: 'numeric', minute:'2-digit', hour12: true});
+            if (endTimeValue.textContent !== endStr) endTimeValue.textContent = endStr;
+            setDisplay(endTimeSegment, 'inline-flex');
+            hasEnd = true;
+        } else if (endTimeSegment) {
+            setDisplay(endTimeSegment, 'none');
+        }
+
+        if (showServerQuality && serverQualitySegment && serverQualityValue) {
+            const meta = window.lastMeta;
+            const links = (meta && meta.links) || [];
+            const currIdx = typeof currentLinkIndex === 'number' && currentLinkIndex >= 0 ? currentLinkIndex : 0;
+            const activeLink = links[currIdx] || links.find(l => l.isActive);
+
+            const siteName = (activeLink && activeLink.source) ? activeLink.source.trim() : '';
+            const rawName = activeLink ? (activeLink.name || '') : '';
+
+            let cleanSource = siteName;
+            if (!cleanSource && rawName) {
+                let firstLine = rawName.split(/\r?\n/)[0].trim();
+                firstLine = firstLine.replace(/[\p{Extended_Pictographic}\u{1F300}-\u{1F9FF}\u{2600}-\u{26FF}\u{2700}-\u{27BF}]/gu, '').trim();
+                const bracketMatch = firstLine.match(/\[([^\]]+)\]/);
+                if (bracketMatch) {
+                    const candidate = bracketMatch[1].trim();
+                    if (!/\b(2160p|4k|1440p|1080p|720p|480p|360p|hdr|dv|remux|bluray|web-?dl|web-?rip)\b/i.test(candidate)) {
+                        cleanSource = candidate;
+                    }
+                }
+                if (!cleanSource) {
+                    let s = firstLine.replace(/\.[a-z0-9]{2,4}$/i, '');
+                    s = s.replace(/\b(2160p|4k|uhd|1440p|1080p|fhd|720p|hd|480p|360p|sd)\b/gi, '');
+                    s = s.replace(/\b(remux|bluray|blu-ray|bdrip|brrip|web-?dl|web-?rip|camrip|cam|telesync|hdts|hdrip|dvdrip)\b/gi, '');
+                    s = s.replace(/\b(hdr10\+|hdr10|hdr|dolby[\s._-]?vision|dv|dovi)\b/gi, '');
+                    s = s.replace(/\b(x265|h265|hevc|x264|h264|avc|av1|prores|10bit|10-bit)\b/gi, '');
+                    s = s.replace(/\b(atmos|truehd|dts-?hd|dts:x|dts|ddp5\.1|dd\+5\.1|dd5\.1|eac3|ac3|flac|aac|opus)\b/gi, '');
+                    s = s.replace(/[._]/g, ' ');
+                    s = s.replace(/\[\s*\]|\(\s*\)/g, '').replace(/[\s\-_•/·:]+$/g, '').replace(/^[\s\-_•/·:]+/g, '').replace(/\s{2,}/g, ' ').trim();
+                    if (s.length > 0 && s.length <= 24) cleanSource = s;
+                }
+            }
+            if (!cleanSource && activeLink) {
+                cleanSource = `Source ${currIdx + 1}`;
+            }
+
+            let qualityStr = '';
+            const declaredQuality = (activeLink && typeof activeLink.quality === 'number' && activeLink.quality > 0 && activeLink.quality !== 400)
+                ? activeLink.quality
+                : 0;
+
+            if (declaredQuality > 0) {
+                qualityStr = declaredQuality >= 2160 ? '4K' : `${declaredQuality}p`;
+            } else if (rawName) {
+                const qMatch = rawName.match(/\b(2160p|4k|1440p|1080p|720p|480p|360p)\b/i);
+                if (qMatch) {
+                    qualityStr = qMatch[1].toLowerCase() === '4k' ? '4K' : qMatch[1].toLowerCase();
+                }
+            }
+
+            if (!qualityStr && meta && meta.resolution) {
+                qualityStr = formatStandardQualityLabel(meta.resolution, '');
+            }
+
+            if ((!qualityStr || qualityStr === 'Auto') && lastKnownQualityLabel && lastKnownQualityLabel !== 'Auto') {
+                qualityStr = lastKnownQualityLabel;
+            }
+
+            if (!qualityStr) qualityStr = 'Auto';
+
+            const rawEffectiveSize = (activeLink && activeLink.size) || (activeLink && activeLink.isActive && window.currentFileSize) || window.currentFileSize || '';
+            const sizeVal = parseFloat(String(rawEffectiveSize || '').replace(/[^\d.]/g, ''));
+            const effectiveSize = (!isNaN(sizeVal) && sizeVal > 0) ? String(rawEffectiveSize).trim() : '';
+
+            let hdrTag = '';
+            if (rawName) {
+                if (/\b(dv|dolby[\s._-]?vision)\b/i.test(rawName)) {
+                    hdrTag = 'DV';
+                } else if (/\b(hdr10\+|hdr10plus)\b/i.test(rawName)) {
+                    hdrTag = 'HDR10+';
+                } else if (/\b(hdr10|hdr)\b/i.test(rawName)) {
+                    hdrTag = 'HDR';
+                }
+            }
+
+            let chipsHtml = '';
+            if (cleanSource) {
+                chipsHtml += `<span>${escapeHtml(cleanSource)}</span>`;
+            }
+            if (qualityStr && qualityStr !== 'Auto') {
+                chipsHtml += `<span class="quality-badge-chip">${escapeHtml(qualityStr)}</span>`;
+            }
+            if (hdrTag) {
+                chipsHtml += `<span class="quality-badge-chip quality-badge-gold">${escapeHtml(hdrTag)}</span>`;
+            }
+            if (effectiveSize) {
+                chipsHtml += `<span style="opacity: 0.65;">• ${escapeHtml(effectiveSize)}</span>`;
+            }
+            if (!chipsHtml) {
+                chipsHtml = `<span>Auto</span>`;
+            }
+
+            if (serverQualityValue.innerHTML !== chipsHtml) serverQualityValue.innerHTML = chipsHtml;
+            setDisplay(serverQualitySegment, 'inline-flex');
+        } else if (serverQualitySegment) {
+            setDisplay(serverQualitySegment, 'none');
+        }
+
+        if (timeDivider1) {
+            setDisplay(timeDivider1, (hasClock && hasEnd) ? 'block' : 'none');
+        }
+        if (timeDivider2) {
+            setDisplay(timeDivider2, 'none');
+        }
+
+        if (hasClock || hasEnd) {
+            setDisplay(endTimeContainer, 'inline-flex');
+        } else {
+            setDisplay(endTimeContainer, 'none');
+        }
+    };
+    window.updateClockDisplay = updateClockDisplay;
+
     const handleStateUpdate = (s) => {
         playbackPositionPending = s.isSeeking === true || s.eofReached === true;
         const hasConfirmedPosition = !playbackPositionPending && typeof s.positionMs === 'number';
@@ -2082,19 +2286,19 @@
         }
         if (window.isLiveStream) {
             const liveFormatted = currentPosMs > 0 ? `${fmt(currentPosMs)}` : 'LIVE';
-            if (timeElapsed && timeElapsed.innerText !== liveFormatted) { timeElapsed.innerText = liveFormatted; }
-            if (timeDuration && timeDuration.innerText !== 'LIVE') { timeDuration.innerText = 'LIVE'; }
-            if (timeDisplay && timeDisplay.innerText !== liveFormatted) {
-                timeDisplay.innerText = liveFormatted;
+            if (timeElapsed && timeElapsed.textContent !== liveFormatted) { timeElapsed.textContent = liveFormatted; }
+            if (timeDuration && timeDuration.textContent !== 'LIVE') { timeDuration.textContent = 'LIVE'; }
+            if (timeDisplay && timeDisplay.textContent !== liveFormatted) {
+                timeDisplay.textContent = liveFormatted;
             }
         } else {
-            const timeFormatted = `${fmt(currentPosMs)} / ${fmt(durationMs)}`;
             const curT = fmt(currentPosMs);
             const totT = fmt(durationMs);
-            if (timeElapsed && timeElapsed.innerText !== curT) { timeElapsed.innerText = curT; }
-            if (timeDuration && timeDuration.innerText !== totT) { timeDuration.innerText = totT; }
-            if (timeDisplay && timeDisplay.innerText !== timeFormatted) {
-                timeDisplay.innerText = timeFormatted;
+            const timeFormatted = `${curT} / ${totT}`;
+            if (timeElapsed && timeElapsed.textContent !== curT) { timeElapsed.textContent = curT; }
+            if (timeDuration && timeDuration.textContent !== totT) { timeDuration.textContent = totT; }
+            if (timeDisplay && timeDisplay.textContent !== timeFormatted) {
+                timeDisplay.textContent = timeFormatted;
             }
         }
         const pipTime = document.getElementById('pipTimeDisplay');
@@ -2148,7 +2352,7 @@
                             else if (typeName === 'PREVIEW') label = 'Skip Preview';
                             else label = 'Skip Intro';
                         }
-                        if (skipBtnLabel.innerText !== label) skipBtnLabel.innerText = label;
+                        if (skipBtnLabel.textContent !== label) skipBtnLabel.textContent = label;
                     }
                     if (skipBtn.style.display !== 'inline-flex') {
                         skipBtn.style.display = 'inline-flex';
@@ -2199,180 +2403,8 @@
         
         if (!window._clockTimerAdded) {
             window._clockTimerAdded = true;
-            setInterval(() => { if (typeof updateClockDisplay === 'function') updateClockDisplay(); }, 1000);
+            setInterval(() => { if (typeof window.updateClockDisplay === 'function') window.updateClockDisplay(); }, 1000);
         }
-
-        const updateClockDisplay = () => {
-            const endTimeContainer = document.getElementById('endTimeContainer');
-            const clockSegment = document.getElementById('clockSegment');
-            const clockValue = document.getElementById('clockValue');
-            const timeDivider1 = document.getElementById('timeDivider1') || document.getElementById('timeDivider');
-            const endTimeSegment = document.getElementById('endTimeSegment');
-            const endTimeValue = document.getElementById('endTimeValue');
-            const timeDivider2 = document.getElementById('timeDivider2');
-            const serverQualitySegment = document.getElementById('serverQualitySegment');
-            const serverQualityValue = document.getElementById('serverQualityValue');
-
-            const showEndTime = document.getElementById('btnToggleEndTime')?.classList.contains('active') ?? false;
-            const showClock = document.getElementById('btnToggleClock')?.classList.contains('active') ?? false;
-            const showServerQuality = document.getElementById('btnToggleServerQuality')?.classList.contains('active') ?? false;
-            
-            if (!endTimeContainer) return;
-
-            const setDisplay = (element, display) => {
-                if (element && element.style.display !== display) element.style.display = display;
-            };
-
-            let hasClock = false;
-            let hasEnd = false;
-            let hasServer = false;
-            
-            if (showClock && clockSegment && clockValue) {
-                let clockStr = new Date().toLocaleTimeString([], {hour: 'numeric', minute:'2-digit', hour12: true});
-                if (clockValue.innerText !== clockStr) clockValue.innerText = clockStr;
-                setDisplay(clockSegment, 'inline-flex');
-                hasClock = true;
-            } else if (clockSegment) {
-                setDisplay(clockSegment, 'none');
-            }
-            
-            if (showEndTime && durationMs > 0 && currentPosMs < durationMs && endTimeSegment && endTimeValue) {
-                let currentSpeed = window.currentSpeed || 1.0;
-                
-                const holdSpeedHud = document.getElementById('holdSpeedHud');
-                if (holdSpeedHud && holdSpeedHud.classList.contains('show')) {
-                    const hudText = document.getElementById('holdSpeedHudText')?.innerText || "";
-                    if (hudText.includes('0.5x')) currentSpeed = 0.5;
-                    else if (hudText.includes('2x')) currentSpeed = 2.0;
-                }
-                
-                let msLeft = (durationMs - currentPosMs) / currentSpeed;
-                let endStr = new Date(Date.now() + msLeft).toLocaleTimeString([], {hour: 'numeric', minute:'2-digit', hour12: true});
-                if (endTimeValue.innerText !== endStr) endTimeValue.innerText = endStr;
-                setDisplay(endTimeSegment, 'inline-flex');
-                hasEnd = true;
-            } else if (endTimeSegment) {
-                setDisplay(endTimeSegment, 'none');
-            }
-
-            if (showServerQuality && serverQualitySegment && serverQualityValue) {
-                const meta = window.lastMeta;
-                const links = (meta && meta.links) || [];
-                const currIdx = typeof currentLinkIndex === 'number' && currentLinkIndex >= 0 ? currentLinkIndex : 0;
-                const activeLink = links[currIdx] || links.find(l => l.isActive);
-
-                const siteName = (activeLink && activeLink.source) ? activeLink.source.trim() : '';
-                const rawName = activeLink ? (activeLink.name || '') : '';
-
-                // Extract clean source provider name
-                let cleanSource = siteName;
-                if (!cleanSource && rawName) {
-                    let firstLine = rawName.split(/\r?\n/)[0].trim();
-                    firstLine = firstLine.replace(/[\p{Extended_Pictographic}\u{1F300}-\u{1F9FF}\u{2600}-\u{26FF}\u{2700}-\u{27BF}]/gu, '').trim();
-                    const bracketMatch = firstLine.match(/\[([^\]]+)\]/);
-                    if (bracketMatch) {
-                        const candidate = bracketMatch[1].trim();
-                        if (!/\b(2160p|4k|1440p|1080p|720p|480p|360p|hdr|dv|remux|bluray|web-?dl|web-?rip)\b/i.test(candidate)) {
-                            cleanSource = candidate;
-                        }
-                    }
-                    if (!cleanSource) {
-                        let s = firstLine.replace(/\.[a-z0-9]{2,4}$/i, '');
-                        s = s.replace(/\b(2160p|4k|uhd|1440p|1080p|fhd|720p|hd|480p|360p|sd)\b/gi, '');
-                        s = s.replace(/\b(remux|bluray|blu-ray|bdrip|brrip|web-?dl|web-?rip|camrip|cam|telesync|hdts|hdrip|dvdrip)\b/gi, '');
-                        s = s.replace(/\b(hdr10\+|hdr10|hdr|dolby[\s._-]?vision|dv|dovi)\b/gi, '');
-                        s = s.replace(/\b(x265|h265|hevc|x264|h264|avc|av1|prores|10bit|10-bit)\b/gi, '');
-                        s = s.replace(/\b(atmos|truehd|dts-?hd|dts:x|dts|ddp5\.1|dd\+5\.1|dd5\.1|eac3|ac3|flac|aac|opus)\b/gi, '');
-                        s = s.replace(/[._]/g, ' ');
-                        s = s.replace(/\[\s*\]|\(\s*\)/g, '').replace(/[\s\-_•/·:]+$/g, '').replace(/^[\s\-_•/·:]+/g, '').replace(/\s{2,}/g, ' ').trim();
-                        if (s.length > 0 && s.length <= 24) cleanSource = s;
-                    }
-                }
-                if (!cleanSource && activeLink) {
-                    cleanSource = `Source ${currIdx + 1}`;
-                }
-
-                // Standard quality resolution
-                let qualityStr = '';
-                const declaredQuality = (activeLink && typeof activeLink.quality === 'number' && activeLink.quality > 0 && activeLink.quality !== 400)
-                    ? activeLink.quality
-                    : 0;
-
-                if (declaredQuality > 0) {
-                    qualityStr = declaredQuality >= 2160 ? '4K' : `${declaredQuality}p`;
-                } else if (rawName) {
-                    const qMatch = rawName.match(/\b(2160p|4k|1440p|1080p|720p|480p|360p)\b/i);
-                    if (qMatch) {
-                        qualityStr = qMatch[1].toLowerCase() === '4k' ? '4K' : qMatch[1].toLowerCase();
-                    }
-                }
-
-                if (!qualityStr && meta && meta.resolution) {
-                    qualityStr = formatStandardQualityLabel(meta.resolution, '');
-                }
-
-                if ((!qualityStr || qualityStr === 'Auto') && lastKnownQualityLabel && lastKnownQualityLabel !== 'Auto') {
-                    qualityStr = lastKnownQualityLabel;
-                }
-
-                if (!qualityStr) qualityStr = 'Auto';
-
-                const rawEffectiveSize = (activeLink && activeLink.size) || (activeLink && activeLink.isActive && window.currentFileSize) || window.currentFileSize || '';
-                const sizeVal = parseFloat(String(rawEffectiveSize || '').replace(/[^\d.]/g, ''));
-                const effectiveSize = (!isNaN(sizeVal) && sizeVal > 0) ? String(rawEffectiveSize).trim() : '';
-
-                // Extract HDR / DV tags for luminous gold chips
-                let hdrTag = '';
-                if (rawName) {
-                    if (/\b(dv|dolby[\s._-]?vision)\b/i.test(rawName)) {
-                        hdrTag = 'DV';
-                    } else if (/\b(hdr10\+|hdr10plus)\b/i.test(rawName)) {
-                        hdrTag = 'HDR10+';
-                    } else if (/\b(hdr10|hdr)\b/i.test(rawName)) {
-                        hdrTag = 'HDR';
-                    }
-                }
-
-                let chipsHtml = '';
-                if (cleanSource) {
-                    const escSource = cleanSource.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
-                    chipsHtml += `<span>${escSource}</span>`;
-                }
-                if (qualityStr && qualityStr !== 'Auto') {
-                    chipsHtml += `<span class="quality-badge-chip">${qualityStr}</span>`;
-                }
-                if (hdrTag) {
-                    chipsHtml += `<span class="quality-badge-chip quality-badge-gold">${hdrTag}</span>`;
-                }
-                if (effectiveSize) {
-                    chipsHtml += `<span style="opacity: 0.65;">• ${effectiveSize}</span>`;
-                }
-                if (!chipsHtml) {
-                    chipsHtml = `<span>Auto</span>`;
-                }
-
-                if (serverQualityValue.innerHTML !== chipsHtml) serverQualityValue.innerHTML = chipsHtml;
-                setDisplay(serverQualitySegment, 'inline-flex');
-                hasServer = true;
-            } else if (serverQualitySegment) {
-                setDisplay(serverQualitySegment, 'none');
-            }
-
-            if (timeDivider1) {
-                setDisplay(timeDivider1, (hasClock && hasEnd) ? 'block' : 'none');
-            }
-            if (timeDivider2) {
-                setDisplay(timeDivider2, 'none');
-            }
-            
-            if (hasClock || hasEnd) {
-                setDisplay(endTimeContainer, 'inline-flex');
-            } else {
-                setDisplay(endTimeContainer, 'none');
-            }
-        };
-
-        window.updateClockDisplay = updateClockDisplay;
         
         const wasPlaying = globalIsPlaying;
         if (s.isPlaying !== undefined) {
@@ -3096,10 +3128,10 @@
                 const num = ep.episode || (i + 1 + (currentSelectedChunk * chunkSize));
                 const padNum = String(num).padStart(2, '0');
                 const epIdEncoded = encodeURIComponent(ep.id || '');
-                const epTitleEscaped = (ep.title || ('Episode ' + num)).replace(/</g, "&lt;").replace(/>/g, "&gt;");
-
-                const thumbImg = ep.posterUrl
-                    ? `<img src="${ep.posterUrl}" class="ep-row-thumb" alt="${epTitleEscaped}" loading="lazy" decoding="async" onerror="this.style.display='none'">`
+                const epTitleEscaped = escapeHtml(ep.title || ('Episode ' + num));
+                const safePosterUrl = safeImageUrl(ep.posterUrl);
+                const thumbImg = safePosterUrl
+                    ? `<img src="${safePosterUrl}" class="ep-row-thumb" alt="${epTitleEscaped}" loading="lazy" decoding="async" onerror="this.style.display='none'">`
                     : '';
 
                 let progressPercent = 0;
@@ -3826,19 +3858,21 @@
                 const info = getCastCardInfo(actor, isVaMode, isAnimationTitle);
 
                 const safeMainName = escapeHtml(info.mainName);
-                const initial = (info.mainName || '?')[0].toUpperCase();
+                const initial = escapeHtml((info.mainName || '?')[0].toUpperCase());
+                const safeMainImg = safeImageUrl(info.mainImg);
+                const safeSecImg = safeImageUrl(info.secImg);
 
                 let avatarHtml = '';
-                if (info.mainImg && info.mainImg.trim().length > 0) {
-                    avatarHtml = `<img class="pause-cast-avatar" src="${info.mainImg}" alt="${safeMainName}" onerror="this.outerHTML='<div class=\\\'pause-cast-avatar-fallback\\\'>${initial}</div>'" />`;
+                if (safeMainImg) {
+                    avatarHtml = `<img class="pause-cast-avatar" src="${safeMainImg}" alt="${safeMainName}" />`;
                 } else {
                     avatarHtml = `<div class="pause-cast-avatar-fallback">${initial}</div>`;
                 }
 
                 let badgeHtml = '';
                 const badgeTitle = isVaMode ? 'Click to show Character' : 'Click to show Voice Cast';
-                if (info.secImg && info.secImg.trim().length > 0) {
-                    badgeHtml = `<img class="pause-cast-va-badge" src="${info.secImg}" alt="${escapeHtml(info.secName || '')}" title="${badgeTitle}" onclick="window.togglePauseCastMode(event)" />`;
+                if (safeSecImg) {
+                    badgeHtml = `<img class="pause-cast-va-badge" src="${safeSecImg}" alt="${escapeHtml(info.secName || '')}" title="${badgeTitle}" onclick="window.togglePauseCastMode(event)" />`;
                 } else if (info.secName && info.secName.trim().length > 0) {
                     const icon = isVaMode ? '🎭' : '🎙';
                     badgeHtml = `<div class="pause-cast-va-badge-icon" title="${badgeTitle}" onclick="window.togglePauseCastMode(event)">${icon}</div>`;
@@ -3856,6 +3890,17 @@
                         ${roleHtml}
                     </div>
                 `;
+                if (safeMainImg) {
+                    const imgEl = card.querySelector('.pause-cast-avatar');
+                    if (imgEl) {
+                        imgEl.addEventListener('error', () => {
+                            const fallback = document.createElement('div');
+                            fallback.className = 'pause-cast-avatar-fallback';
+                            fallback.textContent = (info.mainName || '?')[0].toUpperCase();
+                            imgEl.replaceWith(fallback);
+                        }, { once: true });
+                    }
+                }
 
                 card.addEventListener('mouseenter', () => {
                     showActorInShowcase(actor);
@@ -4259,9 +4304,9 @@
                 if (normalized) renderedAudioNames.add(normalized);
 
                 audioHtml += `
-                    <div class="track-item ${t.isSelected ? 'active' : ''}" onclick="send('setAudioTrack','${t.id}');closeAllPanels();">
+                    <div class="track-item ${t.isSelected ? 'active' : ''}" data-cs3-action="setAudioTrack" data-cs3-value="${escapeHtml(t.id)}" data-cs3-close="panels">
                         <span class="track-check">${t.isSelected ? SVGS.check : ''}</span>
-                        <span class="track-name">${displayName}</span>
+                        <span class="track-name">${escapeHtml(displayName)}</span>
                     </div>`;
             }
         }
@@ -4276,9 +4321,9 @@
 
                 if (!isAlreadyAttached && !isNameRendered) {
                     audioHtml += `
-                        <div class="track-item" onclick="send('loadLazyAudioTrack','${t.url}');closeAllPanels();">
+                        <div class="track-item" data-cs3-action="loadLazyAudioTrack" data-cs3-value="${escapeHtml(t.url)}" data-cs3-close="panels">
                             <span class="track-check"></span>
-                            <span class="track-name">${displayName}</span>
+                            <span class="track-name">${escapeHtml(displayName)}</span>
                         </div>`;
                 }
             }
@@ -4308,9 +4353,9 @@
                     : (index === 0);
                     
                 videoHtml += `
-                    <div class="track-item ${isActive ? 'active' : ''}" onclick="send('loadLazyVideoTrack','${t.url}');closeAllPanels();">
+                    <div class="track-item ${isActive ? 'active' : ''}" data-cs3-action="loadLazyVideoTrack" data-cs3-value="${escapeHtml(t.url)}" data-cs3-close="panels">
                         <span class="track-check">${isActive ? SVGS.check : ''}</span>
-                        <span class="track-name">${displayName} ${resBadge}</span>
+                        <span class="track-name">${escapeHtml(displayName)} ${resBadge}</span>
                     </div>`;
             });
         }
@@ -4323,9 +4368,9 @@
                     const hd = isTrackHD(displayName, meta);
                     const resBadge = `<span class="srv-badge ${hd ? 'hd' : 'sd'}">${hd ? 'HD' : 'SD'}</span>`;
                     videoHtml += `
-                        <div class="track-item ${t.isSelected ? 'active' : ''}" onclick="send('setVideoTrack','${t.id}');closeAllPanels();">
+                        <div class="track-item ${t.isSelected ? 'active' : ''}" data-cs3-action="setVideoTrack" data-cs3-value="${escapeHtml(t.id)}" data-cs3-close="panels">
                             <span class="track-check">${t.isSelected ? SVGS.check : ''}</span>
-                            <span class="track-name">${displayName} ${resBadge}</span>
+                            <span class="track-name">${escapeHtml(displayName)} ${resBadge}</span>
                         </div>`;
                 }
             }
@@ -4335,9 +4380,9 @@
             const hd = isTrackHD(displayName, meta);
             const resBadge = `<span class="srv-badge ${hd ? 'hd' : 'sd'}">${hd ? 'HD' : 'SD'}</span>`;
             videoHtml += `
-                <div class="track-item active" onclick="send('setVideoTrack','${t.id}');closeAllPanels();">
+                <div class="track-item active" data-cs3-action="setVideoTrack" data-cs3-value="${escapeHtml(t.id)}" data-cs3-close="panels">
                     <span class="track-check">${SVGS.check}</span>
-                    <span class="track-name">${displayName} ${resBadge}</span>
+                    <span class="track-name">${escapeHtml(displayName)} ${resBadge}</span>
                 </div>`;
         }
         const videoListElem = document.getElementById('videoList');
@@ -4395,7 +4440,7 @@
             subHtml += meta.subTracks.map(t => {
                 const displayName = t.name || ('Track ' + t.id);
                 return `
-                    <div class="sub-item ${t.isSelected ? 'active' : ''}" onclick="send('setSubtitleTrack','${t.id}');closeAllPanels();">
+                    <div class="sub-item ${t.isSelected ? 'active' : ''}" data-cs3-action="setSubtitleTrack" data-cs3-value="${escapeHtml(t.id)}" data-cs3-close="panels">
                         <span class="check-icon">${t.isSelected ? SVGS.check : ''}</span>
                         ${formatSubItemContent(displayName)}
                     </div>`;
@@ -4405,7 +4450,7 @@
             // Deduplicate against the already rendered native tracks to prevent lazy duplicates
             const lazyUnique = meta.lazySubTracks.filter(t => !subHtml.includes(t.name));
             subHtml += lazyUnique.map(t => `
-                <div class="sub-item" onclick="send('loadLazySubtitleTrack','${t.url}');closeAllPanels();">
+                <div class="sub-item" data-cs3-action="loadLazySubtitleTrack" data-cs3-value="${escapeHtml(t.url)}" data-cs3-close="panels">
                     <span class="check-icon"></span>
                     ${formatSubItemContent(t.name)}
                 </div>`).join('');
@@ -4428,9 +4473,12 @@
             let optionsHtml = '';
             meta.availableSubtitleFonts.forEach(font => {
                 const label = font === 'Inter' ? 'Inter (Default)' : font;
-                optionsHtml += `<option value="${font}" style="background:#222;">${label}</option>`;
+                optionsHtml += `<option value="${escapeHtml(font)}" style="background:#222;">${escapeHtml(label)}</option>`;
             });
-            subFontInput.innerHTML = optionsHtml;
+            if (subFontInput._lastOptionsHtml !== optionsHtml) {
+                subFontInput.innerHTML = optionsHtml;
+                subFontInput._lastOptionsHtml = optionsHtml;
+            }
             subFontInput.value = meta.activeSubtitleFont || 'Inter';
         }
 
@@ -4626,13 +4674,17 @@
         </div>`;
         if (meta.shaders && meta.shaders.length > 0) {
             shaderHtml += meta.shaders.map(s => `
-                <div class="sub-item ${s === meta.activeShader ? 'active' : ''}" onclick="send('selectShader','${s}');closeAllPanels();">
-                    <span class="sub-name">${s.replace('.glsl', '')}</span>
+                <div class="sub-item ${s === meta.activeShader ? 'active' : ''}" data-cs3-action="selectShader" data-cs3-value="${escapeHtml(s)}" data-cs3-close="panels">
+                    <span class="sub-name">${escapeHtml(String(s).replace('.glsl', ''))}</span>
                     <span class="check-icon">${SVGS.check}</span>
                 </div>
             `).join('');
         }
-        document.getElementById('shaderList').innerHTML = shaderHtml;
+        const shaderListEl = document.getElementById('shaderList');
+        if (shaderListEl && shaderListEl._lastShaderHtml !== shaderHtml) {
+            shaderListEl.innerHTML = shaderHtml;
+            shaderListEl._lastShaderHtml = shaderHtml;
+        }
 
         // ── Chapters Handling ─────────────────────────────────────────
         _cachedChapters = meta.chapters || [];
@@ -5010,8 +5062,17 @@
     // Seekbar Hover Tooltip & Hover Highlight
     if (seekWrap && seekTooltip) {
         const seekHover = document.getElementById('seekHover');
-        seekWrap.addEventListener('mousemove', e => {
-            if (durationMs <= 0) return;
+        let _seekHoverRaf = 0;
+        let _pendingSeekHoverEvent = null;
+        let _lastSeekTooltipHtml = '';
+        let _lastSeekThumbMode = '';
+        let _cachedSeekTipWidth = 0;
+        let _cachedSeekTipIsThumb = false;
+        const applySeekHover = () => {
+            _seekHoverRaf = 0;
+            const e = _pendingSeekHoverEvent;
+            _pendingSeekHoverEvent = null;
+            if (!e || durationMs <= 0) return;
             const rect = seekWrap.getBoundingClientRect();
             const offsetX = Math.max(0, Math.min(rect.width, e.clientX - rect.left));
             const pct = rect.width > 0 ? (offsetX / rect.width) : 0;
@@ -5037,10 +5098,15 @@
             
             // Format time display
             const timeLabel = fmt(hoverTimeMs);
-            if (seekTooltipTime) {
-                seekTooltipTime.innerHTML = `${timeLabel}${chapterText}`;
-            } else {
-                seekTooltip.innerHTML = `${timeLabel}${chapterText}`;
+            const nextTipHtml = `${timeLabel}${chapterText}`;
+            if (nextTipHtml !== _lastSeekTooltipHtml) {
+                _lastSeekTooltipHtml = nextTipHtml;
+                if (seekTooltipTime) {
+                    seekTooltipTime.innerHTML = nextTipHtml;
+                } else {
+                    seekTooltip.innerHTML = nextTipHtml;
+                }
+                _cachedSeekTipWidth = 0;
             }
 
             // Thumbnail evaluation (WebVTT sprite / Trickplay frame)
@@ -5051,31 +5117,57 @@
 
             if (seekThumbCard && seekThumbViewport && seekThumbImg && seekThumbSprite) {
                 if (tile) {
-                    seekThumbCard.style.display = 'block';
-                    seekTooltip.classList.add('has-thumb');
+                    if (_lastSeekThumbMode !== 'sprite' && _lastSeekThumbMode !== 'direct') {
+                        seekThumbCard.style.display = 'block';
+                        seekTooltip.classList.add('has-thumb');
+                        seekThumbSprite.style.display = 'none';
+                        seekThumbImg.style.display = 'block';
+                    }
                     const cardW = 160;
 
                     if (tile.w > 0 && tile.h > 0) {
                         // WebVTT Sprite Sheet
                         const scale = cardW / tile.w;
-                        seekThumbSprite.style.display = 'none';
-                        seekThumbImg.style.display = 'block';
-                        seekThumbImg.style.position = 'absolute';
+                        if (_lastSeekThumbMode !== 'sprite') {
+                            _lastSeekThumbMode = 'sprite';
+                            seekThumbImg.style.position = 'absolute';
+                            seekThumbImg.style.transformOrigin = 'top left';
+                            seekThumbImg.style.width = 'auto';
+                            seekThumbImg.style.height = 'auto';
+                            seekThumbImg.style.maxWidth = 'none';
+                            seekThumbImg.style.maxHeight = 'none';
+                            seekThumbImg.style.objectFit = 'none';
+                        }
                         seekThumbImg.style.left = `-${Math.round(tile.x * scale)}px`;
                         seekThumbImg.style.top = `-${Math.round(tile.y * scale)}px`;
                         seekThumbImg.style.transform = `scale(${scale})`;
-                        seekThumbImg.style.transformOrigin = 'top left';
-                        seekThumbImg.style.width = 'auto';
-                        seekThumbImg.style.height = 'auto';
-                        seekThumbImg.style.maxWidth = 'none';
-                        seekThumbImg.style.maxHeight = 'none';
-                        seekThumbImg.style.objectFit = 'none';
                         if (seekThumbImg.src !== tile.url) {
                             seekThumbImg.src = tile.url;
                         }
                     } else {
                         // Direct single frame image URL
+                        if (_lastSeekThumbMode !== 'direct') {
+                            _lastSeekThumbMode = 'direct';
+                            seekThumbImg.style.position = 'static';
+                            seekThumbImg.style.left = '0px';
+                            seekThumbImg.style.top = '0px';
+                            seekThumbImg.style.transform = 'none';
+                            seekThumbImg.style.width = '100%';
+                            seekThumbImg.style.height = '100%';
+                            seekThumbImg.style.objectFit = 'cover';
+                        }
+                        if (seekThumbImg.src !== tile.url) {
+                            seekThumbImg.src = tile.url;
+                        }
+                    }
+                } else if (cachedTrickplayUri) {
+                    // Headless MPV Trickplay Thumbnail frame (nearest or exact)
+                    if (_lastSeekThumbMode !== 'trickplay') {
+                        _lastSeekThumbMode = 'trickplay';
+                        seekThumbCard.style.display = 'block';
+                        seekTooltip.classList.add('has-thumb');
                         seekThumbSprite.style.display = 'none';
+                        if (seekThumbSkeleton) seekThumbSkeleton.style.display = 'none';
                         seekThumbImg.style.display = 'block';
                         seekThumbImg.style.position = 'static';
                         seekThumbImg.style.left = '0px';
@@ -5084,34 +5176,20 @@
                         seekThumbImg.style.width = '100%';
                         seekThumbImg.style.height = '100%';
                         seekThumbImg.style.objectFit = 'cover';
-                        if (seekThumbImg.src !== tile.url) {
-                            seekThumbImg.src = tile.url;
-                        }
                     }
-                } else if (cachedTrickplayUri) {
-                    // Headless MPV Trickplay Thumbnail frame (nearest or exact)
-                    seekThumbCard.style.display = 'block';
-                    seekTooltip.classList.add('has-thumb');
-                    seekThumbSprite.style.display = 'none';
-                    if (seekThumbSkeleton) seekThumbSkeleton.style.display = 'none';
-                    seekThumbImg.style.display = 'block';
-                    seekThumbImg.style.position = 'static';
-                    seekThumbImg.style.left = '0px';
-                    seekThumbImg.style.top = '0px';
-                    seekThumbImg.style.transform = 'none';
-                    seekThumbImg.style.width = '100%';
-                    seekThumbImg.style.height = '100%';
-                    seekThumbImg.style.objectFit = 'cover';
                     if (seekThumbImg.src !== cachedTrickplayUri) {
                         seekThumbImg.src = cachedTrickplayUri;
                     }
                 } else {
                     // No frame ready yet: show skeleton shimmer, keep card dimensions stable
-                    seekThumbCard.style.display = 'block';
-                    seekTooltip.classList.add('has-thumb');
-                    seekThumbSprite.style.display = 'none';
-                    seekThumbImg.style.display = 'none';
-                    if (seekThumbSkeleton) seekThumbSkeleton.style.display = 'block';
+                    if (_lastSeekThumbMode !== 'skeleton') {
+                        _lastSeekThumbMode = 'skeleton';
+                        seekThumbCard.style.display = 'block';
+                        seekTooltip.classList.add('has-thumb');
+                        seekThumbSprite.style.display = 'none';
+                        seekThumbImg.style.display = 'none';
+                        if (seekThumbSkeleton) seekThumbSkeleton.style.display = 'block';
+                    }
                 }
 
                 // If not an exact bucket match, request frame from native engine
@@ -5132,13 +5210,24 @@
             }
             
             const isThumb = seekTooltip.classList.contains('has-thumb');
-            const tipWidth = seekTooltip.offsetWidth || (isThumb ? 172 : 60);
+            if (_cachedSeekTipWidth <= 0 || isThumb !== _cachedSeekTipIsThumb) {
+                _cachedSeekTipIsThumb = isThumb;
+                _cachedSeekTipWidth = seekTooltip.offsetWidth || (isThumb ? 172 : 60);
+            }
+            const tipWidth = _cachedSeekTipWidth;
             const layoutWidth = rect.width > 0 ? rect.width : 1;
             const halfTipPct = Math.min(48, ((tipWidth / 2 + 8) / layoutWidth) * 100);
             const clampedPct = Math.max(halfTipPct, Math.min(100 - halfTipPct, pct * 100));
             seekTooltip.style.left = `${clampedPct.toFixed(2)}%`;
             seekTooltip.classList.add('visible');
-        });
+        };
+        seekWrap.addEventListener('mousemove', e => {
+            if (durationMs <= 0) return;
+            _pendingSeekHoverEvent = e;
+            if (!_seekHoverRaf) {
+                _seekHoverRaf = requestAnimationFrame(applySeekHover);
+            }
+        }, { passive: true });
         
         seekWrap.addEventListener('mouseleave', () => {
             _lastHoverTimeMs = null;
@@ -5453,8 +5542,9 @@
             const el = document.getElementById(id);
             if (!el) return;
             const cleanText = isStatStrValid(text) ? String(text) : '--';
-            el.innerText = cleanText;
-            el.className = 'stats-val' + (cls ? ' ' + cls : (cleanText === '--' ? ' muted' : ''));
+            if (el.textContent !== cleanText) el.textContent = cleanText;
+            const nextCls = 'stats-val' + (cls ? ' ' + cls : (cleanText === '--' ? ' muted' : ''));
+            if (el.className !== nextCls) el.className = nextCls;
         };
 
         const vW = st.videoWidth || 0;
@@ -5615,16 +5705,20 @@
             }
         }
     };
-    const renderStatsForNerds = () => renderDiagnostics({
-        stats: _nerdStats,
-        fileSizeLabel: window.currentFileSize,
-        playbackSpeed: window.currentSpeed,
-        bufferEndMs: window._latestStateBufferMs,
-        positionMs: currentPosMs,
-        viewportWidth: window.innerWidth,
-        viewportHeight: window.innerHeight,
-        devicePixelRatio: window.devicePixelRatio,
-    });
+    const renderStatsForNerds = () => {
+        const statsOvl = document.getElementById('statsOverlay');
+        if (!statsOvl || !statsOvl.classList.contains('show')) return;
+        renderDiagnostics({
+            stats: _nerdStats,
+            fileSizeLabel: window.currentFileSize,
+            playbackSpeed: window.currentSpeed,
+            bufferEndMs: window._latestStateBufferMs,
+            positionMs: currentPosMs,
+            viewportWidth: window.innerWidth,
+            viewportHeight: window.innerHeight,
+            devicePixelRatio: window.devicePixelRatio,
+        });
+    };
     window.renderStatsForNerds = renderStatsForNerds;
 
     window.copyStatsForNerds = () => {
@@ -6628,15 +6722,15 @@
 
             return `
             <div class="sub-result-item" onclick="downloadSubtitle(event, ${originalIndex})">
-                <div class="sub-lang-pill ${badgeClass}">${badge}</div>
+                <div class="sub-lang-pill ${escapeHtml(badgeClass)}">${escapeHtml(badge)}</div>
                 <div style="flex:1;min-width:0;">
                     <div style="display:flex;align-items:center;gap:8px;">
-                        <span style="color:#f0f0f0;font-size:14px;font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${name}</span>
-                        ${epTag ? `<span style="color:#90caf9;background:rgba(33,150,243,0.12);border:1px solid rgba(33,150,243,0.25);padding:1px 6px;border-radius:5px;font-size:11px;font-weight:700;white-space:nowrap;">${epTag}</span>` : ''}
+                        <span style="color:#f0f0f0;font-size:14px;font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${escapeHtml(name)}</span>
+                        ${epTag ? `<span style="color:#90caf9;background:rgba(33,150,243,0.12);border:1px solid rgba(33,150,243,0.25);padding:1px 6px;border-radius:5px;font-size:11px;font-weight:700;white-space:nowrap;">${escapeHtml(epTag)}</span>` : ''}
                     </div>
                     <div style="color:#777;font-size:12px;margin-top:3px;display:flex;align-items:center;gap:5px;">
                         <svg width="12" height="12" viewBox="0 0 24 24" fill="currentColor"><path d="M11.99 2C6.47 2 2 6.48 2 12s4.47 10 9.99 10C17.52 22 22 17.52 22 12S17.52 2 11.99 2zm6.93 6h-2.95c-.32-1.25-.78-2.45-1.38-3.56 1.84.63 3.37 1.91 4.33 3.56zM12 4.04c.83 1.2 1.48 2.53 1.91 3.96h-3.82c.43-1.43 1.08-2.76 1.91-3.96zM4.26 14C4.1 13.36 4 12.69 4 12s.1-1.36.26-2h3.38c-.08.66-.14 1.32-.14 2 0 .68.06 1.34.14 2H4.26zm.82 2h2.95c.32 1.25.78 2.45 1.38 3.56-1.84-.63-3.37-1.9-4.33-3.56zm2.95-8H5.08c.96-1.66 2.49-2.93 4.33-3.56C8.81 5.55 8.35 6.75 8.03 8zM12 19.96c-.83-1.2-1.48-2.53-1.91-3.96h3.82c-.43 1.43-1.08 2.76-1.91 3.96zM14.34 14H9.66c-.09-.66-.16-1.32-.16-2 0-.68.07-1.35.16-2h4.68c.09.65.16 1.32.16 2 0 .68-.07 1.34-.16 2zm.25 5.56c.6-1.11 1.06-2.31 1.38-3.56h2.95c-.96 1.65-2.49 2.93-4.33 3.56zM16.36 14c.08-.66.14-1.32.14-2 0-.68-.06-1.34-.14-2h3.38c.16.64.26 1.31.26 2s-.1 1.36-.26 2h-3.38z"/></svg>
-                        <span>${source}</span>
+                        <span>${escapeHtml(source)}</span>
                     </div>
                 </div>
                 <button class="sub-download-btn" id="subDlBtn_${originalIndex}" onclick="downloadSubtitle(event, ${originalIndex})" title="Download and Apply Subtitle">
@@ -8518,7 +8612,7 @@
                     if (norm) rendered.add(norm);
 
                     html += `
-                        <div class="ctx-sub-item ${t.isSelected ? 'active' : ''}" onclick="send('setAudioTrack','${t.id}');closeContextMenu();">
+                        <div class="ctx-sub-item ${t.isSelected ? 'active' : ''}" data-cs3-action="setAudioTrack" data-cs3-value="${escapeHtml(t.id)}" data-cs3-close="ctx">
                             <span>${escapeHtml(name)}</span>
                             <span class="ctx-sub-check">${t.isSelected ? SVGS.check : ''}</span>
                         </div>`;
@@ -8534,7 +8628,7 @@
 
                     if (!isAttached && !isRendered) {
                         html += `
-                            <div class="ctx-sub-item" onclick="send('loadLazyAudioTrack','${t.url}');closeContextMenu();">
+                            <div class="ctx-sub-item" data-cs3-action="loadLazyAudioTrack" data-cs3-value="${escapeHtml(t.url)}" data-cs3-close="ctx">
                                 <span>${escapeHtml(name)}</span>
                                 <span class="ctx-sub-check"></span>
                             </div>`;
@@ -8582,7 +8676,7 @@
                 for (const t of meta.subTracks) {
                     const name = t.name || ('Track ' + t.id);
                     html += `
-                        <div class="ctx-sub-item ${t.isSelected ? 'active' : ''}" onclick="send('setSubtitleTrack','${t.id}');closeContextMenu();">
+                        <div class="ctx-sub-item ${t.isSelected ? 'active' : ''}" data-cs3-action="setSubtitleTrack" data-cs3-value="${escapeHtml(t.id)}" data-cs3-close="ctx">
                             <span>${escapeHtml(name)}</span>
                             <span class="ctx-sub-check">${t.isSelected ? SVGS.check : ''}</span>
                         </div>`;
@@ -8595,7 +8689,7 @@
                     const name = t.name;
                     if (!renderedSubNames.has(name.toLowerCase().trim())) {
                         html += `
-                            <div class="ctx-sub-item" onclick="send('loadLazySubtitleTrack','${t.url}');closeContextMenu();">
+                            <div class="ctx-sub-item" data-cs3-action="loadLazySubtitleTrack" data-cs3-value="${escapeHtml(t.url)}" data-cs3-close="ctx">
                                 <span>${escapeHtml(name)}</span>
                                 <span class="ctx-sub-check"></span>
                             </div>`;
@@ -8638,8 +8732,8 @@
                 meta.lazyVideoTracks.forEach((t, index) => {
                     const isActive = anyMatched ? isTrackMatchingResolution(t.name, t.url, meta) : (index === 0);
                     html += `
-                        <div class="ctx-sub-item ${isActive ? 'active' : ''}" onclick="send('loadLazyVideoTrack','${t.url}');closeContextMenu();">
-                            <span>${t.name}</span>
+                        <div class="ctx-sub-item ${isActive ? 'active' : ''}" data-cs3-action="loadLazyVideoTrack" data-cs3-value="${escapeHtml(t.url)}" data-cs3-close="ctx">
+                            <span>${escapeHtml(t.name)}</span>
                             <span class="ctx-sub-check">${isActive ? SVGS.check : ''}</span>
                         </div>`;
                 });
@@ -8649,8 +8743,8 @@
                     for (const t of validVideoTracks) {
                         const name = t.name || ('Track ' + t.id);
                         html += `
-                            <div class="ctx-sub-item ${t.isSelected ? 'active' : ''}" onclick="send('setVideoTrack','${t.id}');closeContextMenu();">
-                                <span>${name}</span>
+                            <div class="ctx-sub-item ${t.isSelected ? 'active' : ''}" data-cs3-action="setVideoTrack" data-cs3-value="${escapeHtml(t.id)}" data-cs3-close="ctx">
+                                <span>${escapeHtml(name)}</span>
                                 <span class="ctx-sub-check">${t.isSelected ? SVGS.check : ''}</span>
                             </div>`;
                     }
@@ -8702,8 +8796,8 @@
                 for (const s of meta.shaders) {
                     const isAct = (s === meta.activeShader);
                     html += `
-                        <div class="ctx-sub-item ${isAct ? 'active' : ''}" onclick="send('selectShader','${s}');closeContextMenu();">
-                            <span>${s}</span><span class="ctx-sub-check">${isAct ? SVGS.check : ''}</span>
+                        <div class="ctx-sub-item ${isAct ? 'active' : ''}" data-cs3-action="selectShader" data-cs3-value="${escapeHtml(s)}" data-cs3-close="ctx">
+                            <span>${escapeHtml(s)}</span><span class="ctx-sub-check">${isAct ? SVGS.check : ''}</span>
                         </div>`;
                 }
             }
@@ -9824,7 +9918,7 @@
             // before revealing the native window, including when the first candidate is remote.
             const logoReady = !document.getElementById('linkProbingHero').classList.contains('logo-pending');
             const backdropReady = !expectBackdrop || document.getElementById('linkProbingBackdrop').classList.contains('loaded');
-            if (logoReady && (backdropReady || performance.now() >= deadline)) {
+            if ((logoReady && backdropReady) || performance.now() >= deadline) {
                 requestAnimationFrame(() => send('presentation_ready'));
             } else {
                 requestAnimationFrame(afterLayout);
@@ -9930,10 +10024,11 @@
 
     if (typeof MutationObserver === 'function' && document.body) {
         const _ignoredSyncIds = new Set([
-            'seekProgress', 'seekFill', 'seekBuffer', 'seekBar',
+            'seekProgress', 'seekFill', 'seekBuffer', 'seekBar', 'seekHover',
             'curTime', 'totTime', 'timeElapsed', 'timeDuration', 'timeDisplay', 'pipTimeDisplay',
             'pipProgressFill', 'pipBufferFill', 'pipSeekThumb',
-            'pauseElapsed', 'volFill', 'probingWaveFill'
+            'pauseElapsed', 'volFill', 'probingWaveFill', 'audioScrubProgress',
+            'p2pPreloadFill', 'p2pHudSpeed'
         ]);
         const _ovlObserver = new MutationObserver((mutations) => {
             if (!window.__cs3TrackOverlayActivity || !_uiReadyDispatched) return;
@@ -9961,7 +10056,7 @@
     }
     if (window.__cs3SnapshotOverlayMode && typeof document.addEventListener === 'function') {
         const onVisualWake = () => scheduleOverlayDirty();
-        ['transitionrun', 'transitionend', 'animationstart', 'animationend', 'scroll', 'input', 'load'].forEach((evt) => {
+        ['transitionrun', 'transitionend', 'scroll', 'input', 'load'].forEach((evt) => {
             document.addEventListener(evt, onVisualWake, { passive: true, capture: true });
         });
     }
