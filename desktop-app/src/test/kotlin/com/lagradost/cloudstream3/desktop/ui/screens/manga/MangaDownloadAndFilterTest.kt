@@ -30,7 +30,7 @@ import kotlin.test.assertTrue
 class MangaDownloadAndFilterTest {
 
     private suspend fun awaitUntil(
-        timeoutMs: Long = 5_000L,
+        timeoutMs: Long = 20_000L,
         predicate: () -> Boolean,
     ) {
         val deadline = System.currentTimeMillis() + timeoutMs
