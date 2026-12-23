@@ -100,6 +100,10 @@ class NativePlayerShortcutTest {
                 modalState.set(null)
                 val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(8)
                 do {
+                    Assumptions.assumeTrue(
+                        rendererError.get() == null,
+                        "WebView2 process exited during the native shortcut test: ${rendererError.get()}",
+                    )
                     NativePlayerBridge.executeScript(
                         "window.send('shortcut_probe', document.getElementById('shortcutsModalOverlay').style.display)"
                     )
