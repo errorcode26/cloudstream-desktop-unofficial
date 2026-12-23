@@ -126,6 +126,19 @@ class LogBufferTest {
     }
 
     @Test
+    fun testSanitizeMasksCookieHeadersInColonAndEqualsForms() {
+        val sent = LogBuffer.sanitize(
+            "ImageLoader: HTTP 403 for https://img.example.com/a.jpg, Sent-Cookie=session=secretCookie1; cf_clearance=secretCookie2",
+        )
+        assertFalse(sent.contains("secretCookie1"))
+        assertFalse(sent.contains("secretCookie2"))
+
+        val header = LogBuffer.sanitize("Cookie: session=secretCookie3; cf_clearance=secretCookie4")
+        assertFalse(header.contains("secretCookie3"))
+        assertFalse(header.contains("secretCookie4"))
+    }
+
+    @Test
     fun testAppLoggerRedactsMessagesAndExceptionsBeforeRecording() {
         val ex = RuntimeException("GET https://api.example.com?api_key=leakKey999 failed")
         AppLogger.e("TrackerTest", "Request header Authorization: Bearer leakBearer888", ex)
