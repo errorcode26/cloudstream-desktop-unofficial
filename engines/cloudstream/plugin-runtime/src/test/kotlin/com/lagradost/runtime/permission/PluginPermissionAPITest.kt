@@ -23,4 +23,31 @@ class PluginPermissionAPITest {
             if (original == null) prefs.remove("granted") else prefs.put("granted", original)
         }
     }
+
+    @Test
+    fun `legacy display name socket grant cannot authorize a host class`() {
+        val prefs = Preferences.userRoot().node("cloudstream_desktop_permissions")
+        val original = prefs.get("granted", null)
+        try {
+            prefs.put("granted", """{"review-legacy":["Network Sockets"]}""")
+            assertTrue(PluginPermissionAPI.hasPermission("review-legacy", PluginPermission.NETWORK_SOCKETS))
+            assertFalse(PluginPermissionAPI.hasPermission("review-legacy", "com.lagradost.common.logging.AppLogger"))
+            assertFalse(PluginPermissionAPI.hasPermission("review-legacy", "java.lang.Runtime"))
+        } finally {
+            if (original == null) prefs.remove("granted") else prefs.put("granted", original)
+        }
+    }
+
+    @Test
+    fun `revoke removes both stored forms of a socket grant`() {
+        val prefs = Preferences.userRoot().node("cloudstream_desktop_permissions")
+        val original = prefs.get("granted", null)
+        try {
+            prefs.put("granted", """{"review-dual-grant":["network_sockets","Network Sockets","Network Sockets"]}""")
+            PluginPermissionAPI.revokePermission("review-dual-grant", PluginPermission.NETWORK_SOCKETS)
+            assertFalse(PluginPermissionAPI.hasPermission("review-dual-grant", PluginPermission.NETWORK_SOCKETS))
+        } finally {
+            if (original == null) prefs.remove("granted") else prefs.put("granted", original)
+        }
+    }
 }

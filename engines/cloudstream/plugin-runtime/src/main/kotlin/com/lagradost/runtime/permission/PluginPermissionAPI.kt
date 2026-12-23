@@ -56,10 +56,11 @@ object PluginPermissionAPI : PluginPermissionHandler {
         }
     }
 
+    @Synchronized
     override fun revokePermission(pluginId: String, permission: PluginPermission) {
         val grantedMap = getGrantedMap()
         val pluginPermissions = grantedMap[pluginId] ?: return
-        if (pluginPermissions.remove(permission.id) || pluginPermissions.remove(permission.displayName)) {
+        if (pluginPermissions.removeAll { it == permission.id || it == permission.displayName }) {
             grantedMap[pluginId] = pluginPermissions
             saveGrantedMap(grantedMap)
             println("[Security API] Revoked permission '${permission.displayName}' from plugin $pluginId")
@@ -72,6 +73,7 @@ object PluginPermissionAPI : PluginPermissionHandler {
         return rawList.mapNotNull { PluginPermission.fromIdOrName(it) }.toSet()
     }
 
+    @Synchronized
     private fun grantPermissionInternal(pluginId: String, permString: String) {
         val grantedMap = getGrantedMap()
         val pluginPermissions = grantedMap[pluginId] ?: mutableListOf()

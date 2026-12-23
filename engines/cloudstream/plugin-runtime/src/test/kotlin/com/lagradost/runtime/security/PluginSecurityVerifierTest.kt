@@ -306,4 +306,31 @@ class PluginSecurityVerifierTest {
             }
         }
     }
+
+    @Test
+    fun `verified socket jar is rechecked after grant revocation`() {
+        val pluginId = "review-cache-revoke"
+        val permission = com.lagradost.runtime.permission.PluginPermission.NETWORK_SOCKETS
+        val permissions = com.lagradost.runtime.permission.PluginPermissionAPI
+        val jar = jarWith("ReviewSocketPlugin", buildClassWithCall(
+            "ReviewSocketPlugin", "java/net/Socket", "getInputStream", "()Ljava/io/InputStream;",
+        ))
+        try {
+            permissions.grantPermission(pluginId, permission)
+            PluginSecurityVerifier.verifyJar(jar, pluginId)
+            assertFailsWith<RequiresPermissionException> {
+                PluginSecurityVerifier.verifyJar(jar, "review-cache-ungranted")
+            }
+
+            permissions.revokePermission(pluginId, permission)
+            assertFailsWith<RequiresPermissionException> {
+                PluginSecurityVerifier.verifyJar(jar, pluginId)
+            }
+
+            permissions.grantPermission(pluginId, permission)
+            PluginSecurityVerifier.verifyJar(jar, pluginId)
+        } finally {
+            permissions.revokePermission(pluginId, permission)
+        }
+    }
 }

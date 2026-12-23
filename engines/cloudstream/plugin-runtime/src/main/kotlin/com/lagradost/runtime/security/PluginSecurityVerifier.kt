@@ -13,7 +13,12 @@ import java.util.zip.ZipFile
 
 object PluginSecurityVerifier {
 
-    private val verifiedJarSignatures = java.util.concurrent.ConcurrentHashMap<String, Long>()
+    private data class VerifiedJarSignature(
+        val lastModified: Long,
+        val hasSocketPermission: Boolean,
+    )
+
+    private val verifiedJarSignatures = java.util.concurrent.ConcurrentHashMap<String, VerifiedJarSignature>()
 
     private val DISALLOWED_REFLECTION_TARGETS = setOf(
         "java.lang.Runtime",
@@ -45,15 +50,15 @@ object PluginSecurityVerifier {
         } catch (_: Throwable) {
             jarFile.absolutePath
         }
-        val lastMod = jarFile.lastModified()
-        if (verifiedJarSignatures[cacheKey] == lastMod) {
-            return
-        }
-
         val hasSocketPermission = com.lagradost.runtime.permission.PluginPermissionAPI.hasPermission(
             pluginInternalName,
             com.lagradost.runtime.permission.PluginPermission.NETWORK_SOCKETS,
         )
+        // A previously verified JAR must be scanned again if its socket grant changes.
+        val signature = VerifiedJarSignature(jarFile.lastModified(), hasSocketPermission)
+        if (verifiedJarSignatures[cacheKey] == signature) {
+            return
+        }
 
         ZipFile(jarFile).use { zip ->
             val pluginJarClasses = mutableSetOf<String>()
@@ -204,7 +209,7 @@ object PluginSecurityVerifier {
                 }
             }
         }
-        verifiedJarSignatures[cacheKey] = lastMod
+        verifiedJarSignatures[cacheKey] = signature
     }
 }
 
