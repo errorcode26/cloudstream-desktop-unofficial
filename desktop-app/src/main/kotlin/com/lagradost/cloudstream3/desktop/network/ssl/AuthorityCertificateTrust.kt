@@ -26,6 +26,7 @@ object AuthorityCertificateTrust {
     private const val CA_ISSUERS_OID = "1.3.6.1.5.5.7.48.2"
     private const val AIA_SYNTAX_OID = "1.3.6.1.5.5.7.1.1"
     private const val CACHE_EXPIRY_MS = 600_000L // 10 minutes
+    private const val MAX_AIA_CERT_BYTES = 512 * 1024
 
     private data class CachedIssuer(val certificates: List<X509Certificate>, val timestamp: Long)
 
@@ -238,6 +239,62 @@ object AuthorityCertificateTrust {
         return urls
     }
 
+    internal fun isAllowedAiaUrl(urlStr: String): Boolean {
+        val uri = try {
+            URI(urlStr)
+        } catch (_: Exception) {
+            return false
+        }
+        if (!uri.scheme.equals("https", ignoreCase = true)) return false
+        val host = uri.host?.lowercase()?.trim()?.trimEnd('.')?.trim('[', ']') ?: return false
+        if (host.isBlank() || host == "localhost" || host == "0.0.0.0" || host == "::1" ||
+            host.endsWith(".local") || host.endsWith(".internal") || host.endsWith(".lan") ||
+            host.endsWith(".home") || host.endsWith(".arpa")
+        ) {
+            return false
+        }
+        return try {
+            val addresses = java.net.InetAddress.getAllByName(host)
+            addresses.isNotEmpty() && addresses.all { addr ->
+                !addr.isLoopbackAddress &&
+                    !addr.isSiteLocalAddress &&
+                    !addr.isLinkLocalAddress &&
+                    !addr.isAnyLocalAddress &&
+                    !isCarrierGradeNat(addr) &&
+                    !isUniqueLocalIpv6(addr)
+            }
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    private fun isCarrierGradeNat(addr: java.net.InetAddress): Boolean {
+        val bytes = addr.address
+        if (bytes.size != 4) return false
+        val b0 = bytes[0].toInt() and 0xFF
+        val b1 = bytes[1].toInt() and 0xFF
+        return b0 == 100 && b1 in 64..127
+    }
+
+    private fun isUniqueLocalIpv6(addr: java.net.InetAddress): Boolean {
+        val bytes = addr.address
+        return bytes.size == 16 && (bytes[0].toInt() and 0xFE) == 0xFC
+    }
+
+    internal fun readBoundedBytes(input: java.io.InputStream, maxBytes: Int): ByteArray? {
+        val output = java.io.ByteArrayOutputStream()
+        val buffer = ByteArray(8192)
+        var total = 0
+        while (true) {
+            val read = input.read(buffer)
+            if (read == -1) break
+            total += read
+            if (total > maxBytes) return null
+            output.write(buffer, 0, read)
+        }
+        return output.toByteArray()
+    }
+
     private fun downloadCertificates(urlStr: String): List<X509Certificate> {
         val now = System.currentTimeMillis()
         certCache[urlStr]?.let { cached ->
@@ -247,15 +304,24 @@ object AuthorityCertificateTrust {
         }
 
         return try {
+            if (!isAllowedAiaUrl(urlStr)) {
+                certCache[urlStr] = CachedIssuer(emptyList(), now)
+                return emptyList()
+            }
             val uri = URI(urlStr)
-            if (uri.scheme != "http" && uri.scheme != "https") return emptyList()
 
             val conn = uri.toURL().openConnection() as HttpURLConnection
             conn.connectTimeout = 4000
             conn.readTimeout = 4000
-            conn.instanceFollowRedirects = true
+            conn.instanceFollowRedirects = false
 
-            val bytes = conn.inputStream.use { it.readBytes() }
+            val declaredLength = conn.contentLengthLong
+            if (declaredLength > MAX_AIA_CERT_BYTES) {
+                conn.disconnect()
+                return emptyList()
+            }
+            val bytes = conn.inputStream.use { readBoundedBytes(it, MAX_AIA_CERT_BYTES) }
+                ?: return emptyList()
             val certs = certFactory.generateCertificates(ByteArrayInputStream(bytes))
                 .filterIsInstance<X509Certificate>()
 

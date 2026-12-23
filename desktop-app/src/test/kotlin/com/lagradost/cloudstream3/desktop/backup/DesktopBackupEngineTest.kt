@@ -287,6 +287,83 @@ class DesktopBackupEngineTest {
     }
 
     @Test
+    fun `cookies are excluded when credentials are excluded and not restored when restoreCredentials is false`() = runBlocking {
+        val cookiesFile = File(PlatformPaths.appDataDir, "network/cookies.json").apply {
+            parentFile?.mkdirs()
+            writeText("""{"example.invalid":[{"name":"session","value":"secret","domain":"example.invalid","path":"/","expiresAt":9999999999999,"secure":true,"httpOnly":true,"hostOnly":true}]}""")
+        }
+        assertTrue(cookiesFile.exists())
+        DesktopDataStore.setKey("safe_ui_pref", "enabled")
+
+        val noCreds = File(tempDirB, "no_creds_cookies.${DesktopBackupEngine.BACKUP_EXTENSION}")
+        val export = DesktopBackupEngine.createBackup(
+            targetFile = noCreds,
+            options = BackupOptions(includeCredentials = false, includeExtensionBinaries = false),
+        )
+        assertFalse(export.hasCredentialsInBackup)
+        ZipFile(noCreds).use { zip ->
+            assertNull(zip.getEntry("network/cookies.json"), "Credential-excluded backup must not contain cookies")
+        }
+        assertFalse(DesktopBackupEngine.inspectBackup(noCreds).hasCredentialsInBackup)
+
+        val full = File(tempDirB, "full_cookies.${DesktopBackupEngine.BACKUP_EXTENSION}")
+        val fullExport = DesktopBackupEngine.createBackup(
+            targetFile = full,
+            options = BackupOptions(includeExtensionBinaries = false),
+        )
+        assertTrue(fullExport.hasCredentialsInBackup, "Backup containing cookies must be flagged as credential-bearing")
+        assertTrue(DesktopBackupEngine.inspectBackup(full).hasCredentialsInBackup)
+
+        DesktopDataStore.resetForTesting()
+        ProfileManager.resetForTesting()
+        System.setProperty("cloudstream.data.dir", File(tempDirB, "restore_target").absolutePath)
+        DesktopDataStore.init()
+        ProfileManager.resetForTesting()
+
+        val restored = DesktopBackupEngine.restoreBackup(
+            backupFile = full,
+            options = RestoreOptions(restoreCredentials = false, restoreExtensionBinaries = false),
+            reloadRuntimeComponents = false,
+        )
+        assertTrue(restored.success, restored.message)
+        assertFalse(
+            File(PlatformPaths.appDataDir, "network/cookies.json").exists(),
+            "restoreCredentials=false must not restore cookies",
+        )
+    }
+
+    @Test
+    fun `backup archive with an entry missing from the manifest is rejected`() = runBlocking {
+        DesktopDataStore.setKey("safe_ui_pref", "enabled")
+        val safeArchive = File(tempDirB, "safe_manifest.${DesktopBackupEngine.BACKUP_EXTENSION}")
+        DesktopBackupEngine.createBackup(
+            targetFile = safeArchive,
+            options = BackupOptions(includeExtensionBinaries = false),
+        )
+
+        val extraEntryArchive = File(tempDirB, "extra_entry.${DesktopBackupEngine.BACKUP_EXTENSION}")
+        ZipFile(safeArchive).use { srcZip ->
+            ZipOutputStream(FileOutputStream(extraEntryArchive)).use { dstZip ->
+                val entries = srcZip.entries()
+                while (entries.hasMoreElements()) {
+                    val entry = entries.nextElement()
+                    dstZip.putNextEntry(ZipEntry(entry.name))
+                    srcZip.getInputStream(entry).use { it.copyTo(dstZip) }
+                    dstZip.closeEntry()
+                }
+                dstZip.putNextEntry(ZipEntry("extensions/files/evil.jar"))
+                dstZip.write("evil".toByteArray())
+                dstZip.closeEntry()
+            }
+        }
+
+        val result = DesktopBackupEngine.restoreBackup(extraEntryArchive, reloadRuntimeComponents = false)
+        assertFalse(result.success, "Archive with an unlisted entry must be rejected")
+        assertTrue(result.message.contains("not listed", ignoreCase = true), result.message)
+        assertFalse(File(PlatformPaths.extensionsDir, "evil.jar").exists())
+    }
+
+    @Test
     fun `daily auto backup pre update backup pruning and SettingsViewModel restore workflow work`() = runBlocking {
         DesktopDataStore.setKey("vm_pref_marker", "before_restore")
 

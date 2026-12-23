@@ -20,6 +20,8 @@ import java.util.Base64
 
 internal object ProxyRequestHandler {
 
+    private val ALLOWED_LOCAL_SUBTITLE_EXTENSIONS = setOf("srt", "vtt", "ass", "ssa", "sub")
+
     suspend fun handleRequest(
         call: ApplicationCall,
         sessions: Map<String, LocalStreamProxy.ProxySession>,
@@ -118,10 +120,14 @@ internal object ProxyRequestHandler {
                     return
                 }
                 val ext = file.extension.lowercase()
+                if (ext !in ALLOWED_LOCAL_SUBTITLE_EXTENSIONS) {
+                    call.respond(HttpStatusCode.Forbidden)
+                    return
+                }
                 val contentType = when (ext) {
                     "srt" -> ContentType.parse("text/plain; charset=utf-8")
                     "vtt" -> ContentType.parse("text/vtt; charset=utf-8")
-                    "ass", "ssa" -> ContentType.parse("text/plain; charset=utf-8")
+                    "ass", "ssa", "sub" -> ContentType.parse("text/plain; charset=utf-8")
                     else -> ContentType.Application.OctetStream
                 }
                 val bytes = withContext(Dispatchers.IO) {
@@ -157,11 +163,10 @@ internal object ProxyRequestHandler {
             }
             val requestHost = parsedUri?.host?.lowercase()
             val isCrossOrigin = sessionHost != null && requestHost != null &&
-                !requestHost.equals(sessionHost, ignoreCase = true) &&
-                !requestHost.endsWith(".$sessionHost", ignoreCase = true) &&
-                !sessionHost.endsWith(".$requestHost", ignoreCase = true)
+                !isSessionHostCompatible(sessionHost, requestHost)
 
             if (isCrossOrigin) {
+                stripCrossOriginCredentials(mergedHeaders, sessionHost, requestHost)
                 val sessionOrigin = session.headers.entries.firstOrNull { it.key.equals("Origin", ignoreCase = true) }?.value
                     ?: if (sessionHost != null) "https://$sessionHost" else null
                 if (sessionOrigin != null) {
@@ -392,7 +397,7 @@ internal object ProxyRequestHandler {
 
                 if (isFlatVtt && HlsSubtitleFlattener.canFlatten(m3u8Content)) {
                     stage = "HLS subtitle response"
-                    HlsSubtitleFlattener.respond(call, m3u8Content, finalUrl, session.headers, client)
+                    HlsSubtitleFlattener.respond(call, m3u8Content, finalUrl, mergedHeaders, client)
                     return
                 }
 

@@ -33,6 +33,16 @@ object WorkerHostBridge {
     private val nextCallbackId = AtomicLong(1)
     val pendingCallbacks = ConcurrentHashMap<Long, CompletableDeferred<WorkerCallbackResponse>>()
     @Volatile var rpcWriter: BufferedWriter? = null
+    private val currentPluginPath = ThreadLocal<String?>()
+
+    suspend fun <T> withPluginContext(pluginPath: String?, block: suspend () -> T): T {
+        currentPluginPath.set(pluginPath)
+        return try {
+            block()
+        } finally {
+            currentPluginPath.remove()
+        }
+    }
 
     suspend fun requestCloudflareSolve(
         url: String,
@@ -212,7 +222,8 @@ object WorkerHostBridge {
                 callbackId = nextCallbackId.getAndIncrement(),
                 action = WorkerCallbackRequest.ACTION_SAVE_SETTING,
                 key = key,
-                valueJson = valueJson
+                valueJson = valueJson,
+                pluginPath = currentPluginPath.get(),
             )
             val line = WorkerProtocolSerializer.serializeCallbackRequest(cbReq)
             synchronized(writer) {
@@ -231,7 +242,8 @@ object WorkerHostBridge {
             val cbReq = WorkerCallbackRequest(
                 callbackId = nextCallbackId.getAndIncrement(),
                 action = WorkerCallbackRequest.ACTION_REMOVE_SETTING,
-                key = key
+                key = key,
+                pluginPath = currentPluginPath.get(),
             )
             val line = WorkerProtocolSerializer.serializeCallbackRequest(cbReq)
             synchronized(writer) {

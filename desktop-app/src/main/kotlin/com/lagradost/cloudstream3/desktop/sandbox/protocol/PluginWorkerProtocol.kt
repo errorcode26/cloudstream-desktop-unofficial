@@ -148,6 +148,7 @@ data class WorkerCallbackRequest(
     val repoName: String? = null,
     val repoUrl: String? = null,
     val repoIcon: String? = null,
+    val pluginPath: String? = null,
 ) {
     companion object {
         const val TYPE_CALLBACK_REQUEST = "CALLBACK_REQUEST"

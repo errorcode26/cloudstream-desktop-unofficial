@@ -1,6 +1,9 @@
 package com.lagradost.cloudstream3.desktop.network
 
 import com.fasterxml.jackson.module.kotlin.readValue
+import com.lagradost.cloudstream3.desktop.os.windows.webview.WindowsDpapiCookieProtector
+import com.lagradost.cloudstream3.desktop.platform.browser.CookieByteProtector
+import com.lagradost.cloudstream3.desktop.platform.browser.PosixOwnerOnlyCookieProtector
 import com.lagradost.cloudstream3.mapper
 import com.lagradost.common.logging.AppLogger
 import com.lagradost.common.platform.PlatformPaths
@@ -8,6 +11,9 @@ import okhttp3.Cookie
 import okhttp3.CookieJar
 import okhttp3.HttpUrl
 import java.io.File
+import java.nio.file.AtomicMoveNotSupportedException
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
 
 /**
  * A persistent CookieJar that saves Cloudflare clearance tokens and session
@@ -37,6 +43,10 @@ class DesktopCookieJar : CookieJar {
 
     private val cookieCache = java.util.concurrent.ConcurrentHashMap<String, java.util.concurrent.ConcurrentHashMap<String, Cookie>>()
     private val cacheFile: File
+    private val protector: CookieByteProtector = when (PlatformPaths.currentOS) {
+        PlatformPaths.OS.WINDOWS -> WindowsDpapiCookieProtector
+        else -> PosixOwnerOnlyCookieProtector
+    }
 
     init {
         val cacheDir = if (System.getProperty("cloudstream.sandbox.worker") == "true") {
@@ -157,7 +167,14 @@ class DesktopCookieJar : CookieJar {
     private fun loadFromDisk() {
         if (!cacheFile.exists()) return
         try {
-            val json = cacheFile.readText()
+            val rawBytes = cacheFile.readBytes()
+            val decrypted = runCatching { protector.unprotect(rawBytes) }.getOrNull()
+            val wasPlaintextLegacy = decrypted == null
+            val json = if (decrypted != null) {
+                String(decrypted, Charsets.UTF_8)
+            } else {
+                String(rawBytes, Charsets.UTF_8)
+            }
             val serialized: Map<String, List<SerializedCookie>> = mapper.readValue(json)
 
             for ((domain, cookies) in serialized) {
@@ -176,6 +193,10 @@ class DesktopCookieJar : CookieJar {
                     val cookie = builder.build()
                     map["${sc.name}#${sc.path}"] = cookie
                 }
+            }
+            if (wasPlaintextLegacy) {
+                AppLogger.i("DesktopCookieJar: Migrating legacy plaintext cookie file to protected storage")
+                saveToDisk()
             }
         } catch (e: Exception) {
             AppLogger.e("Failed to load cookies from disk", e)
@@ -198,36 +219,34 @@ class DesktopCookieJar : CookieJar {
                     )
                 }
             }
+            val jsonBytes = mapper.writeValueAsString(serialized).toByteArray(Charsets.UTF_8)
+            val protectedBytes = try {
+                protector.protect(jsonBytes)
+            } catch (e: Exception) {
+                AppLogger.e("DesktopCookieJar: Failed to protect cookies; keeping them in memory only", e)
+                return
+            }
             cacheFile.parentFile?.let { if (!it.exists()) it.mkdirs() }
             val tmpFile = File(cacheFile.parentFile, "${cacheFile.name}.tmp")
-            tmpFile.writeText(mapper.writeValueAsString(serialized))
-            java.nio.file.Files.move(
-                tmpFile.toPath(),
-                cacheFile.toPath(),
-                java.nio.file.StandardCopyOption.REPLACE_EXISTING,
-                java.nio.file.StandardCopyOption.ATOMIC_MOVE,
-            )
-        } catch (e: Exception) {
-            // Fallback non-atomic write if atomic move is unsupported on the underlying filesystem
+            tmpFile.writeBytes(protectedBytes)
+            protector.applyFilePermissions(tmpFile)
             try {
-                val serialized = cookieCache.mapValues { (_, cookies) ->
-                    cookies.values.map {
-                        SerializedCookie(
-                            name = it.name,
-                            value = it.value,
-                            domain = it.domain,
-                            path = it.path,
-                            expiresAt = it.expiresAt,
-                            secure = it.secure,
-                            httpOnly = it.httpOnly,
-                            hostOnly = it.hostOnly,
-                        )
-                    }
-                }
-                cacheFile.writeText(mapper.writeValueAsString(serialized))
-            } catch (fallbackError: Exception) {
-                AppLogger.e("Failed to save cookies to disk", fallbackError)
+                Files.move(
+                    tmpFile.toPath(),
+                    cacheFile.toPath(),
+                    StandardCopyOption.REPLACE_EXISTING,
+                    StandardCopyOption.ATOMIC_MOVE,
+                )
+            } catch (_: AtomicMoveNotSupportedException) {
+                Files.move(
+                    tmpFile.toPath(),
+                    cacheFile.toPath(),
+                    StandardCopyOption.REPLACE_EXISTING,
+                )
             }
+            protector.applyFilePermissions(cacheFile)
+        } catch (e: Exception) {
+            AppLogger.e("Failed to save cookies to disk", e)
         }
     }
 

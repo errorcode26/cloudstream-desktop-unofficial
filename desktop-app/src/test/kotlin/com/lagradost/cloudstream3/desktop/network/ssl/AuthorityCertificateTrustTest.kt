@@ -1,13 +1,17 @@
 package com.lagradost.cloudstream3.desktop.network.ssl
 
 import org.junit.jupiter.api.Test
+import java.io.ByteArrayInputStream
 import java.math.BigInteger
 import java.security.Principal
 import java.security.PublicKey
 import java.security.cert.X509Certificate
 import java.util.Date
 import javax.net.ssl.X509TrustManager
+import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertNull
 
 class AuthorityCertificateTrustTest {
 
@@ -130,5 +134,19 @@ class AuthorityCertificateTrustTest {
 
         wrapped.checkServerTrusted(arrayOf(rsaCert), "GENERIC", null as javax.net.ssl.SSLEngine?)
         assertEquals("RSA", capturedEngineAuthType)
+    }
+
+    @Test
+    fun testAiaDownloadRejectsInsecureOrPrivateUrlsAndBoundsSize() {
+        assertFalse(AuthorityCertificateTrust.isAllowedAiaUrl("http://example.com/ca.crt"))
+        assertFalse(AuthorityCertificateTrust.isAllowedAiaUrl("https://127.0.0.1/ca.crt"))
+        assertFalse(AuthorityCertificateTrust.isAllowedAiaUrl("https://localhost/ca.crt"))
+        assertFalse(AuthorityCertificateTrust.isAllowedAiaUrl("https://192.168.1.10/ca.crt"))
+
+        val oversized = ByteArray(600_000) { 1 }
+        assertNull(AuthorityCertificateTrust.readBoundedBytes(ByteArrayInputStream(oversized), 512 * 1024))
+
+        val small = byteArrayOf(1, 2, 3)
+        assertContentEquals(small, AuthorityCertificateTrust.readBoundedBytes(ByteArrayInputStream(small), 512 * 1024))
     }
 }

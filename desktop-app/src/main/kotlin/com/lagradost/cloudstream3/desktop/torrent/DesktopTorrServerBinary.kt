@@ -198,22 +198,23 @@ class DesktopTorrServerBinary {
                 val source = com.lagradost.cloudstream3.desktop.updates.UnifiedUpdateManager.resolveCompanionBinaryDownload(
                     repoSlug = "YouROK/TorrServer",
                     expectedAssetName = assetName,
-                    requireChecksum = false,
+                    requireChecksum = true,
                 )
                 resolvedTag = source.tag
                 com.lagradost.cloudstream3.desktop.download.AppDownloadManager.ResolvedDownload(
                     url = source.downloadUrl,
                     verifyTempFile = { tempFile ->
                         val expected = source.expectedSha256
-                        if (!expected.isNullOrBlank()) {
-                            com.lagradost.cloudstream3.desktop.updates.UnifiedUpdateManager.verifyFileSha256OrThrow(
-                                tempFile,
-                                expected,
-                                "TorrServer",
+                        if (expected.isNullOrBlank()) {
+                            throw SecurityException(
+                                "Verification failed: TorrServer release ${source.tag} is missing a SHA-256 checksum",
                             )
-                        } else {
-                            AppLogger.w("TorrServer release ${source.tag} did not provide a SHA-256 digest; skipping hash check")
                         }
+                        com.lagradost.cloudstream3.desktop.updates.UnifiedUpdateManager.verifyFileSha256OrThrow(
+                            tempFile,
+                            expected,
+                            "TorrServer",
+                        )
                     },
                 )
             },

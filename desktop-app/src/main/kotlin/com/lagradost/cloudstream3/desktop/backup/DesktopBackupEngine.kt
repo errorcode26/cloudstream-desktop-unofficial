@@ -69,6 +69,7 @@ object DesktopBackupEngine {
     private const val PREF_PROFILES = "cs_desktop_profiles_v1"
     private const val MAX_AUTO_BACKUPS_PER_KIND = 5
     private const val DAILY_BACKUP_INTERVAL_MS = 24L * 60L * 60L * 1000L
+    private const val MAX_TOTAL_EXTRACTED_BYTES = 512L * 1024L * 1024L
 
     private val operationMutex = Mutex()
     private val mapper = jacksonObjectMapper()
@@ -191,7 +192,8 @@ object DesktopBackupEngine {
             } else {
                 null
             }
-            val hasCreds = portableExport?.keyValues?.any { isCredentialKey(it.key) } ?: false
+            val hasCreds = (portableExport?.keyValues?.any { isCredentialKey(it.key) } ?: false) ||
+                File(stagingDir, ENTRY_COOKIES_JSON).exists()
             val extensionsFile = File(stagingDir, ENTRY_EXTENSIONS_MANIFEST)
             val extensions = if (extensionsFile.exists()) {
                 mapper.readValue<List<BackedUpExtension>>(extensionsFile)
@@ -344,9 +346,10 @@ object DesktopBackupEngine {
                 }
                 val cookiesFile = File(PlatformPaths.appDataDir, "network/cookies.json")
                 var cookieDomains = 0
-                if (cookiesFile.exists()) {
+                if (options.includeCredentials && cookiesFile.exists()) {
                     val cookieBytes = cookiesFile.readBytes()
                     stagedEntries[ENTRY_COOKIES_JSON] = cookieBytes
+                    hasCreds = true
                     cookieDomains = runCatching {
                         mapper.readTree(cookieBytes).size()
                     }.getOrDefault(0)
@@ -474,7 +477,7 @@ object DesktopBackupEngine {
                     warnings = warnings,
                 )
                 val stagedCookies = File(stagingDir, ENTRY_COOKIES_JSON)
-                if (stagedCookies.exists()) {
+                if (options.restoreCredentials && stagedCookies.exists()) {
                     val targetCookies = File(PlatformPaths.appDataDir, "network/cookies.json")
                     targetCookies.parentFile?.mkdirs()
                     stagedCookies.copyTo(targetCookies, overwrite = true)
@@ -671,12 +674,19 @@ object DesktopBackupEngine {
             }
 
             val entries = zip.entries()
+            var totalExtractedBytes = 0L
             while (entries.hasMoreElements()) {
                 val entry = entries.nextElement()
                 if (entry.isDirectory) continue
                 val cleanName = entry.name.replace('\\', '/')
                 if (cleanName.startsWith("/") || cleanName.contains("..") || cleanName.contains(":")) {
                     throw SecurityException("Unsafe path inside backup archive: ${entry.name}")
+                }
+                val expectedSha = if (cleanName != ENTRY_MANIFEST) {
+                    manifest.checksums[cleanName]
+                        ?: throw SecurityException("Backup archive contains an entry not listed in manifest: $cleanName")
+                } else {
+                    null
                 }
                 val outFile = targetCanon.resolve(cleanName).normalize().toFile()
                 if (!outFile.canonicalFile.toPath().startsWith(targetCanon)) {
@@ -685,16 +695,22 @@ object DesktopBackupEngine {
                 outFile.parentFile?.mkdirs()
                 zip.getInputStream(entry).use { input ->
                     FileOutputStream(outFile).use { output ->
-                        input.copyTo(output)
+                        val buffer = ByteArray(64 * 1024)
+                        var read = input.read(buffer)
+                        while (read != -1) {
+                            totalExtractedBytes += read
+                            if (totalExtractedBytes > MAX_TOTAL_EXTRACTED_BYTES) {
+                                throw SecurityException("Backup archive exceeds maximum extracted size")
+                            }
+                            output.write(buffer, 0, read)
+                            read = input.read(buffer)
+                        }
                     }
                 }
-                if (cleanName != ENTRY_MANIFEST) {
-                    val expectedSha = manifest.checksums[cleanName]
-                    if (expectedSha != null) {
-                        val actualSha = sha256Hex(outFile.readBytes())
-                        if (!actualSha.equals(expectedSha, ignoreCase = true)) {
-                            throw SecurityException("Checksum mismatch for '$cleanName' inside backup archive")
-                        }
+                if (expectedSha != null) {
+                    val actualSha = sha256Hex(outFile.readBytes())
+                    if (!actualSha.equals(expectedSha, ignoreCase = true)) {
+                        throw SecurityException("Checksum mismatch for '$cleanName' inside backup archive")
                     }
                 }
             }

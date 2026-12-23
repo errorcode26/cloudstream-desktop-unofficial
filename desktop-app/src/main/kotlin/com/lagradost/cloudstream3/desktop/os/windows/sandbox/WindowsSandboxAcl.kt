@@ -356,6 +356,16 @@ object WindowsSandboxAcl {
         }
     }
 
+    internal fun buildWindowObjectGrantEntry(pSid: Pointer?, accessPermissions: Int): EXPLICIT_ACCESS_W =
+        EXPLICIT_ACCESS_W().apply {
+            grfAccessPermissions = accessPermissions
+            grfAccessMode = GRANT_ACCESS
+            grfInheritance = 0
+            Trustee.TrusteeForm = TRUSTEE_IS_SID
+            Trustee.TrusteeType = TRUSTEE_IS_UNKNOWN
+            Trustee.ptstrName = pSid
+        }
+
     private fun grantSidToHandle(handle: Pointer, pSid: Pointer, objectType: Int, accessPermissions: Int): Boolean {
         val pOldDaclRef = PointerByReference()
         val pSecDescRef = PointerByReference()
@@ -375,14 +385,7 @@ object WindowsSandboxAcl {
             return false
         }
 
-        val ea = EXPLICIT_ACCESS_W().apply {
-            grfAccessPermissions = 0x10000000 // GENERIC_ALL
-            grfAccessMode = GRANT_ACCESS
-            grfInheritance = 0
-            Trustee.TrusteeForm = TRUSTEE_IS_SID
-            Trustee.TrusteeType = TRUSTEE_IS_UNKNOWN
-            Trustee.ptstrName = pSid
-        }
+        val ea = buildWindowObjectGrantEntry(pSid, accessPermissions)
         ea.write()
 
         val pNewDaclRef = PointerByReference()

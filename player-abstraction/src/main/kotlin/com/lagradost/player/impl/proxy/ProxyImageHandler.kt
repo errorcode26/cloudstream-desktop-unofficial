@@ -10,18 +10,21 @@ import io.ktor.server.response.respond
 import io.ktor.server.response.respondBytes
 import okhttp3.Cache
 import okhttp3.Request
+import okhttp3.Response
 import java.io.File
 import java.net.URI
 import java.util.Base64
 
 internal object ProxyImageHandler {
 
+    private const val MAX_REDIRECTS = 5
+
     private val imageProxyClientDelegate = lazy {
         val cacheDir = File(PlatformPaths.appDataDir, "image_cache_http").also { it.mkdirs() }
         app.baseClient.newBuilder()
             .fastFallback(false)
-            .followRedirects(true)
-            .followSslRedirects(true)
+            .followRedirects(false)
+            .followSslRedirects(false)
             .connectTimeout(15, java.util.concurrent.TimeUnit.SECONDS)
             .readTimeout(20, java.util.concurrent.TimeUnit.SECONDS)
             .cache(Cache(cacheDir, 128L * 1024 * 1024))
@@ -46,6 +49,29 @@ internal object ProxyImageHandler {
         return "http://127.0.0.1:$port/image?u=$encodedUrl"
     }
 
+    private fun buildImageRequest(url: String): Request {
+        val requestBuilder = Request.Builder().url(url)
+            .header("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36")
+            .header("Accept", "image/avif,image/webp,image/apng,image/svg+xml,image/*,*/*;q=0.8")
+
+        val isThirdPartyCdn = url.contains("image.tmdb.org", ignoreCase = true) ||
+            url.contains("anilist.co", ignoreCase = true) ||
+            url.contains("kitsu.app", ignoreCase = true) ||
+            url.contains("kitsu.io", ignoreCase = true) ||
+            url.contains("fanart.tv", ignoreCase = true) ||
+            url.contains("imgur.com", ignoreCase = true)
+
+        if (!isThirdPartyCdn) {
+            try {
+                val uri = URI(url)
+                requestBuilder.header("Referer", "${uri.scheme}://${uri.host}/")
+            } catch (e: Exception) {
+                AppLogger.d("Proxy:Image", "Could not derive Referer for $url: ${e.message}")
+            }
+        }
+        return requestBuilder.build()
+    }
+
     suspend fun handleImageRequest(call: ApplicationCall) {
         try {
             val encodedUrl = call.request.queryParameters["u"]
@@ -62,27 +88,41 @@ internal object ProxyImageHandler {
                 return
             }
 
-            val requestBuilder = Request.Builder().url(url)
-                .header("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36")
-                .header("Accept", "image/avif,image/webp,image/apng,image/svg+xml,image/*,*/*;q=0.8")
-
-            val isThirdPartyCdn = url.contains("image.tmdb.org", ignoreCase = true) ||
-                url.contains("anilist.co", ignoreCase = true) ||
-                url.contains("kitsu.app", ignoreCase = true) ||
-                url.contains("kitsu.io", ignoreCase = true) ||
-                url.contains("fanart.tv", ignoreCase = true) ||
-                url.contains("imgur.com", ignoreCase = true)
-
-            if (!isThirdPartyCdn) {
-                try {
-                    val uri = URI(url)
-                    requestBuilder.header("Referer", "${uri.scheme}://${uri.host}/")
-                } catch (e: Exception) {
-                    AppLogger.d("Proxy:Image", "Could not derive Referer for $url: ${e.message}")
+            var redirects = 0
+            var response: Response
+            while (true) {
+                if (ProxyUrlGuard.isBlockedOrPrivateUrl(url)) {
+                    AppLogger.w("Proxy:Image", "Blocked loopback/private image URL request")
+                    call.respond(HttpStatusCode.Forbidden)
+                    return
                 }
+                response = imageProxyClient.newCall(buildImageRequest(url)).await()
+                val code = response.code
+                if (code in 300..399) {
+                    val location = response.header("Location")
+                    response.close()
+                    if (location.isNullOrBlank() || redirects >= MAX_REDIRECTS) {
+                        call.respond(HttpStatusCode.BadGateway)
+                        return
+                    }
+                    val resolved = try {
+                        URI(url).resolve(location).toString()
+                    } catch (e: Exception) {
+                        AppLogger.d("Proxy:Image", "Invalid redirect location: ${e.message}")
+                        call.respond(HttpStatusCode.BadRequest)
+                        return
+                    }
+                    if (!resolved.startsWith("http://") && !resolved.startsWith("https://")) {
+                        call.respond(HttpStatusCode.BadRequest)
+                        return
+                    }
+                    url = resolved
+                    redirects++
+                    continue
+                }
+                break
             }
 
-            val response = imageProxyClient.newCall(requestBuilder.build()).await()
             if (!response.isSuccessful) {
                 response.body?.close()
                 call.respond(HttpStatusCode.fromValue(response.code))

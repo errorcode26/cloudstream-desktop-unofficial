@@ -207,7 +207,9 @@ object PluginWorkerMain {
                         }
                         val resp = try {
                             kotlinx.coroutines.withTimeout(actionTimeoutMs) {
-                                handleRequest(req)
+                                WorkerHostBridge.withPluginContext(resolvePluginPathForRequest(req)) {
+                                    handleRequest(req)
+                                }
                             }
                         } catch (e: kotlinx.coroutines.TimeoutCancellationException) {
                             logger.warn("Worker request ${req.id} (action: '${req.action}') timed out after ${actionTimeoutMs}ms in plugin runtime")
@@ -242,6 +244,14 @@ object PluginWorkerMain {
         }
 
         logger.info("Sandboxed PluginWorkerMain exiting cleanly (stdin closed).")
+    }
+
+    private fun resolvePluginPathForRequest(req: WorkerRequest): String? {
+        if (!req.pluginPath.isNullOrBlank()) return req.pluginPath
+        val providerName = req.providerName ?: return null
+        val provider = APIHolder.allProviders.firstOrNull { it.name.equals(providerName, ignoreCase = true) }
+            ?: return null
+        return provider.sourcePlugin?.takeIf { it.isNotBlank() && it != "built-in" }
     }
 
     private suspend fun handleRequest(req: WorkerRequest): WorkerResponse {

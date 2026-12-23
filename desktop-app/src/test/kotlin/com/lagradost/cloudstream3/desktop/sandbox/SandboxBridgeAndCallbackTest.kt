@@ -150,6 +150,7 @@ class SandboxBridgeAndCallbackTest {
                 action = WorkerCallbackRequest.ACTION_SAVE_SETTING,
                 key = "DemoBridgePlugin_quality",
                 valueJson = "\"1080p\"",
+                pluginPath = pluginFile.absolutePath,
             ),
         )
         assertEquals("1080p", DesktopDataStore.getKey<String>("DemoBridgePlugin_quality"))
@@ -159,6 +160,7 @@ class SandboxBridgeAndCallbackTest {
                 callbackId = 3L,
                 action = WorkerCallbackRequest.ACTION_REMOVE_SETTING,
                 key = "DemoBridgePlugin_quality",
+                pluginPath = pluginFile.absolutePath,
             ),
         )
         assertFalse(DesktopDataStore.containsKey("DemoBridgePlugin_quality"))
@@ -169,6 +171,7 @@ class SandboxBridgeAndCallbackTest {
                 action = WorkerCallbackRequest.ACTION_SAVE_SETTING,
                 key = "unauthorized_other_key",
                 valueJson = "\"hacked\"",
+                pluginPath = pluginFile.absolutePath,
             ),
         )
         assertFalse(DesktopDataStore.containsKey("unauthorized_other_key"))
@@ -277,6 +280,82 @@ class SandboxBridgeAndCallbackTest {
             ))
             assertFalse(DesktopDataStore.containsKey(key))
         }
+    }
+
+    @Test
+    fun `worker setting writes are scoped to the calling plugin`() = runBlocking<Unit> {
+        val alpha = File(tempDir, "AlphaPlugin.jar").apply { writeText("stub") }
+        val beta = File(tempDir, "BetaPlugin.jar").apply { writeText("stub") }
+        val unknown = File(tempDir, "UnknownPlugin.jar").apply { writeText("stub") }
+        val handler = SandboxHostCallbackHandler(
+            activeLinkConsumers = ConcurrentHashMap(),
+            loadedPluginPaths = setOf(alpha.absolutePath, beta.absolutePath),
+            sendCallbackResponse = {},
+        )
+
+        // Alpha cannot write Beta's setting
+        handler.handleWorkerCallback(
+            WorkerCallbackRequest(
+                callbackId = 1L,
+                action = WorkerCallbackRequest.ACTION_SAVE_SETTING,
+                key = "BetaPlugin_quality",
+                valueJson = "\"4k\"",
+                pluginPath = alpha.absolutePath,
+            ),
+        )
+        assertFalse(DesktopDataStore.containsKey("BetaPlugin_quality"))
+
+        // Missing or unloaded plugin identity is rejected
+        handler.handleWorkerCallback(
+            WorkerCallbackRequest(
+                callbackId = 2L,
+                action = WorkerCallbackRequest.ACTION_SAVE_SETTING,
+                key = "AlphaPlugin_quality",
+                valueJson = "\"4k\"",
+                pluginPath = null,
+            ),
+        )
+        assertFalse(DesktopDataStore.containsKey("AlphaPlugin_quality"))
+        handler.handleWorkerCallback(
+            WorkerCallbackRequest(
+                callbackId = 3L,
+                action = WorkerCallbackRequest.ACTION_SAVE_SETTING,
+                key = "AlphaPlugin_quality",
+                valueJson = "\"4k\"",
+                pluginPath = unknown.absolutePath,
+            ),
+        )
+        assertFalse(DesktopDataStore.containsKey("AlphaPlugin_quality"))
+
+        // The owning plugin can write and remove its own key
+        handler.handleWorkerCallback(
+            WorkerCallbackRequest(
+                callbackId = 4L,
+                action = WorkerCallbackRequest.ACTION_SAVE_SETTING,
+                key = "AlphaPlugin_quality",
+                valueJson = "\"4k\"",
+                pluginPath = alpha.absolutePath,
+            ),
+        )
+        assertEquals("4k", DesktopDataStore.getKey<String>("AlphaPlugin_quality"))
+        handler.handleWorkerCallback(
+            WorkerCallbackRequest(
+                callbackId = 5L,
+                action = WorkerCallbackRequest.ACTION_REMOVE_SETTING,
+                key = "AlphaPlugin_quality",
+                pluginPath = beta.absolutePath,
+            ),
+        )
+        assertEquals("4k", DesktopDataStore.getKey<String>("AlphaPlugin_quality"))
+        handler.handleWorkerCallback(
+            WorkerCallbackRequest(
+                callbackId = 6L,
+                action = WorkerCallbackRequest.ACTION_REMOVE_SETTING,
+                key = "AlphaPlugin_quality",
+                pluginPath = alpha.absolutePath,
+            ),
+        )
+        assertFalse(DesktopDataStore.containsKey("AlphaPlugin_quality"))
     }
 
     @Test

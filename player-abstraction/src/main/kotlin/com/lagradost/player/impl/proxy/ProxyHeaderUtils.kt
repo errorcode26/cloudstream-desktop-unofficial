@@ -3,6 +3,35 @@ package com.lagradost.player.impl.proxy
 import okhttp3.Request
 
 /**
+ * Returns true when the request host belongs to the session host (same host or a subdomain relationship).
+ * Missing hosts are treated as same-site so sessions without an original URL keep legacy behavior.
+ */
+internal fun isSessionHostCompatible(sessionHost: String?, requestHost: String?): Boolean {
+    if (sessionHost.isNullOrBlank() || requestHost.isNullOrBlank()) return true
+    val session = sessionHost.lowercase()
+    val request = requestHost.lowercase()
+    return request == session ||
+        request.endsWith(".$session") ||
+        session.endsWith(".$request")
+}
+
+/**
+ * Removes session credentials from headers when a proxied request targets a different host,
+ * so cookies and authorization tokens never leak to third-party CDNs or playlists.
+ */
+internal fun stripCrossOriginCredentials(
+    headers: MutableMap<String, String>,
+    sessionHost: String?,
+    requestHost: String?,
+) {
+    if (isSessionHostCompatible(sessionHost, requestHost)) return
+    headers.keys.removeAll { key ->
+        val lower = key.lowercase()
+        lower == "cookie" || lower == "authorization" || lower == "proxy-authorization"
+    }
+}
+
+/**
  * Sanitizes HTTP header values to conform with RFC 7230 / RFC 9110 and prevent
  * OkHttp validation failures from illegal non-ASCII characters or homoglyphs.
  */
