@@ -216,8 +216,9 @@ class MouseNavigationPointerTest {
 
         assertTrue(mask4 != 0 && mask5 != 0 && mask6 != 0 && mask7 != 0, "Expected non-zero AWT button masks on OpenJDK")
 
-        @Suppress("DEPRECATION")
-        val pressWithThumbBack = MouseEvent(
+        // AWT validates extended button numbers against the host's physical mouse.
+        // Simulate Linux's native button IDs without depending on runner hardware.
+        val pressWithThumbBack = object : MouseEvent(
             source,
             MouseEvent.MOUSE_PRESSED,
             105L,
@@ -226,8 +227,10 @@ class MouseNavigationPointerTest {
             52,
             1,
             false,
-            6,
-        )
+            MouseEvent.NOBUTTON,
+        ) {
+            override fun getButton(): Int = 6
+        }
         val remappedPress = translateLinuxExtendedMouseEvent(pressWithThumbBack) as? MouseEvent
         assertNotNull(remappedPress)
         assertEquals(4, remappedPress!!.button)
@@ -268,8 +271,7 @@ class MouseNavigationPointerTest {
         assertEquals(0, remappedForwardDrag!!.modifiersEx and mask7)
         assertEquals(mask5, remappedForwardDrag.modifiersEx and mask5)
 
-        @Suppress("DEPRECATION")
-        val releaseWithThumbForward = MouseEvent(
+        val releaseWithThumbForward = object : MouseEvent(
             source,
             MouseEvent.MOUSE_RELEASED,
             125L,
@@ -278,8 +280,10 @@ class MouseNavigationPointerTest {
             60,
             1,
             false,
-            7,
-        )
+            MouseEvent.NOBUTTON,
+        ) {
+            override fun getButton(): Int = 7
+        }
         val remappedRelease = translateLinuxExtendedMouseEvent(releaseWithThumbForward) as? MouseEvent
         assertNotNull(remappedRelease)
         assertEquals(5, remappedRelease!!.button)

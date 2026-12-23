@@ -7,6 +7,8 @@ internal class MpvPlaybackEndTracker {
     var awaitingRestart: Boolean = true
         private set
     private var restartObserved = false
+    private var positionBeforeSeek: Double? = null
+    private var failedSeek = false
     private var restartPositionSec: Double? = null
     private var progressedAfterRestart = false
     private var readFailureAtMs: Long? = null
@@ -15,6 +17,8 @@ internal class MpvPlaybackEndTracker {
 
     fun reset() {
         confirmedPositionSec = null
+        positionBeforeSeek = null
+        failedSeek = false
         awaitingRestart = true
         restartObserved = false
         restartPositionSec = null
@@ -23,14 +27,27 @@ internal class MpvPlaybackEndTracker {
         readFailureReason = null
     }
 
-    fun seekStarted() {
+    fun seekStarted(requestedOrigin: Double? = null) {
+        if (failedSeek) return
+        if (!awaitingRestart || positionBeforeSeek == null) {
+            positionBeforeSeek = requestedOrigin ?: confirmedPositionSec
+        }
         awaitingRestart = true
         restartObserved = false
         restartPositionSec = null
         progressedAfterRestart = false
     }
 
+    fun seekFailed(requestedOrigin: Double? = null) {
+        confirmedPositionSec = positionBeforeSeek ?: requestedOrigin ?: confirmedPositionSec
+        failedSeek = true
+        awaitingRestart = true
+        restartObserved = false
+        progressedAfterRestart = false
+    }
+
     fun playbackRestarted(positionSec: Double, durationSec: Double, atEof: Boolean): Boolean {
+        if (failedSeek) return false
         restartObserved = !atEof
         return recordPosition(positionSec, durationSec, atEof)
     }
@@ -50,6 +67,11 @@ internal class MpvPlaybackEndTracker {
             readFailureReason = null
         }
         if (restartPositionSec?.let { positionSec > it + 0.05 } == true) progressedAfterRestart = true
+        // Retain the pre-seek position while mpv settles the first samples after restart.
+        // A failed demuxer seek can publish a new time-pos before its error arrives.
+        if (restartPositionSec?.let { positionSec > it + 0.75 } == true) {
+            positionBeforeSeek = null
+        }
         confirmedPositionSec = positionSec
         return true
     }

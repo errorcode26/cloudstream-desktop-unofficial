@@ -344,6 +344,7 @@ class DesktopMpvEngine(
         val handle = mpvHandle ?: return -1
         if (isDestroyed.get()) return -1
         return try {
+            if (command.trimStart().substringBefore(' ') == "seek") eventLoop.notifySeek()
             MpvLibrary.INSTANCE.mpv_command_string(handle, command)
         } catch (e: Throwable) {
             AppLogger.e("DesktopMpvEngine", "executeCommand error for '$command': ${e.message}")
@@ -355,6 +356,7 @@ class DesktopMpvEngine(
         val handle = mpvHandle ?: return -1
         if (isDestroyed.get()) return -1
         return try {
+            if (args.firstOrNull() == "seek") eventLoop.notifySeek()
             MpvLibrary.INSTANCE.mpv_command(handle, args)
         } catch (e: Throwable) {
             AppLogger.e("DesktopMpvEngine", "executeCommandArray error: ${e.message}")
@@ -487,6 +489,7 @@ class DesktopMpvEngine(
         scope.launch(Dispatchers.IO) {
             val target = if (isEffectiveLive()) liveTarget(positionMs / 1000.0) else positionMs / 1000.0
             val sec = String.format(Locale.ROOT, "%.3f", target)
+            eventLoop.notifySeek()
             MpvLibrary.INSTANCE.mpv_command_string(handle, "seek $sec absolute")
         }
     }
@@ -495,6 +498,7 @@ class DesktopMpvEngine(
         val handle = mpvHandle ?: return
         if (isDestroyed.get()) return
         scope.launch(Dispatchers.IO) {
+            eventLoop.notifySeek()
             if (isEffectiveLive()) {
                 val target = liveTarget(eventLoop.lastPos + offsetMs / 1000.0)
                 val sec = String.format(Locale.ROOT, "%.3f", target)

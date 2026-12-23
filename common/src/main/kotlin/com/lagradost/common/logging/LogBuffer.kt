@@ -36,7 +36,7 @@ object LogBuffer {
         "(?i)(\"(?:access_token|refresh_token|id_token|client_secret|code_verifier|api_key|apikey|password|secret|token)\"\\s*:\\s*\")([^\"]+)(\")",
     )
     private val SENSITIVE_HEADER_REGEX = Regex(
-        "(?im)((?:authorization|proxy-authorization|x-api-key|api-key|simkl-api-key|x-auth-token|cookie|set-cookie)\\s*:\\s*(?:(?:Bearer|Basic|Token)\\s+)?)([^\\r\\n\"]+)",
+        "(?im)((?:authorization|proxy-authorization|x-api-key|api-key|simkl-api-key|x-auth-token|cookie|set-cookie)\\s*[:=]\\s*(?:(?:Bearer|Basic|Token)\\s+)?)([^\\r\\n\"]+)",
     )
     private val URL_USERINFO_REGEX = Regex(
         "(?i)(https?://)([^/@\\s:]+):([^/@\\s]+)@",

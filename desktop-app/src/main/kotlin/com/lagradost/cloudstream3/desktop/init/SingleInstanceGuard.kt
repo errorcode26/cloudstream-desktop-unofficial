@@ -2,7 +2,6 @@ package com.lagradost.cloudstream3.desktop.init
 
 import java.io.Closeable
 import java.io.File
-import java.nio.ByteBuffer
 import java.nio.channels.FileChannel
 import java.nio.channels.FileLock
 import java.nio.channels.OverlappingFileLockException
@@ -17,22 +16,27 @@ import kotlin.system.exitProcess
  */
 object SingleInstanceGuard {
     private const val LOCK_FILE_NAME = ".instance.lock"
+    private const val PID_FILE_NAME = ".instance.pid"
+    private val heldLockFiles = mutableSetOf<File>()
 
     class Handle internal constructor(
         private val channel: FileChannel,
         private val lock: FileLock,
         val lockFile: File,
     ) : Closeable {
-        @Volatile
         private var closed = false
 
         override fun close() {
-            if (closed) return
-            closed = true
-            runCatching {
-                if (lock.isValid) lock.release()
+            synchronized(SingleInstanceGuard) {
+                if (closed) return
+                closed = true
+                runCatching { Files.deleteIfExists(pidFile(lockFile).toPath()) }
+                runCatching {
+                    if (lock.isValid) lock.release()
+                }
+                runCatching { channel.close() }
+                heldLockFiles.remove(lockFile)
             }
-            runCatching { channel.close() }
         }
     }
 
@@ -42,9 +46,12 @@ object SingleInstanceGuard {
     @Volatile
     private var shutdownHookRegistered = false
 
+    @Synchronized
     fun tryAcquire(dataDir: File): Handle? {
         dataDir.mkdirs()
-        val lockFile = File(dataDir, LOCK_FILE_NAME)
+        val lockFile = File(dataDir, LOCK_FILE_NAME).canonicalFile
+        // Closing a second channel to the same file can release process-owned locks on Unix.
+        if (lockFile in heldLockFiles) return null
         val channel = FileChannel.open(
             lockFile.toPath(),
             StandardOpenOption.CREATE,
@@ -63,11 +70,11 @@ object SingleInstanceGuard {
             return null
         }
 
+        heldLockFiles.add(lockFile)
+        // Windows prevents other processes from reading an exclusively locked file.
+        // Keep the diagnostic PID in a separate file for the lifetime of the lock.
         runCatching {
-            channel.truncate(0L)
-            val payload = "${ProcessHandle.current().pid()}\n".toByteArray(StandardCharsets.UTF_8)
-            channel.write(ByteBuffer.wrap(payload))
-            channel.force(true)
+            Files.writeString(pidFile(lockFile).toPath(), "${ProcessHandle.current().pid()}\n", StandardCharsets.UTF_8)
         }
         return Handle(channel = channel, lock = lock, lockFile = lockFile)
     }
@@ -104,8 +111,9 @@ object SingleInstanceGuard {
         handle.close()
     }
 
+    private fun pidFile(lockFile: File): File = File(lockFile.parentFile, PID_FILE_NAME)
+
     internal fun readLockOwnerPid(lockFile: File): Long? = runCatching {
-        if (!lockFile.isFile) return@runCatching null
-        Files.readString(lockFile.toPath(), StandardCharsets.UTF_8).trim().toLongOrNull()
+        Files.readString(pidFile(lockFile).toPath(), StandardCharsets.UTF_8).trim().toLongOrNull()
     }.getOrNull()
 }
