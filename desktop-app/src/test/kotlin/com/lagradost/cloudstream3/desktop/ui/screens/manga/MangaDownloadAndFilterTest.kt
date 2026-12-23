@@ -156,9 +156,19 @@ class MangaDownloadAndFilterTest {
             val taskId = ids.single()
 
             // Wait until page 1 is persisted on disk before pausing during page 2
-            awaitUntil {
+            try {
+                awaitUntil {
+                    val t = engine.findChapterTask(11L, ch1.url)
+                    t != null && File(t.directoryPath, "001.png").exists()
+                }
+            } catch (e: AssertionError) {
                 val t = engine.findChapterTask(11L, ch1.url)
-                t != null && File(t.directoryPath, "001.png").exists()
+                val files = t?.directoryPath?.let { File(it).list()?.toList() }
+                throw AssertionError(
+                    "Page 1 was not written: status=${t?.status} error=${t?.errorMessage} " +
+                        "pages=${t?.pageFiles} files=$files fetchCounts=$fetchCounts",
+                    e,
+                )
             }
             page1Written.await()
 
