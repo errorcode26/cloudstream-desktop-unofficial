@@ -1,9 +1,8 @@
 package com.lagradost.cloudstream3.desktop.network
 
 import com.fasterxml.jackson.module.kotlin.readValue
-import com.lagradost.cloudstream3.desktop.os.windows.webview.WindowsDpapiCookieProtector
 import com.lagradost.cloudstream3.desktop.platform.browser.CookieByteProtector
-import com.lagradost.cloudstream3.desktop.platform.browser.PosixOwnerOnlyCookieProtector
+import com.lagradost.cloudstream3.desktop.platform.browser.DesktopBrowserBackends
 import com.lagradost.cloudstream3.mapper
 import com.lagradost.common.logging.AppLogger
 import com.lagradost.common.platform.PlatformPaths
@@ -43,10 +42,7 @@ class DesktopCookieJar : CookieJar {
 
     private val cookieCache = java.util.concurrent.ConcurrentHashMap<String, java.util.concurrent.ConcurrentHashMap<String, Cookie>>()
     private val cacheFile: File
-    private val protector: CookieByteProtector = when (PlatformPaths.currentOS) {
-        PlatformPaths.OS.WINDOWS -> WindowsDpapiCookieProtector
-        else -> PosixOwnerOnlyCookieProtector
-    }
+    private val protector: CookieByteProtector = DesktopBrowserBackends.cookieProtector
 
     init {
         val cacheDir = if (System.getProperty("cloudstream.sandbox.worker") == "true") {
