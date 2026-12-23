@@ -223,12 +223,12 @@ internal class MpvEventLoop(
                 onPositionChange(posMs, durMs)
             }
 
-            fun reportPlaybackFailure(reason: String) {
+            fun reportPlaybackFailure(reason: String, seekFailure: Boolean = endTracker.awaitingRestart) {
                 if (hasFiredFinished) return
                 hasFiredFinished = true
                 eofSinceMs = -1L
                 syncConfirmedCoordinates()
-                val failure = if (hasEverPlayed && endTracker.awaitingRestart) "Seek failed: $reason" else reason
+                val failure = if (hasEverPlayed && seekFailure) "Seek failed: $reason" else reason
                 onPlaybackError(failure)
             }
 
@@ -446,6 +446,13 @@ internal class MpvEventLoop(
                                             val reason = lastStreamErrorReason?.takeIf { it.startsWith("HTTP ") }
                                                 ?: "Stream read or seek failed"
                                             endTracker.recordReadFailure(reason, System.nanoTime() / 1_000_000L)
+                                            // Some mpv versions report a rejected seek without sending EOF.
+                                            // Recover immediately, even if the SEEK event has not arrived yet.
+                                            if (hasEverPlayed && !isEffectiveLiveState() &&
+                                                (level == "error" || level == "fatal") && lower.contains("seek failed")
+                                            ) {
+                                                reportPlaybackFailure(reason, seekFailure = true)
+                                            }
                                         }
                                         if (prefix.startsWith("ffmpeg") && lower.contains("libopenh264") && lower.contains("unable to create decoder")) {
                                             openH264InitFailed = true
