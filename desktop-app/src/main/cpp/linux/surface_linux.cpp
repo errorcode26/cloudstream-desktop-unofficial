@@ -1939,6 +1939,17 @@ gboolean onPlugKeyPress(GtkWidget* srcWidget, GdkEventKey* event, gpointer) {
                    event->keyval == GDK_KEY_KP_Subtract)) {
         return TRUE;
     }
+    if (event->keyval == GDK_KEY_F1) {
+        evalJsInWebView("window.openShortcutsModal && window.openShortcutsModal()");
+        noteOverlayActivity();
+        return TRUE;
+    }
+    if (event->keyval == GDK_KEY_Escape && g_webView && g_webviewReady.load() && g_uiReady.load()) {
+        const bool pip = g_pipOwnerXid != None && g_pipOwnerXid == g_topLevelXid;
+        evalJsInWebView(pip ? "window.__handleNativeEscape('togglePip')" : "window.__handleNativeEscape('close')");
+        noteOverlayActivity();
+        return TRUE;
+    }
     if (g_pipOwnerXid != None && g_pipOwnerXid == g_topLevelXid &&
         (event->keyval == GDK_KEY_Escape || event->keyval == GDK_KEY_F11)) {
         dispatchPlayerEventUtf8("{\"type\":\"togglePip\",\"value\":\"\"}");
@@ -3003,12 +3014,14 @@ JNIEXPORT void JNICALL Java_com_lagradost_cloudstream3_desktop_player_webview_Na
         }
         if (g_videoPlug && gtk_widget_get_realized(g_videoPlug)) {
             gtk_widget_grab_focus(g_videoPlug);
-            if (!g_useDirectCompositedOverlay.load()) {
-                focusSnapshotInput(GDK_CURRENT_TIME);
-            }
         }
         if (g_webView && gtk_widget_get_realized(GTK_WIDGET(g_webView))) {
             gtk_widget_grab_focus(GTK_WIDGET(g_webView));
+        }
+        // In snapshot mode the offscreen WebKit widget must not take X input focus
+        // away from the visible video plug that forwards its key events.
+        if (!g_useDirectCompositedOverlay.load()) {
+            focusSnapshotInput(GDK_CURRENT_TIME);
         }
     });
 }

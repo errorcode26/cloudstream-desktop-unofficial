@@ -8876,6 +8876,30 @@
         }
     };
 
+    window.openShortcutsModal = () => {
+        const modal = document.getElementById('shortcutsModalOverlay');
+        if (!modal) return;
+        closeContextMenu();
+        modal.style.display = 'flex';
+        if (window.__cs3SnapshotOverlayMode) send('overlay_dirty');
+    };
+
+    window.closeShortcutsModal = (e) => {
+        if (e && e.target !== e.currentTarget) return;
+        const modal = document.getElementById('shortcutsModalOverlay');
+        if (modal) modal.style.display = 'none';
+        if (window.__cs3SnapshotOverlayMode) send('overlay_dirty');
+    };
+
+    window.__handleNativeEscape = (fallbackAction) => {
+        const modal = document.getElementById('shortcutsModalOverlay');
+        if (modal && modal.style.display === 'flex') {
+            closeShortcutsModal();
+        } else {
+            send(fallbackAction);
+        }
+    };
+
     window.openPauseInfoModal = () => {
         closeContextMenu();
         const modal = document.getElementById('pauseInfoModalOverlay');
@@ -9024,6 +9048,24 @@
             if (e.key === 'Escape') return;
         }
 
+        const shortcutsModal = document.getElementById('shortcutsModalOverlay');
+        if (shortcutsModal && shortcutsModal.style.display === 'flex') {
+            if (e.key === 'Escape') {
+                e.preventDefault();
+                closeShortcutsModal();
+            } else if (e.code === 'F1') {
+                e.preventDefault();
+            }
+            return;
+        }
+
+        if (!e.ctrlKey && !e.altKey && !e.metaKey &&
+            (e.code === 'F1' || e.key === '?' || e.code === 'KeyH')) {
+            e.preventDefault();
+            openShortcutsModal();
+            return;
+        }
+
         const pauseModal = document.getElementById('pauseInfoModalOverlay');
         if (pauseModal && pauseModal.style.display === 'flex') {
             if (e.key === 'Escape') { closePauseInfoModal(); }
@@ -9088,6 +9130,10 @@
                 break;
             case 'KeyF':
                 send('toggleFullscreen');
+                break;
+            case 'KeyQ':
+                e.preventDefault();
+                triggerExit();
                 break;
             case 'KeyA':
                 send('toggleAudioMode');
@@ -9836,6 +9882,7 @@
             isElementDisplayed(document.getElementById('videoEndedOverlay')) ||
             isElementDisplayed(document.getElementById('inactivityOverlay')) ||
             isElementDisplayed(document.getElementById('contextMenuOverlay')) ||
+            isElementDisplayed(document.getElementById('shortcutsModalOverlay')) ||
             isElementDisplayed(document.getElementById('pauseInfoModalOverlay')) ||
             isElementDisplayed(document.getElementById('subSearchSuggestionsPopover')) ||
             isElementDisplayed(document.getElementById('customLangPopover'))) {

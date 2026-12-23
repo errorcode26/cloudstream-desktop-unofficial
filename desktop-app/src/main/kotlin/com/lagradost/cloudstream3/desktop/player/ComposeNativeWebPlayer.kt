@@ -625,6 +625,7 @@ internal fun ComposeNativeWebPlayer(
             currentOnPositionChange(posMs, durMs)
         },
         onCloseRequest = currentOnCloseRequest,
+        nativeUiReady = { isUiReady },
         isLive = isLive,
         onFullscreenToggle = currentOnFullscreenToggle,
         playerState = playerState,
