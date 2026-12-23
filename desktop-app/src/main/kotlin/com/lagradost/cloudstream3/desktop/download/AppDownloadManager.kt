@@ -1,11 +1,14 @@
 package com.lagradost.cloudstream3.desktop.download
 
+import com.lagradost.cloudstream3.desktop.utils.replaceFileAtomically
 import com.lagradost.common.logging.AppLogger
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -16,6 +19,8 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.io.File
 import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicLong
 
 enum class TaskStatus {
     RUNNING,
@@ -79,6 +84,8 @@ object AppDownloadManager {
 
     private val _tasks = MutableStateFlow<List<DownloadTask>>(emptyList())
     val tasks: StateFlow<List<DownloadTask>> = _tasks.asStateFlow()
+    private val nextAttemptId = AtomicLong(0L)
+    private val activeAttempts = ConcurrentHashMap<String, Long>()
 
     fun getTask(id: String): DownloadTask? = _tasks.value.firstOrNull { it.id == id }
 
@@ -98,12 +105,14 @@ object AppDownloadManager {
         resolveSource: (suspend () -> ResolvedDownload)? = null,
         onComplete: ((File) -> Unit)? = null,
     ): Job {
-        // Cancel existing task with the same ID if already running
+        // Cancel the previous attempt first, then register a new attempt token and temp file
+        // so stale cancellation handlers cannot delete or overwrite the new attempt.
         cancelDownload(id)
 
+        val attemptId = nextAttemptId.incrementAndGet()
+        activeAttempts[id] = attemptId
         targetFile.parentFile?.mkdirs()
-        val tempFile = File(targetFile.parentFile, "${targetFile.name}.download.tmp")
-        if (tempFile.exists()) tempFile.delete()
+        val tempFile = File(targetFile.parentFile, "${targetFile.name}.download.$attemptId.tmp")
 
         var downloadJob: Job? = null
         val newTask = DownloadTask(
@@ -139,7 +148,7 @@ object AppDownloadManager {
                     val body = response.body
                     val contentLength = body.contentLength()
 
-                    updateTask(id) { it.copy(totalBytes = contentLength) }
+                    updateTask(id, attemptId) { it.copy(totalBytes = contentLength) }
 
                     val buffer = ByteArray(64 * 1024)
                     tempFile.outputStream().use { output ->
@@ -159,7 +168,7 @@ object AppDownloadManager {
                                     lastSampleTime = now
                                     bytesSinceSample = 0L
 
-                                    updateTask(id) {
+                                    updateTask(id, attemptId) {
                                         it.copy(
                                             bytesDownloaded = downloaded,
                                             speedBytesPerSec = currentSpeed,
@@ -177,17 +186,16 @@ object AppDownloadManager {
 
                     // Verify integrity on the temporary file before replacing any existing target binary.
                     verifier?.invoke(tempFile)
-
-                    if (targetFile.exists()) targetFile.delete()
-                    if (!tempFile.renameTo(targetFile)) {
-                        tempFile.copyTo(targetFile, overwrite = true)
-                        tempFile.delete()
+                    ensureActive()
+                    if (activeAttempts[id] != attemptId) {
+                        throw kotlinx.coroutines.CancellationException("Download attempt superseded")
                     }
+                    replaceFileAtomically(tempFile, targetFile)
 
                     targetFile.setExecutable(true)
                     AppLogger.i("AppDownloadManager: Successfully downloaded '$title' to ${targetFile.absolutePath}")
 
-                    updateTask(id) {
+                    updateTask(id, attemptId) {
                         it.copy(
                             bytesDownloaded = targetFile.length(),
                             status = TaskStatus.COMPLETED,
@@ -200,26 +208,30 @@ object AppDownloadManager {
                     // Auto-dismiss completed task asynchronously so join() callers aren't blocked by UI toast linger.
                     scope.launch {
                         delay(4000L)
-                        dismissTaskIfStatus(id, TaskStatus.COMPLETED)
+                        if (activeAttempts[id] == attemptId) {
+                            dismissTaskIfStatus(id, TaskStatus.COMPLETED)
+                        }
                     }
                 }
             } catch (e: Exception) {
                 if (e is kotlinx.coroutines.CancellationException) {
                     AppLogger.i("AppDownloadManager: Download '$title' cancelled by user")
-                    withContext(Dispatchers.IO) {
+                    withContext(NonCancellable + Dispatchers.IO) {
                         if (tempFile.exists()) tempFile.delete()
                     }
-                    updateTask(id) { it.copy(status = TaskStatus.CANCELLED) }
+                    updateTask(id, attemptId) { it.copy(status = TaskStatus.CANCELLED) }
                     scope.launch {
                         delay(1500L)
-                        dismissTaskIfStatus(id, TaskStatus.CANCELLED)
+                        if (activeAttempts[id] == attemptId) {
+                            dismissTaskIfStatus(id, TaskStatus.CANCELLED)
+                        }
                     }
                 } else {
                     AppLogger.e("AppDownloadManager: Download '$title' failed: ${e.message}", e)
-                    withContext(Dispatchers.IO) {
+                    withContext(NonCancellable + Dispatchers.IO) {
                         if (tempFile.exists()) tempFile.delete()
                     }
-                    updateTask(id) {
+                    updateTask(id, attemptId) {
                         it.copy(
                             status = TaskStatus.FAILED,
                             errorMessage = e.message ?: "Download failed",
@@ -230,7 +242,7 @@ object AppDownloadManager {
             }
         }
 
-        updateTask(id) { it.copy(job = downloadJob) }
+        updateTask(id, attemptId) { it.copy(job = downloadJob) }
         return downloadJob
     }
 
@@ -248,6 +260,7 @@ object AppDownloadManager {
     }
 
     fun dismissTask(id: String) {
+        activeAttempts.remove(id)
         _tasks.update { current -> current.filterNot { it.id == id } }
     }
 
@@ -255,9 +268,13 @@ object AppDownloadManager {
         _tasks.update { current -> current.filterNot { it.id == id && it.status == expectedStatus } }
     }
 
-    private fun updateTask(id: String, transform: (DownloadTask) -> DownloadTask) {
+    private fun updateTask(id: String, attemptId: Long? = null, transform: (DownloadTask) -> DownloadTask) {
         _tasks.update { list ->
-            list.map { if (it.id == id) transform(it) else it }
+            if (attemptId != null && activeAttempts[id] != attemptId) {
+                list
+            } else {
+                list.map { if (it.id == id) transform(it) else it }
+            }
         }
     }
 }

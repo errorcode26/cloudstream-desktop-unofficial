@@ -216,4 +216,18 @@ class DesktopDownloadManagerTest {
             executor.shutdownNow()
         }
     }
+    @Test
+    fun `completed file replacement keeps existing target when copy fails`() {
+        val target = File(tempDir, "episode.mp4").apply { writeText("known-good-old-file") }
+        val missingSource = File(tempDir, "missing.part")
+        assertFalse(DesktopDownloadManager.replaceDownloadedFile(missingSource, target))
+        assertEquals("known-good-old-file", target.readText())
+
+        val newSource = File(tempDir, "new.part").apply { writeText("new-download") }
+        assertTrue(DesktopDownloadManager.replaceDownloadedFile(newSource, target))
+        assertEquals("new-download", target.readText())
+        val leftovers = tempDir.listFiles()?.filter { it.name.contains(".tmp.") } ?: emptyList()
+        assertTrue(leftovers.isEmpty(), "Temporary replacement files must be cleaned up")
+    }
+
 }
