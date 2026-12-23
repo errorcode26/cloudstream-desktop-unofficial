@@ -271,6 +271,7 @@ function deliverMessage(payload) {
     list.forEach(fn => fn({ data: payload }));
 }
 
+(async () => {
 try {
     const shortcutModal = mockWindow.document.getElementById('shortcutsModalOverlay');
     const shortcutKey = (key, code) => mockWindow.document.dispatchEvent({
@@ -415,6 +416,7 @@ sprite.jpg#xywh=160,0,160,90
     const seekThumbCard = domElements.get('seekThumbCard');
     if (seekWrap && seekTooltip) {
         seekWrap.dispatchEvent({ type: 'mousemove', clientX: 960, stopPropagation: () => {}, preventDefault: () => {} });
+        await new Promise(resolve => setTimeout(resolve, 0));
         if (!seekTooltip.classList.contains('visible')) {
             throw new Error('seekTooltip missing visible class after mousemove');
         }
@@ -1186,3 +1188,4 @@ sprite.jpg#xywh=160,0,160,90
     console.error('[FAIL] player.js threw unhandled error during message lifecycle:\n', err);
     process.exit(3);
 }
+})();
