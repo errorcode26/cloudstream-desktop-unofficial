@@ -12,11 +12,9 @@ class SafePluginClassLoader(parent: ClassLoader, private val isTrusted: Boolean 
     override fun loadClass(name: String, resolve: Boolean): Class<*> {
         // Enforce Default Deny (Whitelist-Only) security policy
         val pluginName = ExtensionLoader.getCallingPluginName() ?: "Unknown Plugin"
-        val hasSocketPerm = com.lagradost.runtime.permission.PluginPermissionAPI.hasPermission(pluginName, com.lagradost.runtime.permission.PluginPermission.NETWORK_SOCKETS) || com.lagradost.runtime.permission.PluginPermissionAPI.hasPermission(pluginName, name)
+        val hasSocketPerm = com.lagradost.runtime.permission.PluginPermissionAPI.hasPermission(pluginName, com.lagradost.runtime.permission.PluginPermission.NETWORK_SOCKETS)
 
-        if (com.lagradost.runtime.security.PluginSecurityPolicy.isClassAllowed(name, hasSocketPerm, isTrusted) ||
-            com.lagradost.runtime.permission.PluginPermissionAPI.hasPermission(pluginName, name)
-        ) {
+        if (com.lagradost.runtime.security.PluginSecurityPolicy.isClassAllowed(name, hasSocketPerm, isTrusted)) {
             return try {
                 super.loadClass(name, resolve)
             } catch (e: ClassNotFoundException) {

@@ -13,7 +13,12 @@ import java.util.zip.ZipFile
 
 object PluginSecurityVerifier {
 
-    private val verifiedJarSignatures = java.util.concurrent.ConcurrentHashMap<String, Long>()
+    private data class VerifiedJarSignature(
+        val lastModified: Long,
+        val hasSocketPermission: Boolean,
+    )
+
+    private val verifiedJarSignatures = java.util.concurrent.ConcurrentHashMap<String, VerifiedJarSignature>()
 
     private val DISALLOWED_REFLECTION_TARGETS = setOf(
         "java.lang.Runtime",
@@ -45,8 +50,13 @@ object PluginSecurityVerifier {
         } catch (_: Throwable) {
             jarFile.absolutePath
         }
-        val lastMod = jarFile.lastModified()
-        if (verifiedJarSignatures[cacheKey] == lastMod) {
+        val hasSocketPermission = com.lagradost.runtime.permission.PluginPermissionAPI.hasPermission(
+            pluginInternalName,
+            com.lagradost.runtime.permission.PluginPermission.NETWORK_SOCKETS,
+        )
+        // A previously verified JAR must be scanned again if its socket grant changes.
+        val signature = VerifiedJarSignature(jarFile.lastModified(), hasSocketPermission)
+        if (verifiedJarSignatures[cacheKey] == signature) {
             return
         }
 
@@ -75,8 +85,25 @@ object PluginSecurityVerifier {
                                 if (insn is MethodInsnNode) {
                                     val owner = insn.owner // internal name e.g. java/lang/Runtime
 
+                                    // Raw sockets and raw HTTP connections need the Network Sockets permission.
+                                    // Check it before the class allow list so the user gets a permission request.
+                                    if (owner == "java/net/HttpURLConnection" ||
+                                        owner == "java/net/URLConnection" ||
+                                        owner == "javax/net/ssl/HttpsURLConnection"
+                                    ) {
+                                        if (!hasSocketPermission) {
+                                            throw RequiresPermissionException(com.lagradost.runtime.permission.PluginPermission.NETWORK_SOCKETS.displayName, "Raw HTTP connection in ${classNode.name.replace('/', '.')}. Requires '${com.lagradost.runtime.permission.PluginPermission.NETWORK_SOCKETS.displayName}' permission.")
+                                        }
+                                    }
+
+                                    if (owner == "java/net/Socket" || owner == "java/net/ServerSocket" || owner == "java/net/DatagramSocket" || owner == "java/net/MulticastSocket") {
+                                        if (!hasSocketPermission) {
+                                            throw RequiresPermissionException(com.lagradost.runtime.permission.PluginPermission.NETWORK_SOCKETS.displayName, "Raw socket access in ${classNode.name.replace('/', '.')}. Requires '${com.lagradost.runtime.permission.PluginPermission.NETWORK_SOCKETS.displayName}' permission.")
+                                        }
+                                    }
+
                                     // Enforce Default Deny (Whitelist-Only) policy on ASM owner
-                                    if (!pluginJarClasses.contains(owner) && !com.lagradost.runtime.security.PluginSecurityPolicy.isAsmOwnerAllowed(owner, isTrusted)) {
+                                    if (!pluginJarClasses.contains(owner) && !com.lagradost.runtime.security.PluginSecurityPolicy.isAsmOwnerAllowed(owner, isTrusted, hasSocketPermission)) {
                                         throw SecurityException("Disallowed class '${owner.replace('/', '.')}' referenced in ${classNode.name.replace('/', '.')}.${method.name}()")
                                     }
 
@@ -114,23 +141,6 @@ object PluginSecurityVerifier {
                                         }
                                     }
 
-                                    // Block raw HttpURLConnection / URLConnection
-                                    if (owner == "java/net/HttpURLConnection" ||
-                                        owner == "java/net/URLConnection" ||
-                                        owner == "javax/net/ssl/HttpsURLConnection"
-                                    ) {
-                                        if (!com.lagradost.runtime.permission.PluginPermissionAPI.hasPermission(pluginInternalName, com.lagradost.runtime.permission.PluginPermission.NETWORK_SOCKETS)) {
-                                            throw RequiresPermissionException(com.lagradost.runtime.permission.PluginPermission.NETWORK_SOCKETS.displayName, "Raw HTTP connection in ${classNode.name.replace('/', '.')}. Requires '${com.lagradost.runtime.permission.PluginPermission.NETWORK_SOCKETS.displayName}' permission.")
-                                        }
-                                    }
-
-                                    // Detect raw Sockets (e.g. for proxy servers)
-                                    if (owner == "java/net/Socket" || owner == "java/net/ServerSocket" || owner == "java/net/DatagramSocket") {
-                                        if (!com.lagradost.runtime.permission.PluginPermissionAPI.hasPermission(pluginInternalName, com.lagradost.runtime.permission.PluginPermission.NETWORK_SOCKETS)) {
-                                            throw RequiresPermissionException(com.lagradost.runtime.permission.PluginPermission.NETWORK_SOCKETS.displayName, "Raw socket access in ${classNode.name.replace('/', '.')}. Requires '${com.lagradost.runtime.permission.PluginPermission.NETWORK_SOCKETS.displayName}' permission.")
-                                        }
-                                    }
-
                                     // Block specific dangerous System calls
                                     if (owner == "java/lang/System") {
                                         if (insn.name == "exit" || insn.name == "loadLibrary" || insn.name == "load" || insn.name == "setSecurityManager" || insn.name == "getProperty" || insn.name == "getProperties" || insn.name == "getenv") {
@@ -142,7 +152,7 @@ object PluginSecurityVerifier {
                                 // 2. Field Instructions
                                 if (insn is FieldInsnNode) {
                                     val owner = insn.owner
-                                    if (!pluginJarClasses.contains(owner) && !com.lagradost.runtime.security.PluginSecurityPolicy.isAsmOwnerAllowed(owner, isTrusted)) {
+                                    if (!pluginJarClasses.contains(owner) && !com.lagradost.runtime.security.PluginSecurityPolicy.isAsmOwnerAllowed(owner, isTrusted, hasSocketPermission)) {
                                         throw SecurityException("Disallowed class '${owner.replace('/', '.')}' referenced in ${classNode.name.replace('/', '.')}.${method.name}()")
                                     }
                                 }
@@ -150,20 +160,20 @@ object PluginSecurityVerifier {
                                 // 3. Dynamic Invocation (invokedynamic & bootstrap methods)
                                 if (insn is InvokeDynamicInsnNode) {
                                     val bsmOwner = insn.bsm.owner
-                                    if (!pluginJarClasses.contains(bsmOwner) && !com.lagradost.runtime.security.PluginSecurityPolicy.isAsmOwnerAllowed(bsmOwner, isTrusted)) {
+                                    if (!pluginJarClasses.contains(bsmOwner) && !com.lagradost.runtime.security.PluginSecurityPolicy.isAsmOwnerAllowed(bsmOwner, isTrusted, hasSocketPermission)) {
                                         throw SecurityException("Disallowed invokedynamic bootstrap method owner '${bsmOwner.replace('/', '.')}' in ${classNode.name.replace('/', '.')}.${method.name}()")
                                     }
 
                                     for (arg in insn.bsmArgs) {
                                         if (arg is Handle) {
                                             val hOwner = arg.owner
-                                            if (!pluginJarClasses.contains(hOwner) && !com.lagradost.runtime.security.PluginSecurityPolicy.isAsmOwnerAllowed(hOwner, isTrusted)) {
+                                            if (!pluginJarClasses.contains(hOwner) && !com.lagradost.runtime.security.PluginSecurityPolicy.isAsmOwnerAllowed(hOwner, isTrusted, hasSocketPermission)) {
                                                 throw SecurityException("Disallowed MethodHandle '${hOwner.replace('/', '.')}' in invokedynamic arguments in ${classNode.name.replace('/', '.')}.${method.name}()")
                                             }
                                         } else if (arg is Type) {
                                             if (arg.sort == Type.OBJECT) {
                                                 val tOwner = arg.internalName
-                                                if (!pluginJarClasses.contains(tOwner) && !com.lagradost.runtime.security.PluginSecurityPolicy.isAsmOwnerAllowed(tOwner, isTrusted)) {
+                                                if (!pluginJarClasses.contains(tOwner) && !com.lagradost.runtime.security.PluginSecurityPolicy.isAsmOwnerAllowed(tOwner, isTrusted, hasSocketPermission)) {
                                                     throw SecurityException("Disallowed Type '${tOwner.replace('/', '.')}' in invokedynamic arguments in ${classNode.name.replace('/', '.')}.${method.name}()")
                                                 }
                                             }
@@ -176,13 +186,13 @@ object PluginSecurityVerifier {
                                     val cst = insn.cst
                                     if (cst is Handle) {
                                         val hOwner = cst.owner
-                                        if (!pluginJarClasses.contains(hOwner) && !com.lagradost.runtime.security.PluginSecurityPolicy.isAsmOwnerAllowed(hOwner, isTrusted)) {
+                                        if (!pluginJarClasses.contains(hOwner) && !com.lagradost.runtime.security.PluginSecurityPolicy.isAsmOwnerAllowed(hOwner, isTrusted, hasSocketPermission)) {
                                             throw SecurityException("Disallowed MethodHandle '${hOwner.replace('/', '.')}' loaded via LDC in ${classNode.name.replace('/', '.')}.${method.name}()")
                                         }
                                     } else if (cst is Type) {
                                         if (cst.sort == Type.OBJECT) {
                                             val tOwner = cst.internalName
-                                            if (!pluginJarClasses.contains(tOwner) && !com.lagradost.runtime.security.PluginSecurityPolicy.isAsmOwnerAllowed(tOwner, isTrusted)) {
+                                            if (!pluginJarClasses.contains(tOwner) && !com.lagradost.runtime.security.PluginSecurityPolicy.isAsmOwnerAllowed(tOwner, isTrusted, hasSocketPermission)) {
                                                 throw SecurityException("Disallowed Type '${tOwner.replace('/', '.')}' loaded via LDC in ${classNode.name.replace('/', '.')}.${method.name}()")
                                             }
                                         }
@@ -199,7 +209,7 @@ object PluginSecurityVerifier {
                 }
             }
         }
-        verifiedJarSignatures[cacheKey] = lastMod
+        verifiedJarSignatures[cacheKey] = signature
     }
 }
 
