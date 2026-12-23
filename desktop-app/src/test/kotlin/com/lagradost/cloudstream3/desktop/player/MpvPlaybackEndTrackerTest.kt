@@ -23,6 +23,35 @@ class MpvPlaybackEndTrackerTest {
     }
 
     @Test
+    fun `failed seek restores the previous position even after a synthetic restart`() {
+        val tracker = MpvPlaybackEndTracker()
+        tracker.playbackRestarted(12.0, 120.0, false)
+        tracker.seekStarted(12.0)
+        assertTrue(tracker.playbackRestarted(90.0, 120.0, false))
+        assertTrue(tracker.recordPosition(90.1, 120.0, false))
+
+        tracker.seekFailed()
+        assertEquals(12.0, tracker.confirmedPositionSec)
+        assertFalse(tracker.playbackRestarted(90.5, 120.0, false))
+        assertFalse(tracker.recordPosition(91.0, 120.0, false))
+        assertFalse(tracker.canFinish(120.0, 1000L))
+
+        tracker.reset()
+        assertTrue(tracker.playbackRestarted(12.0, 120.0, false))
+    }
+
+    @Test
+    fun `seek error before the seek event retains the requested origin`() {
+        val tracker = MpvPlaybackEndTracker()
+        tracker.playbackRestarted(90.0, 120.0, false)
+        tracker.seekFailed(12.0)
+        tracker.seekStarted()
+
+        assertEquals(12.0, tracker.confirmedPositionSec)
+        assertFalse(tracker.playbackRestarted(90.0, 120.0, false))
+    }
+
+    @Test
     fun `even a late seek failure cannot complete the episode before restart`() {
         val tracker = MpvPlaybackEndTracker()
         tracker.playbackRestarted(1700.0, 2000.0, false)

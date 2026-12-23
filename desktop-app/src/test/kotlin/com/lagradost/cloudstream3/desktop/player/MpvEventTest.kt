@@ -97,11 +97,13 @@ class MpvEventTest {
             lib.mpv_command_string(handle, "loadfile http://127.0.0.1:${server.address.port}/audio.wav")
             assertTrue(ready.await(12, TimeUnit.SECONDS), "Expected the HTTP audio stream to start")
             denySeek.set(true)
+            loop.notifySeek()
             lib.mpv_command_string(handle, "seek 90 absolute exact")
             assertTrue(rejectedSeek.await(10, TimeUnit.SECONDS), "Expected an uncached byte-range seek")
             assertTrue(failed.await(4, TimeUnit.SECONDS), "Expected a recoverable seek failure")
             assertFalse(finished.get(), "A rejected seek must never dispatch playback completion")
-            assertTrue(state.positionMs.value < 10_000L, "A failed seek must preserve the last playable position")
+            assertTrue(state.positionMs.value < 10_000L,
+                "A failed seek must preserve the last playable position (pos=${state.positionMs.value})")
             assertTrue(failureReason.get()?.startsWith("Seek failed:") == true)
             assertFalse(com.lagradost.cloudstream3.desktop.ui.screens.player.PlayerErrorDiagnostics.isFatalPlaybackError(failureReason.get().orEmpty()))
 

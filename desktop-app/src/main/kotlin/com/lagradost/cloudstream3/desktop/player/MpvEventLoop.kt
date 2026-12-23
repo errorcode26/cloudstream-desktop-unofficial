@@ -12,6 +12,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
 
 /**
  * Background event processing loop for the native MPV engine.
@@ -158,8 +159,14 @@ internal class MpvEventLoop(
     private var lastLiveRecoveryMs = 0L
 
     private var eventJob: Job? = null
+    private val pendingSeekOrigin = AtomicReference<Double?>(null)
+
+    fun notifySeek() {
+        pendingSeekOrigin.updateAndGet { it ?: lastPos }
+    }
 
     fun notifyLoadFile() {
+        pendingSeekOrigin.set(null)
         waitingForTimePosReset = true
         hasStartedCurrentFile = false
         hasEverPlayed = false
@@ -227,8 +234,12 @@ internal class MpvEventLoop(
                 if (hasFiredFinished) return
                 hasFiredFinished = true
                 eofSinceMs = -1L
+                val recoverableSeek = hasEverPlayed && seekFailure
+                if (recoverableSeek) {
+                    endTracker.seekFailed(pendingSeekOrigin.getAndSet(null))
+                }
                 syncConfirmedCoordinates()
-                val failure = if (hasEverPlayed && seekFailure) "Seek failed: $reason" else reason
+                val failure = if (recoverableSeek) "Seek failed: $reason" else reason
                 onPlaybackError(failure)
             }
 
@@ -510,7 +521,7 @@ internal class MpvEventLoop(
                             }
                             20 -> { // MPV_EVENT_SEEK
                                 if (shouldIgnoreSampleDuringTransition(waitingForTimePosReset, hasStartedCurrentFile)) continue
-                                endTracker.seekStarted()
+                                endTracker.seekStarted(pendingSeekOrigin.getAndSet(null))
                                 if (!terminalEof) eofSinceMs = -1L
                             }
                             21 -> { // MPV_EVENT_PLAYBACK_RESTART
