@@ -187,6 +187,14 @@ fun rememberFullscreenHelper(): FullscreenHelperState {
                         com.lagradost.cloudstream3.desktop.ui.GlobalMediaLauncher.showNetworkStreamDialog = true
                         true
                     }
+                    Key.F -> {
+                        if (!com.lagradost.cloudstream3.desktop.ui.GlobalPlayerState.isPlaybackActive.value) {
+                            com.lagradost.cloudstream3.desktop.ui.GlobalSearchHandler.trigger()
+                            true
+                        } else {
+                            false
+                        }
+                    }
                     Key.C -> {
                         if (keyEvent.isShiftPressed) {
                             com.lagradost.cloudstream3.desktop.ui.theme.AppearanceConfig.toggleCleanMode()

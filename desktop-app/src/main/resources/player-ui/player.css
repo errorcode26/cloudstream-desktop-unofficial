@@ -6117,6 +6117,7 @@
         }
         .shortcuts-dialog {
             width: 680px;
+            max-width: calc(100vw - 32px);
             max-height: 85vh;
             background: var(--cs-surface-base);
             border: 1px solid var(--cs-border-default);
@@ -6191,6 +6192,16 @@
         }
         .shortcut-row:not(:last-child) {
             border-bottom: 1px solid rgba(255, 255, 255, 0.04);
+        }
+        .shortcut-keys {
+            display: flex;
+            flex-wrap: wrap;
+            justify-content: flex-end;
+            gap: 4px;
+            margin-left: 8px;
+        }
+        @media (max-width: 600px) {
+            .shortcuts-content { grid-template-columns: 1fr; }
         }
         .kbd {
             font-family: inherit;

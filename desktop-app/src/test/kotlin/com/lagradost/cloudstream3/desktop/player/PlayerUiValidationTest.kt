@@ -66,6 +66,16 @@ class PlayerUiValidationTest {
     }
 
     @Test
+    fun testNativeShortcutCatalogIsRenderedFromSharedSettings() {
+        val catalog = com.lagradost.cloudstream3.desktop.player.webview.PlayerWebViewPage.renderShortcutsHtml()
+        assertTrue(loadResource("player.html").contains("<!-- SHORTCUTS_INJECT -->"))
+        assertTrue(catalog.contains("Playback &amp; Speed"))
+        assertTrue(catalog.contains("F1"))
+        assertTrue(catalog.contains("Show keyboard shortcuts"))
+        assertTrue(catalog.contains("Seek backward (default 10 seconds)"))
+    }
+
+    @Test
     fun testPlayerCssIntegrity() {
         val css = loadResource("player.css")
         assertTrue(css.isNotBlank(), "player.css must not be empty")

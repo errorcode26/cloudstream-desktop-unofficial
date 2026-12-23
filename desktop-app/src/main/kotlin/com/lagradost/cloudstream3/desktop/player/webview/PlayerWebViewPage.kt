@@ -4,6 +4,7 @@ import com.fasterxml.jackson.module.kotlin.jacksonObjectMapper
 import com.lagradost.cloudstream3.desktop.player.PlayerConfig
 import com.lagradost.cloudstream3.desktop.player.ProbingArtwork
 import com.lagradost.cloudstream3.desktop.ui.badges.BadgeManager
+import com.lagradost.cloudstream3.desktop.ui.components.PlayerShortcutCatalog
 import com.lagradost.cloudstream3.desktop.ui.theme.AppearanceConfig
 import com.lagradost.cloudstream3.desktop.ui.theme.CustomFontManager
 import com.lagradost.common.storage.DesktopDataStore
@@ -36,6 +37,7 @@ internal object PlayerWebViewPage {
             .replace("{{INITIAL_PLAYER_THEME}}", DesktopDataStore.getKey<String>(PlayerConfig.PREF_PLAYER_UI_THEME) ?: "modern_default")
             .replace("{{INITIAL_BUTTON_SHAPE}}", AppearanceConfig.buttonShapeStyle.value.name.lowercase())
             .replace("{{INITIAL_ANTI_SPOILER}}", AppearanceConfig.antiSpoilerEnabled.value.toString())
+            .replace("<!-- SHORTCUTS_INJECT -->", renderShortcutsHtml())
             .replace("/* JS_INJECT */", bootstrapScript + js)
 
         val directory = File(System.getProperty("java.io.tmpdir"), "CloudStreamWebView2")
@@ -47,6 +49,26 @@ internal object PlayerWebViewPage {
         } catch (e: Exception) {
             page.delete()
             throw e
+        }
+    }
+
+    internal fun renderShortcutsHtml(): String = buildString {
+        PlayerShortcutCatalog.sections.forEach { section ->
+            append("<div class=\"shortcut-group\"><div class=\"shortcut-group-title\">")
+            append(escapeHtml(section.title))
+            append("</div>")
+            section.shortcuts.forEach { shortcut ->
+                append("<div class=\"shortcut-row\"><span>")
+                append(escapeHtml(shortcut.description))
+                append("</span><span class=\"shortcut-keys\">")
+                shortcut.keys.forEach { key ->
+                    append("<kbd class=\"kbd\">")
+                    append(escapeHtml(key))
+                    append("</kbd>")
+                }
+                append("</span></div>")
+            }
+            append("</div>")
         }
     }
 

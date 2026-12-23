@@ -272,6 +272,16 @@ public:
             return S_OK;
         }
 
+        if (virtualKey == VK_F1 &&
+            (keyEventKind == COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN ||
+             keyEventKind == COREWEBVIEW2_KEY_EVENT_KIND_SYSTEM_KEY_DOWN)) {
+            args->put_Handled(TRUE);
+            if (g_webview && g_uiReady.load()) {
+                g_webview->ExecuteScript(L"window.openShortcutsModal && window.openShortcutsModal()", nullptr);
+            }
+            return S_OK;
+        }
+
         if (virtualKey == VK_ESCAPE &&
             (keyEventKind == COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN ||
              keyEventKind == COREWEBVIEW2_KEY_EVENT_KIND_SYSTEM_KEY_DOWN)) {
@@ -280,7 +290,10 @@ public:
                 // Let WebView2 handle exiting fullscreen
             } else {
                 args->put_Handled(TRUE);
-                dispatchPlayerEvent(L"{\"type\":\"close\",\"value\":\"\"}");
+                if (!g_webview || !g_uiReady.load() ||
+                    FAILED(g_webview->ExecuteScript(L"window.__handleNativeEscape('close')", nullptr))) {
+                    dispatchPlayerEvent(L"{\"type\":\"close\",\"value\":\"\"}");
+                }
             }
             return S_OK;
         }

@@ -20,6 +20,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.lagradost.cloudstream3.desktop.ui.components.DesktopIconButton
+import com.lagradost.cloudstream3.desktop.ui.components.PlayerShortcutCatalog
 import com.lagradost.cloudstream3.desktop.ui.components.desktopDragScroll
 
 data class ShortcutEntry(
@@ -60,40 +61,25 @@ fun SettingsShortcutsScreen() {
                     ShortcutEntry(listOf("F1"), "Open Keyboard Shortcuts Reference", "Global", Icons.Default.Keyboard),
                 ),
             ),
+        ) + PlayerShortcutCatalog.sections.map { section ->
             ShortcutCategory(
-                title = "Video Player & Playback Engine",
-                icon = Icons.Default.PlayCircle,
-                shortcuts = listOf(
-                    ShortcutEntry(listOf("Space"), "Play / Pause Video", "Player", Icons.Default.PlayArrow),
-                    ShortcutEntry(listOf("K"), "Play / Pause Video (YouTube standard)", "Player", Icons.Default.PlayArrow),
-                    ShortcutEntry(listOf("←"), "Seek Backward 10s (Silent HUD ripple)", "Player", Icons.Default.FastRewind),
-                    ShortcutEntry(listOf("→"), "Seek Forward 10s (Silent HUD ripple)", "Player", Icons.Default.FastForward),
-                    ShortcutEntry(listOf("J"), "Seek Backward 10s", "Player", Icons.Default.FastRewind),
-                    ShortcutEntry(listOf("L"), "Seek Forward 10s", "Player", Icons.Default.FastForward),
-                    ShortcutEntry(listOf("Mouse 4"), "Thumb Back Button (-10s Seek)", "Player", Icons.Default.Mouse),
-                    ShortcutEntry(listOf("Mouse 5"), "Thumb Forward Button (+10s Seek)", "Player", Icons.Default.Mouse),
-                    ShortcutEntry(listOf("Hold Click"), "2x Turbo Playback Speed Boost", "Player", Icons.Default.Speed),
-                    ShortcutEntry(listOf("Double Click"), "Toggle Fullscreen Mode", "Player", Icons.Default.Fullscreen),
-                    ShortcutEntry(listOf("↑"), "Volume Up (+5%)", "Player", Icons.AutoMirrored.Filled.VolumeUp),
-                    ShortcutEntry(listOf("↓"), "Volume Down (-5%)", "Player", Icons.AutoMirrored.Filled.VolumeDown),
-                    ShortcutEntry(listOf("M"), "Mute / Unmute Audio", "Player", Icons.AutoMirrored.Filled.VolumeOff),
-                    ShortcutEntry(listOf("S"), "Take Clean Screenshot to Pictures", "Player", Icons.Default.CameraAlt),
-                    ShortcutEntry(listOf("C"), "Toggle Subtitles On / Off", "Player", Icons.Default.Subtitles),
-                    ShortcutEntry(listOf("["), "Decrease Playback Speed (-0.25x)", "Player", Icons.Default.Speed),
-                    ShortcutEntry(listOf("]"), "Increase Playback Speed (+0.25x)", "Player", Icons.Default.Speed),
-                    ShortcutEntry(listOf("Backspace"), "Reset Playback Speed to 1.0x Normal", "Player", Icons.Default.RestartAlt),
-                    ShortcutEntry(listOf("N"), "Next Episode (TV Series / Anime)", "Player", Icons.Default.SkipNext),
-                    ShortcutEntry(listOf("P"), "Previous Episode", "Player", Icons.Default.SkipPrevious),
-                    ShortcutEntry(listOf("I"), "Skip Intro / Outro (AniSkip Trigger)", "Player", Icons.Default.FastForward),
-                    ShortcutEntry(listOf("D"), "Toggle MPV Performance & Codec Stats", "Player", Icons.Default.Analytics),
-                ),
-            ),
+                title = section.title,
+                icon = section.icon,
+                shortcuts = section.shortcuts.map { shortcut ->
+                    ShortcutEntry(
+                        keys = shortcut.keys,
+                        description = shortcut.description,
+                        context = "Player",
+                        icon = shortcut.icon,
+                    )
+                },
+            )
+        } + listOf(
             ShortcutCategory(
                 title = "Search & Navigation",
                 icon = Icons.Default.Search,
                 shortcuts = listOf(
-                    ShortcutEntry(listOf("/"), "Quick Focus Search Input", "Navigation", Icons.Default.Search),
-                    ShortcutEntry(listOf("Ctrl", "F"), "Open Global Media Finder", "Navigation", Icons.Default.Search),
+                    ShortcutEntry(listOf("Ctrl", "F"), "Open Search", "Global", Icons.Default.Search),
                     ShortcutEntry(listOf("Tab"), "Navigate Focus Forward", "Navigation", Icons.AutoMirrored.Filled.KeyboardTab),
                     ShortcutEntry(listOf("Shift", "Tab"), "Navigate Focus Backward", "Navigation", Icons.AutoMirrored.Filled.KeyboardTab),
                     ShortcutEntry(listOf("Enter"), "Activate / Play Selected Item", "Navigation", Icons.Default.Check),
@@ -189,7 +175,7 @@ fun SettingsShortcutsScreen() {
                         }
                     }
 
-                    items(category.shortcuts, key = { "${category.title}_${it.description}" }) { entry ->
+                    items(category.shortcuts, key = { "${category.title}_${it.keys.joinToString("+")}_${it.description}" }) { entry ->
                         ShortcutRowCard(entry = entry)
                     }
                 }

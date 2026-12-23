@@ -187,6 +187,7 @@ fun BaseMpvPlayer(
     // Called after mpv_create() but before mpv_initialize().
     // Use this to override VO, WID, or other pre-init options.
     onPreInitialize: ((handle: com.sun.jna.Pointer, canvasWid: Long, width: Int, height: Int) -> Unit)? = null,
+    nativeUiReady: (() -> Boolean)? = null,
     // Called immediately after mpv_initialize(). Use this to run post-init setup (like WebView).
     onPostInitialize: ((handle: com.sun.jna.Pointer) -> Unit)? = null,
     videoRenderer: @Composable (videoCanvas: Canvas, mpvHandle: com.sun.jna.Pointer?) -> Unit,
@@ -202,6 +203,7 @@ fun BaseMpvPlayer(
     val currentOnCloseRequest by rememberUpdatedState(onCloseRequest)
     val currentOnFullscreenToggle by rememberUpdatedState(onFullscreenToggle)
     val currentOnShowShortcuts: () -> Unit by rememberUpdatedState({ showShortcutsModal = true })
+    val currentNativeUiReady by rememberUpdatedState(nativeUiReady)
     val currentPrepareVideoWindow by rememberUpdatedState(prepareVideoWindow)
     val currentOnVideoWindowClosing by rememberUpdatedState(onVideoWindowClosing)
     val currentWithVideoWindow by rememberUpdatedState(withVideoWindow)
@@ -699,7 +701,24 @@ fun BaseMpvPlayer(
                         val mpvKey = awtKeyToMpv(e)
                         val lower = mpvKey?.lowercase() ?: ""
                         if (mpvKey?.contains("QUIT_OVERRIDE") == true || e.keyCode == KeyEvent.VK_ESCAPE) {
-                            currentOnCloseRequest()
+                            if (e.keyCode == KeyEvent.VK_ESCAPE && currentNativeUiReady?.invoke() == true) {
+                                dispatchWindowAction {
+                                    NativePlayerBridge.executeScript("window.__handleNativeEscape('close')")
+                                }
+                            } else {
+                                currentOnCloseRequest()
+                            }
+                            return@KeyEventDispatcher true
+                        }
+                        if (e.keyCode == KeyEvent.VK_F1) {
+                            if (currentNativeUiReady != null) {
+                                dispatchWindowAction {
+                                    NativePlayerBridge.executeScript("window.openShortcutsModal && window.openShortcutsModal()")
+                                    NativePlayerBridge.focusWebView()
+                                }
+                            } else {
+                                currentOnShowShortcuts()
+                            }
                             return@KeyEventDispatcher true
                         }
                         // When native WebView is active, player.js handles all player shortcuts directly.

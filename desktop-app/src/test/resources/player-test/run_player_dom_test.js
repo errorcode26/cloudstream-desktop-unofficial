@@ -272,6 +272,39 @@ function deliverMessage(payload) {
 }
 
 try {
+    const shortcutModal = mockWindow.document.getElementById('shortcutsModalOverlay');
+    const shortcutKey = (key, code) => mockWindow.document.dispatchEvent({
+        type: 'keydown', key, code, ctrlKey: false, shiftKey: false,
+        altKey: false, metaKey: false, target: { closest: () => null },
+    });
+    shortcutKey('F1', 'F1');
+    if (!shortcutModal || shortcutModal.style.display !== 'flex') {
+        throw new Error('F1 did not open the HTML player shortcut modal');
+    }
+    if (!mockWindow.__isPlayerOverlayActive()) {
+        throw new Error('An open shortcut modal must keep the native overlay active');
+    }
+    const playMessages = postMessagesSent.filter(m => m?.type === 'togglePlay').length;
+    shortcutKey(' ', 'Space');
+    if (postMessagesSent.filter(m => m?.type === 'togglePlay').length !== playMessages) {
+        throw new Error('Player shortcuts must not activate behind the open help modal');
+    }
+    shortcutKey('Escape', 'Escape');
+    if (shortcutModal.style.display !== 'none') {
+        throw new Error('Escape did not dismiss the HTML shortcut modal');
+    }
+    shortcutKey('F1', 'F1');
+    const closeMessages = postMessagesSent.filter(m => m?.type === 'close').length;
+    mockWindow.__handleNativeEscape('close');
+    if (shortcutModal.style.display !== 'none' ||
+        postMessagesSent.filter(m => m?.type === 'close').length !== closeMessages) {
+        throw new Error('Native Escape must dismiss help without closing the player');
+    }
+    mockWindow.__handleNativeEscape('close');
+    if (postMessagesSent.filter(m => m?.type === 'close').length !== closeMessages + 1) {
+        throw new Error('Native Escape must still close the player after help is dismissed');
+    }
+
     mockWindow.document.body.classList.add('player-presentation-pending');
     deliverMessage({ type: 'presentation_visible' });
     if (mockWindow.document.body.classList.contains('player-presentation-pending')) {

@@ -68,6 +68,7 @@ object DesktopDownloadManager {
     private val cancelledTasks = ConcurrentHashMap.newKeySet<String>()
     private val dbLoadMutex = Mutex()
     private val cleanupLock = Any()
+    private val downloadDbWriteLock = Any()
 
     @Volatile
     private var loadTasksJob: Job? = null
@@ -309,7 +310,7 @@ object DesktopDownloadManager {
         cancelledTasks.remove(taskId)
         updateTaskStatus(taskId, DownloadStatus.DOWNLOADING)
 
-        val job = scope.launch {
+        val job = scope.launch(start = CoroutineStart.LAZY) {
             val destination = File(currentTask.filePath)
             val stagingDir = getTaskStagingDir(taskId).apply { mkdirs() }
             val tempPart = File(stagingDir, "stream.part")
@@ -366,6 +367,7 @@ object DesktopDownloadManager {
                             },
                             onProcessSpawned = { proc ->
                                 activeProcesses[taskId] = proc
+                                if (cancelledTasks.contains(taskId)) proc.destroy()
                             },
                             isCancelled = { cancelledTasks.contains(taskId) },
                         )
@@ -449,6 +451,7 @@ object DesktopDownloadManager {
         }
 
         activeJobs[taskId] = job
+        job.start()
     }
 
     fun pause(taskId: String) {
@@ -460,22 +463,7 @@ object DesktopDownloadManager {
         }
         activeJobs[taskId]?.cancel()
         activeJobs.remove(taskId)
-        val task = _tasks.value.find { it.id == taskId }
-        val downloaded = task?.downloadedBytes ?: 0L
-        val total = task?.totalBytes ?: 0L
         updateTaskStatus(taskId, DownloadStatus.PAUSED)
-        scope.launch(Dispatchers.IO) {
-            try {
-                DatabaseFactory.database.cloudstreamDBQueries.updateDownloadProgress(
-                    downloadedBytes = downloaded,
-                    totalBytes = total,
-                    status = DownloadStatus.PAUSED.name,
-                    id = taskId,
-                )
-            } catch (e: Exception) {
-                AppLogger.e("Failed to persist download progress on pause: ${e.message}")
-            }
-        }
         recalculateTotalSpeed()
         dispatchNextTasks()
     }
@@ -573,27 +561,61 @@ object DesktopDownloadManager {
         } catch (e: Exception) { AppLogger.d("DesktopDownloadManager", "Directory cleanup note: ${e.message}") }
     }
 
+    private data class PausedDownloads(val taskIds: Set<String>, val jobs: List<Job>)
+
     fun pauseAll() {
-        val targets = _tasks.value.filter { it.status == DownloadStatus.DOWNLOADING || it.status == DownloadStatus.QUEUED }
-        for (t in targets) {
-            cancelledTasks.add(t.id)
-            activeJobs[t.id]?.cancel()
-            activeJobs.remove(t.id)
-            updateTaskStatus(t.id, DownloadStatus.PAUSED)
-        }
+        val paused = pauseAllInMemory()
         scope.launch(Dispatchers.IO) {
-            for (t in targets) {
-                try {
-                    DatabaseFactory.database.cloudstreamDBQueries.updateDownloadProgress(
-                        downloadedBytes = t.downloadedBytes,
-                        totalBytes = t.totalBytes,
-                        status = DownloadStatus.PAUSED.name,
-                        id = t.id,
-                    )
-                } catch (e: Exception) { AppLogger.d("DesktopDownloadManager", "Download progress persistence note: ${e.message}") }
+            try {
+                paused.jobs.joinAll()
+                paused.taskIds.forEach { persistTaskSnapshot(it) }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                AppLogger.e("Failed to persist paused downloads: ${e.message}")
             }
         }
+    }
+
+    /** Waits for the active workers and saves their final state before the window closes. */
+    suspend fun pauseAllAndPersist() = withContext(Dispatchers.IO) {
+        loadTasksJob?.join()
+        val paused = pauseAllInMemory(includeAlreadyPaused = true)
+        paused.jobs.joinAll()
+        paused.taskIds.forEach { persistTaskSnapshot(it) }
+    }
+
+    // Shares the dispatchNextTasks monitor, so workers finishing during a pause
+    // cannot start another queued task before all queued tasks have been paused.
+    @Synchronized
+    private fun pauseAllInMemory(includeAlreadyPaused: Boolean = false): PausedDownloads {
+        val ids = _tasks.value.filter {
+            it.status == DownloadStatus.DOWNLOADING || it.status == DownloadStatus.QUEUED ||
+                (includeAlreadyPaused && it.status == DownloadStatus.PAUSED)
+        }.map { it.id }.toSet()
+
+        cancelledTasks.addAll(ids)
+        _tasks.update { current ->
+            current.map { task ->
+                if (task.id in ids &&
+                    (task.status == DownloadStatus.DOWNLOADING || task.status == DownloadStatus.QUEUED)
+                ) {
+                    task.copy(status = DownloadStatus.PAUSED, speedBytesSec = 0L, etaSeconds = 0L, errorMessage = null)
+                } else task
+            }
+        }
+
+        val jobs = ids.mapNotNull { activeJobs[it] }
+        ids.forEach { id ->
+            activeProcesses.remove(id)?.let { process ->
+                runCatching { process.destroy() }.onFailure { e ->
+                    AppLogger.d("DesktopDownloadManager", "Process termination note: ${e.message}")
+                }
+            }
+        }
+        jobs.forEach { it.cancel() }
         recalculateTotalSpeed()
+        return PausedDownloads(ids, jobs)
     }
 
     fun resumeAll() {
@@ -693,7 +715,7 @@ object DesktopDownloadManager {
     private fun updateProgress(taskId: String, downloaded: Long, total: Long, speed: Long) {
         _tasks.update { current ->
             current.map { t ->
-                if (t.id == taskId) {
+                if (t.id == taskId && t.status == DownloadStatus.DOWNLOADING) {
                     val remaining = (total - downloaded).coerceAtLeast(0L)
                     val eta = if (speed > 0L) remaining / speed else 0L
                     t.copy(
@@ -715,12 +737,7 @@ object DesktopDownloadManager {
             lastDbProgressUpdate[taskId] = now
             scope.launch(Dispatchers.IO) {
                 try {
-                    DatabaseFactory.database.cloudstreamDBQueries.updateDownloadProgress(
-                        downloadedBytes = downloaded,
-                        totalBytes = total,
-                        status = DownloadStatus.DOWNLOADING.name,
-                        id = taskId,
-                    )
+                    persistTaskSnapshot(taskId)
                 } catch (e: Exception) { AppLogger.d("DesktopDownloadManager", "Download progress persistence note: ${e.message}") }
             }
         }
@@ -730,7 +747,12 @@ object DesktopDownloadManager {
         _tasks.update { current ->
             current.map { t ->
                 if (t.id == taskId) {
-                    t.copy(status = status, speedBytesSec = 0L, errorMessage = error)
+                    t.copy(
+                        status = status,
+                        speedBytesSec = 0L,
+                        errorMessage = error,
+                        dateCompleted = if (status == DownloadStatus.COMPLETED) System.currentTimeMillis() else null,
+                    )
                 } else {
                     t
                 }
@@ -738,11 +760,7 @@ object DesktopDownloadManager {
         }
         scope.launch {
             try {
-                DatabaseFactory.database.cloudstreamDBQueries.updateDownloadStatus(
-                    status = status.name,
-                    dateCompleted = if (status == DownloadStatus.COMPLETED) System.currentTimeMillis() else null,
-                    id = taskId,
-                )
+                persistTaskSnapshot(taskId)
             } catch (e: Exception) {
                 AppLogger.e("Failed to update download status: ${e.message}")
             }
@@ -768,15 +786,30 @@ object DesktopDownloadManager {
         }
         scope.launch {
             try {
-                DatabaseFactory.database.cloudstreamDBQueries.updateDownloadProgress(
-                    downloadedBytes = finalSize,
-                    totalBytes = finalSize,
-                    status = DownloadStatus.COMPLETED.name,
-                    id = taskId,
-                )
+                persistTaskSnapshot(taskId)
             } catch (e: Exception) {
                 AppLogger.e("Failed to mark download completed in DB: ${e.message}")
             }
+        }
+    }
+
+    // Read the latest state inside the write lock, including for delayed progress writes.
+    // This prevents a stale DOWNLOADING write from overwriting an already paused task.
+    private fun persistTaskSnapshot(taskId: String) = synchronized(downloadDbWriteLock) {
+        val task = _tasks.value.find { it.id == taskId } ?: return@synchronized
+        val queries = DatabaseFactory.database.cloudstreamDBQueries
+        queries.transaction {
+            queries.updateDownloadProgress(
+                downloadedBytes = task.downloadedBytes,
+                totalBytes = task.totalBytes,
+                status = task.status.name,
+                id = task.id,
+            )
+            queries.updateDownloadStatus(
+                status = task.status.name,
+                dateCompleted = task.dateCompleted,
+                id = task.id,
+            )
         }
     }
 

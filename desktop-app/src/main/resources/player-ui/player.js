@@ -8876,6 +8876,30 @@
         }
     };
 
+    window.openShortcutsModal = () => {
+        const modal = document.getElementById('shortcutsModalOverlay');
+        if (!modal) return;
+        closeContextMenu();
+        modal.style.display = 'flex';
+        if (window.__cs3SnapshotOverlayMode) send('overlay_dirty');
+    };
+
+    window.closeShortcutsModal = (e) => {
+        if (e && e.target !== e.currentTarget) return;
+        const modal = document.getElementById('shortcutsModalOverlay');
+        if (modal) modal.style.display = 'none';
+        if (window.__cs3SnapshotOverlayMode) send('overlay_dirty');
+    };
+
+    window.__handleNativeEscape = (fallbackAction) => {
+        const modal = document.getElementById('shortcutsModalOverlay');
+        if (modal && modal.style.display === 'flex') {
+            closeShortcutsModal();
+        } else {
+            send(fallbackAction);
+        }
+    };
+
     window.openPauseInfoModal = () => {
         closeContextMenu();
         const modal = document.getElementById('pauseInfoModalOverlay');
@@ -9026,7 +9050,19 @@
 
         const shortcutsModal = document.getElementById('shortcutsModalOverlay');
         if (shortcutsModal && shortcutsModal.style.display === 'flex') {
-            if (e.key === 'Escape') { closeShortcutsModal(); }
+            if (e.key === 'Escape') {
+                e.preventDefault();
+                closeShortcutsModal();
+            } else if (e.code === 'F1') {
+                e.preventDefault();
+            }
+            return;
+        }
+
+        if (!e.ctrlKey && !e.altKey && !e.metaKey &&
+            (e.code === 'F1' || e.key === '?' || e.code === 'KeyH')) {
+            e.preventDefault();
+            openShortcutsModal();
             return;
         }
 
@@ -9094,6 +9130,10 @@
                 break;
             case 'KeyF':
                 send('toggleFullscreen');
+                break;
+            case 'KeyQ':
+                e.preventDefault();
+                triggerExit();
                 break;
             case 'KeyA':
                 send('toggleAudioMode');
@@ -9187,14 +9227,8 @@
                 send('toggleSubVisibility');
                 showHudToast('Toggled Subtitles');
                 break;
-            case 'Slash': case 'F1': case 'KeyH':
-                if (e.key === '?' || e.code === 'F1' || e.code === 'KeyH') {
-                    openShortcutsModal();
-                }
-                break;
             case 'Escape':
                 closeContextMenu();
-                closeShortcutsModal();
                 closeAllPanels();
                 if (typeof hideUpNextCard === 'function' && isUpNextPreRollActive) {
                     hideUpNextCard(true);
