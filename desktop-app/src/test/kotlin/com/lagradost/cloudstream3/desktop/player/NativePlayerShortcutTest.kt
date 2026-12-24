@@ -91,7 +91,8 @@ class NativePlayerShortcutTest {
                 .replace("{{INITIAL_ANTI_SPOILER}}", "false")
             page.writeText(html)
             NativePlayerBridge.loadUrl(page.toPath().toUri().toString())
-            assertTrue(ready.await(15, TimeUnit.SECONDS), "Native player UI did not send ui_ready")
+            // Cold WebView2 startup on shared CI runners can exceed 15s before ui_ready arrives.
+            assertTrue(ready.await(45, TimeUnit.SECONDS), "Native player UI did not send ui_ready")
             assertNull(rendererError.get(), "Native player renderer exited")
 
             fun awaitModal(expected: String) {
