@@ -288,5 +288,95 @@ class MouseNavigationPointerTest {
         assertNotNull(remappedRelease)
         assertEquals(5, remappedRelease!!.button)
         assertEquals(0, remappedRelease.modifiersEx and (mask7 or mask5))
+
+        // Regression test: X11 omits button 6/7 from core motion masks, so slight pointer movement
+        // between press and release must retain Compose's Back/Forward mask until release.
+        val state = com.lagradost.cloudstream3.desktop.ui.components.LinuxThumbButtonState()
+        val heldPress = object : MouseEvent(
+            source,
+            MouseEvent.MOUSE_PRESSED,
+            200L,
+            mask6,
+            52,
+            52,
+            1,
+            false,
+            MouseEvent.NOBUTTON,
+        ) {
+            override fun getButton(): Int = 6
+        }
+        val mappedHeldPress = translateLinuxExtendedMouseEvent(heldPress, state) as? MouseEvent
+        assertNotNull(mappedHeldPress)
+        assertEquals(4, mappedHeldPress!!.button)
+        assertEquals(mask4, mappedHeldPress.modifiersEx and mask4)
+
+        @Suppress("DEPRECATION")
+        val moveWithoutMask = MouseEvent(
+            source,
+            MouseEvent.MOUSE_MOVED,
+            209L,
+            0,
+            53,
+            52,
+            0,
+            false,
+            MouseEvent.NOBUTTON,
+        )
+        val mappedMove = translateLinuxExtendedMouseEvent(moveWithoutMask, state) as? MouseEvent
+        assertNotNull(mappedMove)
+        assertEquals(mask4, mappedMove!!.modifiersEx and mask4)
+
+        @Suppress("DEPRECATION")
+        val exitWithoutMask = MouseEvent(
+            source,
+            MouseEvent.MOUSE_EXITED,
+            212L,
+            0,
+            0,
+            52,
+            0,
+            false,
+            MouseEvent.NOBUTTON,
+        )
+        val mappedExit = translateLinuxExtendedMouseEvent(exitWithoutMask, state) as? MouseEvent
+        assertNotNull(mappedExit)
+        assertEquals(mask4, mappedExit!!.modifiersEx and mask4)
+
+        val releaseClickCount0 = object : MouseEvent(
+            source,
+            MouseEvent.MOUSE_RELEASED,
+            335L,
+            0,
+            53,
+            52,
+            0,
+            false,
+            MouseEvent.NOBUTTON,
+        ) {
+            override fun getButton(): Int = 6
+        }
+        val mappedClickCount0Release = translateLinuxExtendedMouseEvent(releaseClickCount0, state) as? MouseEvent
+        assertNotNull(mappedClickCount0Release)
+        assertEquals(4, mappedClickCount0Release!!.button)
+        assertEquals(0, mappedClickCount0Release.modifiersEx and (mask4 or mask6))
+
+        @Suppress("DEPRECATION")
+        val moveAfterRelease = MouseEvent(
+            source,
+            MouseEvent.MOUSE_MOVED,
+            340L,
+            0,
+            54,
+            52,
+            0,
+            false,
+            MouseEvent.NOBUTTON,
+        )
+        assertSame(moveAfterRelease, translateLinuxExtendedMouseEvent(moveAfterRelease, state))
+
+        // Focus loss must reset held thumb state so buttons never stick.
+        translateLinuxExtendedMouseEvent(heldPress, state)
+        state.reset()
+        assertSame(moveAfterRelease, translateLinuxExtendedMouseEvent(moveAfterRelease, state))
     }
 }
