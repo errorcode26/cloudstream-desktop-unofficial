@@ -10,9 +10,13 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.lagradost.cloudstream3.desktop.player.ComposeNativeWebPlayer
+import com.lagradost.cloudstream3.desktop.player.compose.ComposeLinuxGlPlayer
+import com.lagradost.cloudstream3.desktop.player.compose.ComposePlayerEffectState
+import com.lagradost.cloudstream3.desktop.player.compose.VideoEndedPrompt
 import com.lagradost.cloudstream3.desktop.player.playerObjectMapper
 import com.lagradost.cloudstream3.desktop.player.webview.NativePlayerBridge
 import com.lagradost.cloudstream3.desktop.player.webview.WebViewSessionLifecycle
+import com.lagradost.common.platform.PlatformPaths
 import com.lagradost.cloudstream3.desktop.ui.LocalFullscreenController
 import com.lagradost.cloudstream3.desktop.ui.VideoLaunchData
 import com.lagradost.cloudstream3.desktop.ui.PlayerHandoffArtwork
@@ -24,6 +28,10 @@ import com.lagradost.cloudstream3.desktop.ui.screens.player.contract.PlayerUiEve
 import com.lagradost.cloudstream3.desktop.ui.screens.player.contract.PlayerPhase
 import com.lagradost.cloudstream3.fixUrlNull
 import java.util.concurrent.atomic.AtomicReference
+
+internal fun isLinuxComposeGlPlayerEnabled(): Boolean =
+    PlatformPaths.currentOS == PlatformPaths.OS.LINUX &&
+        !System.getenv("CS3_LINUX_PLAYER_BACKEND").equals("webview", ignoreCase = true)
 
 @Composable
 internal fun EmbeddedVideoPlayer(
@@ -42,6 +50,8 @@ internal fun EmbeddedVideoPlayer(
     onError: (String) -> Unit = {},
 ) {
     val coroutineScope = rememberCoroutineScope()
+    val useLinuxComposeGlPlayer = remember { isLinuxComposeGlPlayerEnabled() }
+    val composeEffectState = remember { ComposePlayerEffectState() }
     val webViewSession = remember { AtomicReference<WebViewSessionLifecycle.Session?>() }
     DisposableEffect(viewModel) {
         onDispose {
@@ -53,8 +63,29 @@ internal fun EmbeddedVideoPlayer(
         viewModel.onEvent(PlayerUiEvent.OnInit(launchData))
     }
 
-    LaunchedEffect(viewModel) {
+    LaunchedEffect(viewModel, useLinuxComposeGlPlayer) {
         viewModel.effectFlow.collect { effect ->
+            if (useLinuxComposeGlPlayer) {
+                when (effect) {
+                    is PlayerUiEffect.ShowToast -> {
+                        composeEffectState.toastMessage = effect.message
+                        kotlinx.coroutines.delay(3500)
+                        if (composeEffectState.toastMessage == effect.message) {
+                            composeEffectState.toastMessage = null
+                        }
+                    }
+                    is PlayerUiEffect.ClosePlayer -> onClose()
+                    is PlayerUiEffect.ShowError -> onError(effect.message)
+                    is PlayerUiEffect.ShowVideoEnded -> {
+                        composeEffectState.videoEndedPrompt = VideoEndedPrompt(effect.hasNextEpisode, effect.autoPlayEnabled)
+                    }
+                    is PlayerUiEffect.SyncSleepTimer -> composeEffectState.sleepTimerMode = effect.modeValue
+                    is PlayerUiEffect.CancelCountdown -> composeEffectState.videoEndedPrompt = null
+                    is PlayerUiEffect.ShowInactivityPrompt -> composeEffectState.inactivityPromptVisible = true
+                    is PlayerUiEffect.HideInactivityPrompt -> composeEffectState.inactivityPromptVisible = false
+                }
+                return@collect
+            }
             when (effect) {
                 is PlayerUiEffect.ShowToast -> {
                     val json = playerObjectMapper.writeValueAsString(mapOf("type" to "show_toast", "message" to effect.message))
@@ -97,9 +128,9 @@ internal fun EmbeddedVideoPlayer(
     val isLoadingNextEpisode = uiState.isLoadingNextEpisode
     val targetEpisodeData = uiState.targetEpisodeData
 
-    if (currentLaunchData == null) return
+    if (currentLaunchData == null && !useLinuxComposeGlPlayer) return
 
-    val actualLaunchData = currentLaunchData
+    val actualLaunchData = currentLaunchData ?: launchData
 
     val fullscreenController = LocalFullscreenController.current
 
@@ -243,10 +274,96 @@ internal fun EmbeddedVideoPlayer(
 
                 val isMetadataLive = actualLaunchData.loadResponse?.type == com.lagradost.cloudstream3.TvType.Live
                 val isRuntimeLive by playerState.isLiveStream.collectAsState()
+                val liveFileSize by playerState.fileSize.collectAsState()
                 val effectiveIsLive = isMetadataLive || isRuntimeLive
+                val isAnimeContent = actualLaunchData.loadResponse?.type == com.lagradost.cloudstream3.TvType.Anime ||
+                    actualLaunchData.loadResponse?.type == com.lagradost.cloudstream3.TvType.AnimeMovie ||
+                    (actualLaunchData.enrichedActors ?: actualLaunchData.loadResponse?.actors)?.any { it.voiceActor != null } == true
+                val resolvedImdbId = remember(actualLaunchData.history.parentId, displayEpisodeId) {
+                    actualLaunchData.history.parentId.takeIf { it.startsWith("tt", ignoreCase = true) }
+                        ?: displayEpisodeId?.takeIf { it.startsWith("tt", ignoreCase = true) }?.substringBefore(":")
+                }
 
                 key(uiState.engineReloadNonce) {
-                    ComposeNativeWebPlayer(
+                    if (useLinuxComposeGlPlayer) {
+                        ComposeLinuxGlPlayer(
+                            effectState = composeEffectState,
+                            link = safeLink,
+                            isExiting = isExiting,
+                            reloadKey = uiState.reloadNonce,
+                            title = displayTitle,
+                            seriesPosterUrl = resolvedSeriesPosterUrl,
+                            plot = plot,
+                            year = year,
+                            tags = tags,
+                            contentRating = contentRating,
+                            rating = rating,
+                            imdbScore = enrichedCacheState?.enrichedImdbRating,
+                            tmdbScore = enrichedCacheState?.enrichedTmdbRating,
+                            anilistScore = enrichedCacheState?.enrichedAniListRating,
+                            isAnime = isAnimeContent,
+                            providerName = actualLaunchData.loadResponse?.apiName ?: actualLaunchData.history.apiName,
+                            liveFileSize = liveFileSize,
+                            resolvedImdbId = resolvedImdbId,
+                            subtitles = actualLaunchData.subtitles,
+                            startPositionMs = computedStartPos,
+                            shouldPauseForResume = false,
+                            onPlaybackReady = { viewModel.onEvent(PlayerUiEvent.OnPlaybackReady) },
+                            onPlaybackError = { err ->
+                                com.lagradost.common.logging.AppLogger.e("EmbeddedVideoPlayer: Playback error — $err")
+                                val failedUrl = uiState.activeLink?.url
+                                if (failedUrl != null && !PlayerErrorDiagnostics.isHostEnvironmentError(err)) {
+                                    viewModel.onEvent(PlayerUiEvent.OnPlaybackError(failedUrl, reason = err))
+                                } else {
+                                    viewModel.onEvent(PlayerUiEvent.OnSystemPlaybackError(reason = err))
+                                }
+                            },
+                            onFinished = { viewModel.onEvent(PlayerUiEvent.OnPlaybackFinished) },
+                            onPositionChange = { posMs, durMs ->
+                                if (safeLink == null || uiState.isLoadingPlayback) return@ComposeLinuxGlPlayer
+                                playerState.updatePositionFromPlayer(posMs)
+                                playerState.updateDurationFromPlayer(durMs)
+                            },
+                            onCloseRequest = onClose,
+                            onPresentationReady = onPresentationReady,
+                            onPresentationPainted = onPresentationPainted,
+                            isPresentationVisible = isPresentationVisible,
+                            onSkipScraping = { viewModel.onEvent(PlayerUiEvent.OnCancelScraping) },
+                            onFullscreenToggle = { fullscreenController?.toggle?.invoke() },
+                            playerState = playerState,
+                            links = currentDisplayLinks,
+                            currentLinkIndex = displayLinkIndex,
+                            episodes = episodes,
+                            currentEpisodeId = displayEpisodeId,
+                            currentEpisodeNumber = displayEpisodeNumber,
+                            currentSeasonNumber = displaySeasonNumber,
+                            isLoading = uiState.isLoadingPlayback,
+                            loadingStatusText = displayLoadingStatus,
+                            isProbing = currentLaunchData == null || uiState.isProbingOverlay || exhaustedPhase != null,
+                            isScraping = !isExiting && uiState.isScrapingLinks,
+                            failedLinks = uiFailedLinks,
+                            backdropUrl = resolvedBackdropUrl,
+                            logoUrl = logoCandidates.firstOrNull(),
+                            onLinkChange = { targetUrl -> viewModel.onEvent(PlayerUiEvent.OnLinkChange(targetUrl)) },
+                            onEpisodeChange = { epId ->
+                                episodes.find { it.data == epId }?.let { viewModel.onEvent(PlayerUiEvent.OnLoadEpisode(it)) }
+                            },
+                            onNextEpisode = { viewModel.onEvent(PlayerUiEvent.OnLoadNextEpisode) },
+                            onCancelCountdown = { viewModel.onEvent(PlayerUiEvent.OnCancelCountdown) },
+                            onReplayEpisode = { viewModel.onEvent(PlayerUiEvent.OnReplayEpisode) },
+                            onUserInteraction = { viewModel.onEvent(PlayerUiEvent.OnUserInteraction) },
+                            onContinueFromInactivity = { viewModel.onEvent(PlayerUiEvent.OnContinueFromInactivity) },
+                            isLive = effectiveIsLive,
+                            isExhausted = exhaustedPhase != null,
+                            exhaustionReason = exhaustedPhase?.reason,
+                            exhaustionDiagnostics = exhaustedPhase?.diagnostics,
+                            onRetryPlayback = { viewModel.onEvent(PlayerUiEvent.OnRetryPlayback) },
+                            onNativeOverlayAvailableChanged = { available -> nativeOverlayAvailable = available },
+                            parentId = actualLaunchData.history.parentId,
+                            actors = actualLaunchData.enrichedActors ?: actualLaunchData.loadResponse?.actors ?: emptyList(),
+                        )
+                    } else {
+                        ComposeNativeWebPlayer(
                         sessionRef = webViewSession,
                         link = safeLink,
                         reloadKey = uiState.reloadNonce,
@@ -360,6 +477,7 @@ internal fun EmbeddedVideoPlayer(
                     onContinueFromInactivity = { viewModel.onEvent(PlayerUiEvent.OnContinueFromInactivity) },
                     playerState = playerState,
                     )
+                    }
                 }
             }
 

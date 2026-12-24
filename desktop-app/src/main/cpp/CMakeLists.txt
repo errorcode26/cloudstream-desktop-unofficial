@@ -30,11 +30,12 @@ if(WIN32)
     )
 elseif(UNIX AND NOT APPLE)
     find_package(PkgConfig REQUIRED)
-    pkg_check_modules(CS3_LINUX REQUIRED IMPORTED_TARGET gtk+-3.0 webkit2gtk-4.1 x11 xcomposite xext)
+    pkg_check_modules(CS3_LINUX REQUIRED IMPORTED_TARGET gtk+-3.0 webkit2gtk-4.1 x11 xcomposite xext gl)
 
     set(SOURCES
         common/mpv_core.cpp
         linux/surface_linux.cpp
+        linux/mpv_gl_render.cpp
     )
 
     add_library(player_bridge SHARED ${SOURCES})

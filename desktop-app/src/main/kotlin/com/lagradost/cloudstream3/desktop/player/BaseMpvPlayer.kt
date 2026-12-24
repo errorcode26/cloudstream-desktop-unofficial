@@ -191,11 +191,13 @@ fun BaseMpvPlayer(
     // Called immediately after mpv_initialize(). Use this to run post-init setup (like WebView).
     onPostInitialize: ((handle: com.sun.jna.Pointer) -> Unit)? = null,
     onLinkValidated: ((PlayerLinkHandler.ValidatedLink?) -> Unit)? = null,
+    useComposeGlSurface: Boolean = false,
     videoRenderer: @Composable (videoCanvas: Canvas, mpvHandle: com.sun.jna.Pointer?) -> Unit,
 ) {
     val scope = rememberCoroutineScope()
     var showShortcutsModal by remember { mutableStateOf(false) }
     var isEngineReady by remember { mutableStateOf(false) }
+    var initializedHandle by remember { mutableStateOf<com.sun.jna.Pointer?>(null) }
 
     val currentOnPlaybackReady by rememberUpdatedState(onPlaybackReady)
     val currentOnPlaybackError by rememberUpdatedState(onPlaybackError)
@@ -247,6 +249,12 @@ fun BaseMpvPlayer(
         if (link == null) {
             currentOnLinkValidated?.invoke(null)
             com.lagradost.cloudstream3.desktop.torrent.DesktopTorrentEngine.stopStream()
+            if (isExiting && useComposeGlSurface) {
+                // Keep the last decoded GL frame intact while the Compose exit transition fades out.
+                engine.pause()
+                playerState?._isPaused?.value = true
+                return@LaunchedEffect
+            }
             engine.notifyLoadFile()
             engine.stop()
             engine.pause()
@@ -569,7 +577,7 @@ fun BaseMpvPlayer(
 
             override fun addNotify() {
                 super.addNotify()
-                if (engine.isHandleValid()) return
+                if (useComposeGlSurface || engine.isHandleValid()) return
 
                 val wid = com.sun.jna.Native.getComponentID(this)
                 val (physW, physH) = NativePlayerBridge.getPhysicalDimensions(this)
@@ -628,6 +636,7 @@ fun BaseMpvPlayer(
                     return
                 }
 
+                initializedHandle = handle
                 playerState?.attachEngine(engine)
                 isEngineReady = true
 
@@ -811,6 +820,10 @@ fun BaseMpvPlayer(
             }
 
             override fun removeNotify() {
+                if (useComposeGlSurface) {
+                    super.removeNotify()
+                    return
+                }
                 windowPreparation?.cancel()
                 val isLinux = com.lagradost.common.platform.PlatformPaths.currentOS == com.lagradost.common.platform.PlatformPaths.OS.LINUX
                 if (isLinux) {
@@ -837,8 +850,44 @@ fun BaseMpvPlayer(
         }
     }
 
+    LaunchedEffect(useComposeGlSurface) {
+        if (!useComposeGlSurface || engine.isHandleValid()) return@LaunchedEffect
+        val mpvExe = MpvLibrary.findLibraryFile()
+        if (mpvExe == null && !MpvLibrary.isAvailable) {
+            currentOnPlaybackError(MpvLibrary.probeFailureDetails())
+            return@LaunchedEffect
+        }
+        if (mpvExe != null) {
+            val mpvDir = mpvExe.parentFile
+            System.setProperty("jna.library.path", mpvDir.absolutePath)
+            val targets = listOf("libmpv-2", "mpv-2", "mpv-1", "mpv", "libmpv", "mpv-3.dll")
+            targets.forEach { target ->
+                com.sun.jna.NativeLibrary.addSearchPath(target, mpvDir.absolutePath)
+            }
+        }
+        val handle = engine.createAndInitialize(
+            canvasWid = 0L,
+            width = 1280,
+            height = 720,
+            onPreInit = { h, w, widthVal, heightVal ->
+                onPreInitialize?.invoke(h, w, widthVal, heightVal)
+            },
+            onPostInit = { h ->
+                onPostInitialize?.invoke(h)
+            },
+            renderApiMode = true,
+        )
+        if (handle == null) {
+            AppLogger.e("BaseMpvPlayer", "MPV GL render API initialization returned null handle")
+            return@LaunchedEffect
+        }
+        initializedHandle = handle
+        playerState?.attachEngine(engine)
+        isEngineReady = true
+    }
+
     LaunchedEffect(isExiting) {
-        if (isExiting) {
+        if (isExiting && !useComposeGlSurface) {
             videoCanvas.isVisible = false
             videoCanvas.bounds = java.awt.Rectangle(0, 0, 0, 0)
         }
@@ -847,15 +896,24 @@ fun BaseMpvPlayer(
     DisposableEffect(Unit) {
         onDispose {
             val isLinux = com.lagradost.common.platform.PlatformPaths.currentOS == com.lagradost.common.platform.PlatformPaths.OS.LINUX
-            videoCanvas.isVisible = false
-            isEngineReady = false
-            playerState?.detachEngine()
-            if (isLinux) {
-                com.lagradost.cloudstream3.desktop.platform.player.DesktopPlayerNativeHost.current.hidePlaybackWindow(0L)
-                engine.destroy { currentOnVideoWindowClosing?.invoke() }
-            } else {
+            if (useComposeGlSurface) {
+                isEngineReady = false
+                initializedHandle = null
+                playerState?.detachEngine()
+                // Free mpv_render_context synchronously before mpv_terminate_destroy runs on cs3-mpv-destroy.
                 currentOnVideoWindowClosing?.invoke()
                 engine.destroy()
+            } else {
+                videoCanvas.isVisible = false
+                isEngineReady = false
+                playerState?.detachEngine()
+                if (isLinux) {
+                    com.lagradost.cloudstream3.desktop.platform.player.DesktopPlayerNativeHost.current.hidePlaybackWindow(0L)
+                    engine.destroy { currentOnVideoWindowClosing?.invoke() }
+                } else {
+                    currentOnVideoWindowClosing?.invoke()
+                    engine.destroy()
+                }
             }
         }
     }
@@ -865,7 +923,7 @@ fun BaseMpvPlayer(
         onDismissRequest = { showShortcutsModal = false },
     )
 
-    videoRenderer(videoCanvas, null)
+    videoRenderer(videoCanvas, initializedHandle)
 }
 
 private fun configureStreamCache(

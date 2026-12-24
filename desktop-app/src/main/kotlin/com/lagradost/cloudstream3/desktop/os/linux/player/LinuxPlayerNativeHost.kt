@@ -108,6 +108,9 @@ internal object LinuxPlayerNativeHost : PlayerNativeHost {
     private external fun nativeBeginWindowMoveResize(ownerXid: Long, direction: Int)
 
     @JvmStatic
+    private external fun nativeApplyDarkBackground(ownerXid: Long)
+
+    @JvmStatic
     private external fun nativeCreateOverlayShield(
         ownerXid: Long,
         relX: Int,
@@ -310,6 +313,7 @@ internal object LinuxPlayerNativeHost : PlayerNativeHost {
 
     override fun warmupOverlay() {
         if (java.awt.GraphicsEnvironment.isHeadless()) return
+        if (com.lagradost.cloudstream3.desktop.ui.screens.player.isLinuxComposeGlPlayerEnabled()) return
         if (!nativeBridgeLoaded) {
             loadNativeLibraries(logStatus = false)
         }
@@ -340,6 +344,16 @@ internal object LinuxPlayerNativeHost : PlayerNativeHost {
         if (nativeBridgeLoaded && ownerXid != 0L) {
             runCatching { nativeBeginWindowMoveResize(ownerXid, direction) }
                 .onFailure { AppLogger.w("LinuxPlayerNativeHost", "Window move/resize failed: ${it.message}") }
+        }
+    }
+
+    fun applyDarkWindowBackground(ownerXid: Long) {
+        if (ownerXid == 0L) return
+        if (!nativeBridgeLoaded) {
+            loadNativeLibraries(logStatus = false)
+        }
+        if (nativeBridgeLoaded) {
+            runCatching { nativeApplyDarkBackground(ownerXid) }
         }
     }
 

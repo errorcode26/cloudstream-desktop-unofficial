@@ -269,8 +269,9 @@ val buildLinuxPlayerBridge by tasks.registering {
     val commonSrc = project.file("src/main/cpp/common/mpv_core.cpp")
     val commonHdr = project.file("src/main/cpp/include/player_bridge_common.h")
     val linuxSrc = project.file("src/main/cpp/linux/surface_linux.cpp")
+    val linuxGlSrc = project.file("src/main/cpp/linux/mpv_gl_render.cpp")
     val outSo = project.file("appResources/linux/jni/libplayer_bridge.so")
-    inputs.files(scriptFile, commonSrc, commonHdr, linuxSrc)
+    inputs.files(scriptFile, commonSrc, commonHdr, linuxSrc, linuxGlSrc)
     outputs.file(outSo)
 
     doLast {
