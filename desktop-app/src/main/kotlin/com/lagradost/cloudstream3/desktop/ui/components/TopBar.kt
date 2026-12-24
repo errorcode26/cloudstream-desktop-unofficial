@@ -64,8 +64,19 @@ fun TopBar(
         val isCompact = maxWidth < 600.dp
         val effectiveDockPosition = if (isCompact) com.lagradost.cloudstream3.desktop.ui.DockPosition.BOTTOM else dockPosition
         val isTopDock = effectiveDockPosition == com.lagradost.cloudstream3.desktop.ui.DockPosition.TOP && !isCompact && showDock
-        val navPaddingStart = if (isCompact) 12.dp else 16.dp
-        val navPaddingEnd = if (isCompact) 12.dp else 16.dp
+        val navPaddingStart = if (isCompact) {
+            com.lagradost.cloudstream3.desktop.ui.DesktopDimens.TopChromeCompactHorizontalPadding
+        } else {
+            com.lagradost.cloudstream3.desktop.ui.DesktopDimens.TopChromeHorizontalPadding
+        }
+        val navPaddingEnd = navPaddingStart
+        // Aligns 42dp edge pills with DesktopDimens.TopChromeTopPadding (20dp normal / 12dp compact).
+        val navPaddingTop = if (isCompact) {
+            com.lagradost.cloudstream3.desktop.ui.DesktopDimens.TopChromeCompactTopPadding
+        } else {
+            (com.lagradost.cloudstream3.desktop.ui.DesktopDimens.TopChromeTopPadding - 5.dp).coerceAtLeast(0.dp)
+        }
+        val navPaddingBottom = if (isCompact) 6.dp else 7.dp
 
         val navStyle by AppearanceConfig.navigationStyle.collectAsState()
         val isSeamless = navStyle == com.lagradost.cloudstream3.desktop.ui.theme.NavigationStyle.SEAMLESS_BAR
@@ -173,8 +184,8 @@ fun TopBar(
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(if (isCompact) 50.dp else 56.dp)
-                    .padding(start = navPaddingStart, end = navPaddingEnd),
+                    .padding(start = navPaddingStart, end = navPaddingEnd, top = navPaddingTop, bottom = navPaddingBottom)
+                    .height(if (isCompact) 42.dp else 52.dp),
             ) {
                 // Top-Left: Clock & Date Widget anchored to corner
                 if (!isCompact) {

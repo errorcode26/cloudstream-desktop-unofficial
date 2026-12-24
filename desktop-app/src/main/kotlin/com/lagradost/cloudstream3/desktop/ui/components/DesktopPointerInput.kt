@@ -43,6 +43,7 @@ import java.awt.Toolkit
 import java.awt.event.AWTEventListener
 import java.awt.event.InputEvent
 import java.awt.event.KeyEvent
+import java.awt.event.WindowEvent
 import java.awt.event.MouseEvent
 import java.awt.event.MouseWheelEvent
 import javax.swing.SwingUtilities
@@ -444,9 +445,25 @@ fun installLinuxExtendedMouseButtons() {
     }
 }
 
-private fun remapThumbModifiers(modifiersEx: Int, targetMask: Int, isPress: Boolean): Int {
-    val cleared = modifiersEx and LINUX_THUMB_BUTTON_MASK.inv()
-    return if (isPress && targetMask != 0) cleared or targetMask else cleared
+internal class LinuxThumbButtonState {
+    var backHeld: Boolean = false
+    var forwardHeld: Boolean = false
+
+    fun reset() {
+        backHeld = false
+        forwardHeld = false
+    }
+}
+
+private fun remapThumbModifiers(
+    modifiersEx: Int,
+    backDown: Boolean,
+    forwardDown: Boolean,
+): Int {
+    var mapped = modifiersEx and LINUX_THUMB_BUTTON_MASK.inv() and (COMPOSE_BACK_MASK or COMPOSE_FORWARD_MASK).inv()
+    if (backDown && COMPOSE_BACK_MASK != 0) mapped = mapped or COMPOSE_BACK_MASK
+    if (forwardDown && COMPOSE_FORWARD_MASK != 0) mapped = mapped or COMPOSE_FORWARD_MASK
+    return mapped
 }
 
 private fun buildRemappedMouseEvent(
@@ -486,37 +503,58 @@ private fun buildRemappedMouseEvent(
     }
 }
 
-internal fun translateLinuxExtendedMouseEvent(event: AWTEvent): AWTEvent? {
+internal fun translateLinuxExtendedMouseEvent(
+    event: AWTEvent,
+    state: LinuxThumbButtonState = LinuxThumbButtonState(),
+): AWTEvent? {
     if (event !is MouseEvent || event is MouseWheelEvent) return event
     val btn = event.button
     val hasThumbMask = (event.modifiersEx and LINUX_THUMB_BUTTON_MASK) != 0
-    if (btn in 0..3 && !hasThumbMask) return event
+    val hasHeldThumb = state.backHeld || state.forwardHeld
+    if (btn in 0..3 && !hasThumbMask && !hasHeldThumb) return event
 
     val component = event.component ?: return event
+    val hasBackMask = (event.modifiersEx and AWT_THUMB_BACK_MASK) != 0
+    val hasForwardMask = (event.modifiersEx and AWT_THUMB_FORWARD_MASK) != 0
     if (event.id != MouseEvent.MOUSE_PRESSED &&
         event.id != MouseEvent.MOUSE_RELEASED &&
         event.id != MouseEvent.MOUSE_CLICKED
     ) {
-        if (!hasThumbMask) return event
-        var mappedMods = event.modifiersEx and LINUX_THUMB_BUTTON_MASK.inv()
-        if ((event.modifiersEx and AWT_THUMB_BACK_MASK) != 0) mappedMods = mappedMods or COMPOSE_BACK_MASK
-        if ((event.modifiersEx and AWT_THUMB_FORWARD_MASK) != 0) mappedMods = mappedMods or COMPOSE_FORWARD_MASK
+        val mappedMods = remapThumbModifiers(
+            modifiersEx = event.modifiersEx,
+            backDown = state.backHeld || hasBackMask,
+            forwardDown = state.forwardHeld || hasForwardMask,
+        )
         return buildRemappedMouseEvent(component, event, mappedMods, btn)
     }
 
     val isPress = event.id == MouseEvent.MOUSE_PRESSED
+    val isRelease = event.id == MouseEvent.MOUSE_RELEASED
     return when (btn) {
         AWT_THUMB_BACK -> {
-            val mappedMods = remapThumbModifiers(event.modifiersEx, COMPOSE_BACK_MASK, isPress)
+            if (isPress) state.backHeld = true else if (isRelease) state.backHeld = false
+            val backDown = if (isRelease) false else (state.backHeld || hasBackMask)
+            val forwardDown = state.forwardHeld || hasForwardMask
+            val mappedMods = remapThumbModifiers(event.modifiersEx, backDown, forwardDown)
             buildRemappedMouseEvent(component, event, mappedMods, COMPOSE_BACK_BUTTON)
         }
         AWT_THUMB_FORWARD -> {
-            val mappedMods = remapThumbModifiers(event.modifiersEx, COMPOSE_FORWARD_MASK, isPress)
+            if (isPress) state.forwardHeld = true else if (isRelease) state.forwardHeld = false
+            val backDown = state.backHeld || hasBackMask
+            val forwardDown = if (isRelease) false else (state.forwardHeld || hasForwardMask)
+            val mappedMods = remapThumbModifiers(event.modifiersEx, backDown, forwardDown)
             buildRemappedMouseEvent(component, event, mappedMods, COMPOSE_FORWARD_BUTTON)
         }
         AWT_WHEEL_LEFT -> linuxHorizontalScrollEvent(event, component, rotation = -1)
         AWT_WHEEL_RIGHT -> linuxHorizontalScrollEvent(event, component, rotation = 1)
-        else -> event
+        else -> {
+            val mappedMods = remapThumbModifiers(
+                modifiersEx = event.modifiersEx,
+                backDown = state.backHeld || hasBackMask,
+                forwardDown = state.forwardHeld || hasForwardMask,
+            )
+            buildRemappedMouseEvent(component, event, mappedMods, btn)
+        }
     }
 }
 
@@ -541,8 +579,15 @@ private fun linuxHorizontalScrollEvent(source: MouseEvent, component: Component,
 }
 
 private class LinuxExtendedMouseButtonQueue : EventQueue() {
+    private val thumbButtonState = LinuxThumbButtonState()
+
     override fun dispatchEvent(event: AWTEvent) {
-        val translated = runCatching { translateLinuxExtendedMouseEvent(event) }.getOrDefault(event)
+        if (event is WindowEvent &&
+            (event.id == WindowEvent.WINDOW_DEACTIVATED || event.id == WindowEvent.WINDOW_LOST_FOCUS)
+        ) {
+            thumbButtonState.reset()
+        }
+        val translated = runCatching { translateLinuxExtendedMouseEvent(event, thumbButtonState) }.getOrDefault(event)
         if (translated != null) {
             super.dispatchEvent(translated)
         }

@@ -5,13 +5,20 @@ import com.lagradost.cloudstream3.desktop.platform.PlatformWindowBackend
 import com.lagradost.cloudstream3.desktop.player.webview.NativePlayerBridge
 import com.lagradost.common.logging.AppLogger
 import com.sun.jna.Native
+import java.awt.Color
+import java.awt.Component
+import java.awt.Container
 import java.awt.Frame
 import java.awt.GraphicsDevice
 import java.awt.GraphicsEnvironment
 import java.awt.Rectangle
 import java.awt.Toolkit
 import java.awt.Window
+import java.awt.event.ContainerAdapter
+import java.awt.event.ContainerEvent
 import java.awt.image.BufferedImage
+import java.util.Collections
+import java.util.WeakHashMap
 import java.util.concurrent.atomic.AtomicBoolean
 import javax.swing.JFrame
 import javax.swing.RootPaneContainer
@@ -58,6 +65,8 @@ internal class LinuxPlatformWindowBackend : PlatformWindowBackend {
                 frame.extendedState = frame.extendedState or JFrame.MAXIMIZED_BOTH
                 fullscreenState = FullscreenWindowState(frame, null, previousExtendedState)
             }
+            applyX11DarkBackground(frame)
+            SwingUtilities.invokeLater { applyX11DarkBackground(frame) }
         } catch (e: Throwable) {
             AppLogger.w("LinuxWindowBackend", "Fullscreen enter fallback failed: ${e.message}")
         }
@@ -73,6 +82,8 @@ internal class LinuxPlatformWindowBackend : PlatformWindowBackend {
                 frame.extendedState = saved.previousExtendedState
             }
             if (saved != null) fullscreenState = null
+            applyX11DarkBackground(frame)
+            SwingUtilities.invokeLater { applyX11DarkBackground(frame) }
         } catch (e: Throwable) {
             AppLogger.w("LinuxWindowBackend", "Fullscreen exit fallback failed: ${e.message}")
         }
@@ -87,7 +98,48 @@ internal class LinuxPlatformWindowBackend : PlatformWindowBackend {
                 .firstOrNull { it.fullScreenWindow === window }
     }
 
-    override fun applyDarkWindowChrome(window: Window) = Unit
+    private val hookedContainers: MutableSet<Container> =
+        Collections.newSetFromMap(WeakHashMap())
+
+    private fun applyX11DarkBackground(window: Window) {
+        if (!window.isDisplayable) return
+        val xid = runCatching { Native.getComponentID(window) }.getOrDefault(0L)
+        if (xid != 0L) {
+            LinuxPlayerNativeHost.applyDarkWindowBackground(xid)
+        }
+    }
+
+    private fun paintComponentTreeBlack(rootWindow: Window, comp: Component) {
+        // Leave heavyweight java.awt.Canvas (Skiko HardwareLayer) untouched so its GL surface pixmap stays intact.
+        if (comp !is java.awt.Canvas) {
+            comp.background = Color.BLACK
+        }
+        if (comp is Container) {
+            if (hookedContainers.add(comp)) {
+                comp.addContainerListener(
+                    object : ContainerAdapter() {
+                        override fun componentAdded(e: ContainerEvent) {
+                            paintComponentTreeBlack(rootWindow, e.child)
+                            SwingUtilities.invokeLater { applyX11DarkBackground(rootWindow) }
+                        }
+                    },
+                )
+            }
+            comp.components.forEach { child -> paintComponentTreeBlack(rootWindow, child) }
+        }
+    }
+
+    override fun applyDarkWindowChrome(window: Window) {
+        runCatching {
+            window.background = Color.BLACK
+            if (window is RootPaneContainer) {
+                window.rootPane?.let { paintComponentTreeBlack(window, it) }
+            }
+            paintComponentTreeBlack(window, window)
+            applyX11DarkBackground(window)
+            SwingUtilities.invokeLater { applyX11DarkBackground(window) }
+        }
+    }
 
     override fun setNativePipMode(window: Window, enabled: Boolean) {
         if (!window.isDisplayable) return

@@ -47,6 +47,7 @@ fun DetailsLoadingView(
     modifier: Modifier = Modifier,
     preloadedName: String? = null,
     providerName: String? = null,
+    showTopActions: Boolean = true,
 ) {
     BoxWithConstraints(modifier = modifier.fillMaxSize()) {
         val isWindowCompact = maxWidth < 600.dp
@@ -358,19 +359,12 @@ fun DetailsLoadingView(
         }
 
         // 4. Floating Top Action Layer (Back button & Window Controls)
-        Row(
-            modifier = Modifier
-                .align(Alignment.TopCenter)
-                .fillMaxWidth()
-                .padding(start = 16.dp, end = 16.dp, top = 7.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween,
-        ) {
-            DesktopBackButton(onClick = onBack)
-
-            WindowControlsPill(
+        if (showTopActions) {
+            com.lagradost.cloudstream3.desktop.ui.components.DesktopFloatingTopActions(
+                onBack = onBack,
                 isHome = false,
                 isCompact = isWindowCompact,
+                modifier = Modifier.align(Alignment.TopCenter),
             )
         }
     }

@@ -77,7 +77,7 @@ fun calculateShellContentPadding(
     isCompact: Boolean,
     showTopBar: Boolean,
 ): PaddingValues {
-    val safeTop = if (showTopBar) (if (isCompact) 54.dp else 64.dp) else 0.dp
+    val safeTop = if (showTopBar) (if (isCompact) 64.dp else 78.dp) else 0.dp
     val basePadding = if (isCompact) 8.dp else 16.dp
 
     return if (showDock) {
@@ -96,7 +96,7 @@ fun calculateShellContentPadding(
             )
             DockPosition.TOP -> PaddingValues(
                 start = basePadding,
-                top = (if (showTopBar) 68.dp else 54.dp) + basePadding,
+                top = (if (showTopBar) 80.dp else 54.dp) + basePadding,
                 end = basePadding,
                 bottom = basePadding,
             )
