@@ -52,7 +52,9 @@ class MihonAppContainerHostTest {
                 )
                 assertTrue(filters[1].name.contains("mhn2"), "TEMP env createTempFile failed: ${filters[1].name}")
                 assertTrue(
-                    filters[1].name.replace('\\', '/').lowercase().contains("/mihon/packages/mihon.pluginworker.test.sandbox.v1/ac/temp/"),
+                    Regex("/mihon/profile_[^/]+/packages/mihon\\.pluginworker\\.test\\.sandbox\\.v1/ac/temp/").containsMatchIn(
+                        filters[1].name.replace('\\', '/').lowercase(),
+                    ),
                     "AppContainer TEMP env var must resolve under mihon sandbox LOCALAPPDATA, got: ${filters[1].name}",
                 )
                 assertTrue(filters[2].name.contains("mhn3"), "compat cache createTempFile failed: ${filters[2].name}")

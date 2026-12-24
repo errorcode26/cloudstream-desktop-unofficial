@@ -1,5 +1,6 @@
 package com.lagradost.cloudstream3.desktop.downloader
 
+import com.lagradost.cloudstream3.desktop.utils.replaceFileAtomically
 import com.lagradost.common.logging.AppLogger
 import kotlinx.coroutines.*
 import okhttp3.OkHttpClient
@@ -26,6 +27,8 @@ class DirectStreamDownloader(
         .followRedirects(true)
         .build(),
 ) {
+    private enum class ParallelOutcome { COMPLETED, FAILED, RANGE_UNSUPPORTED }
+
     data class ProbeResult(
         val totalBytes: Long,
         val supportsRange: Boolean,
@@ -41,7 +44,6 @@ class DirectStreamDownloader(
             client.newCall(reqBuilder.build()).execute().use { res ->
                 val contentRange = res.header("Content-Range")
                 val contentLength = res.header("Content-Length")?.toLongOrNull() ?: 0L
-                val acceptRanges = res.header("Accept-Ranges")
 
                 val totalBytes = if (!contentRange.isNullOrBlank() && contentRange.contains("/")) {
                     contentRange.substringAfter("/").toLongOrNull() ?: contentLength
@@ -49,7 +51,7 @@ class DirectStreamDownloader(
                     contentLength
                 }
 
-                val supportsRange = res.code == 206 || acceptRanges?.equals("bytes", ignoreCase = true) == true
+                val supportsRange = res.code == 206
                 ProbeResult(
                     totalBytes = totalBytes,
                     supportsRange = supportsRange && totalBytes > 1_000_000L,
@@ -81,7 +83,7 @@ class DirectStreamDownloader(
 
         val downloadOk = if (probe.supportsRange && totalBytes > 5_000_000L) {
             AppLogger.i("Starting parallel $maxWorkers-connection download for ${totalBytes / 1024 / 1024} MB ($url)")
-            downloadParallel(
+            when (downloadParallel(
                 url = url,
                 headers = headers,
                 tempFile = tempPartFile,
@@ -90,7 +92,25 @@ class DirectStreamDownloader(
                 speedTracker = speedTracker,
                 onProgress = onProgress,
                 isCancelled = isCancelled,
-            )
+            )) {
+                ParallelOutcome.COMPLETED -> true
+                ParallelOutcome.FAILED -> false
+                ParallelOutcome.RANGE_UNSUPPORTED -> {
+                    AppLogger.i("Server ignored range requests during parallel download; falling back to single stream")
+                    tempPartFile.delete()
+                    File(tempPartFile.parentFile, "${tempPartFile.name}.download.meta").delete()
+                    File(tempPartFile.parentFile, "${tempPartFile.name}.offsets").delete()
+                    downloadSingleStream(
+                        url = url,
+                        headers = headers,
+                        tempFile = tempPartFile,
+                        totalBytes = totalBytes,
+                        speedTracker = speedTracker,
+                        onProgress = onProgress,
+                        isCancelled = isCancelled,
+                    )
+                }
+            }
         } else {
             AppLogger.i("Server does not support range requests. Downloading progressive stream ($url)")
             downloadSingleStream(
@@ -125,7 +145,7 @@ class DirectStreamDownloader(
         speedTracker: SpeedTracker,
         onProgress: (Long, Long, Long) -> Unit,
         isCancelled: () -> Boolean,
-    ): Boolean = coroutineScope {
+    ): ParallelOutcome = coroutineScope {
         // Clean up any legacy chunk directory from older versions
         val legacyChunkDir = File(tempFile.parentFile, "${tempFile.name}.chunks")
         if (legacyChunkDir.exists()) {
@@ -138,6 +158,19 @@ class DirectStreamDownloader(
 
         // Ensure destination parent exists
         tempFile.parentFile?.mkdirs()
+
+        // Write resume metadata before pre-allocation so a sparse pre-allocated file is never mistaken for complete.
+        if (!stateFile.exists() && !legacyStateFile.exists()) {
+            try {
+                stateFile.writeText(buildString {
+                    appendLine("TOTAL:$totalBytes")
+                    appendLine("WORKERS:$numWorkers")
+                    for (i in 0 until numWorkers) appendLine("$i:0")
+                })
+            } catch (e: Exception) {
+                AppLogger.w("Failed to initialize download state: ${e.message}")
+            }
+        }
 
         // Pre-allocate file directly to exact length using RandomAccessFile to ensure physical expansion
         try {
@@ -194,6 +227,7 @@ class DirectStreamDownloader(
         val initialBytes = (0 until numWorkers).sumOf { workerProgress[it].get() }
         val downloadedTotal = AtomicLong(initialBytes)
         val hasError = AtomicBoolean(false)
+        val rangeUnsupported = AtomicBoolean(false)
         val lastStateSaveTime = AtomicLong(System.currentTimeMillis())
 
         onProgress(initialBytes.coerceAtMost(totalBytes), totalBytes, 0L)
@@ -210,8 +244,7 @@ class DirectStreamDownloader(
                 }
                 tmpStateFile.writeText(lines)
                 if (tmpStateFile.exists()) {
-                    if (stateFile.exists()) stateFile.delete()
-                    tmpStateFile.renameTo(stateFile)
+                    replaceFileAtomically(tmpStateFile, stateFile)
                 }
             } catch (e: Exception) {
                 AppLogger.w("Failed to save download state: ${e.message}")
@@ -233,7 +266,7 @@ class DirectStreamDownloader(
 
                 var attempts = 0
                 val maxAttempts = 5
-                while (attempts < maxAttempts && !isCancelled() && !hasError.get()) {
+                while (attempts < maxAttempts && !isCancelled() && !hasError.get() && !rangeUnsupported.get()) {
                     val currentOffset = workerProgress[workerIdx].get()
                     val requestStartByte = startByte + currentOffset
                     if (requestStartByte > endByte) {
@@ -246,8 +279,21 @@ class DirectStreamDownloader(
                         reqBuilder.addHeader("Range", "bytes=$requestStartByte-$endByte")
 
                         client.newCall(reqBuilder.build()).execute().use { response ->
-                            if (response.code !in 200..299) {
+                            if (response.code == 200) {
+                                rangeUnsupported.set(true)
+                                return@use
+                            }
+                            if (response.code != 206) {
                                 throw IllegalStateException("Thread $workerIdx HTTP ${response.code}")
+                            }
+                            val contentRange = response.header("Content-Range")?.trim()?.lowercase()
+                            val rangeStart = contentRange
+                                ?.takeIf { it.startsWith("bytes ") }
+                                ?.substringAfter(' ')
+                                ?.substringBefore('-')
+                                ?.toLongOrNull()
+                            if (rangeStart != requestStartByte) {
+                                throw IllegalStateException("Thread $workerIdx invalid Content-Range: $contentRange")
                             }
 
                             val body = response.body
@@ -256,22 +302,26 @@ class DirectStreamDownloader(
                             var writePos = requestStartByte
 
                             body.byteStream().use { input ->
-                                while (!isCancelled() && !hasError.get()) {
+                                while (!isCancelled() && !hasError.get() && !rangeUnsupported.get()) {
                                     val read = input.read(buffer)
                                     if (read <= 0) break
+                                    val remaining = endByte - writePos + 1
+                                    if (remaining <= 0L) break
+                                    val toWrite = minOf(read.toLong(), remaining).toInt()
+                                    if (toWrite <= 0) break
 
                                     byteBuffer.position(0)
-                                    byteBuffer.limit(read)
+                                    byteBuffer.limit(toWrite)
                                     var writtenTotal = 0
                                     while (byteBuffer.hasRemaining()) {
                                         val written = channel.write(byteBuffer, writePos + writtenTotal)
                                         writtenTotal += written
                                     }
 
-                                    writePos += read
-                                    workerProgress[workerIdx].addAndGet(read.toLong())
-                                    val total = downloadedTotal.addAndGet(read.toLong())
-                                    speedTracker.record(read.toLong())
+                                    writePos += toWrite
+                                    workerProgress[workerIdx].addAndGet(toWrite.toLong())
+                                    val total = downloadedTotal.addAndGet(toWrite.toLong())
+                                    speedTracker.record(toWrite.toLong())
 
                                     // Periodic state flush every 1 second
                                     val now = System.currentTimeMillis()
@@ -288,6 +338,7 @@ class DirectStreamDownloader(
                                 }
                             }
                         }
+                        if (rangeUnsupported.get()) return@launch
                         break // Success on this worker
                     } catch (e: CancellationException) {
                         throw e
@@ -318,7 +369,10 @@ class DirectStreamDownloader(
         }
 
         if (isCancelled() || hasError.get()) {
-            return@coroutineScope false
+            return@coroutineScope ParallelOutcome.FAILED
+        }
+        if (rangeUnsupported.get()) {
+            return@coroutineScope ParallelOutcome.RANGE_UNSUPPORTED
         }
 
         // Verify all chunks completed in-place
@@ -331,14 +385,56 @@ class DirectStreamDownloader(
 
         if (!allChunksValid) {
             AppLogger.w("Download validation failed: some chunks incomplete")
-            return@coroutineScope false
+            return@coroutineScope ParallelOutcome.FAILED
         }
 
         // Download completed in-place: zero assembly time, zero disk duplication
         AppLogger.i("Download completed directly in-place -> ${tempFile.name} ($totalBytes bytes)")
         stateFile.delete()
         legacyStateFile.delete()
-        true
+        ParallelOutcome.COMPLETED
+    }
+
+    private fun removeIncompleteParallelState(tempFile: File): Boolean {
+        val stateFile = File(tempFile.parentFile, "${tempFile.name}.download.meta")
+        val legacyStateFile = File(tempFile.parentFile, "${tempFile.name}.offsets")
+        val metaFile = when {
+            stateFile.exists() -> stateFile
+            legacyStateFile.exists() -> legacyStateFile
+            else -> return false
+        }
+        val complete = try {
+            var total = 0L
+            var progress = 0L
+            var workers = 0
+            var parsedWorker = false
+            metaFile.forEachLine { line ->
+                val trimmed = line.trim()
+                when {
+                    trimmed.startsWith("TOTAL:") -> total = trimmed.removePrefix("TOTAL:").toLongOrNull() ?: 0L
+                    trimmed.startsWith("WORKERS:") -> workers = trimmed.removePrefix("WORKERS:").toIntOrNull() ?: 0
+                    trimmed.contains(':') -> {
+                        val parts = trimmed.split(':', limit = 2)
+                        val idx = parts.getOrNull(0)?.toIntOrNull()
+                        val bytes = parts.getOrNull(1)?.toLongOrNull()
+                        if (idx != null && bytes != null && idx in 0 until workers.coerceAtLeast(1)) {
+                            progress += bytes.coerceAtLeast(0L)
+                            parsedWorker = true
+                        }
+                    }
+                }
+            }
+            parsedWorker && total > 0L && progress >= total
+        } catch (_: Exception) {
+            false
+        }
+        if (!complete) {
+            tempFile.delete()
+            stateFile.delete()
+            legacyStateFile.delete()
+            return true
+        }
+        return false
     }
 
     private suspend fun downloadSingleStream(
@@ -350,8 +446,9 @@ class DirectStreamDownloader(
         onProgress: (Long, Long, Long) -> Unit,
         isCancelled: () -> Boolean,
     ): Boolean = withContext(Dispatchers.IO) {
+        val hadIncompleteParallelState = removeIncompleteParallelState(tempFile)
         val existingBytes = if (tempFile.exists()) tempFile.length() else 0L
-        if (totalBytes > 0 && existingBytes >= totalBytes) {
+        if (totalBytes > 0 && existingBytes >= totalBytes && !hadIncompleteParallelState) {
             return@withContext true
         }
 

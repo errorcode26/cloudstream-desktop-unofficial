@@ -4,6 +4,7 @@ import com.fasterxml.jackson.module.kotlin.jacksonObjectMapper
 import com.fasterxml.jackson.module.kotlin.readValue
 import com.lagradost.cloudstream3.desktop.player.ytdl.DesktopYtDlpBinary
 import com.lagradost.cloudstream3.desktop.torrent.DesktopTorrentEngine
+import com.lagradost.cloudstream3.desktop.utils.replaceFileAtomically
 import com.lagradost.cloudstream3.utils.ExtractorLink
 import com.lagradost.cloudstream3.utils.ExtractorLinkType
 import com.lagradost.common.db.DatabaseFactory
@@ -43,6 +44,27 @@ object DesktopDownloadManager {
             .replace(Regex("\\s+"), " ")
             .trim()
             .trimEnd('.', ' ')
+    }
+
+    internal fun replaceDownloadedFile(producedFile: File, destination: File): Boolean {
+        destination.parentFile?.mkdirs()
+        val tempFile = File(destination.parentFile, "${destination.name}.tmp.${System.nanoTime()}")
+        return try {
+            if (!producedFile.renameTo(tempFile)) {
+                producedFile.inputStream().use { input ->
+                    tempFile.outputStream().use { output ->
+                        input.copyTo(output)
+                    }
+                }
+            }
+            replaceFileAtomically(tempFile, destination)
+            producedFile.delete()
+            true
+        } catch (e: Exception) {
+            tempFile.delete()
+            AppLogger.e("Failed to copy completed download to destination: ${e.message}", e)
+            false
+        }
     }
 
     val downloadsDir: File
@@ -393,27 +415,7 @@ object DesktopDownloadManager {
                     } ?: if (tempPart.exists() && tempPart.length() > 0L) tempPart else null
 
                     if (producedFile != null && producedFile.exists() && producedFile.length() > 0L) {
-                        destination.parentFile?.mkdirs()
-                        if (destination.exists()) {
-                            destination.delete()
-                        }
-
-                        val moved = if (producedFile.renameTo(destination)) {
-                            true
-                        } else {
-                            try {
-                                producedFile.inputStream().use { input ->
-                                    destination.outputStream().use { output ->
-                                        input.copyTo(output)
-                                    }
-                                }
-                                producedFile.delete()
-                                true
-                            } catch (e: Exception) {
-                                AppLogger.e("Failed to copy completed download to destination: ${e.message}", e)
-                                false
-                            }
-                        }
+                        val moved = replaceDownloadedFile(producedFile, destination)
 
                         if (moved && destination.exists() && destination.length() > 0L) {
                             stagingDir.deleteRecursively()
