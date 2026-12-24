@@ -47,7 +47,7 @@ import androidx.compose.ui.unit.sp
 import com.lagradost.cloudstream3.ActorData
 import com.lagradost.cloudstream3.Episode
 import com.lagradost.cloudstream3.SubtitleFile
-import com.lagradost.cloudstream3.desktop.os.linux.player.LinuxMpvGlBridge
+import com.lagradost.cloudstream3.desktop.platform.player.DesktopPlayerNativeHost
 import com.lagradost.cloudstream3.desktop.player.BaseMpvPlayer
 import com.lagradost.cloudstream3.desktop.player.DesktopTrickplayEngine
 import com.lagradost.cloudstream3.desktop.player.MpvLibrary
@@ -495,8 +495,10 @@ internal fun ComposeLinuxGlPlayer(
         showPauseInfo = true
     }
 
+    val glBridge = remember { DesktopPlayerNativeHost.current.glRenderBridge }
+
     LaunchedEffect(Unit) {
-        bridgeReady = LinuxMpvGlBridge.ensureLoaded()
+        bridgeReady = glBridge?.ensureLoaded() == true
         currentOnNativeOverlayAvailable?.invoke(bridgeReady)
         runCatching { focusRequester.requestFocus() }
         withFrameNanos { }
@@ -520,9 +522,10 @@ internal fun ComposeLinuxGlPlayer(
 
     fun cleanupGlResources() {
         glState.disposed.set(true)
-        LinuxMpvGlBridge.setFrameCallback(null)
-        if (LinuxMpvGlBridge.ensureLoaded()) {
-            runCatching { LinuxMpvGlBridge.nativeDetachFbos() }
+        val bridge = glBridge ?: return
+        bridge.setFrameCallback(null)
+        if (bridge.ensureLoaded()) {
+            runCatching { bridge.detachFbos() }
             for (i in glState.skiaImages.indices) {
                 runCatching { glState.skiaImages[i]?.close() }
                 glState.skiaImages[i] = null
@@ -532,7 +535,7 @@ internal fun ComposeLinuxGlPlayer(
             glState.activeSlot = 0
             glState.lastRenderedSignal = -1L
             glState.glInitializedForHandle = 0L
-            runCatching { LinuxMpvGlBridge.nativeDestroyRenderContext() }
+            runCatching { bridge.destroyRenderContext() }
         }
     }
 
@@ -770,6 +773,7 @@ internal fun ComposeLinuxGlPlayer(
                 if (!bridgeReady || handleValue == 0L || w < 2 || h < 2) return@Canvas
 
                 drawIntoCanvas { composeCanvas ->
+                    val bridge = glBridge ?: return@drawIntoCanvas
                     val nativeCanvas = composeCanvas.nativeCanvas
                     val ctx = glState.directContext ?: extractDirectContext(skiaLayer)?.also {
                         glState.directContext = it
@@ -777,7 +781,7 @@ internal fun ComposeLinuxGlPlayer(
 
                     if (glState.glInitializedForHandle != handleValue) {
                         cleanupGlResources()
-                        val rc = LinuxMpvGlBridge.nativeInitRenderContext(handleValue, MpvLibrary.loadedLibraryName)
+                        val rc = bridge.initRenderContext(handleValue, MpvLibrary.loadedLibraryName)
                         if (rc < 0) {
                             glError = "GL render context init failed (rc=$rc)"
                             AppLogger.e("ComposeLinuxGlPlayer", glError!!)
@@ -786,8 +790,8 @@ internal fun ComposeLinuxGlPlayer(
                         glError = null
                         glState.disposed.set(false)
                         glState.glInitializedForHandle = handleValue
-                        glInfo = LinuxMpvGlBridge.nativeGetGlInfo()
-                        LinuxMpvGlBridge.setFrameCallback {
+                        glInfo = bridge.getGlInfo()
+                        bridge.setFrameCallback {
                             if (!glState.disposed.get() && pendingRedraw.compareAndSet(false, true)) {
                                 SwingUtilities.invokeLater {
                                     pendingRedraw.set(false)
@@ -806,12 +810,12 @@ internal fun ComposeLinuxGlPlayer(
                     if (!(isExiting && hasCachedFrame) && (resized || signal != glState.lastRenderedSignal)) {
                         ctx.flush()
                         if (resized) {
-                            LinuxMpvGlBridge.nativeDetachFbos()
+                            bridge.detachFbos()
                             var allSlotsOk = true
                             for (i in 0..1) {
                                 glState.skiaImages[i]?.close()
                                 glState.skiaImages[i] = null
-                                val texId = LinuxMpvGlBridge.nativeCreateAndAttachTexture(i, w, h)
+                                val texId = bridge.createAndAttachTexture(i, w, h)
                                 if (texId != 0) {
                                     val backendTex = BackendTexture.makeGL(w, h, false, texId, GL_TEXTURE_2D, GL_RGBA8)
                                     glState.skiaImages[i] = Image.adoptTextureFrom(
@@ -832,7 +836,7 @@ internal fun ComposeLinuxGlPlayer(
                             }
                         }
                         val t0 = System.nanoTime()
-                        val nextSlot = LinuxMpvGlBridge.nativeRenderFrame(w, h, flipY = false, forceRender = resized)
+                        val nextSlot = bridge.renderFrame(w, h, flipY = false, forceRender = resized)
                         if (nextSlot in 0..1) {
                             glState.activeSlot = nextSlot
                             lastMpvRenderMs = (System.nanoTime() - t0) / 1e6

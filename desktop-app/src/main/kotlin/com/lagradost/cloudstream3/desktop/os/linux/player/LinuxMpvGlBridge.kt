@@ -1,5 +1,6 @@
 package com.lagradost.cloudstream3.desktop.os.linux.player
 
+import com.lagradost.cloudstream3.desktop.platform.player.MpvGlRenderBridge
 import java.util.concurrent.atomic.AtomicReference
 
 /**
@@ -7,19 +8,34 @@ import java.util.concurrent.atomic.AtomicReference
  * Compiled into libplayer_bridge.so on Linux so video renders directly into Skiko's active OpenGL context
  * with zero WebKitGTK snapshot readback or XWayland stacking overhead.
  */
-internal object LinuxMpvGlBridge {
+internal object LinuxMpvGlBridge : MpvGlRenderBridge {
     private val frameCallback = AtomicReference<(() -> Unit)?>(null)
 
-    fun ensureLoaded(): Boolean {
+    override fun ensureLoaded(): Boolean {
         if (!LinuxPlayerNativeHost.isOverlayBridgeAvailable) {
             LinuxPlayerNativeHost.loadNativeLibraries()
         }
         return LinuxPlayerNativeHost.isOverlayBridgeAvailable
     }
 
-    fun setFrameCallback(cb: (() -> Unit)?) {
+    override fun setFrameCallback(cb: (() -> Unit)?) {
         frameCallback.set(cb)
     }
+
+    override fun initRenderContext(mpvHandlePtr: Long, mpvLibPath: String?): Int =
+        nativeInitRenderContext(mpvHandlePtr, mpvLibPath)
+
+    override fun createAndAttachTexture(slot: Int, width: Int, height: Int): Int =
+        nativeCreateAndAttachTexture(slot, width, height)
+
+    override fun detachFbos() = nativeDetachFbos()
+
+    override fun renderFrame(width: Int, height: Int, flipY: Boolean, forceRender: Boolean): Int =
+        nativeRenderFrame(width, height, flipY, forceRender)
+
+    override fun getGlInfo(): String = nativeGetGlInfo()
+
+    override fun destroyRenderContext() = nativeDestroyRenderContext()
 
     @JvmStatic
     fun onMpvFrameAvailable() {

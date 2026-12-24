@@ -22,10 +22,23 @@ interface TrickplayRenderSurface : Closeable {
     fun configureMpv(setOption: (key: String, value: String) -> Unit)
 }
 
+interface MpvGlRenderBridge {
+    fun ensureLoaded(): Boolean
+    fun setFrameCallback(cb: (() -> Unit)?)
+    fun initRenderContext(mpvHandlePtr: Long, mpvLibPath: String?): Int
+    fun createAndAttachTexture(slot: Int, width: Int, height: Int): Int
+    fun detachFbos()
+    fun renderFrame(width: Int, height: Int, flipY: Boolean, forceRender: Boolean): Int
+    fun getGlInfo(): String
+    fun destroyRenderContext()
+}
+
 interface PlayerNativeHost {
     val isOverlayBridgeAvailable: Boolean
         get() = true
     val overlayBridgeError: String?
+        get() = null
+    val glRenderBridge: MpvGlRenderBridge?
         get() = null
 
     fun loadNativeLibraries()

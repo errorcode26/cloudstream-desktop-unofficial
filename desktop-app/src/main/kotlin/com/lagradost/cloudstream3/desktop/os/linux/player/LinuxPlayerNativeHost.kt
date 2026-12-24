@@ -1,5 +1,6 @@
 package com.lagradost.cloudstream3.desktop.os.linux.player
 
+import com.lagradost.cloudstream3.desktop.platform.player.MpvGlRenderBridge
 import com.lagradost.cloudstream3.desktop.platform.player.PlayerNativeHost
 import com.lagradost.cloudstream3.desktop.platform.player.PlayerRuntimeDependency
 import com.lagradost.cloudstream3.desktop.platform.player.PlayerRuntimeDiagnostics
@@ -9,6 +10,7 @@ import com.lagradost.common.logging.AppLogger
 import java.io.File
 
 internal object LinuxPlayerNativeHost : PlayerNativeHost {
+    override val glRenderBridge: MpvGlRenderBridge = LinuxMpvGlBridge
     private class LinuxX11TrickplaySurface : TrickplayRenderSurface {
         @Volatile
         private var trickplayWindowId: Long = 0L
