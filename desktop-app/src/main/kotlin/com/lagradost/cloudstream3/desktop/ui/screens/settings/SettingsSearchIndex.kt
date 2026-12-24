@@ -39,7 +39,6 @@ object SettingsSearchIndex {
         SettingsSearchEntry("Performance Mode", LeafTab.APPEARANCE, listOf("performance", "blur", "gpu", "low spec", "lag", "fps", "hardware"), uiLabel = "Performance Mode", subScreen = SettingsSubScreen.APPEARANCE_WALLPAPER_AMBIENCE),
 
         SettingsSearchEntry("Default Landing Screen", LeafTab.APPEARANCE, listOf("startup", "default", "landing", "home", "explore", "manga", "library", "search", "launch", "initial screen"), uiLabel = "Default Landing Screen", subScreen = SettingsSubScreen.APPEARANCE_HOME_FEED),
-        SettingsSearchEntry("Show Discord Button", LeafTab.APPEARANCE, listOf("discord", "top bar", "topbar", "header", "community", "button", "hide", "disable", "home"), uiLabel = "Show Discord Button", subScreen = SettingsSubScreen.APPEARANCE_HOME_FEED),
         SettingsSearchEntry("Enable Hero Slider", LeafTab.APPEARANCE, listOf("hero", "carousel", "banner", "home", "slider", "featured", "spotlight"), uiLabel = "Enable Hero Slider", subScreen = SettingsSubScreen.APPEARANCE_HOME_FEED),
         SettingsSearchEntry("Hero Banner Layout Style", LeafTab.APPEARANCE, listOf("hero style", "cinema", "fullscreen", "filmstrip", "banner layout"), uiLabel = "Hero Banner Layout Style", subScreen = SettingsSubScreen.APPEARANCE_HOME_FEED),
         SettingsSearchEntry("Dynamic Backdrop Blur", LeafTab.APPEARANCE, listOf("hero", "blur", "background", "backdrop", "frosted", "glass", "gaussian", "details"), uiLabel = "Dynamic Backdrop Blur", subScreen = SettingsSubScreen.APPEARANCE_HOME_FEED),

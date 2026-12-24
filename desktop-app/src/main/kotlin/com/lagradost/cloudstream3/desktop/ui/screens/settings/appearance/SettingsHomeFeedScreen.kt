@@ -29,7 +29,6 @@ fun SettingsHomeFeedScreen(onNavigateToSubScreen: (SettingsSubScreen) -> Unit = 
     val heroBackgroundBlurEnabled by AppearanceConfig.heroBackgroundBlurEnabled.collectAsState()
     val heroBackdropBlurRadius by AppearanceConfig.heroBackdropBlurRadius.collectAsState()
     val heroBackdropDarkening by AppearanceConfig.heroBackdropDarkening.collectAsState()
-    val topBarShowDiscord by AppearanceConfig.topBarShowDiscord.collectAsState()
 
     SettingsScrollablePage {
         SettingsGroupCard(title = "Startup & Default Screen") {
@@ -39,13 +38,6 @@ fun SettingsHomeFeedScreen(onNavigateToSubScreen: (SettingsSubScreen) -> Unit = 
                 options = com.lagradost.cloudstream3.desktop.ui.theme.DefaultLandingScreen.entries.map { it to it.label },
                 currentValue = defaultLandingScreen,
                 onSelectionChanged = { AppearanceConfig.setDefaultLandingScreen(it) },
-            )
-            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
-            SettingsToggleItem(
-                label = "Show Discord Button",
-                subtitle = "Display a quick Discord community icon button in the top-right header across screens",
-                checked = topBarShowDiscord,
-                onCheckedChange = { AppearanceConfig.setTopBarShowDiscord(it) },
             )
         }
 

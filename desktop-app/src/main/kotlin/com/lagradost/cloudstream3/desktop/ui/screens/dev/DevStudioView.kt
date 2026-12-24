@@ -292,21 +292,6 @@ private fun DevStudioTopBar(
                     Text("Copy Bug Report", fontSize = 11.sp, color = DevAccentCyan, fontWeight = FontWeight.SemiBold)
                 }
 
-                // Discord Community
-                DesktopOutlinedButton(
-                    onClick = {
-                        try {
-                            java.awt.Desktop.getDesktop().browse(java.net.URI("https://discord.gg/cgy9GZcdAH"))
-                        } catch (e: Throwable) { com.lagradost.common.logging.AppLogger.d("DevStudioView", "Discord browser launch note: ${e.message}") }
-                    },
-                    border = androidx.compose.foundation.BorderStroke(1.dp, DevAccentCyan.copy(alpha = 0.4f)),
-                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
-                    shape = compactShape,
-                    modifier = Modifier.height(30.dp),
-                ) {
-                    Text("Discord (benene)", fontSize = 11.sp, color = DevAccentCyan, fontWeight = FontWeight.Medium)
-                }
-
                 // Pop-out / Dock Toggle
                 DesktopIconButton(
                     onClick = {
@@ -455,21 +440,6 @@ private fun DevStudioSimpleTopBar(
                     modifier = Modifier.height(30.dp),
                 ) {
                     Text("Logs Folder", fontSize = 11.sp, color = Color.LightGray, fontWeight = FontWeight.Medium)
-                }
-
-                // Discord Community
-                DesktopOutlinedButton(
-                    onClick = {
-                        try {
-                            java.awt.Desktop.getDesktop().browse(java.net.URI("https://discord.gg/cgy9GZcdAH"))
-                        } catch (e: Throwable) { com.lagradost.common.logging.AppLogger.d("DevStudioView", "Discord browser launch note: ${e.message}") }
-                    },
-                    border = androidx.compose.foundation.BorderStroke(1.dp, DevAccentCyan.copy(alpha = 0.5f)),
-                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                    shape = compactShape,
-                    modifier = Modifier.height(30.dp),
-                ) {
-                    Text("Discord (benene)", fontSize = 11.sp, color = DevAccentCyan, fontWeight = FontWeight.SemiBold)
                 }
 
                 // Switch to Advanced Mode

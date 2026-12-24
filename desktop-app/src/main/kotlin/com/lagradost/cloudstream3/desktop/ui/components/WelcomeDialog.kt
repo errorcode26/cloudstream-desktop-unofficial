@@ -11,7 +11,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.Icon
@@ -34,10 +33,7 @@ import com.lagradost.common.storage.DesktopDataStore
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import java.awt.Desktop
-import java.net.URI
 
-const val DISCORD_INVITE_URL = "https://discord.gg/cgy9GZcdAH"
 private const val PREF_KEY_NEVER_SHOW_WELCOME = "welcome_dialog_never_show"
 private const val LEGACY_PREF_KEY_1 = "pre_alpha_notice_never_show"
 private const val LEGACY_PREF_KEY_2 = "has_dismissed_pre_alpha_notice"
@@ -48,14 +44,6 @@ object WelcomeDialogState {
     fun open() {
         isManuallyOpened = true
     }
-}
-
-fun openDiscordInvite() {
-    try {
-        if (Desktop.isDesktopSupported() && Desktop.getDesktop().isSupported(Desktop.Action.BROWSE)) {
-            Desktop.getDesktop().browse(URI(DISCORD_INVITE_URL))
-        }
-    } catch (e: Throwable) { com.lagradost.common.logging.AppLogger.d("WelcomeDialog", "Discord invite browser launch note: ${e.message}") }
 }
 
 @Composable
@@ -116,7 +104,7 @@ fun WelcomeDialog() {
                 verticalArrangement = Arrangement.spacedBy(14.dp),
             ) {
                 Text(
-                    text = "Welcome to the CloudStream Desktop client! Core playback and extension compatibility are under continuous active development.\n\nJoin our Discord community to report bugs, get support, request features, and stay up to date with updates!",
+                    text = "Welcome to the CloudStream Desktop client! Core playback and extension compatibility are under continuous active development.",
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     lineHeight = 20.sp,
@@ -145,26 +133,11 @@ fun WelcomeDialog() {
         },
         confirmButton = {
             DesktopButton(
-                onClick = {
-                    openDiscordInvite()
-                    handleDismiss()
-                },
-            ) {
-                Icon(
-                    imageVector = Icons.AutoMirrored.Filled.OpenInNew,
-                    contentDescription = null,
-                    modifier = Modifier.size(16.dp),
-                )
-                Spacer(Modifier.width(6.dp))
-                Text("Join Discord")
-            }
-        },
-        dismissButton = {
-            DesktopTextButton(
                 onClick = handleDismiss,
             ) {
                 Text("Close")
             }
         },
+        dismissButton = {},
     )
 }
