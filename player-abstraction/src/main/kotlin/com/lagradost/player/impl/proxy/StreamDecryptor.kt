@@ -1,5 +1,6 @@
 package com.lagradost.player.impl.proxy
 
+import java.io.ByteArrayOutputStream
 import java.nio.ByteBuffer
 import java.util.Arrays
 import javax.crypto.Cipher
@@ -64,7 +65,7 @@ object StreamDecryptor {
                     val ivSize = atom.data[7].toInt() and 0xFF
                     if (ivSize == 8 || ivSize == 16) return ivSize
                 }
-            } else if (atom.typeString in listOf("trak", "mdia", "minf", "stbl", "stsd", "sinf", "schi")) {
+            } else if (atom.typeString in SAMPLE_ENTRY_CONTAINERS) {
                 val found = findIvInAtom(atom)
                 if (found != null) return found
             }
@@ -102,75 +103,38 @@ object StreamDecryptor {
         return decrypter.decrypt(mediaSegment)
     }
 
-    private fun processMoov(moov: MP4Atom): MP4Atom {
-        val parser = MP4Parser(moov.data)
-        val newMoov = ByteBuffer.allocate(moov.data.size)
+    private val DROPPED_TRAF_BOXES = setOf("senc", "saiz", "saio", "sbgp", "sgpd")
+    private val SAMPLE_ENTRY_CONTAINERS = listOf("trak", "mdia", "minf", "stbl", "stsd", "sinf", "schi")
+
+    private fun rewriteContainerAtom(
+        container: MP4Atom,
+        targetChildType: String,
+        dropTypes: Set<String> = emptySet(),
+        transformChild: (MP4Atom) -> MP4Atom,
+    ): MP4Atom {
+        val parser = MP4Parser(container.data)
+        val out = ByteBuffer.allocate(container.data.size)
         while (true) {
             val atom = parser.readAtom() ?: break
-            if (atom.typeString == "trak") {
-                newMoov.put(processTrak(atom).pack())
-            } else if (atom.typeString != "pssh") {
-                newMoov.put(atom.pack())
+            when {
+                atom.typeString in dropTypes -> {}
+                atom.typeString == targetChildType -> out.put(transformChild(atom).pack())
+                else -> out.put(atom.pack())
             }
         }
-        return MP4Atom("moov", Arrays.copyOf(newMoov.array(), newMoov.position()))
+        return MP4Atom(container.typeString, Arrays.copyOf(out.array(), out.position()))
     }
 
-    private fun processTrak(trak: MP4Atom): MP4Atom {
-        val parser = MP4Parser(trak.data)
-        val newTrak = ByteBuffer.allocate(trak.data.size)
-        while (true) {
-            val atom = parser.readAtom() ?: break
-            if (atom.typeString == "mdia") {
-                newTrak.put(processMdia(atom).pack())
-            } else {
-                newTrak.put(atom.pack())
+    private fun processMoov(moov: MP4Atom): MP4Atom =
+        rewriteContainerAtom(moov, "trak", dropTypes = setOf("pssh")) { trak ->
+            rewriteContainerAtom(trak, "mdia") { mdia ->
+                rewriteContainerAtom(mdia, "minf") { minf ->
+                    rewriteContainerAtom(minf, "stbl") { stbl ->
+                        rewriteContainerAtom(stbl, "stsd", transformChild = ::processStsd)
+                    }
+                }
             }
         }
-        return MP4Atom("trak", Arrays.copyOf(newTrak.array(), newTrak.position()))
-    }
-
-    private fun processMdia(mdia: MP4Atom): MP4Atom {
-        val parser = MP4Parser(mdia.data)
-        val newMdia = ByteBuffer.allocate(mdia.data.size)
-        while (true) {
-            val atom = parser.readAtom() ?: break
-            if (atom.typeString == "minf") {
-                newMdia.put(processMinf(atom).pack())
-            } else {
-                newMdia.put(atom.pack())
-            }
-        }
-        return MP4Atom("mdia", Arrays.copyOf(newMdia.array(), newMdia.position()))
-    }
-
-    private fun processMinf(minf: MP4Atom): MP4Atom {
-        val parser = MP4Parser(minf.data)
-        val newMinf = ByteBuffer.allocate(minf.data.size)
-        while (true) {
-            val atom = parser.readAtom() ?: break
-            if (atom.typeString == "stbl") {
-                newMinf.put(processStbl(atom).pack())
-            } else {
-                newMinf.put(atom.pack())
-            }
-        }
-        return MP4Atom("minf", Arrays.copyOf(newMinf.array(), newMinf.position()))
-    }
-
-    private fun processStbl(stbl: MP4Atom): MP4Atom {
-        val parser = MP4Parser(stbl.data)
-        val newStbl = ByteBuffer.allocate(stbl.data.size)
-        while (true) {
-            val atom = parser.readAtom() ?: break
-            if (atom.typeString == "stsd") {
-                newStbl.put(processStsd(atom).pack())
-            } else {
-                newStbl.put(atom.pack())
-            }
-        }
-        return MP4Atom("stbl", Arrays.copyOf(newStbl.array(), newStbl.position()))
-    }
 
     private fun processStsd(stsd: MP4Atom): MP4Atom {
         val data = ByteBuffer.wrap(stsd.data)
@@ -251,55 +215,55 @@ object StreamDecryptor {
         private var sampleInfoList = emptyList<SampleInfo>()
         private var trunSampleSizes = IntArray(0)
 
-        fun decrypt(data: ByteArray): ByteArray {
-            val parser = MP4Parser(data)
-            val result = ByteBuffer.allocate(data.size)
-
-            val atoms = parser.listAtoms()
-
-            // First pass: Calculate total encryption overhead for sidx, and moof overhead for trun offset
-            moofOverhead = 0
-            totalOverhead = 0
-            var moovAtom: MP4Atom? = null
-            var processedMoov: MP4Atom? = null
-            for (atom in atoms) {
-                if (atom.typeString == "pssh") totalOverhead += atom.size
-                if (atom.typeString == "moov") {
-                    moovAtom = atom
-                    processedMoov = StreamDecryptor.processMoov(atom)
-                    totalOverhead += (atom.size - processedMoov.size)
-                }
-                if (atom.typeString == "moof") {
-                    for (moofAtom in MP4Parser(atom.data).listAtoms()) {
-                        if (moofAtom.typeString == "pssh") {
-                            moofOverhead += moofAtom.size
-                            totalOverhead += moofAtom.size
-                        }
-                        if (moofAtom.typeString == "traf") {
-                            for (trafAtom in MP4Parser(moofAtom.data).listAtoms()) {
-                                if (trafAtom.typeString in listOf("senc", "saiz", "saio", "sbgp", "sgpd")) {
-                                    moofOverhead += trafAtom.size
-                                    totalOverhead += trafAtom.size
-                                }
-                            }
+        private fun measureMoofOverhead(moof: MP4Atom): Int {
+            var overhead = 0
+            for (moofAtom in MP4Parser(moof.data).listAtoms()) {
+                if (moofAtom.typeString == "pssh") {
+                    overhead += moofAtom.size
+                } else if (moofAtom.typeString == "traf") {
+                    for (trafAtom in MP4Parser(moofAtom.data).listAtoms()) {
+                        if (trafAtom.typeString in DROPPED_TRAF_BOXES) {
+                            overhead += trafAtom.size
                         }
                     }
                 }
             }
+            return overhead
+        }
+
+        private fun computeTotalOverhead(atoms: List<MP4Atom>): Pair<Int, MP4Atom?> {
+            var overhead = 0
+            var processedMoov: MP4Atom? = null
+            for (atom in atoms) {
+                when (atom.typeString) {
+                    "pssh" -> overhead += atom.size
+                    "moov" -> {
+                        val cleaned = StreamDecryptor.processMoov(atom)
+                        processedMoov = cleaned
+                        overhead += (atom.size - cleaned.size)
+                    }
+                    "moof" -> overhead += measureMoofOverhead(atom)
+                }
+            }
+            return overhead to processedMoov
+        }
+
+        fun decrypt(data: ByteArray): ByteArray {
+            val atoms = MP4Parser(data).listAtoms()
+            val result = ByteBuffer.allocate(data.size)
+
+            val (computedTotalOverhead, processedMoov) = computeTotalOverhead(atoms)
+            totalOverhead = computedTotalOverhead
+            moofOverhead = 0
 
             var i = 0
             while (i < atoms.size) {
                 val atom = atoms[i]
                 when (atom.typeString) {
                     "sidx" -> result.put(processSidx(atom).pack())
-                    "moov" -> {
-                        if (processedMoov != null) {
-                            result.put(processedMoov.pack())
-                        } else {
-                            result.put(StreamDecryptor.processMoov(atom).pack())
-                        }
-                    }
+                    "moov" -> result.put((processedMoov ?: StreamDecryptor.processMoov(atom)).pack())
                     "moof" -> {
+                        moofOverhead = measureMoofOverhead(atom)
                         result.put(processMoof(atom).pack())
                         if (i + 1 < atoms.size && atoms[i + 1].typeString == "mdat") {
                             i++
@@ -337,6 +301,7 @@ object StreamDecryptor {
                     headerSize = 16
                     fullHeader = headerBuffer + extSizeBuffer
                 }
+                if (size < headerSize) break
 
                 if (type == "mdat") {
                     mdatAtomHeader = fullHeader
@@ -349,52 +314,24 @@ object StreamDecryptor {
                 }
             }
 
+            val (computedTotalOverhead, processedMoov) = computeTotalOverhead(preMdatAtoms)
+            totalOverhead = computedTotalOverhead
             moofOverhead = 0
-            totalOverhead = 0
-            var moovAtom: MP4Atom? = null
-            var processedMoov: MP4Atom? = null
-            for (atom in preMdatAtoms) {
-                if (atom.typeString == "pssh") totalOverhead += atom.size
-                if (atom.typeString == "moov") {
-                    moovAtom = atom
-                    processedMoov = StreamDecryptor.processMoov(atom)
-                    totalOverhead += (atom.size - processedMoov.size)
-                }
-                if (atom.typeString == "moof") {
-                    for (moofAtom in MP4Parser(atom.data).listAtoms()) {
-                        if (moofAtom.typeString == "pssh") {
-                            moofOverhead += moofAtom.size
-                            totalOverhead += moofAtom.size
-                        }
-                        if (moofAtom.typeString == "traf") {
-                            for (trafAtom in MP4Parser(moofAtom.data).listAtoms()) {
-                                if (trafAtom.typeString in listOf("senc", "saiz", "saio", "sbgp", "sgpd")) {
-                                    moofOverhead += trafAtom.size
-                                    totalOverhead += trafAtom.size
-                                }
-                            }
-                        }
-                    }
-                }
-            }
 
-            val preMdatOutput = ByteBuffer.allocate(1024 * 1024)
+            val preMdatOutput = ByteArrayOutputStream()
             for (atom in preMdatAtoms) {
                 when (atom.typeString) {
-                    "sidx" -> preMdatOutput.put(processSidx(atom).pack())
-                    "moov" -> {
-                        if (processedMoov != null) {
-                            preMdatOutput.put(processedMoov.pack())
-                        } else {
-                            preMdatOutput.put(StreamDecryptor.processMoov(atom).pack())
-                        }
+                    "sidx" -> preMdatOutput.write(processSidx(atom).pack())
+                    "moov" -> preMdatOutput.write((processedMoov ?: StreamDecryptor.processMoov(atom)).pack())
+                    "moof" -> {
+                        moofOverhead = measureMoofOverhead(atom)
+                        preMdatOutput.write(processMoof(atom).pack())
                     }
-                    "moof" -> preMdatOutput.put(processMoof(atom).pack())
                     "pssh" -> {} // Drop top-level PSSH
-                    else -> preMdatOutput.put(atom.pack())
+                    else -> preMdatOutput.write(atom.pack())
                 }
             }
-            onBytesDecrypted(Arrays.copyOf(preMdatOutput.array(), preMdatOutput.position()))
+            onBytesDecrypted(preMdatOutput.toByteArray())
 
             if (mdatAtomHeader != null) {
                 onBytesDecrypted(mdatAtomHeader)
@@ -452,16 +389,14 @@ object StreamDecryptor {
         private fun processTraf(traf: MP4Atom): MP4Atom {
             val parser = MP4Parser(traf.data)
             val newTraf = ByteBuffer.allocate(traf.data.size)
-            var sampleCount = 0
-
             for (atom in parser.listAtoms()) {
                 when (atom.typeString) {
                     "tfhd" -> newTraf.put(processTfhd(atom).pack())
                     "trun" -> {
-                        sampleCount = processTrun(atom)
+                        processTrun(atom)
                         newTraf.put(modifyTrun(atom).pack())
                     }
-                    "senc" -> sampleInfoList = parseSenc(atom, sampleCount)
+                    "senc" -> sampleInfoList = parseSenc(atom)
                     "saiz", "saio", "sbgp", "sgpd" -> {} // Drop DRM boxes
                     else -> newTraf.put(atom.pack())
                 }
@@ -471,10 +406,14 @@ object StreamDecryptor {
 
         private fun processTfhd(tfhd: MP4Atom): MP4Atom {
             val data = ByteBuffer.wrap(tfhd.data.clone())
+            if (data.remaining() < 4) return tfhd
             val flags = data.getInt(0) and 0xFFFFFF
-            if ((flags and 0x000001) != 0) {
+            if ((flags and 0x000001) != 0 && data.remaining() >= 16) {
                 val current = data.getLong(8)
-                data.putLong(8, current - (totalOverhead - moofOverhead))
+                val delta = (totalOverhead - moofOverhead).toLong()
+                if (delta > 0 && current >= delta) {
+                    data.putLong(8, current - delta)
+                }
             }
             return MP4Atom("tfhd", data.array())
         }
@@ -503,24 +442,25 @@ object StreamDecryptor {
             return MP4Atom("mdat", Arrays.copyOf(decryptedSamples.array(), decryptedSamples.position()))
         }
 
-        private fun parseSenc(senc: MP4Atom, sampleCount: Int): List<SampleInfo> {
+        private fun parseSenc(senc: MP4Atom): List<SampleInfo> {
             val data = ByteBuffer.wrap(senc.data)
+            if (data.remaining() < 8) return emptyList()
             val versionFlags = data.int
             val flags = versionFlags and 0xFFFFFF
             val count = data.int
+            if (count <= 0) return emptyList()
 
             val list = mutableListOf<SampleInfo>()
             for (i in 0 until count) {
-                if (!data.hasRemaining()) break
+                if (data.remaining() < defaultIvSize) break
                 val iv = ByteArray(defaultIvSize)
                 data.get(iv)
                 val subSamples = mutableListOf<Pair<Int, Int>>() // clear, encrypted
                 if ((flags and 0x000002) != 0 && data.remaining() >= 2) {
                     val subSampleCount = data.short.toInt() and 0xFFFF
                     for (j in 0 until subSampleCount) {
-                        if (data.remaining() >= 6) {
-                            subSamples.add(Pair(data.short.toInt() and 0xFFFF, data.int))
-                        }
+                        if (data.remaining() < 6) break
+                        subSamples.add(Pair(data.short.toInt() and 0xFFFF, data.int))
                     }
                 }
                 list.add(SampleInfo(iv, subSamples))
@@ -574,22 +514,31 @@ object StreamDecryptor {
 
         private fun processTrun(trun: MP4Atom): Int {
             val data = ByteBuffer.wrap(trun.data)
+            if (data.remaining() < 8) {
+                trunSampleSizes = IntArray(0)
+                return 0
+            }
             val flags = data.int and 0xFFFFFF
             var offset = 8
             if ((flags and 0x000001) != 0) offset += 4
             if ((flags and 0x000004) != 0) offset += 4
             val sampleCount = data.getInt(4)
+            if (sampleCount <= 0) {
+                trunSampleSizes = IntArray(0)
+                return 0
+            }
             trunSampleSizes = IntArray(sampleCount)
 
             val sizePresent = (flags and 0x000200) != 0
             var currentPos = offset
             for (i in 0 until sampleCount) {
                 if ((flags and 0x000100) != 0) currentPos += 4
-                if (sizePresent) {
+                if (sizePresent && currentPos + 4 <= data.limit()) {
                     trunSampleSizes[i] = data.getInt(currentPos)
                     currentPos += 4
                 } else {
                     trunSampleSizes[i] = 0
+                    if (sizePresent) break
                 }
                 if ((flags and 0x000400) != 0) currentPos += 4
                 if ((flags and 0x000800) != 0) currentPos += 4
@@ -599,23 +548,26 @@ object StreamDecryptor {
 
         private fun modifyTrun(trun: MP4Atom): MP4Atom {
             val data = ByteBuffer.wrap(trun.data.clone())
-            if ((data.getInt(0) and 0x000001) != 0) {
-                data.putInt(8, data.getInt(8) - moofOverhead)
+            if (data.limit() >= 12 && (data.getInt(0) and 0x000001) != 0) {
+                val updated = (data.getInt(8) - moofOverhead).coerceAtLeast(0)
+                data.putInt(8, updated)
             }
             return MP4Atom("trun", data.array())
         }
 
         private fun processSidx(sidx: MP4Atom): MP4Atom {
             val data = ByteBuffer.wrap(sidx.data.clone())
+            if (data.limit() < 4) return sidx
             val version = data.get(0).toInt()
             val offset = if (version == 0) 24 else 32
+            if (data.limit() < offset) return sidx
             val refCount = data.getShort(offset - 2).toInt() and 0xFFFF
-            var refOffset = offset
-            for (i in 0 until refCount) {
-                val currentSize = data.getInt(refOffset)
-                val newSize = ((currentSize ushr 31) shl 31) or ((currentSize and 0x7FFFFFFF) - totalOverhead)
-                data.putInt(refOffset, newSize)
-                refOffset += 12
+            if (refCount > 0 && offset + 4 <= data.limit()) {
+                val currentSize = data.getInt(offset)
+                val refTypeBit = currentSize and Int.MIN_VALUE
+                val rawSize = currentSize and 0x7FFFFFFF
+                val adjusted = if (rawSize > totalOverhead) rawSize - totalOverhead else rawSize
+                data.putInt(offset, refTypeBit or adjusted)
             }
             return MP4Atom("sidx", data.array())
         }

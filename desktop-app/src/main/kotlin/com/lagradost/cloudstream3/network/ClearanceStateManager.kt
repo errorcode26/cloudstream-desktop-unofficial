@@ -231,8 +231,14 @@ object ClearanceStateManager {
 
     fun isStaticAsset(url: HttpUrl): Boolean {
         val path = url.encodedPath.lowercase()
-        return isImageAsset(url) || path.endsWith(".mp4") ||
-            path.endsWith(".m3u8") || path.endsWith(".ts") || path.endsWith(".mpd")
+        return isImageAsset(url) ||
+            path.endsWith(".mp4") || path.endsWith(".mkv") || path.endsWith(".m4s") ||
+            path.endsWith(".webm") || path.endsWith(".mov") || path.endsWith(".m4v") ||
+            path.endsWith(".avi") || path.endsWith(".flv") || path.endsWith(".ts") ||
+            path.endsWith(".m3u8") || path.endsWith(".mpd") ||
+            path.endsWith(".aac") || path.endsWith(".m4a") || path.endsWith(".flac") ||
+            path.endsWith(".mp3") || path.endsWith(".opus") || path.endsWith(".ogg") ||
+            path.endsWith(".vtt") || path.endsWith(".srt") || path.endsWith(".ass") || path.endsWith(".ssa")
     }
 
     fun parseCookieMap(cookie: String): Map<String, String> {

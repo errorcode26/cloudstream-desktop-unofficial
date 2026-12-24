@@ -58,6 +58,7 @@ fun WatchHistoryCardWide(
     providerBadgeDisplayMode: ProviderBadgeDisplayMode? = null,
     autoCleanTitles: Boolean? = null,
     isCleanMode: Boolean? = null,
+    isLoading: Boolean = false,
     onRemove: () -> Unit,
     onClick: () -> Unit,
     onPlayClick: (() -> Unit)? = null,
@@ -497,6 +498,13 @@ fun WatchHistoryCardWide(
                         }
                     }
                 }
+            }
+
+            if (isLoading) {
+                WatchHistoryLoadingOverlay(
+                    label = if (provider == null) "Loading extension…" else "Opening…",
+                    modifier = Modifier.matchParentSize(),
+                )
             }
         }
     }

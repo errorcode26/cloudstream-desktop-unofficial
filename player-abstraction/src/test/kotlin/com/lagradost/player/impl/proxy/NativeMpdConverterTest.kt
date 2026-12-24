@@ -211,4 +211,32 @@ class NativeMpdConverterTest {
         assertTrue(playlist.contains("#EXT-X-START:TIME-OFFSET=-20.0,PRECISE=NO"), "Live playlist must have EXT-X-START")
         assertTrue(playlist.contains("#EXT-X-PROGRAM-DATE-TIME:"), "Live playlist must have EXT-X-PROGRAM-DATE-TIME")
     }
+
+    @Test
+    fun testRejectsXxeDoctypeAndPreservesEscapedDollarAndTokens() {
+        val xxeMpd = """<!DOCTYPE foo [<!ENTITY xxe SYSTEM "file:///etc/passwd">]><MPD><Period/></MPD>"""
+        org.junit.jupiter.api.assertThrows<Exception> {
+            converter.parseManifest(xxeMpd)
+        }
+
+        val mpd = """
+            <?xml version="1.0" encoding="UTF-8"?>
+            <MPD xmlns="urn:mpeg:dash:schema:mpd:2011" type="static" mediaPresentationDuration="PT6S">
+                <Period id="0">
+                    <AdaptationSet mimeType="video/mp4" contentType="video">
+                        <Representation id="v1" bandwidth="1000000">
+                            <SegmentTemplate timescale="1" initialization="init.mp4" media="seg_${'$'}${'$'}_${'$'}Number${'$'}.mp4" startNumber="1">
+                                <SegmentTimeline>
+                                    <S t="0" d="6" r="0" />
+                                </SegmentTimeline>
+                            </SegmentTemplate>
+                        </Representation>
+                    </AdaptationSet>
+                </Period>
+            </MPD>
+        """.trimIndent()
+        val playlist = converter.convertMediaPlaylist(mpd, "v1", 8080, "s1", "https://example.com/stream/manifest.mpd?token=xyz")
+        val decoded = extractDecodedProxyUrls(playlist)
+        assertTrue(decoded.any { it == "https://example.com/stream/seg_\$_1.mp4?token=xyz" }, "Got: $decoded")
+    }
 }

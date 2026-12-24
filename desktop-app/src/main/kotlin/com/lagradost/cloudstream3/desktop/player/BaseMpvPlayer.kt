@@ -190,6 +190,7 @@ fun BaseMpvPlayer(
     nativeUiReady: (() -> Boolean)? = null,
     // Called immediately after mpv_initialize(). Use this to run post-init setup (like WebView).
     onPostInitialize: ((handle: com.sun.jna.Pointer) -> Unit)? = null,
+    onLinkValidated: ((PlayerLinkHandler.ValidatedLink?) -> Unit)? = null,
     videoRenderer: @Composable (videoCanvas: Canvas, mpvHandle: com.sun.jna.Pointer?) -> Unit,
 ) {
     val scope = rememberCoroutineScope()
@@ -207,6 +208,7 @@ fun BaseMpvPlayer(
     val currentPrepareVideoWindow by rememberUpdatedState(prepareVideoWindow)
     val currentOnVideoWindowClosing by rememberUpdatedState(onVideoWindowClosing)
     val currentWithVideoWindow by rememberUpdatedState(withVideoWindow)
+    val currentOnLinkValidated by rememberUpdatedState(onLinkValidated)
 
     val engine = remember {
         DesktopMpvEngine(
@@ -243,6 +245,7 @@ fun BaseMpvPlayer(
         if (!isEngineReady) return@LaunchedEffect
 
         if (link == null) {
+            currentOnLinkValidated?.invoke(null)
             com.lagradost.cloudstream3.desktop.torrent.DesktopTorrentEngine.stopStream()
             engine.notifyLoadFile()
             engine.stop()
@@ -300,11 +303,13 @@ fun BaseMpvPlayer(
             engine.setPropertyString("ytdl-raw-options", "")
         }
 
-        playerState?.reset()
+        playerState?.reset(preserveEpisodeMetadata = true)
         val validated = PlayerLinkHandler.validate(resolvedLink, title).getOrElse {
+            currentOnLinkValidated?.invoke(null)
             currentOnPlaybackError(it.message ?: "Validation failed")
             return@LaunchedEffect
         }
+        currentOnLinkValidated?.invoke(validated)
 
         // Clear previous lavf options to prevent bleeding across stream loads
         engine.setPropertyString("demuxer-lavf-o", "")
@@ -452,6 +457,7 @@ fun BaseMpvPlayer(
         val safeUrl = urlTarget.replace("\\", "/")
         com.lagradost.common.logging.AppLogger.i("Loading embedded MPV URL: $safeUrl")
 
+        engine.setPropertyString("network-timeout", "20")
         engine.notifyLoadFile()
         engine.executeCommand("stop")
 
@@ -507,8 +513,6 @@ fun BaseMpvPlayer(
                 sub.copy(url = fixedUrl)
             }
         }
-
-        engine.setPropertyString("network-timeout", "20")
 
         scope.launch(kotlinx.coroutines.Dispatchers.IO) {
             SubtitleExtractionService.clearActiveTracks()

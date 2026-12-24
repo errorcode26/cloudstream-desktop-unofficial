@@ -208,6 +208,7 @@ fun ComposeHistoryScreen(
                                         providerBadgeDisplayMode = providerBadgeDisplayMode,
                                         autoCleanTitles = autoCleanTitles,
                                         isCleanMode = isCleanMode,
+                                        isLoading = historyNavigation.isLoading(history),
                                         onRemove = {
                                             viewModel.onEvent(HistoryUiEvent.RemoveItem(history.parentId))
                                         },

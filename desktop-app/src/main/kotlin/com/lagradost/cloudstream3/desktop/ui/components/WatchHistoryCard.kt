@@ -49,6 +49,42 @@ internal class BoundsHolder {
     var bounds: Rect = Rect.Zero
 }
 
+@Composable
+internal fun WatchHistoryLoadingOverlay(
+    label: String,
+    modifier: Modifier = Modifier,
+) {
+    val primary = MaterialTheme.colorScheme.primary
+    Box(
+        modifier = modifier.background(Color.Black.copy(alpha = 0.68f)),
+    ) {
+        Column(
+            modifier = Modifier.align(Alignment.Center).padding(horizontal = 12.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            CircularProgressIndicator(
+                modifier = Modifier.size(22.dp),
+                strokeWidth = 2.5.dp,
+                color = primary,
+            )
+            Text(
+                text = label,
+                color = Color.White,
+                fontSize = 11.5.sp,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        LinearProgressIndicator(
+            modifier = Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(3.dp),
+            color = primary,
+            trackColor = Color.White.copy(alpha = 0.16f),
+        )
+    }
+}
+
 @kotlin.OptIn(androidx.compose.ui.ExperimentalComposeUiApi::class)
 @Composable
 fun WatchHistoryCard(
@@ -59,6 +95,7 @@ fun WatchHistoryCard(
     providerBadgeDisplayMode: ProviderBadgeDisplayMode? = null,
     autoCleanTitles: Boolean? = null,
     isCleanMode: Boolean? = null,
+    isLoading: Boolean = false,
     onRemove: () -> Unit,
     onClick: () -> Unit,
     onPlayClick: (() -> Unit)? = null,
@@ -468,6 +505,13 @@ fun WatchHistoryCard(
                     )
                 }
             }
+
+            if (isLoading) {
+                WatchHistoryLoadingOverlay(
+                    label = if (provider == null) "Loading extension…" else "Opening…",
+                    modifier = Modifier.matchParentSize(),
+                )
+            }
         }
     }
 }
@@ -481,6 +525,7 @@ fun WatchHistoryCardDetailed(
     isContextMenuEnabled: Boolean = true,
     autoCleanTitles: Boolean? = null,
     isCleanMode: Boolean? = null,
+    isLoading: Boolean = false,
     onRemove: () -> Unit,
     onClick: () -> Unit,
     onPlayClick: (() -> Unit)? = null,
@@ -819,6 +864,12 @@ fun WatchHistoryCardDetailed(
                     )
                 }
             }
+        }
+        if (isLoading) {
+            WatchHistoryLoadingOverlay(
+                label = if (provider == null) "Loading extension…" else "Opening…",
+                modifier = Modifier.matchParentSize().clip(cardShape),
+            )
         }
     }
 }

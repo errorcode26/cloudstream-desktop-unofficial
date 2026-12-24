@@ -260,6 +260,9 @@ internal object ProxyRequestHandler {
 
             if (!response.isSuccessful) {
                 AppLogger.e("Proxy:LocalStream", "Proxy Request Failed! Code: ${response.code} URL: $url")
+                if (response.code == 403 || response.code == 429) {
+                    LocalStreamProxy.recordUpstreamRejection(sessionId, response.code)
+                }
                 if (response.code == 416) response.header("Content-Range")?.let { call.response.header("Content-Range", it) }
                 response.body?.close()
                 call.respond(HttpStatusCode.fromValue(response.code))
@@ -424,10 +427,26 @@ internal object ProxyRequestHandler {
 
                 var detectedTsOffset = 0
                 val lowerContentType = contentTypeStr.lowercase()
+                val lowerUrlPath = url.substringBefore('?').lowercase()
+                val isKnownNonTsExt = lowerUrlPath.endsWith(".mkv") ||
+                    lowerUrlPath.endsWith(".mp4") ||
+                    lowerUrlPath.endsWith(".webm") ||
+                    lowerUrlPath.endsWith(".mov") ||
+                    lowerUrlPath.endsWith(".m4v") ||
+                    lowerUrlPath.endsWith(".avi") ||
+                    lowerUrlPath.endsWith(".flv") ||
+                    lowerUrlPath.endsWith(".m4s") ||
+                    lowerUrlPath.endsWith(".aac") ||
+                    lowerUrlPath.endsWith(".m4a") ||
+                    lowerUrlPath.endsWith(".flac") ||
+                    lowerUrlPath.endsWith(".mp3") ||
+                    lowerUrlPath.endsWith(".opus") ||
+                    lowerUrlPath.endsWith(".ogg")
+                val upstreamLength = response.body?.contentLength() ?: -1L
                 val mayBeTs = lowerContentType.contains("mp2t") ||
                     lowerContentType.contains("mpegts") ||
-                    lowerContentType.contains("octet-stream") ||
-                    url.substringBefore('?').lowercase().endsWith(".ts")
+                    lowerUrlPath.endsWith(".ts") ||
+                    (lowerContentType.contains("octet-stream") && !isKnownNonTsExt && upstreamLength <= 32L * 1024L * 1024L)
                 if (origRange == null && response.code == 200 && mayBeTs) {
                     detectedTsOffset = withContext(Dispatchers.IO) {
                         try {
@@ -466,7 +485,8 @@ internal object ProxyRequestHandler {
 
                 transferRange.contentRange?.let { call.response.header("Content-Range", it) }
 
-                call.response.header("Accept-Ranges", response.header("Accept-Ranges") ?: "bytes")
+                val acceptRanges = response.header("Accept-Ranges") ?: if (transferRange.status == 206) "bytes" else null
+                acceptRanges?.let { call.response.header("Accept-Ranges", it) }
 
                 StreamTransferEngine.transferStream(
                     call = call,

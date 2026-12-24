@@ -153,4 +153,28 @@ class HlsRewriterTest {
             HlsRewriter.classifyPlaylist("#EXTM3U\n#EXT-X-PLAYLIST-TYPE:EVENT\n#EXT-X-ENDLIST"),
         )
     }
+
+    @Test
+    fun `rewritePlaylist keeps winning variant audio group and stays pure`() {
+        val sessionId = LocalStreamProxy.registerSession(emptyMap())
+        val master = """
+            #EXTM3U
+            #EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="aud_low",NAME="English",LANGUAGE="en",DEFAULT=YES,URI="audio/low_en.m3u8"
+            #EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="aud_hd",NAME="Japanese",LANGUAGE="ja",DEFAULT=YES,URI="audio/hd_ja.m3u8"
+            #EXT-X-STREAM-INF:BANDWIDTH=1000000,RESOLUTION=1280x720,AUDIO="aud_low"
+            720p/media.m3u8
+            #EXT-X-STREAM-INF:BANDWIDTH=5000000,RESOLUTION=1920x1080,AUDIO="aud_hd"
+            1080p/media.m3u8
+        """.trimIndent()
+
+        val result = HlsRewriter.rewritePlaylist(
+            content = master,
+            baseUrl = "https://origin.example.invalid/hls/master.m3u8",
+            sessionId = sessionId,
+        )
+
+        assertTrue(result.content.contains("""GROUP-ID="aud_hd""""))
+        assertFalse(result.content.contains("""GROUP-ID="aud_low""""))
+        assertTrue(LocalStreamProxyState.lazyAudioTracks.value.isEmpty(), "rewritePlaylist must not mutate global listener state")
+    }
 }

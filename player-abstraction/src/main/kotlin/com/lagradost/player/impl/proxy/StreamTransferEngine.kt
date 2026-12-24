@@ -87,6 +87,12 @@ internal object StreamTransferEngine {
         return 0
     }
 
+    private sealed class TransferOutcome {
+        data object Complete : TransferOutcome()
+        data object ClientDisconnected : TransferOutcome()
+        data class UpstreamInterrupted(val cause: Exception) : TransferOutcome()
+    }
+
     suspend fun transferStream(
         call: ApplicationCall,
         response: Response,
@@ -126,8 +132,8 @@ internal object StreamTransferEngine {
                     if (totalSkip > 0) withContext(Dispatchers.IO) { streamSource.skip(totalSkip) }
                     tracksListener?.onLoadingComplete()
                     while (true) {
-                        try {
-                            withContext(Dispatchers.IO) {
+                        val outcome = withContext(Dispatchers.IO) {
+                            try {
                                 while (true) {
                                     val remaining = expectedBytes?.minus(bytesForwarded)
                                     if (remaining != null && remaining <= 0) break
@@ -136,15 +142,15 @@ internal object StreamTransferEngine {
                                         streamSource.read(buffer, 0, readLimit)
                                     } catch (e: CancellationException) {
                                         throw e
-                                    } catch (e: java.net.SocketException) {
-                                        throw Exception("CDN_ERROR", e)
                                     } catch (e: Exception) {
-                                        throw Exception("CDN_ERROR", e)
+                                        return@withContext TransferOutcome.UpstreamInterrupted(e)
                                     }
                                     if (readBytes == -1) {
                                         if (expectedBytes != null && bytesForwarded < expectedBytes) {
                                             AppLogger.w("Proxy:LocalStream", "Premature EOF from CDN for $url at $bytesForwarded/$expectedBytes bytes")
-                                            throw Exception("CDN_ERROR_PREMATURE_EOF")
+                                            return@withContext TransferOutcome.UpstreamInterrupted(
+                                                java.io.EOFException("Premature EOF at $bytesForwarded/$expectedBytes bytes"),
+                                            )
                                         }
                                         break
                                     }
@@ -166,111 +172,120 @@ internal object StreamTransferEngine {
                                         } else {
                                             AppLogger.w("Proxy:LocalStream", "Write to MPV socket failed for $url at $bytesForwarded bytes: ${e.javaClass.simpleName}: ${e.message}")
                                         }
-                                        throw Exception("CLIENT_DISCONNECT", e)
+                                        return@withContext TransferOutcome.ClientDisconnected
                                     }
                                 }
+                                try {
+                                    ktorChannel.flush()
+                                } catch (e: Exception) {
+                                    AppLogger.d("Proxy:LocalStream", "Ktor channel flush after stream completion: ${e.message}")
+                                }
+                                TransferOutcome.Complete
+                            } catch (e: CancellationException) {
+                                throw e
                             }
-                            try {
-                                ktorChannel.flush()
-                            } catch (e: Exception) {
-                                AppLogger.d("Proxy:LocalStream", "Ktor channel flush after stream completion: ${e.message}")
-                            }
-                            break // EOF reached naturally
-                        } catch (e: CancellationException) {
-                            throw e
-                        } catch (e: Exception) {
-                            val isClientDisconnect = e.message == "CLIENT_DISCONNECT" || ktorChannel.isClosedForWrite || e.cause is io.ktor.utils.io.ClosedWriteChannelException
-                            if (isClientDisconnect) {
+                        }
+
+                        when (outcome) {
+                            TransferOutcome.Complete -> break
+                            TransferOutcome.ClientDisconnected -> {
                                 AppLogger.d("Proxy:LocalStream", "Client disconnected from socket: $url at $bytesForwarded/$expectedBytes bytes")
                                 break
                             }
-                            AppLogger.w("Proxy:LocalStream", "Stream transfer interrupted: $url at $bytesForwarded/$expectedBytes bytes. Exception: ${e.message}")
-
-                            if (expectedBytes != null && bytesForwarded >= expectedBytes) {
-                                break
-                            }
-
-                            AppLogger.w("Proxy:LocalStream", "CDN connection dropped mid-stream at $bytesForwarded/$expectedBytes bytes. Resuming transparently...")
-                            withContext(Dispatchers.IO) {
-                                currentResponse?.body?.close()
-                            }
-
-                            // The resume offset is absolute in the original media, even
-                            // when mpv's original request started at a nonzero range.
-                            val nextByte = firstByte + bytesForwarded
-                            if (nextByte == lastResumeOffset) {
-                                retriesWithoutProgress++
-                                if (retriesWithoutProgress >= 3) throw e
-                            } else {
-                                lastResumeOffset = nextByte
-                                retriesWithoutProgress = 0
-                            }
-                            val lastByte = expectedBytes?.let { firstByte + it - 1 }?.toString().orEmpty()
-                            val resumeBuilder = requestBuilder.build().newBuilder()
-                            resumeBuilder.safeHeader("Range", "bytes=$nextByte-$lastByte")
-
-                            var retrySuccess = false
-                            for (attempt in 1..3) {
-                                try {
-                                    val resp = client.newCall(resumeBuilder.build()).await()
-                                    currentResponse = resp
-                                    if (resp.code == 200 || (resp.code == 206 && contentRangeBounds(resp.header("Content-Range"))?.first == nextByte)) {
-                                        streamSource = resp.body?.source() ?: throw Exception("No body")
-                                        if (resp.code == 200 && nextByte > 0) {
-                                            withContext(Dispatchers.IO) {
-                                                streamSource.skip(nextByte)
-                                            }
-                                        }
-                                        retrySuccess = true
-                                        break
-                                    }
-                                } catch (retryEx: CancellationException) {
-                                    throw retryEx
-                                } catch (retryEx: Exception) {
-                                    kotlinx.coroutines.delay(500L * attempt)
+                            is TransferOutcome.UpstreamInterrupted -> {
+                                val e = outcome.cause
+                                if (ktorChannel.isClosedForWrite) {
+                                    AppLogger.d("Proxy:LocalStream", "Client disconnected from socket: $url at $bytesForwarded/$expectedBytes bytes")
+                                    break
                                 }
-                                if (attempt < 3) {
-                                    currentResponse?.body?.close()
-                                }
-                            }
+                                AppLogger.w("Proxy:LocalStream", "Stream transfer interrupted: $url at $bytesForwarded/$expectedBytes bytes. Exception: ${e.message}")
 
-                            if (!retrySuccess && (currentResponse?.code in listOf(400, 403, 405, 416))) {
+                                if (expectedBytes != null && bytesForwarded >= expectedBytes) {
+                                    break
+                                }
+
+                                AppLogger.w("Proxy:LocalStream", "CDN connection dropped mid-stream at $bytesForwarded/$expectedBytes bytes. Resuming transparently...")
                                 withContext(Dispatchers.IO) {
                                     currentResponse?.body?.close()
                                 }
-                                val noRangeBuilder = requestBuilder.build().newBuilder()
-                                noRangeBuilder.removeHeader("Range")
-                                for (attempt in 1..2) {
+
+                                // The resume offset is absolute in the original media, even
+                                // when mpv's original request started at a nonzero range.
+                                val nextByte = firstByte + bytesForwarded
+                                if (nextByte == lastResumeOffset) {
+                                    retriesWithoutProgress++
+                                    if (retriesWithoutProgress >= 3) throw e
+                                } else {
+                                    lastResumeOffset = nextByte
+                                    retriesWithoutProgress = 0
+                                }
+                                val lastByte = expectedBytes?.let { firstByte + it - 1 }?.toString().orEmpty()
+                                val resumeBuilder = requestBuilder.build().newBuilder()
+                                resumeBuilder.safeHeader("Range", "bytes=$nextByte-$lastByte")
+
+                                var retrySuccess = false
+                                for (attempt in 1..3) {
                                     try {
-                                        val fallbackResp = client.newCall(noRangeBuilder.build()).await()
-                                        if (fallbackResp.code == 200) {
-                                            currentResponse = fallbackResp
-                                            streamSource = fallbackResp.body?.source() ?: throw Exception("No body")
-                                            if (nextByte > 0) {
+                                        val resp = client.newCall(resumeBuilder.build()).await()
+                                        currentResponse = resp
+                                        if (resp.code == 200 || (resp.code == 206 && contentRangeBounds(resp.header("Content-Range"))?.first == nextByte)) {
+                                            streamSource = resp.body?.source() ?: throw Exception("No body")
+                                            if (resp.code == 200 && nextByte > 0) {
                                                 withContext(Dispatchers.IO) {
                                                     streamSource.skip(nextByte)
                                                 }
                                             }
                                             retrySuccess = true
                                             break
-                                        } else {
-                                            withContext(Dispatchers.IO) {
-                                                fallbackResp.body?.close()
-                                            }
                                         }
-                                    } catch (e: CancellationException) {
-                                        throw e
-                                    } catch (e: Exception) {
-                                        currentResponse?.close()
-                                        AppLogger.d("Proxy:LocalStream", "No-range fallback retry $attempt failed for $url: ${e.message}")
-                                        kotlinx.coroutines.delay(300L * attempt)
+                                    } catch (retryEx: CancellationException) {
+                                        throw retryEx
+                                    } catch (_: Exception) {
+                                        kotlinx.coroutines.delay(500L * attempt)
+                                    }
+                                    if (attempt < 3) {
+                                        currentResponse?.body?.close()
                                     }
                                 }
-                            }
 
-                            if (!retrySuccess) {
-                                AppLogger.e("Proxy:LocalStream", "Failed to transparently resume CDN stream.")
-                                throw e
+                                if (!retrySuccess && (currentResponse?.code in listOf(400, 403, 405, 416))) {
+                                    withContext(Dispatchers.IO) {
+                                        currentResponse?.body?.close()
+                                    }
+                                    val noRangeBuilder = requestBuilder.build().newBuilder()
+                                    noRangeBuilder.removeHeader("Range")
+                                    for (attempt in 1..2) {
+                                        try {
+                                            val fallbackResp = client.newCall(noRangeBuilder.build()).await()
+                                            if (fallbackResp.code == 200) {
+                                                currentResponse = fallbackResp
+                                                streamSource = fallbackResp.body?.source() ?: throw Exception("No body")
+                                                if (nextByte > 0) {
+                                                    withContext(Dispatchers.IO) {
+                                                        streamSource.skip(nextByte)
+                                                    }
+                                                }
+                                                retrySuccess = true
+                                                break
+                                            } else {
+                                                withContext(Dispatchers.IO) {
+                                                    fallbackResp.body?.close()
+                                                }
+                                            }
+                                        } catch (cancel: CancellationException) {
+                                            throw cancel
+                                        } catch (fallbackEx: Exception) {
+                                            currentResponse?.close()
+                                            AppLogger.d("Proxy:LocalStream", "No-range fallback retry $attempt failed for $url: ${fallbackEx.message}")
+                                            kotlinx.coroutines.delay(300L * attempt)
+                                        }
+                                    }
+                                }
+
+                                if (!retrySuccess) {
+                                    AppLogger.e("Proxy:LocalStream", "Failed to transparently resume CDN stream.")
+                                    throw e
+                                }
                             }
                         }
                     }

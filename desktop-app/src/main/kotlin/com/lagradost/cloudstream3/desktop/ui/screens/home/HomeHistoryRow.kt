@@ -127,6 +127,7 @@ internal fun HomeHistoryRow(
                     val onOpen = { navigation.open(history, autoPlay = false) }
                     val onPlay = { navigation.open(history, autoPlay = true) }
                     val onRelink = onOpen.takeIf { provider == null && navigation.isMissing(history) }
+                    val isLoading = navigation.isLoading(history)
 
                     when (continueWatchingStyle) {
                         com.lagradost.cloudstream3.desktop.ui.theme.ContinueWatchingStyle.PREMIUM -> {
@@ -139,6 +140,7 @@ internal fun HomeHistoryRow(
                                 providerBadgeDisplayMode = providerBadgeDisplayMode,
                                 autoCleanTitles = autoCleanTitles,
                                 isCleanMode = isCleanMode,
+                                isLoading = isLoading,
                                 onRemove = { onRemoveHistoryItem(history.parentId) },
                                 onReLink = onRelink,
                                 onClick = onOpen,
@@ -154,6 +156,7 @@ internal fun HomeHistoryRow(
                                 provider = provider,
                                 autoCleanTitles = autoCleanTitles,
                                 isCleanMode = isCleanMode,
+                                isLoading = isLoading,
                                 onRemove = { onRemoveHistoryItem(history.parentId) },
                                 onReLink = onRelink,
                                 onClick = onOpen,
@@ -170,6 +173,7 @@ internal fun HomeHistoryRow(
                                 providerBadgeDisplayMode = providerBadgeDisplayMode,
                                 autoCleanTitles = autoCleanTitles,
                                 isCleanMode = isCleanMode,
+                                isLoading = isLoading,
                                 onRemove = { onRemoveHistoryItem(history.parentId) },
                                 onReLink = onRelink,
                                 onClick = onOpen,

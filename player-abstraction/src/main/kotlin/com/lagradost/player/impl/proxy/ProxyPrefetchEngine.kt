@@ -199,7 +199,7 @@ internal object ProxyPrefetchEngine {
                         response.body.source().readUtf8() to response.request.url.toString()
                     }
                     val kind = HlsRewriter.classifyPlaylist(body)
-                    val rewritten = HlsRewriter.rewriteM3u8(body, finalTargetUrl, sessionId, tracksListener)
+                    val rewritten = HlsRewriter.rewritePlaylist(body, finalTargetUrl, sessionId).content
                     LocalStreamProxy.PrefetchedPlaylist(
                         rewritten.toByteArray(Charsets.UTF_8),
                         reusable = kind != HlsRewriter.PlaylistKind.OPEN_MEDIA,

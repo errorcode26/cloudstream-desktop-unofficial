@@ -111,6 +111,9 @@ class CloudflareKiller(private val cookieJar: CookieJar? = null) : Interceptor {
         val request = chain.request()
         val host = request.url.host.lowercase()
         val isStatic = isStaticAsset(request.url)
+        val isStreamingRequest = isStatic ||
+            !request.header("Range").isNullOrBlank() ||
+            request.header("Accept-Encoding").equals("identity", ignoreCase = true)
 
         val hasWv2 = !isWorker && com.lagradost.cloudstream3.desktop.platform.browser.DesktopBrowserBackends.browser.isAvailable &&
             com.lagradost.cloudstream3.desktop.network.webview.EmbeddedVerificationState.getSessionForHost(host) != null
@@ -124,11 +127,11 @@ class CloudflareKiller(private val cookieJar: CookieJar? = null) : Interceptor {
             return chain.proceed(request)
         }
 
-        if (!isStatic && hasActiveProxy) {
+        if (!isStreamingRequest && hasActiveProxy) {
             val proxyResponse = fetchViaBrowserProxy(request, isBinary = false)
             if (proxyResponse != null && proxyResponse.code !in ERROR_CODES) return proxyResponse
             AppLogger.w("$TAG: Browser proxy failed for $host, falling through to normal path.")
-        } else if (!isStatic && isWorker && isTlsBound(host)) {
+        } else if (!isStreamingRequest && isWorker && isTlsBound(host)) {
             val proxyResult = kotlinx.coroutines.runBlocking {
                 com.lagradost.cloudstream3.desktop.sandbox.worker.WorkerHostBridge.requestProxyFetch(
                     url = request.url.toString(),
@@ -155,7 +158,7 @@ class CloudflareKiller(private val cookieJar: CookieJar? = null) : Interceptor {
                     .body(bodyBytes.toResponseBody(cType.toMediaTypeOrNull()))
                     .build()
             }
-        } else if (!isStatic && !isWorker && isTlsBound(host) && !hasActiveProxy) {
+        } else if (!isStreamingRequest && !isWorker && isTlsBound(host) && !hasActiveProxy) {
             AppLogger.w("$TAG: Browser proxy is dead for TLS-bound host $host. Clearing clearance state.")
             ClearanceStateManager.removeHostClearance(host)
         }
@@ -175,7 +178,7 @@ class CloudflareKiller(private val cookieJar: CookieJar? = null) : Interceptor {
         val cfMitigated = response.header("cf-mitigated") ?: ""
         val isCloudflareServer = CLOUDFLARE_SERVERS.any { serverHeader.contains(it, ignoreCase = true) }
 
-        val isCloudflareChallenge = !isStatic && response.code in ERROR_CODES && isCloudflareServer && run {
+        val isCloudflareChallenge = !isStreamingRequest && response.code in ERROR_CODES && isCloudflareServer && run {
             if (cfMitigated.equals("challenge", ignoreCase = true)) return@run true
             val bodyPreview = try {
                 response.peekBody(4096).string()

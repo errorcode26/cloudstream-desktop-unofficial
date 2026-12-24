@@ -124,6 +124,12 @@ class ProxyHandlersAndTransferE2ETest {
                     assertArrayEquals(data.copyOfRange(start, end + 1), response.body.bytes())
                 }
             }
+            val boundedUrl = LocalStreamProxy.buildProxyUrl(session, "$base/bounded")
+            client.newCall(Request.Builder().url(boundedUrl).build()).execute().use { response ->
+                assertEquals(200, response.code)
+                assertEquals(null, response.header("Accept-Ranges"))
+                assertArrayEquals(data, response.body.bytes())
+            }
             assertRange("bounded", "bytes=100-399", 100, 399)
             assertRange("bounded", "bytes=-32", data.size - 32, data.size - 1)
             assertRange("resumable", "bytes=100-399", 100, 399)
@@ -146,6 +152,9 @@ class ProxyHandlersAndTransferE2ETest {
                 assertEquals(416, response.code)
                 assertEquals("bytes */${data.size}", response.header("Content-Range"))
             }
+            assertFalse(LocalStreamProxy.isSessionThrottled(session), "416 or recovered range retry must not throttle session")
+            LocalStreamProxy.recordUpstreamRejection(session, 429)
+            assertTrue(LocalStreamProxy.isSessionThrottled(session), "429 rejection must mark session throttled")
         } finally {
             origin.stop(0)
         }

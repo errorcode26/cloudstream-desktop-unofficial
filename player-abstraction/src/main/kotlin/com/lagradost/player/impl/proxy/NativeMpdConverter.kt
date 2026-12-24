@@ -3,7 +3,6 @@ package com.lagradost.player.impl.proxy
 import org.w3c.dom.Document
 import org.w3c.dom.Element
 import java.io.ByteArrayInputStream
-import java.net.URI
 import java.util.Base64
 import javax.xml.parsers.DocumentBuilderFactory
 import kotlin.math.ceil
@@ -41,6 +40,14 @@ class NativeMpdConverter {
                 sequenceState.clear()
             }
         }
+
+        fun clearSequenceStateForMpd(mpdUrl: String?) {
+            if (mpdUrl.isNullOrBlank()) return
+            val prefix = "$mpdUrl|"
+            synchronized(sequenceState) {
+                sequenceState.keys.removeIf { it.startsWith(prefix) }
+            }
+        }
     }
 
     private data class MpdSegment(
@@ -53,32 +60,51 @@ class NativeMpdConverter {
         val initUrl: String?,
     )
 
-    private fun getBaseUrl(url: String): String {
-        return try {
-            val uri = URI(url)
-            val path = uri.path
-            val lastSlash = path.lastIndexOf('/')
-            if (lastSlash > 0) {
-                URI(uri.scheme, uri.authority, path.substring(0, lastSlash + 1), null, null).toString()
-            } else {
-                URI(uri.scheme, uri.authority, "/", null, null).toString()
-            }
-        } catch (e: Exception) {
-            url.substringBeforeLast('/') + "/"
-        }
+    private fun base64Url(value: String): String =
+        Base64.getUrlEncoder().withoutPadding().encodeToString(value.toByteArray(Charsets.UTF_8))
+
+    private fun resolveUrl(baseUrl: String, relativeUrl: String): String =
+        HlsRewriter.resolveUrl(baseUrl, relativeUrl)
+
+    private fun buildRepProxyUrl(
+        port: Int,
+        sessionId: String,
+        mpdUrl: String,
+        repId: String,
+        clearKey: String?,
+    ): String {
+        val base = "http://127.0.0.1:$port/proxy?s=$sessionId&u=${base64Url(mpdUrl)}&action=dash&rep=$repId"
+        return if (clearKey != null) "$base&ck=$clearKey" else base
     }
 
-    private fun resolveUrl(baseUrl: String, relativeUrl: String): String {
-        if (relativeUrl.startsWith("http")) return relativeUrl
-        val base = if (baseUrl.endsWith("/")) baseUrl else "$baseUrl/"
-        return URI(base).resolve(relativeUrl).toString()
+    private fun buildSegmentProxyUrl(
+        port: Int,
+        sessionId: String,
+        url: String,
+        useDecryption: Boolean,
+        clearKey: String?,
+        initUrl: String?,
+    ): String = if (useDecryption) {
+        encodeProxyUrl(port, sessionId, url, "decrypt", clearKey, initUrl)
+    } else {
+        encodeProxyUrl(port, sessionId, url, "stream")
+    }
+
+    private fun buildInitMapLine(
+        port: Int,
+        sessionId: String,
+        initUrl: String,
+        useDecryption: Boolean,
+    ): String {
+        val action = if (useDecryption) "init_decrypt" else "stream"
+        val proxyInitUrl = encodeProxyUrl(port, sessionId, initUrl, action)
+        return """#EXT-X-MAP:URI="$proxyInitUrl""""
     }
 
     private fun encodeProxyUrl(port: Int, sessionId: String, url: String, action: String, clearKey: String? = null, initUrl: String? = null): String {
-        val encodedUrl = Base64.getUrlEncoder().withoutPadding().encodeToString(url.toByteArray(Charsets.UTF_8))
-        var proxy = "http://127.0.0.1:$port/proxy?s=$sessionId&u=$encodedUrl&action=$action"
+        var proxy = "http://127.0.0.1:$port/proxy?s=$sessionId&u=${base64Url(url)}&action=$action"
         if (clearKey != null) {
-            val parts = clearKey.split(":")
+            val parts = clearKey.split(":", limit = 2)
             if (parts.size == 2) {
                 proxy += "&kid=${parts[0]}&k=${parts[1]}"
             } else if (parts.size == 1) {
@@ -86,8 +112,7 @@ class NativeMpdConverter {
             }
         }
         if (initUrl != null) {
-            val encodedInit = Base64.getUrlEncoder().withoutPadding().encodeToString(initUrl.toByteArray(Charsets.UTF_8))
-            proxy += "&init=$encodedInit"
+            proxy += "&init=${base64Url(initUrl)}"
         }
         return proxy
     }
@@ -111,7 +136,6 @@ class NativeMpdConverter {
     ): String {
         val isDynamic = isDynamicManifest(mpd)
         tracksListener?.onLiveStreamDetected(isDynamic)
-        val baseUrl = getBaseUrl(mpdUrl)
 
         val sb = StringBuilder()
         sb.appendLine("#EXTM3U")
@@ -160,9 +184,7 @@ class NativeMpdConverter {
                         if (seenAudioReps.contains(repId)) continue
                         seenAudioReps.add(repId)
 
-                        val encodedMpdUrl = Base64.getUrlEncoder().withoutPadding().encodeToString(mpdUrl.toByteArray(Charsets.UTF_8))
-                        var mediaUrl = "http://127.0.0.1:$port/proxy?s=$sessionId&u=$encodedMpdUrl&action=dash&rep=$repId"
-                        if (clearKey != null) mediaUrl += "&ck=$clearKey"
+                        val mediaUrl = buildRepProxyUrl(port, sessionId, mpdUrl, repId, clearKey)
 
                         val isDefault = audioTracks.isEmpty()
                         sb.appendLine("""#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="audio",LANGUAGE="$lang",NAME="${lang.uppercase()}",DEFAULT=${if (isDefault) "YES" else "NO"},AUTOSELECT=YES,URI="$mediaUrl"""")
@@ -221,9 +243,7 @@ class NativeMpdConverter {
                         val name = if (!h.isNullOrBlank()) "${h}p" else "Variant ${bw}kbps"
                         val bwInt = bw.toIntOrNull()
 
-                        val encodedMpdUrl = Base64.getUrlEncoder().withoutPadding().encodeToString(mpdUrl.toByteArray(Charsets.UTF_8))
-                        var variantUrl = "http://127.0.0.1:$port/proxy?s=$sessionId&u=$encodedMpdUrl&action=dash&rep=$repId"
-                        if (clearKey != null) variantUrl += "&ck=$clearKey"
+                        val variantUrl = buildRepProxyUrl(port, sessionId, mpdUrl, repId, clearKey)
 
                         lazyVideoTracks.add(ProxyTrack(variantUrl, name, "eng", bwInt))
 
@@ -250,7 +270,9 @@ class NativeMpdConverter {
     }
 
     private fun formatUrlTemplate(template: String, repId: String, bandwidth: String, number: Long, time: Long): String {
+        val sentinel = "\u0000DOLLAR\u0000"
         var res = template
+            .replace("$$", sentinel)
             .replace("\$RepresentationID\$", repId)
             .replace("\$Bandwidth\$", bandwidth)
             .replace("\$Number\$", number.toString())
@@ -268,7 +290,7 @@ class NativeMpdConverter {
             val w = match.groupValues[1].toIntOrNull() ?: 1
             bandwidth.padStart(w, '0')
         }
-        return res
+        return res.replace(sentinel, "$")
     }
 
     fun convertMediaPlaylist(
@@ -288,7 +310,7 @@ class NativeMpdConverter {
         mpdUrl: String,
         clearKey: String?,
     ): String {
-        val baseUrl = getBaseUrl(mpdUrl)
+        val baseUrl = mpdUrl
         val isLive = isDynamicManifest(mpd)
         val availabilityStartTimeMs = if (isLive) parseIsoInstant(mpd.getAttribute("availabilityStartTime")) else null
 
@@ -346,11 +368,9 @@ class NativeMpdConverter {
             if (template != null) {
                 val timescale = template.getAttribute("timescale")?.toLongOrNull() ?: 1L
                 val initAttr = template.getAttribute("initialization")
-                    ?.replace("\$RepresentationID\$", repId)
-                    ?.replace("\$Bandwidth\$", bandwidth)
-                val mediaAttr = template.getAttribute("media")
-                    ?.replace("\$RepresentationID\$", repId)
-                    ?.replace("\$Bandwidth\$", bandwidth) ?: ""
+                    ?.takeIf { it.isNotBlank() }
+                    ?.let { formatUrlTemplate(it, repId, bandwidth, 0L, 0L) }
+                val mediaAttr = template.getAttribute("media").orEmpty()
 
                 if (firstPeriodMediaTemplate.isBlank()) {
                     firstPeriodMediaTemplate = mediaAttr
@@ -379,11 +399,7 @@ class NativeMpdConverter {
                             val segUrl = formatUrlTemplate(mediaAttr, repId, bandwidth, segNum.toLong(), time)
                             val absoluteSegUrl = resolveUrl(baseUrl, segUrl)
 
-                            val proxySeg = if (useDecryption) {
-                                encodeProxyUrl(port, sessionId, absoluteSegUrl, "decrypt", clearKey, initUrl)
-                            } else {
-                                encodeProxyUrl(port, sessionId, absoluteSegUrl, "stream")
-                            }
+                            val proxySeg = buildSegmentProxyUrl(port, sessionId, absoluteSegUrl, useDecryption, clearKey, initUrl)
 
                             allSegments.add(
                                 MpdSegment(
@@ -432,11 +448,7 @@ class NativeMpdConverter {
                             val segUrl = formatUrlTemplate(mediaAttr, repId, bandwidth, segNum, time)
                             val absoluteSegUrl = resolveUrl(baseUrl, segUrl)
 
-                            val proxySeg = if (useDecryption) {
-                                encodeProxyUrl(port, sessionId, absoluteSegUrl, "decrypt", clearKey, initUrl)
-                            } else {
-                                encodeProxyUrl(port, sessionId, absoluteSegUrl, "stream")
-                            }
+                            val proxySeg = buildSegmentProxyUrl(port, sessionId, absoluteSegUrl, useDecryption, clearKey, initUrl)
 
                             allSegments.add(
                                 MpdSegment(
@@ -471,11 +483,7 @@ class NativeMpdConverter {
                             val segUrl = formatUrlTemplate(mediaAttr, repId, bandwidth, segNum.toLong(), time)
                             val absoluteSegUrl = resolveUrl(baseUrl, segUrl)
 
-                            val proxySeg = if (useDecryption) {
-                                encodeProxyUrl(port, sessionId, absoluteSegUrl, "decrypt", clearKey, initUrl)
-                            } else {
-                                encodeProxyUrl(port, sessionId, absoluteSegUrl, "stream")
-                            }
+                            val proxySeg = buildSegmentProxyUrl(port, sessionId, absoluteSegUrl, useDecryption, clearKey, initUrl)
 
                             allSegments.add(
                                 MpdSegment(
@@ -506,11 +514,7 @@ class NativeMpdConverter {
                     val mediaRel = segUrlEl.getAttribute("media") ?: continue
                     val absUrl = resolveUrl(baseUrl, mediaRel)
 
-                    val proxySeg = if (useDecryption) {
-                        encodeProxyUrl(port, sessionId, absUrl, "decrypt", clearKey, initUrl)
-                    } else {
-                        encodeProxyUrl(port, sessionId, absUrl, "stream")
-                    }
+                    val proxySeg = buildSegmentProxyUrl(port, sessionId, absUrl, useDecryption, clearKey, initUrl)
 
                     allSegments.add(
                         MpdSegment(
@@ -603,12 +607,7 @@ class NativeMpdConverter {
         // Emit initial EXT-X-MAP if present
         val firstInitUrl = segments.firstOrNull()?.initUrl
         if (firstInitUrl != null) {
-            val proxyInitUrl = if (useDecryption) {
-                encodeProxyUrl(port, sessionId, firstInitUrl, "init_decrypt")
-            } else {
-                encodeProxyUrl(port, sessionId, firstInitUrl, "stream")
-            }
-            sb.appendLine("""#EXT-X-MAP:URI="$proxyInitUrl"""")
+            sb.appendLine(buildInitMapLine(port, sessionId, firstInitUrl, useDecryption))
         }
 
         var lastPeriodIndex = segments.firstOrNull()?.periodIndex ?: 0
@@ -618,12 +617,7 @@ class NativeMpdConverter {
             if (index > 0 && segment.periodIndex != lastPeriodIndex) {
                 sb.appendLine("#EXT-X-DISCONTINUITY")
                 if (segment.initUrl != null && segment.initUrl != lastInitUrlEmitted) {
-                    val proxyInitUrl = if (useDecryption) {
-                        encodeProxyUrl(port, sessionId, segment.initUrl, "init_decrypt")
-                    } else {
-                        encodeProxyUrl(port, sessionId, segment.initUrl, "stream")
-                    }
-                    sb.appendLine("""#EXT-X-MAP:URI="$proxyInitUrl"""")
+                    sb.appendLine(buildInitMapLine(port, sessionId, segment.initUrl, useDecryption))
                     lastInitUrlEmitted = segment.initUrl
                 }
                 lastPeriodIndex = segment.periodIndex
@@ -674,15 +668,8 @@ class NativeMpdConverter {
 
     private fun parseIsoInstant(raw: String?): Long? {
         if (raw.isNullOrBlank()) return null
-        return try {
-            java.time.Instant.parse(raw).toEpochMilli()
-        } catch (_: Exception) {
-            try {
-                java.time.format.DateTimeFormatter.ISO_DATE_TIME.parse(raw, java.time.Instant::from).toEpochMilli()
-            } catch (_: Exception) {
-                null
-            }
-        }
+        return runCatching { java.time.OffsetDateTime.parse(raw).toInstant().toEpochMilli() }.getOrNull()
+            ?: runCatching { java.time.Instant.parse(raw).toEpochMilli() }.getOrNull()
     }
 
     internal fun parseManifest(xml: String): Element = parseXml(xml).documentElement
@@ -691,8 +678,13 @@ class NativeMpdConverter {
         mpd.getAttribute("type").equals("dynamic", ignoreCase = true)
 
     private fun parseXml(xml: String): Document {
-        val factory = DocumentBuilderFactory.newInstance()
-        factory.isNamespaceAware = true
+        val factory = DocumentBuilderFactory.newInstance().apply {
+            isNamespaceAware = true
+            isExpandEntityReferences = false
+            runCatching { setFeature("http://apache.org/xml/features/disallow-doctype-decl", true) }
+            runCatching { setFeature("http://xml.org/sax/features/external-general-entities", false) }
+            runCatching { setFeature("http://xml.org/sax/features/external-parameter-entities", false) }
+        }
         val builder = factory.newDocumentBuilder()
         return builder.parse(ByteArrayInputStream(xml.trim().toByteArray(Charsets.UTF_8)))
     }

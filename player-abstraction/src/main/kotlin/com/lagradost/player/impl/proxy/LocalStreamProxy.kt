@@ -79,11 +79,13 @@ object LocalStreamProxy {
         val interceptor: Interceptor? = null,
         val originalUrl: String? = null,
         @Volatile var cachedClient: OkHttpClient? = null,
+        @Volatile var upstreamThrottledCode: Int? = null,
     ) {
         fun cancelPending() {
             masterCache.values.forEach { it.cancel() }
             masterCache.clear()
             mpdCache.clear()
+            NativeMpdConverter.clearSequenceStateForMpd(originalUrl)
             cachedClient = null
         }
     }
@@ -101,7 +103,7 @@ object LocalStreamProxy {
 
     private val proxyClient by lazy {
         app.baseClient.newBuilder()
-            .fastFallback(false)
+            .fastFallback(true)
             .followRedirects(true)
             .followSslRedirects(true)
             .connectTimeout(5, TimeUnit.SECONDS)
@@ -118,7 +120,9 @@ object LocalStreamProxy {
             .apply {
                 interceptors().removeAll {
                     it.javaClass.simpleName == "RateLimitInterceptor" ||
-                        it.javaClass.simpleName == "DevNetworkInterceptor"
+                        it.javaClass.simpleName == "DevNetworkInterceptor" ||
+                        it.javaClass.simpleName == "AutoRetryInterceptor" ||
+                        it.javaClass.simpleName == "TmdbMirrorInterceptor"
                 }
             }
             .build()
@@ -186,7 +190,7 @@ object LocalStreamProxy {
             }
         }
         s.engineConfig.requestReadTimeoutSeconds = 0
-        s.engineConfig.responseWriteTimeoutSeconds = 120
+        s.engineConfig.responseWriteTimeoutSeconds = 0
         s.engineConfig.tcpKeepAlive = true
         val cpuCores = Runtime.getRuntime().availableProcessors()
         s.engineConfig.connectionGroupSize = 1
@@ -202,6 +206,7 @@ object LocalStreamProxy {
 
     fun clearMediaCaches() {
         ProxyPrefetchEngine.clearMediaCaches()
+        NativeMpdConverter.clearSequenceState()
     }
 
     fun cleanupSegmentCache() {
@@ -229,6 +234,16 @@ object LocalStreamProxy {
 
     fun hasInterceptor(sessionId: String): Boolean {
         return sessions[sessionId]?.interceptor != null
+    }
+
+    fun isSessionThrottled(sessionId: String): Boolean {
+        return sessions[sessionId]?.upstreamThrottledCode != null
+    }
+
+    internal fun recordUpstreamRejection(sessionId: String, statusCode: Int) {
+        if (statusCode == 403 || statusCode == 429) {
+            sessions[sessionId]?.upstreamThrottledCode = statusCode
+        }
     }
 
     fun buildProxyUrl(sessionId: String, url: String, action: String? = null, clearKey: String? = null): String {

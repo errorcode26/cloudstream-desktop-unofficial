@@ -19,8 +19,20 @@ import java.io.File
 import java.util.Base64
 import java.util.LinkedHashMap
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 
 class DesktopTrickplayEngine(private val scope: CoroutineScope) {
+    companion object {
+        private const val MAX_CONSECUTIVE_SEEK_FAILURES = 2
+        private val SESSION_PARAM_REGEX = Regex("""[?&]s=([^&]+)""")
+
+        internal fun extractProxySessionId(url: String?): String? {
+            if (url.isNullOrBlank()) return null
+            if (!url.contains("127.0.0.1") && !url.contains("localhost")) return null
+            if (!url.contains("/proxy?")) return null
+            return SESSION_PARAM_REGEX.find(url)?.groupValues?.get(1)?.takeIf { it.isNotBlank() }
+        }
+    }
     private var shadowHandle: Pointer? = null
     private var headlessSurface: TrickplayRenderSurface? = null
     private var eventJob: Job? = null
@@ -34,6 +46,9 @@ class DesktopTrickplayEngine(private val scope: CoroutineScope) {
     @Volatile
     private var pendingHeaders: Map<String, String>? = null
     private val stoppedPermanently = AtomicBoolean(false)
+    private val consecutiveSeekFailures = AtomicInteger(0)
+    @Volatile
+    private var proxySessionId: String? = null
     private val lruCache = object : LinkedHashMap<Long, String>(32, 0.75f, true) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<Long, String>?): Boolean {
             return size > 64
@@ -48,6 +63,29 @@ class DesktopTrickplayEngine(private val scope: CoroutineScope) {
         if (url.isBlank() || stoppedPermanently.get()) return
         pendingUrl = url
         pendingHeaders = headers
+        proxySessionId = extractProxySessionId(url)
+        consecutiveSeekFailures.set(0)
+    }
+
+    private fun isSessionThrottled(): Boolean =
+        proxySessionId?.let { com.lagradost.player.impl.proxy.LocalStreamProxy.isSessionThrottled(it) } == true
+
+    private fun tripPreviewCircuitBreaker(reason: String) {
+        if (previewFailed.compareAndSet(false, true)) {
+            AppLogger.w("DesktopTrickplayEngine", "Disabling trickplay for current stream ($reason)")
+            scope.launch(Dispatchers.IO) { stopShadowOnly() }
+        }
+    }
+
+    private fun recordSeekFailure(reason: String) {
+        if (isSessionThrottled()) {
+            tripPreviewCircuitBreaker("upstream rejected proxy session")
+            return
+        }
+        val count = consecutiveSeekFailures.incrementAndGet()
+        if (count >= MAX_CONSECUTIVE_SEEK_FAILURES) {
+            tripPreviewCircuitBreaker("$count consecutive failures: $reason")
+        }
     }
 
     fun start(url: String, headers: Map<String, String>? = null) {
@@ -171,6 +209,10 @@ class DesktopTrickplayEngine(private val scope: CoroutineScope) {
 
     suspend fun requestThumbnail(timeMs: Long): String? = withContext(Dispatchers.IO) {
         if (stoppedPermanently.get() || previewFailed.get()) return@withContext null
+        if (isSessionThrottled()) {
+            tripPreviewCircuitBreaker("upstream rejected proxy session")
+            return@withContext null
+        }
         val bucket = (timeMs / 2000L) * 2000L
 
         synchronized(lruCache) {
@@ -182,6 +224,10 @@ class DesktopTrickplayEngine(private val scope: CoroutineScope) {
         if (!engineLock.tryLock()) return@withContext null
         try {
             if (stoppedPermanently.get() || previewFailed.get()) return@withContext null
+            if (isSessionThrottled()) {
+                tripPreviewCircuitBreaker("upstream rejected proxy session")
+                return@withContext null
+            }
 
             if (!isRunning.get()) {
                 val url = pendingUrl ?: return@withContext null
@@ -206,6 +252,7 @@ class DesktopTrickplayEngine(private val scope: CoroutineScope) {
                 }
                 if (!isFileLoaded.get()) {
                     AppLogger.w("DesktopTrickplayEngine", "Shadow MPV file not yet loaded after timeout, skipping seek")
+                    recordSeekFailure("load timeout")
                     return@withContext null
                 }
             }
@@ -233,6 +280,7 @@ class DesktopTrickplayEngine(private val scope: CoroutineScope) {
                 }
                 if (restarted == null) {
                     AppLogger.w("DesktopTrickplayEngine", "Shadow MPV seek timed out at ${timeSec}s, skipping capture")
+                    recordSeekFailure("seek timeout at ${timeSec}s")
                     return@withContext null
                 }
 
@@ -242,6 +290,7 @@ class DesktopTrickplayEngine(private val scope: CoroutineScope) {
                 if (actualPosSec >= 0.0 && kotlin.math.abs(actualPosSec - (bucket / 1000.0)) > 10.0) {
                     if (MpvLibrary.getPropertyString(handle, "eof-reached") == "yes") previewFailed.set(true)
                     AppLogger.w("DesktopTrickplayEngine", "Shadow MPV position mismatch (${actualPosSec}s vs ${timeSec}s), skipping capture")
+                    recordSeekFailure("position mismatch at ${timeSec}s")
                     return@withContext null
                 }
 
@@ -258,6 +307,7 @@ class DesktopTrickplayEngine(private val scope: CoroutineScope) {
                 }
 
                 if (tempFile.exists() && tempFile.length() > 0L) {
+                    consecutiveSeekFailures.set(0)
                     val bytes = tempFile.readBytes()
                     val base64 = "data:image/jpeg;base64," + Base64.getEncoder().encodeToString(bytes)
                     synchronized(lruCache) {
@@ -267,6 +317,7 @@ class DesktopTrickplayEngine(private val scope: CoroutineScope) {
                     return@withContext base64
                 } else {
                     AppLogger.w("DesktopTrickplayEngine", "Frame file not created or empty for ${timeSec}s: $tempPath")
+                    recordSeekFailure("empty frame at ${timeSec}s")
                 }
             } catch (e: Throwable) {
                 AppLogger.e("DesktopTrickplayEngine", "Error capturing thumbnail at ${timeSec}s: ${e.message}")
@@ -387,21 +438,60 @@ class DesktopTrickplayEngine(private val scope: CoroutineScope) {
         stoppedPermanently.set(true)
         pendingUrl = null
         pendingHeaders = null
+        proxySessionId = null
         stopInternal(resetStopped = false)
+    }
+
+    private val handleSwapLock = Any()
+
+    private fun stopShadowOnly() {
+        val job: Job?
+        val handle: Pointer?
+        val surface: TrickplayRenderSurface?
+        synchronized(handleSwapLock) {
+            isRunning.set(false)
+            isFileLoaded.set(false)
+            job = eventJob
+            eventJob = null
+            handle = shadowHandle
+            shadowHandle = null
+            surface = headlessSurface
+            headlessSurface = null
+        }
+        job?.cancel()
+        seekSignal.trySend(Unit)
+        if (handle != null) {
+            runCatching { MpvLibrary.instanceOrNull?.mpv_wakeup(handle) }
+            runCatching { runBlocking { withTimeoutOrNull(1500L) { job?.join() } } }
+            try {
+                MpvLibrary.instanceOrNull?.mpv_terminate_destroy(handle)
+                AppLogger.i("DesktopTrickplayEngine", "Shadow MPV instance stopped after circuit breaker")
+            } catch (e: Throwable) {
+                AppLogger.e("DesktopTrickplayEngine", "Error stopping shadow MPV: ${e.message}")
+            } finally {
+                runCatching { DesktopPlayerNativeHost.current.onMpvDestroyed() }
+            }
+        }
+        surface?.close()
     }
 
     private fun stopInternal(resetStopped: Boolean) {
         if (resetStopped) stoppedPermanently.set(false)
-        isRunning.set(false)
-        isFileLoaded.set(false)
-        val job = eventJob
-        eventJob = null
+        val job: Job?
+        val handle: Pointer?
+        val surface: TrickplayRenderSurface?
+        synchronized(handleSwapLock) {
+            isRunning.set(false)
+            isFileLoaded.set(false)
+            job = eventJob
+            eventJob = null
+            handle = shadowHandle
+            shadowHandle = null
+            surface = headlessSurface
+            headlessSurface = null
+        }
         job?.cancel()
         seekSignal.trySend(Unit)
-        val handle = shadowHandle
-        shadowHandle = null
-        val surface = headlessSurface
-        headlessSurface = null
         if (handle != null) {
             runCatching { MpvLibrary.instanceOrNull?.mpv_wakeup(handle) }
             runCatching {

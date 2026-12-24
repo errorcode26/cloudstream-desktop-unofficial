@@ -20,11 +20,22 @@ object HlsRewriter {
         return if (finished) PlaylistKind.FINISHED_MEDIA else PlaylistKind.OPEN_MEDIA
     }
 
+    internal data class RewriteResult(
+        val content: String,
+        val kind: PlaylistKind,
+        val bestVariantUrl: String?,
+        val audioTracks: List<ProxyTrack>,
+        val subtitleTracks: List<ProxyTrack>,
+        val videoTracks: List<ProxyTrack>,
+    )
+
     private val BW_REGEX = Regex("""BANDWIDTH=(\d+)""")
     private val RES_REGEX = Regex("""RESOLUTION=(\d+)x(\d+)""")
     private val URI_REGEX = Regex("""URI="([^"]+)"""")
     private val NAME_REGEX = Regex("""NAME="([^"]+)"""")
     private val LANG_REGEX = Regex("""LANGUAGE="([^"]+)"""")
+    private val AUDIO_GROUP_REGEX = Regex("""AUDIO="([^"]+)"""")
+    private val GROUP_ID_REGEX = Regex("""GROUP-ID="([^"]+)"""")
 
     /**
      * Resolves relative URLs against a base URL, preserving query parameters where appropriate.
@@ -87,6 +98,28 @@ object HlsRewriter {
         sessionId: String,
         tracksListener: ProxyTracksListener? = LocalStreamProxyState,
     ): String {
+        val result = rewritePlaylist(content, baseUrl, sessionId)
+        when (result.kind) {
+            PlaylistKind.MASTER -> tracksListener?.onTracksDiscovered(
+                result.audioTracks,
+                result.subtitleTracks,
+                result.videoTracks,
+            )
+            PlaylistKind.OPEN_MEDIA -> tracksListener?.onLiveStreamDetected(true)
+            PlaylistKind.FINISHED_MEDIA -> tracksListener?.onLiveStreamDetected(false)
+        }
+        return result.content
+    }
+
+    /**
+     * Side-effect-free HLS manifest rewrite. Callers decide whether to publish discovered
+     * tracks or prefetch the winning variant.
+     */
+    internal fun rewritePlaylist(
+        content: String,
+        baseUrl: String,
+        sessionId: String,
+    ): RewriteResult {
         val lines = content.split("\n")
         val kind = classifyPlaylist(content)
 
@@ -95,12 +128,12 @@ object HlsRewriter {
             val lazySubs = mutableListOf<ProxyTrack>()
             val lazyVideoTracks = mutableListOf<ProxyTrack>()
 
-            // Pass 1: Find best video variant and default audio variant
+            // Pass 1: Find best video variant and its preferred audio group.
             var maxScore = -1L
             var bestVariantUrl: String? = null
+            var bestVariantAudioGroup: String? = null
             var currentVariantLine: String? = null
-            var bestAudioUrl: String? = null
-            var firstAudioUrl: String? = null
+            val audioCandidates = mutableListOf<Triple<String, String?, String>>() // uri, groupId, rawLine
 
             for (line in lines) {
                 val trim = line.trim()
@@ -117,39 +150,35 @@ object HlsRewriter {
                     if (score > maxScore) {
                         maxScore = score
                         bestVariantUrl = resolveUrl(baseUrl, trim)
+                        bestVariantAudioGroup = AUDIO_GROUP_REGEX.find(currentVariantLine)?.groupValues?.get(1)
                     }
                     currentVariantLine = null
                 } else if (trim.startsWith("#EXT-X-MEDIA:TYPE=AUDIO")) {
-                    val uriMatch = URI_REGEX.find(trim)
-                    if (uriMatch != null) {
-                        val uri = uriMatch.groupValues[1]
-                        if (firstAudioUrl == null) firstAudioUrl = uri
-                        val lang = LANG_REGEX.find(trim)?.groupValues?.get(1)?.lowercase() ?: ""
-                        val name = NAME_REGEX.find(trim)?.groupValues?.get(1)?.lowercase() ?: ""
-                        val isDefault = trim.contains("DEFAULT=YES", ignoreCase = true)
-                        val isEnglish = lang.startsWith("en") || name.contains("english") || name.contains("eng")
-                        val isAudioDescription = name.contains("description") || name.contains("commentary")
-
-                        if (isEnglish && !isAudioDescription) {
-                            bestAudioUrl = uri
-                        } else if (bestAudioUrl == null && isDefault) {
-                            bestAudioUrl = uri
-                        }
+                    val uri = URI_REGEX.find(trim)?.groupValues?.get(1)
+                    if (uri != null) {
+                        val groupId = GROUP_ID_REGEX.find(trim)?.groupValues?.get(1)
+                        audioCandidates.add(Triple(uri, groupId, trim))
                     }
-                    // Track the default audio group-id for Pass 2 filtering
                 }
             }
 
-            if (bestAudioUrl == null) bestAudioUrl = firstAudioUrl
+            // Pick best audio rendition, preferring the winning video variant's GROUP-ID when present.
+            val scopedAudios = bestVariantAudioGroup?.let { targetGroup ->
+                audioCandidates.filter { it.second == targetGroup }.ifEmpty { audioCandidates }
+            } ?: audioCandidates
 
-            // Extract the GROUP-ID of the best audio so we can match it in Pass 2
-            val bestAudioGroupId: String? = if (bestAudioUrl != null) {
-                lines.firstOrNull { l ->
-                    l.trim().startsWith("#EXT-X-MEDIA:TYPE=AUDIO") &&
-                        URI_REGEX.find(l)?.groupValues?.get(1) == bestAudioUrl
-                }?.let { Regex("""GROUP-ID="([^"]+)"""").find(it)?.groupValues?.get(1) }
-            } else {
-                null
+            val bestAudioUrl: String? = scopedAudios.firstOrNull { (_, _, raw) ->
+                val lang = LANG_REGEX.find(raw)?.groupValues?.get(1)?.lowercase() ?: ""
+                val name = NAME_REGEX.find(raw)?.groupValues?.get(1)?.lowercase() ?: ""
+                val isEnglish = lang.startsWith("en") || name.contains("english") || name.contains("eng")
+                val isAudioDescription = name.contains("description") || name.contains("commentary")
+                isEnglish && !isAudioDescription
+            }?.first
+                ?: scopedAudios.firstOrNull { (_, _, raw) -> raw.contains("DEFAULT=YES", ignoreCase = true) }?.first
+                ?: scopedAudios.firstOrNull()?.first
+
+            val bestAudioGroupId: String? = bestAudioUrl?.let { targetUri ->
+                scopedAudios.firstOrNull { it.first == targetUri }?.second
             }
 
             // Pass 2: Reconstruct playlist keeping only best video variant, DEFAULT audio variant, and ALL subtitles as lazy
@@ -187,9 +216,10 @@ object HlsRewriter {
                             // ONLY emit the single best/matched audio rendition into the master M3U8.
                             // This prevents FFmpeg from sequentially downloading and probing 15-20 audio playlists
                             // over HTTP at startup, reducing startup probe time from ~8-10s down to ~250ms!
-                            if (uri == bestAudioUrl) {
-                                val uriRegex = Regex("""URI="([^"]+)"""")
-                                var newLine = trim.replace(uriRegex) { "URI=\"$proxied\"" }
+                            val audioGroup = GROUP_ID_REGEX.find(trim)?.groupValues?.get(1)
+                            val matchesWinningAudio = uri == bestAudioUrl && (bestAudioGroupId == null || audioGroup == bestAudioGroupId)
+                            if (matchesWinningAudio) {
+                                var newLine = trim.replace(URI_REGEX) { "URI=\"$proxied\"" }
                                 if (!newLine.contains("DEFAULT=YES", ignoreCase = true)) {
                                     newLine = newLine.replace(Regex("""DEFAULT=[^,]+"""), "DEFAULT=YES")
                                     if (!newLine.contains("DEFAULT=YES", ignoreCase = true)) {
@@ -263,13 +293,14 @@ object HlsRewriter {
                 }
             }
 
-            if (bestVariantUrl != null) {
-                LocalStreamProxy.prefetchM3u8(sessionId, resolveUrl(baseUrl, bestVariantUrl))
-            }
-
-            tracksListener?.onTracksDiscovered(lazyAudios, lazySubs, lazyVideoTracks)
-
-            return rewritten
+            return RewriteResult(
+                content = rewritten,
+                kind = kind,
+                bestVariantUrl = bestVariantUrl,
+                audioTracks = lazyAudios,
+                subtitleTracks = lazySubs,
+                videoTracks = lazyVideoTracks,
+            )
         }
 
         // Process media (non-master) HLS playlists containing TS chunks.
@@ -311,13 +342,19 @@ object HlsRewriter {
 
             val hasEndList = lines.any { it.trim() == "#EXT-X-ENDLIST" }
             val isLiveStream = kind == PlaylistKind.OPEN_MEDIA
-            tracksListener?.onLiveStreamDetected(isLiveStream)
 
             // Guarantee #EXT-X-ENDLIST for VOD episodes/movies so MPV knows the exact duration and enables full seeking
             if (!hasEndList && !isLiveStream) {
                 appendLine("#EXT-X-ENDLIST")
             }
         }
-        return rewritten
+        return RewriteResult(
+            content = rewritten,
+            kind = kind,
+            bestVariantUrl = null,
+            audioTracks = emptyList(),
+            subtitleTracks = emptyList(),
+            videoTracks = emptyList(),
+        )
     }
 }

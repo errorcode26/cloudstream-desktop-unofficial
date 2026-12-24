@@ -239,7 +239,7 @@ class PlayerState {
 
     @Volatile var hasUserManuallyChangedSub = false
 
-    fun reset() {
+    fun reset(preserveEpisodeMetadata: Boolean = false) {
         hasUserManuallyChangedSub = false
         _positionMs.value = 0L
         _durationMs.value = 0L
@@ -260,12 +260,14 @@ class PlayerState {
         _audioTracks.value = emptyList()
         _subtitleTracks.value = emptyList()
         _videoTracks.value = emptyList()
-        _skipIntervals.value = emptyList()
-        _activeSkipInterval.value = null
         _isAudioOnlyStream.value = false
         _isAudioMode.value = false
-        _autoFetchedSubtitles.value = emptyList()
-        lastAutoFetchKey = null
+        if (!preserveEpisodeMetadata) {
+            _skipIntervals.value = emptyList()
+            _activeSkipInterval.value = null
+            _autoFetchedSubtitles.value = emptyList()
+            lastAutoFetchKey = null
+        }
         engine?.setPropertyString("video-crop", "")
         com.lagradost.player.impl.proxy.LocalStreamProxyState.reset()
     }
