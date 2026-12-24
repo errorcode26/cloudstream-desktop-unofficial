@@ -569,6 +569,36 @@ void applyDarkX11Background(Display* dpy, Window w, unsigned long pixel) {
     XChangeWindowAttributes(dpy, w, CWBackPixel | CWBitGravity, &swa);
 }
 
+static int ignoreDarkBgXError(Display*, XErrorEvent*) {
+    return 0;
+}
+
+static void applyDarkX11BackgroundTree(Display* dpy, Window w, unsigned long pixel, int depth) {
+    if (!dpy || w == None || depth > 8) return;
+
+    Window rootRet = None, parentRet = None, *children = nullptr;
+    unsigned int nChildren = 0;
+    const bool hasChildren = XQueryTree(dpy, w, &rootRet, &parentRet, &children, &nChildren) && children && nChildren > 0;
+
+    // Anchor existing pixels at (0, 0) during resize so X11 does not wipe the entire frame.
+    // Only set CWBackPixel on container windows (never override background_pixmap on the leaf GL canvas).
+    XSetWindowAttributes swa = {};
+    swa.bit_gravity = NorthWestGravity;
+    unsigned long mask = CWBitGravity;
+    if (depth == 0 || hasChildren) {
+        swa.background_pixel = pixel;
+        mask |= CWBackPixel;
+    }
+    XChangeWindowAttributes(dpy, w, mask, &swa);
+
+    if (children) {
+        for (unsigned int i = 0; i < nChildren; ++i) {
+            applyDarkX11BackgroundTree(dpy, children[i], pixel, depth + 1);
+        }
+        XFree(children);
+    }
+}
+
 Window resolveTopLevelWmXid(Display* dpy, Window startWin) {
     if (!dpy || startWin == None) return None;
     Window root = DefaultRootWindow(dpy);
@@ -3391,6 +3421,22 @@ JNIEXPORT void JNICALL Java_com_lagradost_cloudstream3_desktop_os_linux_player_L
     postUiTask([ownerXid, direction]() {
         beginWindowMoveResize((Window)ownerXid, direction);
     });
+}
+
+JNIEXPORT void JNICALL Java_com_lagradost_cloudstream3_desktop_os_linux_player_LinuxPlayerNativeHost_nativeApplyDarkBackground(
+    JNIEnv*, jobject, jlong ownerXid)
+{
+    if (ownerXid == 0) return;
+    Display* dpy = XOpenDisplay(nullptr);
+    if (!dpy) return;
+    static std::mutex s_darkBgMutex;
+    std::lock_guard<std::mutex> lock(s_darkBgMutex);
+    auto prevHandler = XSetErrorHandler(ignoreDarkBgXError);
+    unsigned long black = BlackPixel(dpy, DefaultScreen(dpy));
+    applyDarkX11BackgroundTree(dpy, (Window)ownerXid, black, 0);
+    XSync(dpy, False);
+    XSetErrorHandler(prevHandler);
+    XCloseDisplay(dpy);
 }
 
 JNIEXPORT void JNICALL Java_com_lagradost_cloudstream3_desktop_os_linux_player_LinuxPlayerNativeHost_nativeEnsureMpvLocale(

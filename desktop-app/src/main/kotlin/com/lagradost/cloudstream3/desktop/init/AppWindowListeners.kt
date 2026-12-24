@@ -228,9 +228,11 @@ fun rememberFullscreenHelper(): FullscreenHelperState {
 @Composable
 fun FrameWindowScope.setupWindowBackgroundAndListeners(fullscreenController: FullscreenController) {
     LaunchedEffect(window) {
-        val black = Color(0x0D, 0x0D, 0x0D)
+        val black = Color.BLACK
         window.background = black
         window.rootPane.background = black
+        window.layeredPane.background = black
+        window.glassPane.background = black
         window.contentPane.background = black
         (window.contentPane as? JComponent)?.isOpaque = true
         DesktopPlatformWindow.backend.applyDarkWindowChrome(window)
