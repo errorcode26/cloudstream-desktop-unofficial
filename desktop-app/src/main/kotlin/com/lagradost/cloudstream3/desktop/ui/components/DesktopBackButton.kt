@@ -70,33 +70,40 @@ fun DesktopBackButton(
         Color.White.copy(alpha = 0.15f)
     }
 
-    Surface(
-        shape = shape,
-        color = bgColor,
-        border = BorderStroke(if (isFocused) 1.5.dp else 1.dp, borderColor),
-        shadowElevation = 0.dp,
+    // Keep hit-testing, focus, and hover on an unscaled outer Box so the press bounce never shrinks bounds mid-click.
+    Box(
         modifier = modifier
             .size(42.dp)
-            .graphicsLayer {
-                scaleX = scale
-                scaleY = scale
-            }
-            .clip(shape)
-            .desktopInteractiveFocus(interactionSource = interactionSource, shape = shape)
+            .desktopInteractiveFocus(interactionSource = interactionSource, shape = shape, showRing = isFocused)
             .pointerHoverIcon(PointerIcon.Hand)
             .clickable(
                 interactionSource = interactionSource,
                 indication = null,
                 onClick = onClick,
             ),
+        contentAlignment = Alignment.Center,
     ) {
-        Box(contentAlignment = Alignment.Center) {
-            Icon(
-                imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                contentDescription = contentDescription,
-                tint = Color.White,
-                modifier = Modifier.size(22.dp),
-            )
+        Surface(
+            shape = shape,
+            color = bgColor,
+            border = BorderStroke(if (isFocused) 1.5.dp else 1.dp, borderColor),
+            shadowElevation = 0.dp,
+            modifier = Modifier
+                .size(42.dp)
+                .graphicsLayer {
+                    scaleX = scale
+                    scaleY = scale
+                }
+                .clip(shape),
+        ) {
+            Box(contentAlignment = Alignment.Center) {
+                Icon(
+                    imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                    contentDescription = contentDescription,
+                    tint = Color.White,
+                    modifier = Modifier.size(22.dp),
+                )
+            }
         }
     }
 }

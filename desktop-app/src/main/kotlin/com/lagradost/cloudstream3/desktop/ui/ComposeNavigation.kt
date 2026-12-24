@@ -1,5 +1,6 @@
 package com.lagradost.cloudstream3.desktop.ui
 
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
@@ -15,6 +16,7 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -27,8 +29,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.InputMode
 import androidx.compose.ui.input.pointer.PointerButton
 import androidx.compose.ui.input.pointer.PointerEventPass
@@ -56,6 +60,7 @@ import com.lagradost.cloudstream3.desktop.ui.screens.ComposeDetailsScreen
 import com.lagradost.cloudstream3.desktop.ui.screens.ComposeHomeScreen
 import com.lagradost.cloudstream3.desktop.ui.screens.ComposeLibraryScreen
 import com.lagradost.cloudstream3.desktop.ui.screens.extensions.ComposeExtensionScreen
+import com.lagradost.cloudstream3.desktop.ui.screens.player.isLinuxComposeGlPlayerEnabled
 import com.lagradost.common.logging.AppLogger
 import com.lagradost.common.storage.DesktopDataStore
 import com.lagradost.common.storage.WatchHistory
@@ -132,10 +137,32 @@ fun CloudstreamApp(rootComponent: RootComponent) {
     var returnCoverDrawn by remember { mutableStateOf<CompletableDeferred<Unit>?>(null) }
     var playerTransitionStartedAt by remember { androidx.compose.runtime.mutableLongStateOf(0L) }
     val composeOwner = LocalComposeWindow.current
+    val useComposeGlPlayer = remember { isLinuxComposeGlPlayerEnabled() }
+    val playerTransitionProgress = remember { Animatable(0f) }
+    var isComposePlayerExiting by remember { mutableStateOf(false) }
+    val reducedMotionForPlayer = DesktopNavigationTransitions.rememberReducedMotion()
 
     fun transitionElapsedMs() = java.util.concurrent.TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - playerTransitionStartedAt)
 
     fun requestVideo(video: VideoLaunchData?) {
+        if (useComposeGlPlayer) {
+            if (currentVideo != null) {
+                pendingVideo = video
+                if (isComposePlayerExiting) return
+                playerTransitionStartedAt = System.nanoTime()
+                isComposePlayerExiting = true
+                playerPresentation = PlayerPresentation.Closing
+            } else if (video != null) {
+                pendingVideo = null
+                isComposePlayerExiting = false
+                playerSession++
+                playerTransitionStartedAt = System.nanoTime()
+                playerPresentation = PlayerPresentation.Visible
+                handoffArtwork = null
+                currentVideo = video
+            }
+            return
+        }
         if (currentVideo != null) {
             pendingVideo = video
             if (playerPresentation == PlayerPresentation.CoveringReturn || playerPresentation == PlayerPresentation.Closing) return
@@ -168,7 +195,36 @@ fun CloudstreamApp(rootComponent: RootComponent) {
         }
     }
 
-    LaunchedEffect(playerSession, playerPresentation, webReadySession, entranceFinishedSession) {
+    LaunchedEffect(useComposeGlPlayer, playerSession, currentVideo != null, isComposePlayerExiting, reducedMotionForPlayer) {
+        if (!useComposeGlPlayer) return@LaunchedEffect
+        if (currentVideo == null) {
+            playerTransitionProgress.snapTo(0f)
+            return@LaunchedEffect
+        }
+        if (!isComposePlayerExiting) {
+            val enterMs = if (reducedMotionForPlayer) 100 else 380
+            playerTransitionProgress.animateTo(
+                targetValue = 1f,
+                animationSpec = tween(durationMillis = enterMs, easing = DesktopNavigationTransitions.EmphasizedDecelerate),
+            )
+            AppLogger.i("Player:Handoff", "Compose GL session $playerSession entered in ${transitionElapsedMs()} ms.")
+        } else {
+            val exitMs = if (reducedMotionForPlayer) 90 else 260
+            playerTransitionProgress.animateTo(
+                targetValue = 0f,
+                animationSpec = tween(durationMillis = exitMs, easing = DesktopNavigationTransitions.EmphasizedAccelerate),
+            )
+            AppLogger.i("Player:Handoff", "Compose GL session $playerSession returned in ${transitionElapsedMs()} ms.")
+            val next = pendingVideo
+            pendingVideo = null
+            currentVideo = null
+            isComposePlayerExiting = false
+            requestVideo(next)
+        }
+    }
+
+    LaunchedEffect(useComposeGlPlayer, playerSession, playerPresentation, webReadySession, entranceFinishedSession) {
+        if (useComposeGlPlayer) return@LaunchedEffect
         if (currentVideo != null && playerPresentation == PlayerPresentation.Preparing &&
             webReadySession == playerSession && entranceFinishedSession == playerSession
         ) {
@@ -185,8 +241,8 @@ fun CloudstreamApp(rootComponent: RootComponent) {
         }
     }
 
-    LaunchedEffect(playerSession, playerPresentation, currentVideo != null) {
-        if (currentVideo == null) return@LaunchedEffect
+    LaunchedEffect(useComposeGlPlayer, playerSession, playerPresentation, currentVideo != null) {
+        if (useComposeGlPlayer || currentVideo == null) return@LaunchedEffect
         when (playerPresentation) {
             PlayerPresentation.Preparing -> {
                 kotlinx.coroutines.delay(10_000)
@@ -729,9 +785,9 @@ fun CloudstreamApp(rootComponent: RootComponent) {
                                 val bakedFileRef = remember(playerSession) {
                                     java.util.concurrent.atomic.AtomicReference<java.io.File?>(null)
                                 }
-                                LaunchedEffect(playerSession, sessionActive) {
+                                LaunchedEffect(useComposeGlPlayer, playerSession, sessionActive) {
                                     val artwork = handoffArtwork
-                                    if (!sessionActive || artwork == null) {
+                                    if (useComposeGlPlayer || !sessionActive || artwork == null) {
                                         if (handoffBackdropState is HandoffBackdropState.Loading) {
                                             handoffBackdropState = HandoffBackdropState.Fallback
                                         }
@@ -777,16 +833,46 @@ fun CloudstreamApp(rootComponent: RootComponent) {
                                         }
                                     }
                                 }
+                                val isComposePlayerCovered by remember(useComposeGlPlayer) {
+                                    derivedStateOf {
+                                        useComposeGlPlayer &&
+                                            currentVideo != null &&
+                                            !isComposePlayerExiting &&
+                                            playerTransitionProgress.value >= 0.999f
+                                    }
+                                }
                                 val playerVisible = playerPresentation == PlayerPresentation.Visible
                                 val coveringEntry = playerPresentation == PlayerPresentation.CoveringEntry
                                 val revealingEntry = playerPresentation == PlayerPresentation.Revealing
                                 val coveringReturn = playerPresentation == PlayerPresentation.CoveringReturn
-                                val showPlayerSurface = playerVisible || revealingEntry || coveringReturn
-                                val removingCoveredPlayer = playerPresentation == PlayerPresentation.Closing && returnCoverDrawn != null
+                                val showPlayerSurface = useComposeGlPlayer || playerVisible || revealingEntry || coveringReturn
+                                val removingCoveredPlayer = !useComposeGlPlayer && playerPresentation == PlayerPresentation.Closing && returnCoverDrawn != null
                                 if (activeVideo != null && !removingCoveredPlayer) {
                                     val launchData = activeVideo
                                     val session = playerSession
                                     val hiddenOffset = -constraints.maxWidth - 1
+                                    val playerTransitionShapes = remember { Array(21) { RoundedCornerShape(it.dp) } }
+                                    val playerLayerModifier = if (useComposeGlPlayer) {
+                                        Modifier
+                                            .zIndex(1f)
+                                            .graphicsLayer {
+                                                val p = playerTransitionProgress.value.coerceIn(0f, 1f)
+                                                alpha = if (reducedMotionForPlayer) p else (p * 1.35f).coerceIn(0f, 1f)
+                                                if (!reducedMotionForPlayer) {
+                                                    val s = 0.93f + 0.07f * p
+                                                    scaleX = s
+                                                    scaleY = s
+                                                    val radiusIdx = ((1f - p) * 20f).toInt().coerceIn(0, 20)
+                                                    shape = playerTransitionShapes[radiusIdx]
+                                                    clip = radiusIdx > 0
+                                                    shadowElevation = (1f - p) * 24f
+                                                }
+                                            }
+                                    } else {
+                                        Modifier
+                                            .zIndex(if (playerVisible || revealingEntry) 1f else 0f)
+                                            .offset { IntOffset(if (showPlayerSurface) 0 else hiddenOffset, 0) }
+                                    }
                                     androidx.compose.runtime.key(session) {
                                         val playerViewModel = remember {
                                             com.lagradost.cloudstream3.desktop.ui.screens.player.EmbeddedPlayerViewModel()
@@ -795,26 +881,25 @@ fun CloudstreamApp(rootComponent: RootComponent) {
                                             launchData = launchData,
                                             initialLogoCandidates = handoffArtwork?.logoCandidates.orEmpty(),
                                             viewModel = playerViewModel,
-                                            modifier = Modifier
-                                                .zIndex(if (playerVisible || revealingEntry) 1f else 0f)
-                                                .offset { IntOffset(if (showPlayerSurface) 0 else hiddenOffset, 0) },
+                                            modifier = playerLayerModifier,
                                             bakedBackdropUri = (handoffBackdropState as? HandoffBackdropState.Baked)?.backdrop?.fileUri,
                                             awaitBakedBackdropUri = { bakedBackdropDeferred.await()?.fileUri },
                                             isPresentationVisible = showPlayerSurface,
-                                            isHandoffShieldActive = revealingEntry,
-                                            isExiting = playerPresentation == PlayerPresentation.Closing,
+                                            isHandoffShieldActive = !useComposeGlPlayer && revealingEntry,
+                                            isExiting = if (useComposeGlPlayer) isComposePlayerExiting else (playerPresentation == PlayerPresentation.Closing),
                                             onPresentationReady = {
-                                                if (playerSession == session && playerPresentation == PlayerPresentation.Preparing) {
+                                                if (!useComposeGlPlayer && playerSession == session && playerPresentation == PlayerPresentation.Preparing) {
                                                     webReadySession = session
                                                 }
                                             },
                                             onPresentationPainted = {
-                                                if (playerSession == session && playerPresentation == PlayerPresentation.Revealing) {
+                                                if (!useComposeGlPlayer && playerSession == session && playerPresentation == PlayerPresentation.Revealing) {
                                                     entryPaintedSession = session
                                                 }
                                             },
                                             onClose = {
-                                                if (playerSession == session && !coveringReturn && playerPresentation != PlayerPresentation.Closing) {
+                                                val alreadyClosing = if (useComposeGlPlayer) isComposePlayerExiting else (coveringReturn || playerPresentation == PlayerPresentation.Closing)
+                                                if (playerSession == session && !alreadyClosing) {
                                                     val exhausted = playerViewModel.uiState.value.phase as? com.lagradost.cloudstream3.desktop.ui.screens.player.contract.PlayerPhase.Exhausted
                                                     if (exhausted != null && exhausted.reason.isNotBlank()) {
                                                         com.lagradost.cloudstream3.desktop.ui.components.AppToastManager.showError("Playback Failed: ${exhausted.reason}")
@@ -828,7 +913,35 @@ fun CloudstreamApp(rootComponent: RootComponent) {
                                         )
                                     }
                                 }
-                                RetainedBrowsingLayer(covered = activeVideo != null && (playerVisible || revealingEntry)) {
+                                RetainedBrowsingLayer(
+                                    covered = if (useComposeGlPlayer) isComposePlayerCovered else (activeVideo != null && (playerVisible || revealingEntry)),
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxSize()
+                                            .then(
+                                                if (useComposeGlPlayer) {
+                                                    Modifier
+                                                        .graphicsLayer {
+                                                            val p = playerTransitionProgress.value.coerceIn(0f, 1f)
+                                                            if (!reducedMotionForPlayer && p > 0f) {
+                                                                val s = 1f - 0.045f * p
+                                                                scaleX = s
+                                                                scaleY = s
+                                                            }
+                                                        }
+                                                        .drawWithContent {
+                                                            drawContent()
+                                                            val p = playerTransitionProgress.value.coerceIn(0f, 1f)
+                                                            if (p > 0.001f) {
+                                                                drawRect(androidx.compose.ui.graphics.Color.Black.copy(alpha = 0.62f * p))
+                                                            }
+                                                        }
+                                                } else {
+                                                    Modifier
+                                                },
+                                            ),
+                                    ) {
                                     CompositionLocalProvider(
                                         androidx.compose.ui.platform.LocalDensity provides scaledDensity,
                                         LocalRawScreenDensity provides baseDensity,
@@ -851,7 +964,7 @@ fun CloudstreamApp(rootComponent: RootComponent) {
                                         showTopBar = showTopBar,
                                         applySafePadding = applySafePadding,
                                         onOpenProfileManager = { showProfileManagerModal = true },
-                                        browsingActive = activeVideo == null || returnCoverDrawn != null,
+                                        browsingActive = if (useComposeGlPlayer) (activeVideo == null || isComposePlayerExiting) else (activeVideo == null || returnCoverDrawn != null),
                                     ) {
                                         if (isShowingProfileSelector) {
                                             FocusLayerBoundary(
@@ -1172,19 +1285,22 @@ fun CloudstreamApp(rootComponent: RootComponent) {
                                             }
                                         }
                                     }
+                                    }
                                 }
-                                androidx.compose.runtime.key(playerSession) {
-                                    val session = playerSession
-                                    PlayerHandoffOverlay(
-                                        artwork = handoffArtwork,
-                                        preparing = activeVideo != null && (playerPresentation == PlayerPresentation.Preparing || coveringEntry),
-                                        playerVisible = activeVideo != null && (playerVisible || revealingEntry),
-                                        playerZoom = globalUiScale,
-                                        bakedBackdropState = handoffBackdropState,
-                                        returnCoverDrawn = returnCoverDrawn,
-                                        showNativeReturnCover = coveringReturn || coveringEntry,
-                                        onEntranceFinished = { entranceFinishedSession = session },
-                                    )
+                                if (!useComposeGlPlayer) {
+                                    androidx.compose.runtime.key(playerSession) {
+                                        val session = playerSession
+                                        PlayerHandoffOverlay(
+                                            artwork = handoffArtwork,
+                                            preparing = activeVideo != null && (playerPresentation == PlayerPresentation.Preparing || coveringEntry),
+                                            playerVisible = activeVideo != null && (playerVisible || revealingEntry),
+                                            playerZoom = globalUiScale,
+                                            bakedBackdropState = handoffBackdropState,
+                                            returnCoverDrawn = returnCoverDrawn,
+                                            showNativeReturnCover = coveringReturn || coveringEntry,
+                                            onEntranceFinished = { entranceFinishedSession = session },
+                                        )
+                                    }
                                 }
                             }
                         }

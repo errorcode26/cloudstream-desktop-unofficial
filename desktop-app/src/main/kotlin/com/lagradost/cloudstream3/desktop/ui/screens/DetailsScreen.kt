@@ -278,6 +278,7 @@ fun ComposeDetailsScreen(
                             onBack = onBack,
                             preloadedName = viewModel.preloadedName,
                             providerName = provider.name,
+                            showTopActions = false,
                         )
                     },
                     content = {
@@ -410,36 +411,31 @@ fun ComposeDetailsScreen(
                 )
             }
 
-            // Hoisted Floating Top Action Layer (Corner-anchored)
-            if (currentStage != com.lagradost.cloudstream3.desktop.ui.components.ScreenStage.LOADING) {
-                FocusLayerBoundary(
-                    active = !uiState.trackers.isDrawerOpen &&
-                        !isPanelOpen &&
-                        uiState.activeTrailer == null &&
-                        uiState.pendingExternalUrl == null,
-                    restoreFocus = false,
-                    focusRequester = topActionsRequester,
-                    down = detailsContentRequester,
-                    modifier = Modifier
-                        .align(Alignment.TopCenter)
-                        .fillMaxWidth()
-                        .zIndex(100f),
-                ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(start = 16.dp, end = 16.dp, top = 7.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                    ) {
-                        DesktopBackButton(onClick = onBack)
-
-                        WindowControlsPill(
-                            isHome = false,
-                            isCompact = rootMaxWidth < 600.dp,
-                        )
-                    }
-                }
+            // Hoisted Floating Top Action Layer (single persistent instance across loading/content/error so clicks never drop mid-crossfade)
+            FocusLayerBoundary(
+                active = !uiState.trackers.isDrawerOpen &&
+                    !isPanelOpen &&
+                    uiState.activeTrailer == null &&
+                    uiState.pendingExternalUrl == null,
+                restoreFocus = false,
+                focusRequester = topActionsRequester,
+                down = detailsContentRequester,
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .fillMaxWidth()
+                    .zIndex(100f),
+            ) {
+                com.lagradost.cloudstream3.desktop.ui.components.DesktopFloatingTopActions(
+                    onBack = {
+                        when {
+                            uiState.trackers.isDrawerOpen -> viewModel.onEvent(DetailsUiEvent.OnDismissTrackerDrawer)
+                            isPanelOpen -> viewModel.onEvent(DetailsUiEvent.OnCloseLinksPanel)
+                            else -> onBack()
+                        }
+                    },
+                    isHome = false,
+                    isCompact = rootMaxWidth < 600.dp,
+                )
             }
         }
     }

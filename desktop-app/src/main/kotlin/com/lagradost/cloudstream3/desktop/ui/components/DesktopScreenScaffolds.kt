@@ -33,10 +33,12 @@ fun DesktopFloatingTopActions(
     isHome: Boolean = false,
     isCompact: Boolean = false,
 ) {
+    val horiz = if (isCompact) DesktopDimens.TopChromeCompactHorizontalPadding else DesktopDimens.TopChromeHorizontalPadding
+    val top = if (isCompact) DesktopDimens.TopChromeCompactTopPadding else DesktopDimens.TopChromeTopPadding
     Row(
         modifier = modifier
             .fillMaxWidth()
-            .padding(start = 16.dp, end = 16.dp, top = 7.dp),
+            .padding(start = horiz, end = horiz, top = top),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.SpaceBetween,
     ) {

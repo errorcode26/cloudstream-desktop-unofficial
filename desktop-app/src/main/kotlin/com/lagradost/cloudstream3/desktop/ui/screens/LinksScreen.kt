@@ -826,26 +826,19 @@ fun ComposeLinksScreen(
             }
             }
 
-            Row(
+            com.lagradost.cloudstream3.desktop.ui.components.DesktopFloatingTopActions(
+                onBack = onBack,
+                isHome = false,
+                isCompact = rootMaxWidth < 600.dp,
                 modifier = Modifier
                     .align(Alignment.TopCenter)
-                    .fillMaxWidth()
-                    .padding(start = 16.dp, end = 16.dp, top = 7.dp)
                     .zIndex(100f)
                     .desktopFocusZone(
                         zoneRequester = topActionsRequester,
                         restoreFocus = false,
                         down = bodyRequester,
                     ),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
-            ) {
-                DesktopBackButton(onClick = onBack)
-                WindowControlsPill(
-                    isHome = false,
-                    isCompact = rootMaxWidth < 600.dp,
-                )
-            }
+            )
         }
     }
 }
