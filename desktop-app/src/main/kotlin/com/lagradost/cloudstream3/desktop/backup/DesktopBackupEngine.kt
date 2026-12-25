@@ -52,7 +52,7 @@ import java.util.zip.ZipOutputStream
 
 object DesktopBackupEngine {
     const val BACKUP_EXTENSION = "cs3backup"
-    const val CURRENT_BACKUP_FORMAT_VERSION = 1
+    const val CURRENT_BACKUP_FORMAT_VERSION = 2
 
     private const val ENTRY_MANIFEST = "backup_manifest.json"
     private const val ENTRY_SQLITE_DB = "db/cloudstream.db"
@@ -407,6 +407,18 @@ object DesktopBackupEngine {
         }
     }
 
+    internal fun canRestoreCookiePayload(cookieBytes: ByteArray): Boolean =
+        canRestoreCookiePayload(cookieBytes, com.lagradost.cloudstream3.desktop.platform.browser.DesktopBrowserBackends.cookieProtector)
+
+    internal fun canRestoreCookiePayload(
+        cookieBytes: ByteArray,
+        protector: com.lagradost.cloudstream3.desktop.platform.browser.CookieByteProtector,
+    ): Boolean {
+        if (runCatching { protector.unprotect(cookieBytes) }.isSuccess) return true
+        // Legacy backups stored cookies as plaintext JSON before protection was added.
+        return runCatching { mapper.readTree(cookieBytes)?.isObject == true }.getOrDefault(false)
+    }
+
     private suspend fun restoreBackupInternal(
         backupFile: File,
         options: RestoreOptions,
@@ -478,10 +490,15 @@ object DesktopBackupEngine {
                 )
                 val stagedCookies = File(stagingDir, ENTRY_COOKIES_JSON)
                 if (options.restoreCredentials && stagedCookies.exists()) {
-                    // Windows DPAPI-encrypted cookies only decrypt for the user/machine that created the backup.
-                    val targetCookies = File(PlatformPaths.appDataDir, "network/cookies.json")
-                    targetCookies.parentFile?.mkdirs()
-                    stagedCookies.copyTo(targetCookies, overwrite = true)
+                    val cookieBytes = stagedCookies.readBytes()
+                    if (canRestoreCookiePayload(cookieBytes)) {
+                        val targetCookies = File(PlatformPaths.appDataDir, "network/cookies.json")
+                        targetCookies.parentFile?.mkdirs()
+                        targetCookies.writeBytes(cookieBytes)
+                    } else {
+                        // Windows DPAPI-encrypted cookies only decrypt for the user/machine that created the backup.
+                        warnings.add("Cookies in this backup are protected for another Windows user or machine and were skipped. Sign in again on this device.")
+                    }
                 }
             }
 
@@ -684,13 +701,16 @@ object DesktopBackupEngine {
                     throw SecurityException("Unsafe path inside backup archive: ${entry.name}")
                 }
                 val hasChecksums = manifest.checksums.isNotEmpty()
+                if (manifest.formatVersion >= 2 && !hasChecksums) {
+                    throw SecurityException("Backup archive manifest is missing checksums")
+                }
                 val expectedSha = if (cleanName == ENTRY_MANIFEST) {
                     null
                 } else if (hasChecksums) {
                     manifest.checksums[cleanName]
                         ?: throw SecurityException("Backup archive contains an entry not listed in manifest: $cleanName")
                 } else {
-                    // Legacy backups created before manifest checksums were introduced have an empty checksum map.
+                    // Legacy v1 backups created before manifest checksums were introduced have an empty checksum map.
                     null
                 }
                 val outFile = targetCanon.resolve(cleanName).normalize().toFile()

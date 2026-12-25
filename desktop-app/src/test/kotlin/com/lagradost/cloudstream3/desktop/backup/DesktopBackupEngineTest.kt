@@ -1,6 +1,7 @@
 package com.lagradost.cloudstream3.desktop.backup
 
 import com.lagradost.cloudstream3.desktop.core.preference.PreferenceKeys
+import com.lagradost.cloudstream3.desktop.platform.browser.CookieByteProtector
 import com.lagradost.cloudstream3.desktop.profile.ProfileManager
 import com.lagradost.cloudstream3.desktop.repo.DesktopRepositoryManager
 import com.lagradost.cloudstream3.desktop.tracking.BindMode
@@ -444,6 +445,7 @@ class DesktopBackupEngineTest {
                     if (entry.name == "backup_manifest.json") {
                         val node = mapper.readTree(srcZip.getInputStream(entry)) as com.fasterxml.jackson.databind.node.ObjectNode
                         node.remove("checksums")
+                        node.put("formatVersion", 1)
                         dstZip.write(mapper.writeValueAsBytes(node))
                     } else {
                         srcZip.getInputStream(entry).use { it.copyTo(dstZip) }
@@ -465,5 +467,56 @@ class DesktopBackupEngineTest {
             reloadRuntimeComponents = false,
         )
         assertTrue(restored.success, restored.message)
+    }
+
+    @Test
+    fun `cookie restore payload check accepts plaintext and rejects foreign protected blobs`() {
+        val rejectingProtector = object : CookieByteProtector {
+            override fun protect(plainBytes: ByteArray): ByteArray = plainBytes
+            override fun unprotect(storedBytes: ByteArray): ByteArray = throw IllegalArgumentException("other user")
+        }
+        assertTrue(DesktopBackupEngine.canRestoreCookiePayload("{\"example.com\":[]}".toByteArray(), rejectingProtector))
+        assertFalse(DesktopBackupEngine.canRestoreCookiePayload(byteArrayOf(0x01, 0x02, 0x03), rejectingProtector))
+    }
+
+    @Test
+    fun `current format backup archive without checksums is rejected`() = runBlocking {
+        DesktopDataStore.setKey("no_checksum_pref", "value")
+        val source = File(tempDirB, "checksum_source.${DesktopBackupEngine.BACKUP_EXTENSION}")
+        DesktopBackupEngine.createBackup(source, BackupOptions(includeExtensionBinaries = false))
+
+        val mapper = com.fasterxml.jackson.module.kotlin.jacksonObjectMapper()
+        val stripped = File(tempDirB, "no_checksums.${DesktopBackupEngine.BACKUP_EXTENSION}")
+        ZipFile(source).use { srcZip ->
+            ZipOutputStream(FileOutputStream(stripped)).use { dstZip ->
+                val entries = srcZip.entries()
+                while (entries.hasMoreElements()) {
+                    val entry = entries.nextElement()
+                    dstZip.putNextEntry(ZipEntry(entry.name))
+                    if (entry.name == "backup_manifest.json") {
+                        val node = mapper.readTree(srcZip.getInputStream(entry)) as com.fasterxml.jackson.databind.node.ObjectNode
+                        node.remove("checksums")
+                        dstZip.write(mapper.writeValueAsBytes(node))
+                    } else {
+                        srcZip.getInputStream(entry).use { it.copyTo(dstZip) }
+                    }
+                    dstZip.closeEntry()
+                }
+            }
+        }
+
+        val result = DesktopBackupEngine.restoreBackup(
+            backupFile = stripped,
+            options = RestoreOptions(
+                restoreDatabase = false,
+                restoreCredentials = false,
+                restoreRepositories = false,
+                restoreExtensionBinaries = false,
+                restoreAssetsAndCookies = false,
+            ),
+            reloadRuntimeComponents = false,
+        )
+        assertFalse(result.success, "Current format backup without checksums must be rejected")
+        assertTrue(result.message.contains("checksums", ignoreCase = true), result.message)
     }
 }

@@ -12,6 +12,7 @@ import com.lagradost.cloudstream3.utils.ExtractorLinkType
 import com.lagradost.cloudstream3.utils.newExtractorLink
 import com.lagradost.common.storage.DesktopDataStore
 import com.lagradost.common.storage.PluginSettingsSchemaRegistry
+import com.lagradost.runtime.loader.ExtensionLoader
 import com.sun.net.httpserver.HttpServer
 import com.lagradost.cloudstream3.ui.settings.extensions.RepositoryData
 import kotlinx.coroutines.CompletableDeferred
@@ -420,6 +421,28 @@ class SandboxBridgeAndCallbackTest {
             assertTrue(line.contains("\"pluginPath\":\"/tmp/propagation-plugin.jar\""), line)
         } finally {
             WorkerHostBridge.rpcWriter = null
+        }
+    }
+
+    @Test
+    fun `worker setting saves fall back to the calling plugin jar when context is empty`() = runBlocking {
+        val fakeJar = File(tempDir, "FallbackPlugin.jar").apply { writeText("stub") }
+        val loader = java.net.URLClassLoader(emptyArray(), null)
+        ExtensionLoader.classLoaderToJar[loader] = fakeJar
+        val out = StringWriter()
+        WorkerHostBridge.rpcWriter = BufferedWriter(out)
+        try {
+            val proxy = java.lang.reflect.Proxy.newProxyInstance(loader, arrayOf(Runnable::class.java)) { _, method, _ ->
+                if (method.name == "run") WorkerHostBridge.saveSetting("FallbackPlugin_key", "\"value\"")
+                null
+            }
+            (proxy as Runnable).run()
+            val line = out.toString()
+            assertTrue(line.contains("FallbackPlugin.jar"), line)
+            assertTrue(line.contains("FallbackPlugin_key"), line)
+        } finally {
+            WorkerHostBridge.rpcWriter = null
+            ExtensionLoader.classLoaderToJar.remove(loader)
         }
     }
 }

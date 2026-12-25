@@ -103,32 +103,8 @@ object SandboxSecurityPolicy {
         }
     }
 
-    fun isBlockedSpecialRange(addr: InetAddress): Boolean {
-        val bytes = addr.address
-        if (bytes.size == 4) {
-            val b0 = bytes[0].toInt() and 0xFF
-            val b1 = bytes[1].toInt() and 0xFF
-            return b0 == 0 ||
-                (b0 == 100 && b1 in 64..127) || // CGNAT
-                (b0 == 198 && (b1 == 18 || b1 == 19)) || // Benchmarking 198.18.0.0/15
-                b0 >= 224 // Multicast + reserved/broadcast
-        }
-        if (bytes.size == 16) {
-            if ((bytes[0].toInt() and 0xFE) == 0xFC) return true // fc00::/7 ULA
-            // IPv4-compatible ::a.b.c.d
-            val first12Zero = (0 until 12).all { bytes[it].toInt() == 0 }
-            if (first12Zero) return true
-            // NAT64 64:ff9b::/96
-            if ((bytes[0].toInt() and 0xFF) == 0x00 && (bytes[1].toInt() and 0xFF) == 0x64 &&
-                (bytes[2].toInt() and 0xFF) == 0xFF && (bytes[3].toInt() and 0xFF) == 0x9B
-            ) {
-                return true
-            }
-            // 6to4 2002::/16
-            if ((bytes[0].toInt() and 0xFF) == 0x20 && (bytes[1].toInt() and 0xFF) == 0x02) return true
-        }
-        return false
-    }
+    fun isBlockedSpecialRange(addr: InetAddress): Boolean =
+        com.lagradost.common.net.PrivateAddresses.isPrivateOrReserved(addr)
 
     fun isCarrierGradeNat(addr: InetAddress): Boolean {
         val bytes = addr.address

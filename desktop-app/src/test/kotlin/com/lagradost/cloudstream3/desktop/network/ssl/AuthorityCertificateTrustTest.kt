@@ -10,8 +10,10 @@ import java.util.Date
 import javax.net.ssl.X509TrustManager
 import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertNull
+import kotlin.test.assertTrue
 
 class AuthorityCertificateTrustTest {
 
@@ -138,7 +140,8 @@ class AuthorityCertificateTrustTest {
 
     @Test
     fun testAiaDownloadRejectsInsecureOrPrivateUrlsAndBoundsSize() {
-        assertFalse(AuthorityCertificateTrust.isAllowedAiaUrl("http://example.com/ca.crt"))
+        assertFalse(AuthorityCertificateTrust.isAllowedAiaUrl("ftp://example.com/ca.crt"))
+        assertTrue(AuthorityCertificateTrust.isAllowedAiaUrl("http://93.184.216.34/ca.crt"))
         assertFalse(AuthorityCertificateTrust.isAllowedAiaUrl("https://127.0.0.1/ca.crt"))
         assertFalse(AuthorityCertificateTrust.isAllowedAiaUrl("https://localhost/ca.crt"))
         assertFalse(AuthorityCertificateTrust.isAllowedAiaUrl("https://192.168.1.10/ca.crt"))
@@ -154,5 +157,9 @@ class AuthorityCertificateTrustTest {
 
         val small = byteArrayOf(1, 2, 3)
         assertContentEquals(small, AuthorityCertificateTrust.readBoundedBytes(ByteArrayInputStream(small), 512 * 1024))
+
+        assertFailsWith<java.net.UnknownHostException> {
+            AuthorityCertificateTrust.resolvePublicAddresses("localhost")
+        }
     }
 }

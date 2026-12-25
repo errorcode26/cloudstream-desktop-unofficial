@@ -9,6 +9,7 @@ import io.ktor.server.application.ApplicationCall
 import io.ktor.server.response.respond
 import io.ktor.server.response.respondBytes
 import okhttp3.Cache
+import okhttp3.Dns
 import okhttp3.Request
 import okhttp3.Response
 import java.io.File
@@ -27,6 +28,9 @@ internal object ProxyImageHandler {
             .followSslRedirects(false)
             .connectTimeout(15, java.util.concurrent.TimeUnit.SECONDS)
             .readTimeout(20, java.util.concurrent.TimeUnit.SECONDS)
+            .dns(object : Dns {
+                override fun lookup(hostname: String) = ProxyUrlGuard.resolvePublicAddresses(hostname)
+            })
             .cache(Cache(cacheDir, 128L * 1024 * 1024))
             .apply {
                 interceptors().removeAll {

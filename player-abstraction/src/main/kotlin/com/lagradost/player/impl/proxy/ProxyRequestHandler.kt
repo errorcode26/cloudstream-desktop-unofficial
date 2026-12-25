@@ -397,7 +397,7 @@ internal object ProxyRequestHandler {
 
                 if (isFlatVtt && HlsSubtitleFlattener.canFlatten(m3u8Content)) {
                     stage = "HLS subtitle response"
-                    HlsSubtitleFlattener.respond(call, m3u8Content, finalUrl, mergedHeaders, client)
+                    HlsSubtitleFlattener.respond(call, m3u8Content, finalUrl, sessionHost, mergedHeaders, client)
                     return
                 }
 

@@ -10,6 +10,7 @@ import org.junit.jupiter.api.Assertions.assertArrayEquals
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNull
+import org.junit.jupiter.api.Assertions.assertThrows
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
@@ -514,6 +515,32 @@ class ProxyHandlersAndTransferE2ETest {
         assertTrue(ProxyUrlGuard.isBlockedOrPrivateUrl("http://[64:ff9b::1]/x"))
         assertTrue(ProxyUrlGuard.isBlockedOrPrivateUrl("http://[2002:7f00:1::1]/x"))
         assertTrue(ProxyUrlGuard.isBlockedOrPrivateUrl("not-a-url"))
+        assertThrows(java.net.UnknownHostException::class.java) {
+            ProxyUrlGuard.resolvePublicAddresses("localhost")
+        }
+    }
+
+    @Test
+    fun `session credentials are not sent to parent public suffix hosts`() {
+        val parent = mutableMapOf("Cookie" to "sid=secret", "Authorization" to "Bearer token", "Accept" to "*/*")
+        stripCrossOriginCredentials(parent, "foo.github.io", "github.io")
+        assertEquals(setOf("Accept"), parent.keys)
+
+        val subdomain = mutableMapOf("Cookie" to "sid=secret")
+        stripCrossOriginCredentials(subdomain, "github.io", "cdn.github.io")
+        assertEquals("sid=secret", subdomain["Cookie"])
+    }
+
+    @Test
+    fun `hls subtitle segments strip session credentials for cross-origin hosts`() {
+        val headers = mapOf("Cookie" to "sid=secret", "Authorization" to "Bearer token", "Accept" to "*/*")
+        val cross = HlsSubtitleFlattener.buildSegmentHeaders(headers, "site.example", "https://cdn.other.example/seg.vtt")
+        assertFalse(cross.containsKey("Cookie"))
+        assertFalse(cross.containsKey("Authorization"))
+
+        val same = HlsSubtitleFlattener.buildSegmentHeaders(headers, "site.example", "https://cdn.site.example/seg.vtt")
+        assertEquals("sid=secret", same["Cookie"])
+        assertEquals("Bearer token", same["Authorization"])
     }
 
     private fun box(type: String, payload: ByteArray): ByteArray {

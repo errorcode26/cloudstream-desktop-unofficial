@@ -10,9 +10,7 @@ internal fun isSessionHostCompatible(sessionHost: String?, requestHost: String?)
     if (sessionHost.isNullOrBlank() || requestHost.isNullOrBlank()) return true
     val session = sessionHost.lowercase()
     val request = requestHost.lowercase()
-    return request == session ||
-        request.endsWith(".$session") ||
-        session.endsWith(".$request")
+    return request == session || request.endsWith(".$session")
 }
 
 /**
