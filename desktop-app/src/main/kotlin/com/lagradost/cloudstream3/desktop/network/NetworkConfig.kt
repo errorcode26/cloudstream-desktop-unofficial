@@ -118,20 +118,22 @@ class RateLimitInterceptor(private val minDelayMs: Long = 500L) : okhttp3.Interc
 
         val lock = hostLocks.getOrPut(host) { Any() }
 
+        // Reserve a send slot under the lock, then sleep outside it, so requests to one host
+        // stay paced without serializing their OkHttp threads.
+        var waitMs = 0L
         synchronized(lock) {
             val now = System.currentTimeMillis()
             pruneIfNeeded(now)
-            val last = lastRequestTimes[host] ?: 0L
-            val elapsed = now - last
-            if (elapsed < minDelayMs) {
-                try {
-                    Thread.sleep(minDelayMs - elapsed)
-                } catch (e: InterruptedException) {
-                    Thread.currentThread().interrupt()
-                }
+            val slot = maxOf(now, lastRequestTimes[host] ?: 0L)
+            waitMs = slot - now
+            lastRequestTimes[host] = slot + minDelayMs
+        }
+        if (waitMs > 0L) {
+            try {
+                Thread.sleep(waitMs)
+            } catch (e: InterruptedException) {
+                Thread.currentThread().interrupt()
             }
-            // Record time AFTER sleep to calculate from when this request is sent
-            lastRequestTimes[host] = System.currentTimeMillis()
         }
 
         return chain.proceed(request)

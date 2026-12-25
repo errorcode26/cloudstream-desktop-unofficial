@@ -30,6 +30,12 @@ internal fun classifyWorkerStderrLine(trimmedLine: String): SandboxStderrLevel {
     }
 }
 
+internal fun isStackTraceContinuationLine(trimmedLine: String): Boolean =
+    trimmedLine.startsWith("at ") ||
+        trimmedLine.startsWith("... ") ||
+        trimmedLine.startsWith("Caused by:") ||
+        trimmedLine.startsWith("Suppressed:")
+
 internal fun isWorkerCrashBannerLine(trimmedLine: String): Boolean {
     return trimmedLine.startsWith("#") ||
         trimmedLine.contains("A fatal error has been detected", ignoreCase = true) ||
