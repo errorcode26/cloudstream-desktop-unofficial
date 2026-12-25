@@ -299,6 +299,7 @@ object DetailsRepository {
                         lastError is java.util.concurrent.TimeoutException ||
                         errMessage.contains("timed out", ignoreCase = true) ||
                         errMessage.contains("circuit", ignoreCase = true) ||
+                        errMessage.contains("worker process", ignoreCase = true) ||
                         lastError is com.lagradost.cloudstream3.ErrorLoadingException ||
                         lastError is NotImplementedError ||
                         errMessage.contains("not implemented", ignoreCase = true) ||

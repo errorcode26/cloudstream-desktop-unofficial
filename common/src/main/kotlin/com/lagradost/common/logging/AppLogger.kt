@@ -49,6 +49,16 @@ object AppLogger {
         return false
     }
 
+    // Only a cancellation message itself ("IOException: Canceled"), never a normal message that
+    // happens to contain "cancelled" (for example "challenge for cancelled.example").
+    private val CANCELLATION_MESSAGE = Regex(
+        """^(?:(?:[a-z0-9_$]+\.)*[a-z0-9_$]*(?:exception|error)\s*:\s*)?(?:canceled|cancelled|standalonecoroutine was cancelled)\.?$""",
+        RegexOption.IGNORE_CASE,
+    )
+
+    private fun isIgnorableMessage(message: String): Boolean =
+        CANCELLATION_MESSAGE.matches(message.trim())
+
     @JvmOverloads
     fun w(tag: String, message: String, t: Throwable? = null) {
         logAndRecord(LogLevel.WARN, tag, message, t)
@@ -70,7 +80,7 @@ object AppLogger {
     }
 
     private fun logAndRecord(level: LogLevel, tag: String?, message: String, t: Throwable?) {
-        if ((level == LogLevel.WARN || level == LogLevel.ERROR) && isIgnorableException(t)) return
+        if ((level == LogLevel.WARN || level == LogLevel.ERROR) && (isIgnorableException(t) || isIgnorableMessage(message))) return
         val safeMessage = LogBuffer.sanitize(message)
         val slf4jEnabled = when (level) {
             LogLevel.VERBOSE -> logger.isTraceEnabled

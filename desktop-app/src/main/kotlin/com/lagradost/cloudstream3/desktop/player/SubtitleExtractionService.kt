@@ -17,6 +17,16 @@ import java.util.zip.ZipInputStream
 
 object SubtitleExtractionService {
     private const val TAG = "SubtitleExtractionService"
+    private const val SUBTITLE_FETCH_TIMEOUT_MS = 5_000L
+    private const val SUBTITLE_FAILURE_TTL_MS = 60_000L
+    private val failedSubtitleUrls = java.util.concurrent.ConcurrentHashMap<String, Long>()
+    private val subtitleHostCooldowns = java.util.concurrent.ConcurrentHashMap<String, Long>()
+
+    private fun pruneSubtitleFailures(now: Long) {
+        if (failedSubtitleUrls.size < 256 && subtitleHostCooldowns.size < 64) return
+        failedSubtitleUrls.entries.removeIf { it.value <= now }
+        subtitleHostCooldowns.entries.removeIf { it.value <= now }
+    }
 
     suspend fun searchSubtitles(
         query: String,
@@ -194,8 +204,23 @@ object SubtitleExtractionService {
     ): String? = withContext(Dispatchers.IO) {
         try {
             val rawBytes = if (url.startsWith("http://", ignoreCase = true) || url.startsWith("https://", ignoreCase = true)) {
-                com.lagradost.cloudstream3.app.get(url, timeout = 15000L).okhttpResponse.use { resp ->
+                val now = System.currentTimeMillis()
+                pruneSubtitleFailures(now)
+                // Proxy URLs all point at 127.0.0.1; their upstream cooldown belongs to the proxy.
+                val host = runCatching { URI(url).host?.lowercase() }.getOrNull()?.takeUnless { it == "127.0.0.1" || it == "localhost" }
+                if ((failedSubtitleUrls[url] ?: 0L) > now || (host?.let { subtitleHostCooldowns[it] } ?: 0L) > now) {
+                    AppLogger.d(TAG, "Skipping subtitle fetch for $url (recent failure or host cooldown)")
+                    return@withContext null
+                }
+                com.lagradost.cloudstream3.app.get(url, timeout = SUBTITLE_FETCH_TIMEOUT_MS).okhttpResponse.use { resp ->
                     if (!resp.isSuccessful) {
+                        val failedAt = System.currentTimeMillis()
+                        failedSubtitleUrls[url] = failedAt + SUBTITLE_FAILURE_TTL_MS
+                        if ((resp.code == 429 || resp.code == 403) && host != null) {
+                            val retryAfterSeconds = resp.header("Retry-After")?.trim()?.toLongOrNull()
+                            val cooldownMs = retryAfterSeconds?.times(1000L)?.coerceIn(5_000L, 300_000L) ?: 60_000L
+                            subtitleHostCooldowns.merge(host, failedAt + cooldownMs) { old, new -> maxOf(old, new) }
+                        }
                         AppLogger.w(TAG, "Failed to fetch subtitle at $url (status: ${resp.code})")
                         return@withContext null
                     }

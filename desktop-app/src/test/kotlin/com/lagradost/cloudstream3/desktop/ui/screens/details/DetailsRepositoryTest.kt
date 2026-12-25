@@ -150,7 +150,7 @@ class DetailsRepositoryTest {
             override suspend fun load(url: String): LoadResponse? {
                 val attempt = loadAttempts.incrementAndGet()
                 if (attempt == 1) {
-                    throw IOException("Simulated worker process restart")
+                    throw IOException("Simulated transient network failure")
                 }
                 return newMovieLoadResponse("Recovered Title", url, TvType.Movie, url)
             }
@@ -170,6 +170,36 @@ class DetailsRepositoryTest {
         assertNotNull(loaded)
         assertEquals("Recovered Title", loaded.name)
         assertEquals(2, loadAttempts.get(), "DetailsRepository must retry on transient IOException")
+    }
+
+    @Test
+    fun `fetchRaw does not retry after a worker recycle`() = runBlocking {
+        val loadAttempts = AtomicInteger(0)
+        val brokenProvider = object : MainAPI() {
+            override var name = "MockWorkerRecycledProvider"
+            override var mainUrl = "https://www.themoviedb.org"
+            override val supportedTypes = setOf(TvType.Movie)
+
+            override suspend fun load(url: String): LoadResponse? {
+                loadAttempts.incrementAndGet()
+                throw IOException("Sandboxed worker process recycled (exit: none)")
+            }
+        }
+
+        synchronized(APIHolder.allProviders) {
+            APIHolder.allProviders.clear()
+            APIHolder.allProviders.add(brokenProvider)
+        }
+
+        var failed = false
+        try {
+            DetailsRepository.fetchRaw(provider = brokenProvider, url = "https://www.themoviedb.org/imdb/movie/tt9990003", fallbackName = "Broken")
+        } catch (e: IOException) {
+            failed = true
+        }
+
+        assertTrue(failed, "worker recycle must fail the details load")
+        assertEquals(1, loadAttempts.get(), "DetailsRepository must not retry after a worker recycle")
     }
 
     @Test

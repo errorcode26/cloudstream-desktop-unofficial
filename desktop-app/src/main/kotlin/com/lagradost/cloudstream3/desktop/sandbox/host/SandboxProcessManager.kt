@@ -50,7 +50,15 @@ class SandboxProcessManager(
         val deferred: CompletableDeferred<WorkerResponse>,
     )
 
+    private companion object {
+        // One slow request fails only that request; a worker that stops answering is recycled after this many in a row.
+        const val RECYCLE_AFTER_TIMEOUTS = 3L
+        // How long a held stderr line waits for its stack trace before it is logged on its own.
+        const val STDERR_IDLE_FLUSH_MS = 200L
+    }
+
     private val logger = LoggerFactory.getLogger(SandboxProcessManager::class.java)
+    private val consecutiveRequestTimeouts = AtomicLong(0L)
 
     val mutex = Mutex()
     private val processStateLock = Any()
@@ -228,13 +236,48 @@ class SandboxProcessManager(
         val stderrJob = scope.launch {
             val errReader = process.stderr.source().buffer()
             val activeWorkerNetworkRequests = HashMap<Long, Long>()
+            // Hold one line back so a stack trace is logged as a single block under its message.
+            val pendingLock = Any()
+            var pendingLine: String? = null
+            var pendingLevel = SandboxStderrLevel.ERROR
+            var pendingFlushJob: Job? = null
+            fun flushPendingLine() {
+                var text: String? = null
+                var level = SandboxStderrLevel.ERROR
+                synchronized(pendingLock) {
+                    text = pendingLine
+                    level = pendingLevel
+                    pendingLine = null
+                }
+                val line = text ?: return
+                when (level) {
+                    SandboxStderrLevel.ERROR -> com.lagradost.common.logging.AppLogger.e("Sandbox:Worker", line)
+                    SandboxStderrLevel.WARN -> com.lagradost.common.logging.AppLogger.w("Sandbox:Worker", line)
+                    SandboxStderrLevel.INFO -> com.lagradost.common.logging.AppLogger.i("Sandbox:Worker", line)
+                    SandboxStderrLevel.DEBUG -> com.lagradost.common.logging.AppLogger.d("Sandbox:Worker", line)
+                }
+            }
+            fun holdPendingLine(text: String, level: SandboxStderrLevel) {
+                synchronized(pendingLock) {
+                    pendingLine = text
+                    pendingLevel = level
+                    pendingFlushJob?.cancel()
+                    // A lone line must not wait for the next stderr line: flush when the worker goes quiet.
+                    pendingFlushJob = scope.launch {
+                        kotlinx.coroutines.delay(STDERR_IDLE_FLUSH_MS)
+                        flushPendingLine()
+                    }
+                }
+            }
+            fun hasPendingLine(): Boolean = synchronized(pendingLock) { pendingLine != null }
             try {
                 while (isActive) {
-                    val errLine = errReader.readWorkerLine(SandboxResourceLimits.LOG_LINE_BYTES) ?: break
+                    val errLine = errReader.readDiagnosticLine(SandboxResourceLimits.LOG_LINE_BYTES) ?: break
                     val trimmed = errLine.trim()
                     if (trimmed.isEmpty()) continue
 
                     if (trimmed.startsWith("[CS_NET] START|")) {
+                        flushPendingLine()
                         val payload = trimmed.removePrefix("[CS_NET] START|")
                         val parts = payload.split("|", limit = 5)
                         if (parts.size >= 5) {
@@ -257,6 +300,7 @@ class SandboxProcessManager(
                             com.lagradost.common.logging.AppLogger.d("Sandbox:HTTP", "-> $method $url")
                         }
                     } else if (trimmed.startsWith("[CS_NET] END|")) {
+                        flushPendingLine()
                         val payload = trimmed.removePrefix("[CS_NET] END|")
                         val parts = payload.split("|", limit = 4)
                         if (parts.size >= 3) {
@@ -281,21 +325,17 @@ class SandboxProcessManager(
                             val statusLabel = if (statusCode > 0) "$statusCode" else (error ?: "FAILED")
                             com.lagradost.common.logging.AppLogger.d("Sandbox:HTTP", "<- $statusLabel (${durationMs}ms)")
                         }
+                    } else if (isStackTraceContinuationLine(trimmed) && hasPendingLine()) {
+                        synchronized(pendingLock) { pendingLine = "${pendingLine}\n$trimmed" }
                     } else {
-                        when (classifyWorkerStderrLine(trimmed)) {
-                            SandboxStderrLevel.ERROR -> com.lagradost.common.logging.AppLogger.e("Sandbox:Worker", trimmed)
-                            SandboxStderrLevel.WARN -> com.lagradost.common.logging.AppLogger.w("Sandbox:Worker", trimmed)
-                            SandboxStderrLevel.INFO -> com.lagradost.common.logging.AppLogger.i("Sandbox:Worker", trimmed)
-                            SandboxStderrLevel.DEBUG -> com.lagradost.common.logging.AppLogger.d("Sandbox:Worker", trimmed)
-                        }
+                        flushPendingLine()
+                        holdPendingLine(trimmed, classifyWorkerStderrLine(trimmed))
                     }
                 }
-            } catch (e: SandboxSizeLimit) {
-                logger.warn("Recycling worker after oversized diagnostic line: {}", e.message)
-                recycleWorker(expectedGeneration = generation)
             } catch (t: Throwable) {
                 logger.debug("Worker stderr reader stopped: ${t.message}")
             } finally {
+                flushPendingLine()
                 com.lagradost.common.net.NetworkTrafficBuffer.forgetPending(activeWorkerNetworkRequests.values)
             }
         }
@@ -455,15 +495,21 @@ class SandboxProcessManager(
         try {
             // Only recycle the worker if THIS IPC wait exceeds timeoutMs; outer coroutine
             // cancellation (such as shorter caller deadlines) propagates without killing the worker.
-            return withTimeoutOrNull(timeoutMs) {
+            val response = withTimeoutOrNull(timeoutMs) {
                 pending.deferred.await()
-            } ?: run {
-                if (recycleOnTimeout) {
-                    logger.warn("Request ${request.id} (action: '${request.action}') timed out after ${timeoutMs}ms on host. Recycling worker.")
-                    recycleWorker(expectedGeneration = pending.generation)
-                }
-                throw IOException("Sandbox worker request timed out after ${timeoutMs}ms (action: ${request.action})")
             }
+            if (response != null) {
+                consecutiveRequestTimeouts.set(0L)
+                return response
+            }
+            val timeouts = consecutiveRequestTimeouts.incrementAndGet()
+            if (recycleOnTimeout && timeouts >= RECYCLE_AFTER_TIMEOUTS) {
+                logger.warn("Request ${request.id} (action: '${request.action}') timed out after ${timeoutMs}ms on host ($timeouts in a row). Recycling worker.")
+                recycleWorker(expectedGeneration = pending.generation)
+            } else {
+                logger.warn("Request ${request.id} (action: '${request.action}') timed out after ${timeoutMs}ms on host. Failing this request only.")
+            }
+            throw IOException("Sandbox worker request timed out after ${timeoutMs}ms (action: ${request.action})")
         } finally {
             pendingRequests.remove(request.id, pending)
         }
@@ -579,6 +625,7 @@ class SandboxProcessManager(
             currentCallbackJob = null
         }
         oldStartup?.cancel()
+        consecutiveRequestTimeouts.set(0L)
         if (oldGen > 0L) {
             failPendingForGeneration(
                 generation = oldGen,
