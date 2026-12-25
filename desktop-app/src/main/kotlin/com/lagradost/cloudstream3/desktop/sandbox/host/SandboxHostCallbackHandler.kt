@@ -69,24 +69,35 @@ class SandboxHostCallbackHandler(
         return true
     }
 
-    private fun isSettingKeyAllowed(key: String): Boolean {
+    private fun canonicalPluginFile(path: String): File {
+        return try {
+            File(path).canonicalFile
+        } catch (_: Throwable) {
+            File(path).absoluteFile
+        }
+    }
+
+    private fun prefixForPlugin(pluginPath: String?): String? {
+        if (pluginPath.isNullOrBlank()) return null
+        val target = canonicalPluginFile(pluginPath)
+        val matched = loadedPluginPaths.firstOrNull { loaded -> canonicalPluginFile(loaded) == target } ?: return null
+        val f = File(matched)
+        val m = com.lagradost.cloudstream3.desktop.repo.DesktopRepositoryManager.readPluginManifest(f)
+        val id = m?.get("internalName")?.toString()?.takeIf { it.isNotBlank() }
+            ?: m?.get("name")?.toString()?.takeIf { it.isNotBlank() }
+            ?: f.nameWithoutExtension
+        val clean = id.trim().replace(Regex("[^a-zA-Z0-9_]"), "_").trim('_')
+        return if (clean.length >= 3) "${clean}_" else null
+    }
+
+    private fun isSettingKeyAllowed(key: String, pluginPath: String?): Boolean {
         if (SandboxSecurityPolicy.isProtectedHostKey(key)) {
             logger.error("Rejected unauthorized worker write to protected host key: $key")
             return false
         }
 
-        val validPrefixes = loadedPluginPaths.mapNotNull { path ->
-            val f = File(path)
-            val m = com.lagradost.cloudstream3.desktop.repo.DesktopRepositoryManager.readPluginManifest(f)
-            val id = m?.get("internalName")?.toString()?.takeIf { it.isNotBlank() }
-                ?: m?.get("name")?.toString()?.takeIf { it.isNotBlank() }
-                ?: f.nameWithoutExtension
-            val clean = id.trim().replace(Regex("[^a-zA-Z0-9_]"), "_").trim('_')
-            if (clean.length >= 3) "${clean}_" else null
-        }.toSet()
-
-        return validPrefixes.any { p -> key.startsWith(p) && key.length > p.length } ||
-            com.lagradost.common.storage.PluginSettingsSchemaRegistry.schemas.values.flatMap { it.values }.any { it.storageKey == key }
+        val prefix = prefixForPlugin(pluginPath) ?: return false
+        return key.startsWith(prefix) && key.length > prefix.length
     }
 
     suspend fun handleWorkerCallback(cbReq: WorkerCallbackRequest) {
@@ -132,7 +143,7 @@ class SandboxHostCallbackHandler(
                 logger.warn("Rejected oversized worker setting write to key: $key (len=${valueJson.length})")
                 return
             }
-            if (isSettingKeyAllowed(key)) {
+            if (isSettingKeyAllowed(key, cbReq.pluginPath)) {
                 com.lagradost.common.storage.DesktopDataStore.setRawJson(key, valueJson)
             } else {
                 logger.warn("Rejected unauthorized worker setting write to key: $key")
@@ -142,7 +153,7 @@ class SandboxHostCallbackHandler(
 
         if (cbReq.action == WorkerCallbackRequest.ACTION_REMOVE_SETTING) {
             val key = cbReq.key ?: return
-            if (isSettingKeyAllowed(key)) {
+            if (isSettingKeyAllowed(key, cbReq.pluginPath)) {
                 com.lagradost.common.storage.DesktopDataStore.removeKey(key)
             } else {
                 logger.warn("Rejected unauthorized worker setting delete for key: $key")

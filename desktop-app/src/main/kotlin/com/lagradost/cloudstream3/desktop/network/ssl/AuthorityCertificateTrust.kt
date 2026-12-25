@@ -1,10 +1,14 @@
 package com.lagradost.cloudstream3.desktop.network.ssl
 
 import com.lagradost.common.logging.AppLogger
+import com.lagradost.common.net.PrivateAddresses
+import okhttp3.Dns
 import okhttp3.OkHttpClient
+import okhttp3.Request
 import java.io.ByteArrayInputStream
-import java.net.HttpURLConnection
+import java.net.InetAddress
 import java.net.Socket
+import java.net.UnknownHostException
 import java.net.URI
 import java.security.KeyStore
 import java.security.cert.CertificateException
@@ -26,6 +30,7 @@ object AuthorityCertificateTrust {
     private const val CA_ISSUERS_OID = "1.3.6.1.5.5.7.48.2"
     private const val AIA_SYNTAX_OID = "1.3.6.1.5.5.7.1.1"
     private const val CACHE_EXPIRY_MS = 600_000L // 10 minutes
+    private const val MAX_AIA_CERT_BYTES = 512 * 1024
 
     private data class CachedIssuer(val certificates: List<X509Certificate>, val timestamp: Long)
 
@@ -238,6 +243,65 @@ object AuthorityCertificateTrust {
         return urls
     }
 
+    internal fun isAllowedAiaUrl(urlStr: String): Boolean {
+        val uri = try {
+            URI(urlStr)
+        } catch (_: Exception) {
+            return false
+        }
+        // RFC 5280 AIA URLs are commonly plain http (for example DigiCert's cacerts.digicert.com).
+        // The downloaded cert still has to match the issuer and verify against a trusted root.
+        val scheme = uri.scheme?.lowercase()
+        if (scheme != "https" && scheme != "http") return false
+        val host = uri.host?.lowercase()?.trim()?.trimEnd('.')?.trim('[', ']') ?: return false
+        if (host.isBlank() || host == "localhost" || host == "0.0.0.0" || host == "::1" ||
+            host.endsWith(".local") || host.endsWith(".internal") || host.endsWith(".lan") ||
+            host.endsWith(".home") || host.endsWith(".arpa")
+        ) {
+            return false
+        }
+        return try {
+            resolvePublicAddresses(host).isNotEmpty()
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    // Used as the OkHttp Dns resolver for AIA downloads, so the checked addresses are the exact ones used to connect.
+    internal fun resolvePublicAddresses(hostname: String): List<InetAddress> {
+        val addresses = InetAddress.getAllByName(hostname).toList()
+        if (addresses.isEmpty() || addresses.any { PrivateAddresses.isPrivateOrReserved(it) }) {
+            throw UnknownHostException("Blocked private address for $hostname")
+        }
+        return addresses
+    }
+
+    private val aiaClient: OkHttpClient by lazy {
+        OkHttpClient.Builder()
+            .connectTimeout(4, java.util.concurrent.TimeUnit.SECONDS)
+            .readTimeout(4, java.util.concurrent.TimeUnit.SECONDS)
+            .followRedirects(false)
+            .followSslRedirects(false)
+            .dns(object : Dns {
+                override fun lookup(hostname: String): List<InetAddress> = resolvePublicAddresses(hostname)
+            })
+            .build()
+    }
+
+    internal fun readBoundedBytes(input: java.io.InputStream, maxBytes: Int): ByteArray? {
+        val output = java.io.ByteArrayOutputStream()
+        val buffer = ByteArray(8192)
+        var total = 0
+        while (true) {
+            val read = input.read(buffer)
+            if (read == -1) break
+            total += read
+            if (total > maxBytes) return null
+            output.write(buffer, 0, read)
+        }
+        return output.toByteArray()
+    }
+
     private fun downloadCertificates(urlStr: String): List<X509Certificate> {
         val now = System.currentTimeMillis()
         certCache[urlStr]?.let { cached ->
@@ -247,20 +311,22 @@ object AuthorityCertificateTrust {
         }
 
         return try {
-            val uri = URI(urlStr)
-            if (uri.scheme != "http" && uri.scheme != "https") return emptyList()
+            if (!isAllowedAiaUrl(urlStr)) {
+                certCache[urlStr] = CachedIssuer(emptyList(), now)
+                return emptyList()
+            }
+            aiaClient.newCall(Request.Builder().url(urlStr).build()).execute().use { response ->
+                if (!response.isSuccessful) return emptyList()
+                val body = response.body
+                if (body.contentLength() > MAX_AIA_CERT_BYTES) return emptyList()
+                val bytes = body.byteStream().use { readBoundedBytes(it, MAX_AIA_CERT_BYTES) }
+                    ?: return emptyList()
+                val certs = certFactory.generateCertificates(ByteArrayInputStream(bytes))
+                    .filterIsInstance<X509Certificate>()
 
-            val conn = uri.toURL().openConnection() as HttpURLConnection
-            conn.connectTimeout = 4000
-            conn.readTimeout = 4000
-            conn.instanceFollowRedirects = true
-
-            val bytes = conn.inputStream.use { it.readBytes() }
-            val certs = certFactory.generateCertificates(ByteArrayInputStream(bytes))
-                .filterIsInstance<X509Certificate>()
-
-            certCache[urlStr] = CachedIssuer(certs, now)
-            certs
+                certCache[urlStr] = CachedIssuer(certs, now)
+                return certs
+            }
         } catch (e: Exception) {
             certCache[urlStr] = CachedIssuer(emptyList(), now)
             emptyList()

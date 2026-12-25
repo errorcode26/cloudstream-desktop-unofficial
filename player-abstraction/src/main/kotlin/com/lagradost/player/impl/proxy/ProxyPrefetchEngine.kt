@@ -88,6 +88,7 @@ internal object ProxyPrefetchEngine {
                     null
                 }
                 val requestHost = try { URI(url).host?.lowercase() } catch (e: Exception) { AppLogger.d("Proxy:LocalStream", "URL host parse note: ${e.message}"); null }
+                stripCrossOriginCredentials(mergedHeaders, sessionHost, requestHost)
                 val rawUa = mergedHeaders.entries.firstOrNull { it.key.equals("User-Agent", ignoreCase = true) }?.value
                 val effectiveUa = resolveEffectiveUserAgent(sessionHost, requestHost, rawUa)
 
@@ -177,6 +178,15 @@ internal object ProxyPrefetchEngine {
             }
         }
 
+        val sessionHost = try {
+            val base = session.originalUrl
+                ?: session.headers.entries.firstOrNull { it.key.equals("Referer", ignoreCase = true) }?.value
+                ?: session.headers.entries.firstOrNull { it.key.equals("Origin", ignoreCase = true) }?.value
+            if (base != null) URI(base).host?.lowercase() else null
+        } catch (e: Exception) {
+            AppLogger.d("Proxy:LocalStream", "Session host parse note: ${e.message}")
+            null
+        }
         val targets = (variantUrls.take(2) + audioUrls.take(2)).distinct()
         for (targetUrl in targets) {
             if (session.masterCache.containsKey(targetUrl)) continue
@@ -188,8 +198,9 @@ internal object ProxyPrefetchEngine {
                     mergedHeaders.remove("Range")
                     mergedHeaders.remove("Accept-Encoding")
                     val targetHost = try { URI(targetUrl).host?.lowercase() } catch (e: Exception) { AppLogger.d("Proxy:LocalStream", "Target host parse note: ${e.message}"); null }
+                    stripCrossOriginCredentials(mergedHeaders, sessionHost, targetHost)
                     val rawUa = mergedHeaders.entries.firstOrNull { it.key.equals("User-Agent", ignoreCase = true) }?.value
-                    val effectiveUa = resolveEffectiveUserAgent(null, targetHost, rawUa)
+                    val effectiveUa = resolveEffectiveUserAgent(sessionHost, targetHost, rawUa)
                     mergedHeaders.keys.filter { it.equals("User-Agent", ignoreCase = true) }.toList().forEach { mergedHeaders.remove(it) }
                     mergedHeaders["User-Agent"] = effectiveUa
                     val client = getClientForSession(session)

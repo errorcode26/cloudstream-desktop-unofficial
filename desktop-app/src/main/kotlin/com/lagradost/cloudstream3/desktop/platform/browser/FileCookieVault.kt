@@ -20,7 +20,7 @@ import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 
-internal interface CookieByteProtector {
+interface CookieByteProtector {
     fun protect(plainBytes: ByteArray): ByteArray
     fun unprotect(storedBytes: ByteArray): ByteArray
     fun applyFilePermissions(file: File) = Unit

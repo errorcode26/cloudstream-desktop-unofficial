@@ -89,4 +89,7 @@ object DesktopBrowserBackends {
     @Volatile
     var cookieVault: SecureCookieVaultBackend =
         PlatformBackendRegistry.activeProvider?.createCookieVault() ?: PosixCookieVaultBackend
+
+    val cookieProtector: CookieByteProtector
+        get() = PlatformBackendRegistry.activeProvider?.createCookieProtector() ?: PosixOwnerOnlyCookieProtector
 }

@@ -12,13 +12,16 @@ import com.lagradost.cloudstream3.utils.ExtractorLinkType
 import com.lagradost.cloudstream3.utils.newExtractorLink
 import com.lagradost.common.storage.DesktopDataStore
 import com.lagradost.common.storage.PluginSettingsSchemaRegistry
+import com.lagradost.runtime.loader.ExtensionLoader
 import com.sun.net.httpserver.HttpServer
 import com.lagradost.cloudstream3.ui.settings.extensions.RepositoryData
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.yield
 import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
@@ -150,6 +153,7 @@ class SandboxBridgeAndCallbackTest {
                 action = WorkerCallbackRequest.ACTION_SAVE_SETTING,
                 key = "DemoBridgePlugin_quality",
                 valueJson = "\"1080p\"",
+                pluginPath = pluginFile.absolutePath,
             ),
         )
         assertEquals("1080p", DesktopDataStore.getKey<String>("DemoBridgePlugin_quality"))
@@ -159,6 +163,7 @@ class SandboxBridgeAndCallbackTest {
                 callbackId = 3L,
                 action = WorkerCallbackRequest.ACTION_REMOVE_SETTING,
                 key = "DemoBridgePlugin_quality",
+                pluginPath = pluginFile.absolutePath,
             ),
         )
         assertFalse(DesktopDataStore.containsKey("DemoBridgePlugin_quality"))
@@ -169,9 +174,21 @@ class SandboxBridgeAndCallbackTest {
                 action = WorkerCallbackRequest.ACTION_SAVE_SETTING,
                 key = "unauthorized_other_key",
                 valueJson = "\"hacked\"",
+                pluginPath = pluginFile.absolutePath,
             ),
         )
         assertFalse(DesktopDataStore.containsKey("unauthorized_other_key"))
+
+        handler.handleWorkerCallback(
+            WorkerCallbackRequest(
+                callbackId = 41L,
+                action = WorkerCallbackRequest.ACTION_SAVE_SETTING,
+                key = "OtherPlugin_quality",
+                valueJson = "\"hacked\"",
+                pluginPath = pluginFile.absolutePath,
+            ),
+        )
+        assertFalse(DesktopDataStore.containsKey("OtherPlugin_quality"))
 
         val server = HttpServer.create(InetSocketAddress(InetAddress.getLoopbackAddress(), 0), 0)
         server.createContext("/secret") { ex ->
@@ -280,6 +297,82 @@ class SandboxBridgeAndCallbackTest {
     }
 
     @Test
+    fun `worker setting writes are scoped to the calling plugin`() = runBlocking<Unit> {
+        val alpha = File(tempDir, "AlphaPlugin.jar").apply { writeText("stub") }
+        val beta = File(tempDir, "BetaPlugin.jar").apply { writeText("stub") }
+        val unknown = File(tempDir, "UnknownPlugin.jar").apply { writeText("stub") }
+        val handler = SandboxHostCallbackHandler(
+            activeLinkConsumers = ConcurrentHashMap(),
+            loadedPluginPaths = setOf(alpha.absolutePath, beta.absolutePath),
+            sendCallbackResponse = {},
+        )
+
+        // Alpha cannot write Beta's setting
+        handler.handleWorkerCallback(
+            WorkerCallbackRequest(
+                callbackId = 1L,
+                action = WorkerCallbackRequest.ACTION_SAVE_SETTING,
+                key = "BetaPlugin_quality",
+                valueJson = "\"4k\"",
+                pluginPath = alpha.absolutePath,
+            ),
+        )
+        assertFalse(DesktopDataStore.containsKey("BetaPlugin_quality"))
+
+        // Missing or unloaded plugin identity is rejected
+        handler.handleWorkerCallback(
+            WorkerCallbackRequest(
+                callbackId = 2L,
+                action = WorkerCallbackRequest.ACTION_SAVE_SETTING,
+                key = "AlphaPlugin_quality",
+                valueJson = "\"4k\"",
+                pluginPath = null,
+            ),
+        )
+        assertFalse(DesktopDataStore.containsKey("AlphaPlugin_quality"))
+        handler.handleWorkerCallback(
+            WorkerCallbackRequest(
+                callbackId = 3L,
+                action = WorkerCallbackRequest.ACTION_SAVE_SETTING,
+                key = "AlphaPlugin_quality",
+                valueJson = "\"4k\"",
+                pluginPath = unknown.absolutePath,
+            ),
+        )
+        assertFalse(DesktopDataStore.containsKey("AlphaPlugin_quality"))
+
+        // The owning plugin can write and remove its own key
+        handler.handleWorkerCallback(
+            WorkerCallbackRequest(
+                callbackId = 4L,
+                action = WorkerCallbackRequest.ACTION_SAVE_SETTING,
+                key = "AlphaPlugin_quality",
+                valueJson = "\"4k\"",
+                pluginPath = alpha.absolutePath,
+            ),
+        )
+        assertEquals("4k", DesktopDataStore.getKey<String>("AlphaPlugin_quality"))
+        handler.handleWorkerCallback(
+            WorkerCallbackRequest(
+                callbackId = 5L,
+                action = WorkerCallbackRequest.ACTION_REMOVE_SETTING,
+                key = "AlphaPlugin_quality",
+                pluginPath = beta.absolutePath,
+            ),
+        )
+        assertEquals("4k", DesktopDataStore.getKey<String>("AlphaPlugin_quality"))
+        handler.handleWorkerCallback(
+            WorkerCallbackRequest(
+                callbackId = 6L,
+                action = WorkerCallbackRequest.ACTION_REMOVE_SETTING,
+                key = "AlphaPlugin_quality",
+                pluginPath = alpha.absolutePath,
+            ),
+        )
+        assertFalse(DesktopDataStore.containsKey("AlphaPlugin_quality"))
+    }
+
+    @Test
     fun `filterRedirectHeaders retains credentials on same-origin and strips them cross-origin`() {
         val input = mapOf(
             "Host" to "origin.example",
@@ -311,5 +404,45 @@ class SandboxBridgeAndCallbackTest {
             currentUrl = "https://origin.example:8443/other",
         )
         assertEquals(setOf("Accept", "User-Agent"), crossPort.keys)
+    }
+
+    @Test
+    fun `withPluginContext propagates pluginPath across dispatcher switches`() = runBlocking {
+        val out = StringWriter()
+        WorkerHostBridge.rpcWriter = BufferedWriter(out)
+        try {
+            WorkerHostBridge.withPluginContext("/tmp/propagation-plugin.jar") {
+                withContext(Dispatchers.Default) {
+                    yield()
+                    WorkerHostBridge.saveSetting("Propagation_key", "\"value\"")
+                }
+            }
+            val line = out.toString()
+            assertTrue(line.contains("\"pluginPath\":\"/tmp/propagation-plugin.jar\""), line)
+        } finally {
+            WorkerHostBridge.rpcWriter = null
+        }
+    }
+
+    @Test
+    fun `worker setting saves fall back to the calling plugin jar when context is empty`() = runBlocking {
+        val fakeJar = File(tempDir, "FallbackPlugin.jar").apply { writeText("stub") }
+        val loader = java.net.URLClassLoader(emptyArray(), null)
+        ExtensionLoader.classLoaderToJar[loader] = fakeJar
+        val out = StringWriter()
+        WorkerHostBridge.rpcWriter = BufferedWriter(out)
+        try {
+            val proxy = java.lang.reflect.Proxy.newProxyInstance(loader, arrayOf(Runnable::class.java)) { _, method, _ ->
+                if (method.name == "run") WorkerHostBridge.saveSetting("FallbackPlugin_key", "\"value\"")
+                null
+            }
+            (proxy as Runnable).run()
+            val line = out.toString()
+            assertTrue(line.contains("FallbackPlugin.jar"), line)
+            assertTrue(line.contains("FallbackPlugin_key"), line)
+        } finally {
+            WorkerHostBridge.rpcWriter = null
+            ExtensionLoader.classLoaderToJar.remove(loader)
+        }
     }
 }

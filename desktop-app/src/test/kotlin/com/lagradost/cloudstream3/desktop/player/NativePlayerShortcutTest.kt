@@ -17,6 +17,7 @@ import java.awt.Dimension
 import java.awt.Frame
 import java.awt.GraphicsEnvironment
 import java.awt.Robot
+import java.awt.event.InputEvent
 import java.awt.event.KeyEvent
 import java.nio.file.Files
 import java.util.concurrent.CountDownLatch
@@ -99,13 +100,22 @@ class NativePlayerShortcutTest {
                 modalState.set(null)
                 val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(8)
                 do {
+                    Assumptions.assumeTrue(
+                        rendererError.get() == null,
+                        "WebView2 process exited during the native shortcut test: ${rendererError.get()}",
+                    )
                     NativePlayerBridge.executeScript(
                         "window.send('shortcut_probe', document.getElementById('shortcutsModalOverlay').style.display)"
                     )
                     Thread.sleep(100)
                     if (modalState.get() == expected) return
                 } while (System.nanoTime() < deadline)
-                assertEquals(expected, modalState.get(), "Native shortcut modal did not reach the expected state")
+                assertEquals(
+                    expected,
+                    modalState.get(),
+                    "Native shortcut modal did not reach the expected state " +
+                        "(active=${frame.isActive}, closeRequests=${closeRequests.get()}, rendererError=${rendererError.get()})",
+                )
             }
 
             awaitModal("none")
@@ -115,8 +125,19 @@ class NativePlayerShortcutTest {
             }
             val robot = Robot().apply { autoDelay = 80 }
             robot.waitForIdle()
+            // Click the player first: Windows only routes synthetic keys to the active window.
+            val playerCenter = SwingUtilities.convertPoint(canvas, canvas.width / 2, canvas.height / 2, null)
+            robot.mouseMove(playerCenter.x, playerCenter.y)
+            robot.mousePress(InputEvent.BUTTON1_DOWN_MASK)
+            robot.mouseRelease(InputEvent.BUTTON1_DOWN_MASK)
             NativePlayerBridge.focusWebView()
             Thread.sleep(400)
+            var waited = 0
+            while (!frame.isActive && waited < 40) {
+                Thread.sleep(50)
+                waited++
+            }
+            Assumptions.assumeTrue(frame.isActive, "Native keyboard input needs an active test window")
             robot.keyPress(KeyEvent.VK_F1)
             robot.keyRelease(KeyEvent.VK_F1)
             awaitModal("flex")

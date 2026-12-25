@@ -4,7 +4,10 @@ import com.lagradost.cloudstream3.desktop.sandbox.protocol.SerializableCookie
 import com.lagradost.cloudstream3.desktop.sandbox.protocol.WorkerCallbackRequest
 import com.lagradost.cloudstream3.desktop.sandbox.protocol.WorkerCallbackResponse
 import com.lagradost.cloudstream3.desktop.sandbox.protocol.WorkerProtocolSerializer
+import com.lagradost.runtime.loader.ExtensionLoader
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.asContextElement
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.Cookie
 import org.slf4j.LoggerFactory
@@ -33,6 +36,28 @@ object WorkerHostBridge {
     private val nextCallbackId = AtomicLong(1)
     val pendingCallbacks = ConcurrentHashMap<Long, CompletableDeferred<WorkerCallbackResponse>>()
     @Volatile var rpcWriter: BufferedWriter? = null
+    private val currentPluginPath = ThreadLocal<String?>()
+
+    suspend fun <T> withPluginContext(pluginPath: String?, block: suspend () -> T): T =
+        withContext(currentPluginPath.asContextElement(pluginPath)) { block() }
+
+    // Plugin-owned threads lose the coroutine context, so fall back to the plugin class on the call stack.
+    private fun resolveCallingPluginPath(): String? {
+        currentPluginPath.get()?.let { return it }
+        return try {
+            val found = java.lang.StackWalker.getInstance(java.lang.StackWalker.Option.RETAIN_CLASS_REFERENCE).walk { frames ->
+                frames.map { it.declaringClass.classLoader }
+                    .filter { it != null }
+                    .map { loader -> ExtensionLoader.classLoaderToJar[loader] }
+                    .filter { it != null }
+                    .findFirst()
+                    .orElse(null)
+            }
+            found?.absolutePath
+        } catch (_: Throwable) {
+            null
+        }
+    }
 
     suspend fun requestCloudflareSolve(
         url: String,
@@ -212,7 +237,8 @@ object WorkerHostBridge {
                 callbackId = nextCallbackId.getAndIncrement(),
                 action = WorkerCallbackRequest.ACTION_SAVE_SETTING,
                 key = key,
-                valueJson = valueJson
+                valueJson = valueJson,
+                pluginPath = resolveCallingPluginPath(),
             )
             val line = WorkerProtocolSerializer.serializeCallbackRequest(cbReq)
             synchronized(writer) {
@@ -231,7 +257,8 @@ object WorkerHostBridge {
             val cbReq = WorkerCallbackRequest(
                 callbackId = nextCallbackId.getAndIncrement(),
                 action = WorkerCallbackRequest.ACTION_REMOVE_SETTING,
-                key = key
+                key = key,
+                pluginPath = resolveCallingPluginPath(),
             )
             val line = WorkerProtocolSerializer.serializeCallbackRequest(cbReq)
             synchronized(writer) {

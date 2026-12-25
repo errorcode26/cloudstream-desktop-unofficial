@@ -912,25 +912,30 @@ class PlayerRegressionTests {
 
             vm.onEvent(PlayerUiEvent.OnLoadNextEpisode)
 
-            repeat(50) {
+            var waitedMs = 0
+            while (waitedMs < 5_000) {
                 val savedEp1 = fakeRepo.getByEpisode(parentId, ep1.data)
-                if (savedEp1 != null && savedEp1.position == 1440L) return@repeat
+                if (savedEp1 != null && savedEp1.position == 1440L) break
                 delay(25)
+                waitedMs += 25
             }
             val savedEp1 = fakeRepo.getByEpisode(parentId, ep1.data)
             assertNotNull(savedEp1)
             assertEquals(1440L, savedEp1!!.position, "Pre-roll OnLoadNextEpisode must mark ep1 completed instead of clamping to 75%")
 
             // Unnumbered series episode (episode == null) under 900s (e.g. 420s special) must also complete at EOF
-            repeat(40) {
-                if (vm.uiState.value.launchData?.history?.episodeId == ep2.data) return@repeat
+            var launchWaitMs = 0
+            while (launchWaitMs < 5_000 && vm.uiState.value.launchData?.history?.episodeId != ep2.data) {
                 delay(15)
+                launchWaitMs += 15
             }
             vm.onEvent(PlayerUiEvent.OnPlaybackReady)
-            repeat(40) {
-                if (vm.uiState.value.phase is PlayerPhase.Playing) return@repeat
+            var playingWaitMs = 0
+            while (playingWaitMs < 5_000 && vm.uiState.value.phase !is PlayerPhase.Playing) {
                 delay(15)
+                playingWaitMs += 15
             }
+            assertTrue(vm.uiState.value.phase is PlayerPhase.Playing)
             vm.playerState._durationMs.value = 420_000L
             vm.playerState._isBuffering.value = false
             vm.playerState._isPaused.value = false
@@ -942,10 +947,12 @@ class PlayerRegressionTests {
             vm.playerState.syncFinalPositionAtEof(posMs = 416_000L, durMs = 420_000L)
             vm.onEvent(PlayerUiEvent.OnPlaybackFinished)
 
-            repeat(50) {
+            var ep2WaitMs = 0
+            while (ep2WaitMs < 5_000) {
                 val savedEp2 = fakeRepo.getByEpisode(parentId, ep2.data)
-                if (savedEp2 != null && savedEp2.position == 420L) return@repeat
+                if (savedEp2 != null && savedEp2.position == 420L) break
                 delay(25)
+                ep2WaitMs += 25
             }
             val savedEp2 = fakeRepo.getByEpisode(parentId, ep2.data)
             assertNotNull(savedEp2)

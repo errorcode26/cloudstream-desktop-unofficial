@@ -11,6 +11,7 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import java.net.URI
 
 internal object HlsSubtitleFlattener {
     private const val DEFAULT_USER_AGENT =
@@ -19,10 +20,32 @@ internal object HlsSubtitleFlattener {
     fun canFlatten(playlist: String): Boolean =
         !playlist.contains("#EXT-X-KEY") && !playlist.contains("#EXT-X-MAP")
 
+    // Credentials are stripped per segment host so a same-site playlist cannot leak them to another host.
+    internal fun buildSegmentHeaders(
+        sessionHeaders: Map<String, String>,
+        sessionHost: String?,
+        segmentUrl: String,
+    ): Map<String, String> {
+        val headers = sessionHeaders.toMutableMap()
+        headers.remove("Accept-Encoding")
+        headers.remove("Host")
+        if (headers.keys.none { it.equals("User-Agent", ignoreCase = true) }) {
+            headers["User-Agent"] = DEFAULT_USER_AGENT
+        }
+        val segmentHost = try {
+            URI(segmentUrl).host?.lowercase()
+        } catch (_: Exception) {
+            null
+        }
+        stripCrossOriginCredentials(headers, sessionHost, segmentHost)
+        return headers
+    }
+
     suspend fun respond(
         call: ApplicationCall,
         playlist: String,
         playlistUrl: String,
+        sessionHost: String?,
         sessionHeaders: Map<String, String>,
         client: OkHttpClient,
     ) {
@@ -33,16 +56,10 @@ internal object HlsSubtitleFlattener {
                 .filter { !it.startsWith("#") && it.trim().isNotEmpty() }
                 .map { HlsRewriter.resolveUrl(playlistUrl, it.trim()) }
 
-            val headers = sessionHeaders.toMutableMap()
-            headers.remove("Accept-Encoding")
-            headers.remove("Host")
-            if (headers.keys.none { it.equals("User-Agent", ignoreCase = true) }) {
-                headers["User-Agent"] = DEFAULT_USER_AGENT
-            }
-
             for (batch in segmentUrls.chunked(16)) {
                 val segments = coroutineScope {
                     val downloads = batch.map { url ->
+                        val headers = buildSegmentHeaders(sessionHeaders, sessionHost, url)
                         async(Dispatchers.IO) { fetchSegment(url, headers, client) }
                     }
                     downloads.map { it.await() }

@@ -277,6 +277,57 @@ class UnifiedUpdateManagerE2ETest {
     }
 
     @Test
+    fun `TorrServer download fails closed when release has no SHA-256 checksum`() = runBlocking {
+        val torrHelper = DesktopTorrServerBinary()
+        val torrAssetName = torrHelper.getExpectedAssetName()
+        val server = MockWebServer()
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                return when (request.path) {
+                    "/repos/YouROK/TorrServer/releases/latest" -> MockResponse().setResponseCode(200).setBody(
+                        """
+                        {
+                          "tag_name": "MatriX.999.2",
+                          "name": "MatriX.999.2",
+                          "body": "Torr Release",
+                          "html_url": "https://example.invalid/torr",
+                          "published_at": "2026-01-01T00:00:00Z",
+                          "assets": [
+                            {
+                              "name": "$torrAssetName",
+                              "browser_download_url": "${server.url("/dl/$torrAssetName")}"
+                            }
+                          ]
+                        }
+                        """.trimIndent(),
+                    )
+                    else -> MockResponse().setResponseCode(404)
+                }
+            }
+        }
+        server.start()
+        try {
+            UnifiedUpdateManager.githubApiBaseUrl = server.url("/").toString().trimEnd('/')
+            val torrFile = torrHelper.getBinaryFile().apply {
+                parentFile?.mkdirs()
+                writeText("previous-torr")
+            }
+            var completed = false
+            torrHelper.downloadWithManager { completed = true }.join()
+            assertFalse(completed, "TorrServer release without checksum must be rejected")
+            assertEquals("previous-torr", torrFile.readText())
+            val task = com.lagradost.cloudstream3.desktop.download.AppDownloadManager.getTask("torrserver")
+            assertNotNull(task)
+            assertTrue(
+                task!!.errorMessage?.contains("checksum", ignoreCase = true) == true,
+                "Expected missing checksum error, got: ${task.errorMessage}",
+            )
+        } finally {
+            server.shutdown()
+        }
+    }
+
+    @Test
     fun `fetchReleaseHistory handles nullable fields, 304 ETag cache, and 403 rate limit Atom fallback`() = runBlocking {
         var mode = "nullable_ok"
         var lastIfNoneMatch: String? = null

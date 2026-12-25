@@ -1,6 +1,8 @@
 package com.lagradost.cloudstream3.desktop.platform
 
+import com.lagradost.cloudstream3.desktop.platform.browser.CookieByteProtector
 import com.lagradost.cloudstream3.desktop.platform.browser.EmbeddedBrowserBackend
+import com.lagradost.cloudstream3.desktop.platform.browser.PosixOwnerOnlyCookieProtector
 import com.lagradost.cloudstream3.desktop.platform.browser.SecureCookieVaultBackend
 import com.lagradost.cloudstream3.desktop.platform.player.PlayerNativeHost
 import com.lagradost.cloudstream3.desktop.platform.sandbox.SandboxedWorkerBackend
@@ -15,6 +17,7 @@ interface PlatformBackendProvider {
     fun createPlayerNativeHost(): PlayerNativeHost
     fun createBrowserBackend(): EmbeddedBrowserBackend
     fun createCookieVault(): SecureCookieVaultBackend
+    fun createCookieProtector(): CookieByteProtector = PosixOwnerOnlyCookieProtector
 }
 
 internal object PlatformBackendRegistry {

@@ -1,11 +1,15 @@
 package com.lagradost.cloudstream3.desktop.network
 
+import com.lagradost.common.platform.PlatformPaths
 import okhttp3.Cookie
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import org.junit.jupiter.api.AfterEach
+import org.junit.jupiter.api.Assumptions.assumeTrue
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
+import java.io.File
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
@@ -114,6 +118,34 @@ class DesktopCookieJarTest {
         val names = loaded.map { it.name }.toSet()
         assertTrue(names.contains("cf_clearance"))
         assertTrue(names.contains("PHPSESSID"))
+    }
+
+    @Test
+    fun testCookieFileIsProtectedAndReloadsOnWindows() {
+        assumeTrue(PlatformPaths.currentOS == PlatformPaths.OS.WINDOWS, "DPAPI cookie protection is Windows-only")
+        val cookie = Cookie.Builder()
+            .name("session_token")
+            .value("super-secret-cookie-value")
+            .domain("streamhost.net")
+            .path("/")
+            .build()
+
+        cookieJar.saveCookies(listOf(cookie))
+
+        val file = File(PlatformPaths.appDataDir, "network/cookies.json")
+        assertTrue(file.exists())
+        assertFalse(
+            String(file.readBytes(), Charsets.ISO_8859_1).contains("super-secret-cookie-value"),
+            "Cookie file must not store cookie values in plaintext",
+        )
+
+        val reloaded = DesktopCookieJar()
+        try {
+            val loaded = reloaded.loadForRequest("https://streamhost.net/watch".toHttpUrl())
+            assertTrue(loaded.any { it.name == "session_token" && it.value == "super-secret-cookie-value" })
+        } finally {
+            reloaded.removeAll()
+        }
     }
 
     @Test

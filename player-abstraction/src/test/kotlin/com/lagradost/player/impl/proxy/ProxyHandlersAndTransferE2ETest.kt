@@ -9,11 +9,14 @@ import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.Assertions.assertArrayEquals
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
+import org.junit.jupiter.api.Assertions.assertNull
+import org.junit.jupiter.api.Assertions.assertThrows
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.io.TempDir
 import java.io.ByteArrayOutputStream
+import java.io.File
 import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.nio.ByteBuffer
@@ -162,7 +165,7 @@ class ProxyHandlersAndTransferE2ETest {
 
     @Test
     fun `proxy serves local files with Range flatvtt subtitles two-char URLs images and escaped trailers`() {
-        val localFile = tempDir.resolve("sample.bin").toFile()
+        val localFile = tempDir.resolve("sample.srt").toFile()
         localFile.writeBytes("0123456789ABCDEF".toByteArray())
 
         val sessionId = LocalStreamProxy.registerSession(mapOf("Referer" to "https://ref.invalid/"))
@@ -230,11 +233,10 @@ class ProxyHandlersAndTransferE2ETest {
                 assertTrue(body.contains("First line Second") || body.contains("First line"))
             }
 
-            // /image endpoint
+            // /image endpoint must block loopback targets (SSRF guard)
             val imgProxyUrl = LocalStreamProxy.buildImageUrl("$base/poster.png")
             client.newCall(Request.Builder().url(imgProxyUrl).build()).execute().use { resp ->
-                assertEquals(200, resp.code)
-                assertEquals(4, resp.body!!.bytes().size)
+                assertEquals(403, resp.code)
             }
 
             // StreamTransferEngine premature EOF resume
@@ -411,6 +413,134 @@ class ProxyHandlersAndTransferE2ETest {
         assertFalse(cleaned.contains("::cue"))
         assertFalse(cleaned.contains("multiline comment"))
         assertTrue(cleaned.contains("00:00:01.000 --> 00:00:03.000\nNOTE: Stay quiet!\nSecond line"))
+    }
+
+    @Test
+    fun `cross-origin proxy requests receive no session cookies or authorization`() {
+        val seen = java.util.concurrent.ConcurrentHashMap<String, Map<String, String?>>()
+        val origin = HttpServer.create(InetSocketAddress(InetAddress.getLoopbackAddress(), 0), 0)
+        fun handle(path: String, key: String) {
+            origin.createContext(path) { exchange ->
+                seen[key] = mapOf(
+                    "Cookie" to exchange.requestHeaders.getFirst("Cookie"),
+                    "Authorization" to exchange.requestHeaders.getFirst("Authorization"),
+                )
+                val bytes = byteArrayOf(1)
+                exchange.sendResponseHeaders(200, bytes.size.toLong())
+                exchange.responseBody.use { it.write(bytes) }
+            }
+        }
+        handle("/same", "same")
+        handle("/cross", "cross")
+        origin.start()
+        try {
+            val port = origin.address.port
+            val sessionId = LocalStreamProxy.registerSession(
+                headers = mapOf(
+                    "Cookie" to "sid=secret",
+                    "Authorization" to "Bearer token",
+                    "Referer" to "http://localhost:$port/page",
+                ),
+                originalUrl = "http://localhost:$port/page",
+            )
+
+            val sameUrl = LocalStreamProxy.buildProxyUrl(sessionId, "http://localhost:$port/same")
+            client.newCall(Request.Builder().url(sameUrl).build()).execute().use { response ->
+                assertEquals(200, response.code)
+            }
+            val crossUrl = LocalStreamProxy.buildProxyUrl(sessionId, "http://127.0.0.1:$port/cross")
+            client.newCall(Request.Builder().url(crossUrl).build()).execute().use { response ->
+                assertEquals(200, response.code)
+            }
+
+            assertEquals("sid=secret", seen["same"]?.get("Cookie"))
+            assertEquals("Bearer token", seen["same"]?.get("Authorization"))
+            assertNull(seen["cross"]?.get("Cookie"), "Cookies must not be forwarded to another host")
+            assertNull(seen["cross"]?.get("Authorization"), "Authorization must not be forwarded to another host")
+        } finally {
+            origin.stop(0)
+        }
+    }
+
+    @Test
+    fun `proxy local file handler serves only subtitle files`() {
+        val subtitle = tempDir.resolve("ok.srt").toFile().apply {
+            writeText("1\n00:00:01,000 --> 00:00:02,000\nHello\n")
+        }
+        val secret = tempDir.resolve("secret.txt").toFile().apply { writeText("top-secret") }
+        val video = tempDir.resolve("clip.mp4").toFile().apply { writeBytes(byteArrayOf(0, 1, 2)) }
+        val sessionId = LocalStreamProxy.registerSession(emptyMap())
+
+        fun statusFor(file: File): Int =
+            client.newCall(Request.Builder().url(LocalStreamProxy.buildProxyUrl(sessionId, file.absolutePath)).build())
+                .execute().use { it.code }
+
+        assertEquals(200, statusFor(subtitle))
+        assertEquals(403, statusFor(secret))
+        assertEquals(403, statusFor(video))
+    }
+
+    @Test
+    fun `image proxy rejects loopback private and non-http URLs`() {
+        val port = LocalStreamProxy.port
+        fun imageUrl(target: String): String {
+            val encoded = java.util.Base64.getUrlEncoder().withoutPadding()
+                .encodeToString(target.toByteArray(Charsets.UTF_8))
+            return "http://127.0.0.1:$port/image?u=$encoded"
+        }
+
+        val blocked = listOf(
+            "http://127.0.0.1:$port/trailer",
+            "http://localhost:8080/a.png",
+            "http://192.168.1.10/a.png",
+            "http://169.254.169.254/latest/meta-data/",
+            "http://[::1]:8080/a.png",
+        )
+        for (target in blocked) {
+            client.newCall(Request.Builder().url(imageUrl(target)).build()).execute().use { response ->
+                assertEquals(403, response.code, "Expected image proxy to block $target")
+            }
+        }
+        client.newCall(Request.Builder().url(imageUrl("file:///etc/passwd")).build()).execute().use { response ->
+            assertEquals(400, response.code)
+        }
+
+        assertTrue(ProxyUrlGuard.isBlockedOrPrivateUrl("http://127.0.0.1/x"))
+        assertTrue(ProxyUrlGuard.isBlockedOrPrivateUrl("http://100.64.0.1/x"))
+        assertTrue(ProxyUrlGuard.isBlockedOrPrivateUrl("http://[::ffff:127.0.0.1]/x"))
+        assertTrue(ProxyUrlGuard.isBlockedOrPrivateUrl("http://0.1.2.3/x"))
+        assertTrue(ProxyUrlGuard.isBlockedOrPrivateUrl("http://198.18.0.1/x"))
+        assertTrue(ProxyUrlGuard.isBlockedOrPrivateUrl("http://240.0.0.1/x"))
+        assertTrue(ProxyUrlGuard.isBlockedOrPrivateUrl("http://[::127.0.0.1]/x"))
+        assertTrue(ProxyUrlGuard.isBlockedOrPrivateUrl("http://[64:ff9b::1]/x"))
+        assertTrue(ProxyUrlGuard.isBlockedOrPrivateUrl("http://[2002:7f00:1::1]/x"))
+        assertTrue(ProxyUrlGuard.isBlockedOrPrivateUrl("not-a-url"))
+        assertThrows(java.net.UnknownHostException::class.java) {
+            ProxyUrlGuard.resolvePublicAddresses("localhost")
+        }
+    }
+
+    @Test
+    fun `session credentials are not sent to parent public suffix hosts`() {
+        val parent = mutableMapOf("Cookie" to "sid=secret", "Authorization" to "Bearer token", "Accept" to "*/*")
+        stripCrossOriginCredentials(parent, "foo.github.io", "github.io")
+        assertEquals(setOf("Accept"), parent.keys)
+
+        val subdomain = mutableMapOf("Cookie" to "sid=secret")
+        stripCrossOriginCredentials(subdomain, "github.io", "cdn.github.io")
+        assertEquals("sid=secret", subdomain["Cookie"])
+    }
+
+    @Test
+    fun `hls subtitle segments strip session credentials for cross-origin hosts`() {
+        val headers = mapOf("Cookie" to "sid=secret", "Authorization" to "Bearer token", "Accept" to "*/*")
+        val cross = HlsSubtitleFlattener.buildSegmentHeaders(headers, "site.example", "https://cdn.other.example/seg.vtt")
+        assertFalse(cross.containsKey("Cookie"))
+        assertFalse(cross.containsKey("Authorization"))
+
+        val same = HlsSubtitleFlattener.buildSegmentHeaders(headers, "site.example", "https://cdn.site.example/seg.vtt")
+        assertEquals("sid=secret", same["Cookie"])
+        assertEquals("Bearer token", same["Authorization"])
     }
 
     private fun box(type: String, payload: ByteArray): ByteArray {
