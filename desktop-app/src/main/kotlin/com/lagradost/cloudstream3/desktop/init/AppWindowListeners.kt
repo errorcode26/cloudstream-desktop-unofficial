@@ -15,6 +15,7 @@ import androidx.compose.ui.input.key.type
 import androidx.compose.ui.window.FrameWindowScope
 import com.lagradost.cloudstream3.desktop.platform.DesktopPlatformWindow
 import com.lagradost.cloudstream3.desktop.ui.FullscreenController
+import com.lagradost.cloudstream3.desktop.ui.PipState
 import java.awt.Color
 import java.awt.Window
 import java.awt.event.ComponentAdapter
@@ -52,7 +53,9 @@ fun rememberFullscreenHelper(): FullscreenHelperState {
             if (now - lastToggleTime >= 300L) {
                 lastToggleTime = now
                 val w = windowRef.get() as? JFrame
-                if (w != null) {
+                if (PipState.isPipMode.value) {
+                    PipState.setPipMode(false)
+                } else if (w != null) {
                     if (controller.isFullscreen) {
                         savedContentPxBeforeFullscreen?.let { saved ->
                             controller.contentAreaPx = saved
@@ -108,7 +111,7 @@ fun rememberFullscreenHelper(): FullscreenHelperState {
             } else if (keyEvent.key == Key.Escape && !keyEvent.isCtrlPressed && !keyEvent.isAltPressed && !keyEvent.isShiftPressed) {
                 when (keyEvent.type) {
                     KeyEventType.KeyDown -> {
-                        if (controller.isFullscreen) {
+                        if (controller.isFullscreen || PipState.isPipMode.value) {
                             fullscreenEscapeConsumed = true
                             toggleFunc()
                             true
@@ -184,6 +187,14 @@ fun rememberFullscreenHelper(): FullscreenHelperState {
                         com.lagradost.cloudstream3.desktop.ui.GlobalMediaLauncher.showNetworkStreamDialog = true
                         true
                     }
+                    Key.F -> {
+                        if (!com.lagradost.cloudstream3.desktop.ui.GlobalPlayerState.isPlaybackActive.value) {
+                            com.lagradost.cloudstream3.desktop.ui.GlobalSearchHandler.trigger()
+                            true
+                        } else {
+                            false
+                        }
+                    }
                     Key.C -> {
                         if (keyEvent.isShiftPressed) {
                             com.lagradost.cloudstream3.desktop.ui.theme.AppearanceConfig.toggleCleanMode()
@@ -217,9 +228,11 @@ fun rememberFullscreenHelper(): FullscreenHelperState {
 @Composable
 fun FrameWindowScope.setupWindowBackgroundAndListeners(fullscreenController: FullscreenController) {
     LaunchedEffect(window) {
-        val black = Color(0x0D, 0x0D, 0x0D)
+        val black = Color.BLACK
         window.background = black
         window.rootPane.background = black
+        window.layeredPane.background = black
+        window.glassPane.background = black
         window.contentPane.background = black
         (window.contentPane as? JComponent)?.isOpaque = true
         DesktopPlatformWindow.backend.applyDarkWindowChrome(window)

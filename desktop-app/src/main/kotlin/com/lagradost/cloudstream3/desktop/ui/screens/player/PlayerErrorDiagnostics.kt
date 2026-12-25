@@ -26,6 +26,9 @@ object PlayerErrorDiagnostics {
 
     fun isFatalPlaybackError(reason: String): Boolean {
         val r = reason.lowercase(Locale.US)
+        // A previously playable source can reject an individual range request.
+        // Let the existing bounded reconnect policy resume the confirmed position.
+        if (r.startsWith("seek failed:") && !isHostEnvironmentError(reason)) return false
         return isHostEnvironmentError(reason) ||
             r.contains("unsupported stream format") ||
             r.contains("format unsupported") ||
@@ -61,7 +64,9 @@ object PlayerErrorDiagnostics {
             r.contains("dxgi") ||
             r.contains("encrypted") ||
             r.contains("corrupt stream") ||
-            r.contains("unsupported or unreadable stream format")
+            r.contains("unsupported or unreadable stream format") ||
+            r.contains("unsupported video codec") ||
+            r.contains("decoder unavailable")
     }
 
     fun sanitizePlaybackErrorReason(reason: String): String {
@@ -74,6 +79,8 @@ object PlayerErrorDiagnostics {
                 reason.contains("libplayer_bridge", ignoreCase = true) ||
                 reason.contains("webkitgtk", ignoreCase = true) ||
                 reason.contains("gtk_init", ignoreCase = true) -> "Player Overlay Bridge Failed"
+            reason.contains("openh264", ignoreCase = true) || reason.contains("'h264'", ignoreCase = true) -> "H.264 Codec Missing"
+            reason.contains("unsupported video codec", ignoreCase = true) -> "Unsupported Video Codec"
             reason.contains("403", ignoreCase = true) -> "403 Forbidden"
             reason.contains("404", ignoreCase = true) -> "404 Not Found"
             reason.contains("timed out", ignoreCase = true) || reason.contains("timeout", ignoreCase = true) -> "Connection Timed Out"

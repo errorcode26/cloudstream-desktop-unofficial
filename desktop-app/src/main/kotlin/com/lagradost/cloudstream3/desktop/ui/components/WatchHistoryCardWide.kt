@@ -1,7 +1,8 @@
 package com.lagradost.cloudstream3.desktop.ui.components
 
+import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.tween
+import androidx.compose.animation.core.spring
 import androidx.compose.foundation.background
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.border
@@ -11,8 +12,6 @@ import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -21,6 +20,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.zIndex
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
@@ -37,11 +37,12 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil3.compose.AsyncImage
+import coil3.request.crossfade
 import com.lagradost.cloudstream3.MainAPI
 import com.lagradost.cloudstream3.desktop.repo.DesktopRepositoryManager
 import com.lagradost.cloudstream3.desktop.ui.badges.CardMetadataConfig
 import com.lagradost.cloudstream3.desktop.ui.badges.CardTitleSanitizer
-import com.lagradost.cloudstream3.desktop.ui.theme.AppearanceConfig
+import com.lagradost.cloudstream3.desktop.ui.theme.CardDepthSurface
 import com.lagradost.cloudstream3.desktop.ui.theme.ProviderBadgeDisplayMode
 import com.lagradost.cloudstream3.fixUrlNull
 import com.lagradost.common.storage.WatchHistory
@@ -57,21 +58,22 @@ fun WatchHistoryCardWide(
     providerBadgeDisplayMode: ProviderBadgeDisplayMode? = null,
     autoCleanTitles: Boolean? = null,
     isCleanMode: Boolean? = null,
+    isLoading: Boolean = false,
     onRemove: () -> Unit,
     onClick: () -> Unit,
     onPlayClick: (() -> Unit)? = null,
     onReLink: (() -> Unit)? = null,
 ) {
     val style = LocalPosterCardStyle.current
-    val posterHoverGlowEnabled = style.hoverGlowEnabled
     val uiCardOpacity = style.cardOpacity
     val cardShape = remember(style.roundingDp) { RoundedCornerShape(style.roundingDp.dp + 4.dp) }
+    val isLightMode = LocalDesktopTheme.current.isLightMode
 
     val interactionSource = remember { MutableInteractionSource() }
     val isHovered by interactionSource.collectIsHoveredAsState()
     val scale by animateFloatAsState(
-        targetValue = if (isHovered) 1.03f else 1f,
-        animationSpec = tween(200),
+        targetValue = if (isHovered) 1.035f else 1f,
+        animationSpec = spring(stiffness = 440f, dampingRatio = Spring.DampingRatioNoBouncy),
         label = "scale",
     )
 
@@ -148,7 +150,7 @@ fun WatchHistoryCardWide(
     }
 
     val isFocused by interactionSource.collectIsKeyboardFocusedAsState()
-    val isActiveVisual = isHovered || isFocused
+    val isActiveVisual = isHovered || (isFocused && DesktopKeyboardFocusState.isKeyboardModeActive)
     val openContextMenu = {
         GlobalContextMenuState.showForWatchHistory(
             bounds = boundsHolder.bounds,
@@ -161,33 +163,45 @@ fun WatchHistoryCardWide(
         )
     }
 
+    val restingWideBorder = if (isLightMode) Color.Black.copy(alpha = 0.10f) else Color.White.copy(alpha = 0.12f)
+    val hoverWideBorder = if (isLightMode) Color.Black.copy(alpha = 0.28f) else Color.White.copy(alpha = 0.34f)
+    val restingEdgeDp = style.depthStyle.edgeThicknessDp
+    val activeEdgeDp = maxOf(restingEdgeDp + 0.35f, 1.35f)
+    val wideBorderWidth = when {
+        isActiveVisual -> activeEdgeDp.dp
+        style.depthStyle.restingCardEdgeEnabled -> restingEdgeDp.dp
+        else -> 0.dp
+    }
     Box(
         modifier = modifier
+            .zIndex(if (isActiveVisual) 1f else 0f)
             .graphicsLayer {
                 scaleX = scale
                 scaleY = scale
             },
     ) {
-        if (isActiveVisual && posterHoverGlowEnabled) {
-            Box(
-                modifier = Modifier
-                    .matchParentSize()
-                    .blur(32.dp, edgeTreatment = androidx.compose.ui.draw.BlurredEdgeTreatment.Unbounded)
-                    .background(primary.copy(alpha = 0.65f), cardShape),
-            )
-        }
-
         // Outer Card
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .border(
-                    width = if (isActiveVisual) 2.dp else 0.5.dp,
-                    color = if (isActiveVisual) primary else Color.White.copy(alpha = 0.08f),
-                    shape = cardShape,
+                .then(
+                    if (wideBorderWidth > 0.dp) {
+                        Modifier.border(
+                            width = wideBorderWidth,
+                            color = if (isActiveVisual) hoverWideBorder else restingWideBorder,
+                            shape = cardShape,
+                        )
+                    } else {
+                        Modifier
+                    },
                 )
                 .clip(cardShape)
                 .background(backgroundColor)
+                .posterDepthEffect(
+                    shape = cardShape,
+                    enabled = style.depthEffectEnabled,
+                    surface = CardDepthSurface.CONTINUE_WATCHING,
+                )
                 .hoverable(interactionSource)
                 .onGloballyPositioned { coordinates ->
                     boundsHolder.bounds = Rect(
@@ -198,36 +212,68 @@ fun WatchHistoryCardWide(
                 .desktopFocusableCard(
                     interactionSource = interactionSource,
                     shape = cardShape,
-                    showRing = false,
+                    showRing = true,
                     onClick = onClick,
                     onSecondaryClick = if (isContextMenuEnabled) openContextMenu else null,
                 )
                 .pointerInput(isContextMenuEnabled) {
+                    val slop = viewConfiguration.touchSlop
                     awaitPointerEventScope {
+                        var downPos: androidx.compose.ui.geometry.Offset? = null
+                        var hasDragged = false
                         while (true) {
                             val event = awaitPointerEvent()
-                            if (event.type == PointerEventType.Release) {
-                                if (isContextMenuEnabled && event.button == PointerButton.Secondary) {
-                                    openContextMenu()
-                                } else if (event.button == PointerButton.Primary) {
-                                    onClick()
+                            val change = event.changes.firstOrNull()
+                            when (event.type) {
+                                PointerEventType.Press -> {
+                                    downPos = change?.position
+                                    hasDragged = false
+                                }
+                                PointerEventType.Move -> {
+                                    val start = downPos
+                                    if (start != null && change != null && (change.position - start).getDistance() > slop) {
+                                        hasDragged = true
+                                    }
+                                }
+                                PointerEventType.Release -> {
+                                    val isConsumed = change?.isConsumed == true
+                                    if (!hasDragged && !isConsumed) {
+                                        if (isContextMenuEnabled && event.button == PointerButton.Secondary) {
+                                            openContextMenu()
+                                        } else if (event.button == PointerButton.Primary) {
+                                            onClick()
+                                        }
+                                    }
+                                    downPos = null
+                                    hasDragged = false
                                 }
                             }
                         }
                     }
                 },
         ) {
-            // Ambient Backdrop Glow
+            // Ambient Backdrop Glow (downsampled heavily to avoid per-card full-res blur cost)
             val rawBackdrop = provider?.fixUrlNull(history.episodeThumbnailUrl ?: history.posterUrl) ?: history.posterUrl
             if (!rawBackdrop.isNullOrBlank()) {
+                val context = coil3.compose.LocalPlatformContext.current
+                val ambientRequest = remember<coil3.request.ImageRequest>(context, rawBackdrop) {
+                    coil3.request.ImageRequest.Builder(context)
+                        .data(rawBackdrop)
+                        .size(160, 90)
+                        .crossfade(false)
+                        .build()
+                }
+                val ambientModifier = if (style.performanceModeEnabled) {
+                    Modifier.fillMaxSize().alpha(0.18f)
+                } else {
+                    Modifier.fillMaxSize().blur(12.dp).alpha(0.20f)
+                }
                 AsyncImage(
-                    model = rawBackdrop,
+                    model = ambientRequest,
                     contentDescription = null,
                     contentScale = ContentScale.Crop,
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .blur(20.dp)
-                        .alpha(0.20f),
+                    filterQuality = androidx.compose.ui.graphics.FilterQuality.Low,
+                    modifier = ambientModifier,
                 )
             }
 
@@ -246,12 +292,19 @@ fun WatchHistoryCardWide(
                     ),
             )
 
+            val insetPosterShape = remember(style.roundingDp) {
+                RoundedCornerShape((style.roundingDp - 3).coerceIn(6, 18).dp)
+            }
+            val insetRimColor = if (isLightMode) Color.Black.copy(alpha = 0.12f) else Color.White.copy(alpha = 0.16f)
             Row(modifier = Modifier.fillMaxSize()) {
-                // Left: Vertical Poster with Play Button Overlay (Flush against left edge)
+                // Left: Inset Rounded Poster with Concentric Corners
                 Box(
                     modifier = Modifier
                         .fillMaxHeight()
-                        .aspectRatio(2f / 3f),
+                        .padding(start = 7.dp, top = 7.dp, bottom = 7.dp)
+                        .aspectRatio(2f / 3f)
+                        .clip(insetPosterShape)
+                        .border(0.75.dp, insetRimColor, insetPosterShape),
                 ) {
                     val rawPoster = provider?.fixUrlNull(history.posterUrl) ?: history.posterUrl
                     val enhancedPoster = remember(rawPoster) { com.lagradost.cloudstream3.desktop.utils.ImageUtils.enhancePosterUrl(rawPoster) }
@@ -288,31 +341,6 @@ fun WatchHistoryCardWide(
                         }
                     }
 
-                    // Play action overlay
-                    Box(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .background(Color.Black.copy(alpha = if (isHovered) 0.35f else 0.05f)),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        if (isHovered) {
-                            Surface(
-                                shape = CircleShape,
-                                color = primary.copy(alpha = 0.90f),
-                                shadowElevation = 8.dp,
-                                modifier = Modifier.size(44.dp),
-                            ) {
-                                Box(contentAlignment = Alignment.Center) {
-                                    Icon(
-                                        imageVector = Icons.Filled.PlayArrow,
-                                        contentDescription = "Play",
-                                        tint = Color.White,
-                                        modifier = Modifier.size(26.dp),
-                                    )
-                                }
-                            }
-                        }
-                    }
                 }
 
                 // Right: Content Details & Metadata
@@ -470,6 +498,13 @@ fun WatchHistoryCardWide(
                         }
                     }
                 }
+            }
+
+            if (isLoading) {
+                WatchHistoryLoadingOverlay(
+                    label = if (provider == null) "Loading extension…" else "Opening…",
+                    modifier = Modifier.matchParentSize(),
+                )
             }
         }
     }

@@ -271,7 +271,41 @@ function deliverMessage(payload) {
     list.forEach(fn => fn({ data: payload }));
 }
 
+(async () => {
 try {
+    const shortcutModal = mockWindow.document.getElementById('shortcutsModalOverlay');
+    const shortcutKey = (key, code) => mockWindow.document.dispatchEvent({
+        type: 'keydown', key, code, ctrlKey: false, shiftKey: false,
+        altKey: false, metaKey: false, target: { closest: () => null },
+    });
+    shortcutKey('F1', 'F1');
+    if (!shortcutModal || shortcutModal.style.display !== 'flex') {
+        throw new Error('F1 did not open the HTML player shortcut modal');
+    }
+    if (!mockWindow.__isPlayerOverlayActive()) {
+        throw new Error('An open shortcut modal must keep the native overlay active');
+    }
+    const playMessages = postMessagesSent.filter(m => m?.type === 'togglePlay').length;
+    shortcutKey(' ', 'Space');
+    if (postMessagesSent.filter(m => m?.type === 'togglePlay').length !== playMessages) {
+        throw new Error('Player shortcuts must not activate behind the open help modal');
+    }
+    shortcutKey('Escape', 'Escape');
+    if (shortcutModal.style.display !== 'none') {
+        throw new Error('Escape did not dismiss the HTML shortcut modal');
+    }
+    shortcutKey('F1', 'F1');
+    const closeMessages = postMessagesSent.filter(m => m?.type === 'close').length;
+    mockWindow.__handleNativeEscape('close');
+    if (shortcutModal.style.display !== 'none' ||
+        postMessagesSent.filter(m => m?.type === 'close').length !== closeMessages) {
+        throw new Error('Native Escape must dismiss help without closing the player');
+    }
+    mockWindow.__handleNativeEscape('close');
+    if (postMessagesSent.filter(m => m?.type === 'close').length !== closeMessages + 1) {
+        throw new Error('Native Escape must still close the player after help is dismissed');
+    }
+
     mockWindow.document.body.classList.add('player-presentation-pending');
     deliverMessage({ type: 'presentation_visible' });
     if (mockWindow.document.body.classList.contains('player-presentation-pending')) {
@@ -320,6 +354,14 @@ try {
     if (startupProbing.classList.contains('active') || !startupProbing.classList.contains('dismissing')) {
         throw new Error('Playback readiness did not start the backdrop fade');
     }
+
+    const confirmedElapsed = domElements.get('timeElapsed').innerText;
+    deliverMessage({ type: 'state_update', positionMs: 7200000, durationMs: 7200000, isSeeking: true, isPlaying: true, isLoading: true });
+    deliverMessage({ type: 'state_update', positionMs: 7200000, durationMs: 7200000, eofReached: true, isPlaying: false, isLoading: false });
+    if (domElements.get('timeElapsed').innerText !== confirmedElapsed) {
+        throw new Error('The player accepted an unconfirmed seek/EOF position');
+    }
+    deliverMessage({ type: 'state_update', positionMs: 15000, durationMs: 7200000, isPlaying: true, isLoading: false });
 
     // Verify showControls() and interactive button/slider event dispatch
     if (typeof mockWindow.showControls === 'function') {
@@ -374,6 +416,7 @@ sprite.jpg#xywh=160,0,160,90
     const seekThumbCard = domElements.get('seekThumbCard');
     if (seekWrap && seekTooltip) {
         seekWrap.dispatchEvent({ type: 'mousemove', clientX: 960, stopPropagation: () => {}, preventDefault: () => {} });
+        await new Promise(resolve => setTimeout(resolve, 0));
         if (!seekTooltip.classList.contains('visible')) {
             throw new Error('seekTooltip missing visible class after mousemove');
         }
@@ -859,6 +902,35 @@ sprite.jpg#xywh=160,0,160,90
         throw new Error('Episode synopsis stayed hidden after disabling Anti-Spoiler: ' + epHtmlUnmasked);
     }
 
+    // Playback history updates should preserve the mounted episode rows.
+    const episodeList = domElements.get('episodesList');
+    const episodeListHtml = Object.getOwnPropertyDescriptor(episodeList, 'innerHTML');
+    let episodeListWrites = 0;
+    Object.defineProperty(episodeList, 'innerHTML', {
+        ...episodeListHtml,
+        set(value) {
+            episodeListWrites++;
+            episodeListHtml.set.call(this, value);
+        }
+    });
+    episodeList.children.push({}, {});
+    try {
+        const metadata = mockWindow.lastMeta;
+        deliverMessage({
+            type: 'metadata_update',
+            value: {
+                ...metadata,
+                episodes: metadata.episodes.map(ep => ep.isActive ? { ...ep, watchedPercentage: 41 } : ep)
+            }
+        });
+        if (episodeListWrites !== 0) {
+            throw new Error('Active episode progress replaced the mounted episode list');
+        }
+    } finally {
+        episodeList.children.length = 0;
+        Object.defineProperty(episodeList, 'innerHTML', episodeListHtml);
+    }
+
     mockWindow.renderFilteredEpisodes(0);
     if (epHeaderSubtitle.innerText !== 'Specials • 1 episode') {
         throw new Error('Switching to season 0 did not update subtitle to Specials: ' + epHeaderSubtitle.innerText);
@@ -1116,3 +1188,4 @@ sprite.jpg#xywh=160,0,160,90
     console.error('[FAIL] player.js threw unhandled error during message lifecycle:\n', err);
     process.exit(3);
 }
+})();

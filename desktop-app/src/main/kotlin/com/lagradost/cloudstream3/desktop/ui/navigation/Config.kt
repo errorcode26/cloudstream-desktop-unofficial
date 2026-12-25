@@ -30,6 +30,7 @@ sealed class Config {
         val name: String,
         val image: String? = null,
         val tmdbId: Int? = null,
+        val backdropUrl: String? = null,
     ) : Config()
     data class Studio(
         val name: String,
@@ -37,6 +38,7 @@ sealed class Config {
         val logoUrl: String? = null,
         val originCountry: String? = null,
         val isNetwork: Boolean = false,
+        val backdropUrl: String? = null,
     ) : Config()
     data class FullCast(
         val mediaTitle: String,
@@ -48,6 +50,7 @@ sealed class Config {
         val tmdbId: Int? = null,
         val availableSeasons: List<Int> = emptyList(),
         val initialSeason: Int? = null,
+        val backdropUrl: String? = null,
     ) : Config()
     data class Links(
         val providerName: String,
@@ -81,4 +84,18 @@ sealed class Config {
         val chapters: List<com.lagradost.mihon.ipc.MihonChapterDto>,
         val initialPageIndex: Int = 0,
     ) : Config()
+}
+
+fun isTopLevelDestination(config: Config): Boolean = when (config) {
+    is Config.Home,
+    is Config.Explore,
+    is Config.MangaHome,
+    is Config.Search,
+    is Config.Library,
+    is Config.Downloads,
+    is Config.History,
+    is Config.Extensions,
+    is Config.Settings,
+    -> true
+    else -> false
 }

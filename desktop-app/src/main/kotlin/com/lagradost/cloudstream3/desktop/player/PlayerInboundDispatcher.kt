@@ -147,11 +147,11 @@ class PlayerInboundDispatcher(
                                 persistentSubtitles.add(safeUrl)
                             }
                             val cleanPath = safeUrl.replace("\\", "/")
-                            val cleanName = name.replace("\"", "").replace("\n", "").trim()
-                            val cleanLang = lang.replace("\"", "").trim()
+                            val cleanName = name.replace("\"", "").replace("\n", "").replace("\r", "").trim()
+                            val cleanLang = lang.replace("\"", "").replace("\n", "").replace("\r", "").trim()
 
                             AppLogger.i("Player:Web", "Applying subtitle to MPV: path='$cleanPath', name='$cleanName', lang='$cleanLang'")
-                            playerState?.executeCommand("sub-add \"$cleanPath\" select \"$cleanName\" \"$cleanLang\"")
+                            playerState?.executeCommandArray(arrayOf("sub-add", cleanPath, "select", cleanName, cleanLang, null))
                             playerState?.setMpvProperty("sub-visibility", "yes")
                             playerState?.refreshTracksNow()
 
@@ -207,12 +207,12 @@ class PlayerInboundDispatcher(
                         )
                         if (chosenFile != null && chosenFile.exists()) {
                             val cleanPath = chosenFile.absolutePath.replace("\\", "/")
-                            val cleanName = chosenFile.nameWithoutExtension.replace("\"", "").replace("\n", "").trim()
+                            val cleanName = chosenFile.nameWithoutExtension.replace("\"", "").replace("\n", "").replace("\r", "").trim()
                             if (!persistentSubtitles.contains(cleanPath)) {
                                 persistentSubtitles.add(cleanPath)
                             }
                             AppLogger.i("Player:Web", "Applying local subtitle to MPV: '$cleanPath' ($cleanName)")
-                            playerState?.executeCommand("sub-add \"$cleanPath\" select \"$cleanName\"")
+                            playerState?.executeCommandArray(arrayOf("sub-add", cleanPath, "select", cleanName, null))
                             playerState?.setMpvProperty("sub-visibility", "yes")
                             playerState?.refreshTracksNow()
 
@@ -234,15 +234,16 @@ class PlayerInboundDispatcher(
             is PlayerInboundEvent.LoadLocalSubtitleFile -> {
                 scope.launch(Dispatchers.IO) {
                     try {
-                        val file = File(event.path)
-                        if (file.exists() && file.length() > 0L) {
+                        val file = File(event.path).canonicalFile
+                        val allowedExt = setOf("srt", "vtt", "ass", "ssa", "sub", "idx")
+                        if (file.isFile && file.extension.lowercase() in allowedExt && file.length() > 0L) {
                             val cleanPath = file.absolutePath.replace("\\", "/")
-                            val cleanName = file.nameWithoutExtension.replace("\"", "").replace("\n", "").trim()
+                            val cleanName = file.nameWithoutExtension.replace("\"", "").replace("\n", "").replace("\r", "").trim()
                             if (!persistentSubtitles.contains(cleanPath)) {
                                 persistentSubtitles.add(cleanPath)
                             }
                             AppLogger.i("Player:Web", "Applying dropped subtitle to MPV: '$cleanPath' ($cleanName)")
-                            playerState?.executeCommand("sub-add \"$cleanPath\" select \"$cleanName\"")
+                            playerState?.executeCommandArray(arrayOf("sub-add", cleanPath, "select", cleanName, null))
                             playerState?.setMpvProperty("sub-visibility", "yes")
                             playerState?.refreshTracksNow()
 
@@ -342,7 +343,6 @@ class PlayerInboundDispatcher(
             is PlayerInboundEvent.TogglePip -> {
                 val nextPip = !com.lagradost.cloudstream3.desktop.ui.PipState.isPipMode.value
                 com.lagradost.cloudstream3.desktop.ui.PipState.setPipMode(nextPip)
-                NativePlayerBridge.executeScript("if(window.setPipUi) window.setPipUi($nextPip);")
             }
             is PlayerInboundEvent.StartWindowDrag -> {
                 if (window != null) {
@@ -356,7 +356,11 @@ class PlayerInboundDispatcher(
             }
             is PlayerInboundEvent.ToggleFullscreen -> {
                 scope.launch(Dispatchers.Main) {
-                    onFullscreenToggle?.invoke()
+                    if (com.lagradost.cloudstream3.desktop.ui.PipState.isPipMode.value) {
+                        com.lagradost.cloudstream3.desktop.ui.PipState.setPipMode(false)
+                    } else {
+                        onFullscreenToggle?.invoke()
+                    }
                 }
             }
             is PlayerInboundEvent.FocusWebView -> {
@@ -762,10 +766,11 @@ class PlayerInboundDispatcher(
                 }
             }
             is PlayerInboundEvent.RequestSeekThumbnail -> {
+                if (playerState?.let { it.isBuffering.value || it.targetSeekMs != -1L } == true) return
                 scope.launch(Dispatchers.IO) {
                     val activeEngine = getTrickplayEngine()
                     val dataUri = activeEngine?.requestThumbnail(event.timeMs)
-                    if (dataUri != null) {
+                    if (dataUri != null && activeEngine === getTrickplayEngine()) {
                         val payload = mapOf(
                             "type" to "seek_thumbnail_response",
                             "timeMs" to event.timeMs,

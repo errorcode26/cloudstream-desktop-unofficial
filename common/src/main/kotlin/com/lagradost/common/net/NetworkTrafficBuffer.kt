@@ -4,8 +4,8 @@ import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.asSharedFlow
+import java.util.LinkedHashMap
 import java.util.concurrent.ConcurrentHashMap
-import java.util.concurrent.ConcurrentLinkedDeque
 import java.util.concurrent.atomic.AtomicLong
 
 /**
@@ -15,9 +15,9 @@ object NetworkTrafficBuffer {
     const val DEFAULT_MAX_CAPACITY: Int = 500
 
     private val idCounter = AtomicLong(1)
-    private val buffer = ConcurrentLinkedDeque<NetworkRequestEntry>()
+    private val entries = LinkedHashMap<Long, NetworkRequestEntry>(DEFAULT_MAX_CAPACITY, 0.75f, false)
     private val activeRequests = ConcurrentHashMap<Long, NetworkRequestEntry>()
-    // Compound check/clear/rebuild operations in recordComplete must stay atomic against concurrent writers.
+    // Compound check/update/evict operations must stay atomic against concurrent writers.
     private val bufferLock = Any()
 
     private val _networkFlow = MutableSharedFlow<NetworkRequestEntry>(
@@ -49,9 +49,13 @@ object NetworkTrafficBuffer {
 
         synchronized(bufferLock) {
             activeRequests[id] = entry
-            buffer.addLast(entry)
-            while (buffer.size > DEFAULT_MAX_CAPACITY) {
-                buffer.pollFirst()
+            entries[id] = entry
+            while (entries.size > DEFAULT_MAX_CAPACITY) {
+                val it = entries.entries.iterator()
+                if (it.hasNext()) {
+                    it.next()
+                    it.remove()
+                }
             }
         }
 
@@ -91,21 +95,12 @@ object NetworkTrafficBuffer {
                 error = error,
             )
 
-            val list = buffer.toList()
-            val index = list.indexOfFirst { it.id == id }
-            if (index >= 0) {
-                buffer.clear()
-                for (i in list.indices) {
-                    if (i == index) {
-                        buffer.addLast(entry)
-                    } else {
-                        buffer.addLast(list[i])
-                    }
-                }
-            } else {
-                buffer.addLast(entry)
-                while (buffer.size > DEFAULT_MAX_CAPACITY) {
-                    buffer.pollFirst()
+            entries[id] = entry
+            while (entries.size > DEFAULT_MAX_CAPACITY) {
+                val it = entries.entries.iterator()
+                if (it.hasNext()) {
+                    it.next()
+                    it.remove()
                 }
             }
             entry
@@ -116,7 +111,7 @@ object NetworkTrafficBuffer {
 
     fun getSnapshot(): List<NetworkRequestEntry> {
         return synchronized(bufferLock) {
-            buffer.toList()
+            entries.values.toList()
         }
     }
 
@@ -126,7 +121,7 @@ object NetworkTrafficBuffer {
 
     fun clear() {
         synchronized(bufferLock) {
-            buffer.clear()
+            entries.clear()
             activeRequests.clear()
         }
     }

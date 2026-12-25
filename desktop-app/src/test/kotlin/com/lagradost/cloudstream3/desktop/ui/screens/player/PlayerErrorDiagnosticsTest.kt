@@ -20,6 +20,8 @@ class PlayerErrorDiagnosticsTest {
         assertTrue(PlayerErrorDiagnostics.isFatalPlaybackError("MPV library (libmpv.so.2) not found"))
         assertTrue(PlayerErrorDiagnostics.isFatalPlaybackError("MPV initialization failed (last code -4)"))
         assertTrue(PlayerErrorDiagnostics.isFatalPlaybackError("Failed to load player overlay bridge (libplayer_bridge.so)"))
+        assertTrue(PlayerErrorDiagnostics.isFatalPlaybackError("Unsupported video codec 'h264' (system OpenH264/FFmpeg H.264 decoder unavailable or stubbed)"))
+        assertTrue(PlayerErrorDiagnostics.isFatalPlaybackError("Unsupported video codec 'hevc' (system decoder unavailable)"))
         assertTrue(PlayerErrorDiagnostics.isHostEnvironmentError("Player web renderer process terminated unexpectedly (crashed)."))
         assertTrue(PlayerErrorDiagnostics.isHostEnvironmentError("X11 XComposite extension unavailable on active display"))
         assertFalse(PlayerErrorDiagnostics.isHostEnvironmentError("HTTP 404 Not Found"))
@@ -41,6 +43,8 @@ class PlayerErrorDiagnosticsTest {
         assertEquals("X11 Composite Extension Missing", PlayerErrorDiagnostics.sanitizePlaybackErrorReason("X11 XComposite extension unavailable"))
         assertEquals("Player Overlay Renderer Crashed", PlayerErrorDiagnostics.sanitizePlaybackErrorReason("Player web renderer process terminated unexpectedly."))
         assertEquals("Player Overlay Bridge Failed", PlayerErrorDiagnostics.sanitizePlaybackErrorReason("Failed to load libplayer_bridge.so"))
+        assertEquals("H.264 Codec Missing", PlayerErrorDiagnostics.sanitizePlaybackErrorReason("Unsupported video codec 'h264' (system OpenH264/FFmpeg H.264 decoder unavailable or stubbed)"))
+        assertEquals("Unsupported Video Codec", PlayerErrorDiagnostics.sanitizePlaybackErrorReason("Unsupported video codec 'hevc' (system decoder unavailable)"))
     }
 
     @Test

@@ -7,6 +7,7 @@ import kotlinx.coroutines.flow.asSharedFlow
 import java.io.PrintWriter
 import java.io.StringWriter
 import java.util.concurrent.ConcurrentLinkedDeque
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 
 /**
@@ -18,6 +19,7 @@ object LogBuffer {
 
     private val idCounter = AtomicLong(1)
     private val buffer = ConcurrentLinkedDeque<LogEntry>()
+    private val bufferSize = AtomicInteger(0)
 
     private val _logFlow = MutableSharedFlow<LogEntry>(
         replay = 0,
@@ -36,7 +38,7 @@ object LogBuffer {
         "(?i)(\"(?:access_token|refresh_token|id_token|client_secret|code_verifier|api_key|apikey|password|secret|token)\"\\s*:\\s*\")([^\"]+)(\")",
     )
     private val SENSITIVE_HEADER_REGEX = Regex(
-        "(?im)((?:authorization|proxy-authorization|x-api-key|api-key|simkl-api-key|x-auth-token|cookie|set-cookie)\\s*:\\s*(?:(?:Bearer|Basic|Token)\\s+)?)([^\\r\\n\"]+)",
+        "(?im)((?:authorization|proxy-authorization|x-api-key|api-key|simkl-api-key|x-auth-token|cookie|set-cookie)\\s*[:=]\\s*(?:(?:Bearer|Basic|Token)\\s+)?)([^\\r\\n\"]+)",
     )
     private val URL_USERINFO_REGEX = Regex(
         "(?i)(https?://)([^/@\\s:]+):([^/@\\s]+)@",
@@ -76,8 +78,9 @@ object LogBuffer {
         message: String,
         throwable: Throwable? = null,
         threadName: String = Thread.currentThread().name,
+        alreadySanitized: Boolean = false,
     ): LogEntry {
-        val sanitizedMsg = sanitize(message)
+        val sanitizedMsg = if (alreadySanitized) message else sanitize(message)
         val entry = LogEntry(
             id = idCounter.getAndIncrement(),
             timestamp = System.currentTimeMillis(),
@@ -89,8 +92,13 @@ object LogBuffer {
         )
 
         buffer.addLast(entry)
-        while (buffer.size > DEFAULT_MAX_CAPACITY) {
-            buffer.pollFirst()
+        var size = bufferSize.incrementAndGet()
+        while (size > DEFAULT_MAX_CAPACITY) {
+            if (buffer.pollFirst() != null) {
+                size = bufferSize.decrementAndGet()
+            } else {
+                break
+            }
         }
 
         _logFlow.tryEmit(entry)
@@ -103,6 +111,7 @@ object LogBuffer {
 
     fun clear() {
         buffer.clear()
+        bufferSize.set(0)
     }
 
     fun filter(

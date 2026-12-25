@@ -148,13 +148,12 @@ jobs:
         SIMKL_KEY: ${{ secrets.SIMKL_KEY }}
       run: |
         VERSION=${GITHUB_REF_NAME#v}
-        xvfb-run -a -s "-screen 0 1280x800x24" ./gradlew :desktop-app:createReleaseDistributable :desktop-app:verifyReleaseDistributableSmoke -PrequireMpv=true :desktop-app:packageReleaseDeb :desktop-app:packageReleasePortableTarGz -PAPP_VERSION=$VERSION --no-daemon --no-build-cache
+        xvfb-run -a -s "-screen 0 1280x800x24" ./gradlew :desktop-app:createReleaseDistributable :desktop-app:verifyReleaseDistributableSmoke -PrequireMpv=true :desktop-app:packageReleasePortableTarGz -PAPP_VERSION=$VERSION --no-daemon --no-build-cache
 
     - name: Stage Linux Release Assets
       run: |
         mkdir -p release-artifacts
         cp desktop-app/build/outputs/CloudStream-Portable-*.tar.gz release-artifacts/
-        cp desktop-app/build/compose/binaries/main-release/deb/*.deb release-artifacts/
         tar -cf intermediate-linux-distributable.tar -C desktop-app/build/compose/binaries/main-release/app CloudStream-Desktop
 
     - name: Upload Linux Release Assets

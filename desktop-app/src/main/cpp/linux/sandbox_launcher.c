@@ -258,14 +258,43 @@ int main(int argc, char **argv) {
     if (java_home_arg && *java_home_arg) {
         setenv("JAVA_HOME", java_home_arg, 1);
     }
-    if (ld_lib_path_arg && *ld_lib_path_arg) {
-        setenv("LD_LIBRARY_PATH", ld_lib_path_arg, 1);
+    const char *effective_ld_lib_path = ld_lib_path_arg;
+    const char *effective_ld_preload = preload_path;
+    char *allocated_ld_lib_path = NULL;
+    char *allocated_preload_dir = NULL;
+    if (preload_path && *preload_path && strpbrk(preload_path, " \t") != NULL) {
+        // glibc ld.so splits LD_PRELOAD on whitespace; resolve via LD_LIBRARY_PATH + bare filename when path has spaces.
+        const char *slash = strrchr(preload_path, '/');
+        if (slash && slash > preload_path && *(slash + 1) != '\0' && strpbrk(slash + 1, " \t") == NULL) {
+            size_t dir_len = (size_t)(slash - preload_path);
+            allocated_preload_dir = malloc(dir_len + 1);
+            if (allocated_preload_dir) {
+                memcpy(allocated_preload_dir, preload_path, dir_len);
+                allocated_preload_dir[dir_len] = '\0';
+                if (ld_lib_path_arg && *ld_lib_path_arg) {
+                    size_t total_len = dir_len + 1 + strlen(ld_lib_path_arg) + 1;
+                    allocated_ld_lib_path = malloc(total_len);
+                    if (allocated_ld_lib_path) {
+                        snprintf(allocated_ld_lib_path, total_len, "%s:%s", allocated_preload_dir, ld_lib_path_arg);
+                        effective_ld_lib_path = allocated_ld_lib_path;
+                    }
+                } else {
+                    effective_ld_lib_path = allocated_preload_dir;
+                }
+                effective_ld_preload = slash + 1;
+            }
+        }
+    }
+    if (effective_ld_lib_path && *effective_ld_lib_path) {
+        setenv("LD_LIBRARY_PATH", effective_ld_lib_path, 1);
     }
     setenv("CS3_SANDBOX_ACTIVE", "1", 1);
     setenv("CS3_SANDBOX_NET_GUARD", enable_net_guard ? "1" : "0", 1);
-    if (preload_path && *preload_path) {
-        setenv("LD_PRELOAD", preload_path, 1);
+    if (effective_ld_preload && *effective_ld_preload) {
+        setenv("LD_PRELOAD", effective_ld_preload, 1);
     }
+    free(allocated_ld_lib_path);
+    free(allocated_preload_dir);
 
     free(grants);
     execv(argv[cmd_start], &argv[cmd_start]);

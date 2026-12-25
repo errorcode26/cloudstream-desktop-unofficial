@@ -159,9 +159,9 @@ internal fun DetailsMetadata(
 
             val isMovie = data.type == TvType.Movie || data.type == TvType.AnimeMovie || data.type == TvType.Live
             val responsiveBottomPadding = when {
-                isCompactHeight -> 14.dp
-                isMovie -> 36.dp
-                else -> 28.dp
+                isCompactHeight -> 10.dp
+                isMovie -> 32.dp
+                else -> 24.dp
             }
 
             AdaptiveMetadataLayout(
@@ -407,7 +407,7 @@ internal fun DetailsMetadata(
                             }
                         }
 
-                        Spacer(modifier = Modifier.height(18.dp))
+                        Spacer(modifier = Modifier.height(14.dp))
 
                         val bookmarkId = DesktopDataStore.bookmarkId(provider.name, data.url)
                         val allBookmarks = uiState?.bookmarks ?: emptyMap()
@@ -576,6 +576,7 @@ internal fun DetailsMetadata(
                                 modifier = Modifier
                                     .widthIn(max = 520.dp)
                                     .fillMaxWidth()
+                                    .height(52.dp)
                                     .align(if (isNarrow) Alignment.CenterHorizontally else Alignment.Start),
                             ) {
                                 Box(modifier = Modifier.weight(1f)) {
@@ -595,6 +596,7 @@ internal fun DetailsMetadata(
                                 Row(
                                     horizontalArrangement = Arrangement.spacedBy(14.dp),
                                     verticalAlignment = Alignment.CenterVertically,
+                                    modifier = Modifier.height(60.dp),
                                 ) {
                                     heroAction(Modifier.wrapContentWidth())
                                     Row(verticalAlignment = Alignment.CenterVertically) {

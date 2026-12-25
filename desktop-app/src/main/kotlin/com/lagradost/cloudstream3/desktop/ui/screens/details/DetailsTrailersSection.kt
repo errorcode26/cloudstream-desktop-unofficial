@@ -1,7 +1,9 @@
 package com.lagradost.cloudstream3.desktop.ui.screens.details
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -9,6 +11,9 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.animateScrollBy
+import androidx.compose.foundation.hoverable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -32,7 +37,6 @@ import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -46,20 +50,23 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
-import androidx.compose.ui.draw.scale
-import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.input.pointer.PointerEventType
-import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.zIndex
 import com.lagradost.cloudstream3.desktop.ui.components.DesktopBadgePill
 import com.lagradost.cloudstream3.desktop.ui.components.DesktopCountPill
+import com.lagradost.cloudstream3.desktop.ui.components.DesktopKeyboardFocusState
+import com.lagradost.cloudstream3.desktop.ui.components.collectIsKeyboardFocusedAsState
 import com.lagradost.cloudstream3.desktop.ui.components.desktopDragScroll
+import com.lagradost.cloudstream3.desktop.ui.components.desktopInteractiveFocus
+import com.lagradost.cloudstream3.desktop.ui.components.posterDepthEffect
+import com.lagradost.cloudstream3.desktop.ui.components.posterHoverEffect
 import com.lagradost.cloudstream3.desktop.ui.screens.details.contract.TrailerData
 import kotlinx.coroutines.launch
 
@@ -74,7 +81,7 @@ fun DetailsTrailersSection(
 ) {
     val cleanTrailers = remember(trailers) {
         trailers
-            .distinctBy { it.rawKey }
+            .distinctBy { it.rawKey ?: it.url }
             .distinctBy { it.name.lowercase().trim() }
     }
     if (cleanTrailers.isEmpty()) return
@@ -213,7 +220,7 @@ fun DetailsTrailersSection(
 
                 LazyRow(
                     state = scrollState,
-                    contentPadding = PaddingValues(horizontal = horizontalPadding),
+                    contentPadding = PaddingValues(horizontal = horizontalPadding, vertical = 8.dp),
                     horizontalArrangement = Arrangement.spacedBy(16.dp),
                     modifier = Modifier.fillMaxWidth().desktopDragScroll(scrollState),
                 ) {
@@ -253,36 +260,38 @@ private fun TrailerCard(
     trailer: TrailerData,
     onClick: () -> Unit,
 ) {
-    var isHovered by remember { mutableStateOf(false) }
-    val playButtonScale by animateFloatAsState(if (isHovered) 1.15f else 1.0f, animationSpec = tween(200))
-    val cardBorderAlpha by animateFloatAsState(if (isHovered) 0.6f else 0.15f, animationSpec = tween(200))
+    val interactionSource = remember { MutableInteractionSource() }
+    val isHovered by interactionSource.collectIsHoveredAsState()
+    val isFocused by interactionSource.collectIsKeyboardFocusedAsState()
+    val isActiveVisual = isHovered || (isFocused && DesktopKeyboardFocusState.isKeyboardModeActive)
+    val cardShape = remember { RoundedCornerShape(12.dp) }
+    val playScale by animateFloatAsState(
+        targetValue = if (isActiveVisual) 1.08f else 1.0f,
+        animationSpec = spring(stiffness = 440f, dampingRatio = Spring.DampingRatioNoBouncy),
+        label = "trailerPlayScale",
+    )
 
     Surface(
         modifier = Modifier
             .width(320.dp)
             .aspectRatio(16f / 9f)
-            .clip(RoundedCornerShape(12.dp))
-            .border(
-                1.2.dp,
-                MaterialTheme.colorScheme.primary.copy(alpha = cardBorderAlpha),
-                RoundedCornerShape(12.dp),
-            )
-            .pointerInput(Unit) {
-                awaitPointerEventScope {
-                    while (true) {
-                        val event = awaitPointerEvent()
-                        when (event.type) {
-                            PointerEventType.Enter -> isHovered = true
-                            PointerEventType.Exit -> isHovered = false
-                        }
-                    }
-                }
-            }
-            .clickable { onClick() },
-        shape = RoundedCornerShape(12.dp),
+            .zIndex(if (isActiveVisual) 1f else 0f)
+            .posterHoverEffect(cardShape, isFocused = isFocused)
+            .clip(cardShape)
+            .desktopInteractiveFocus(interactionSource = interactionSource, shape = cardShape, showRing = false)
+            .hoverable(interactionSource)
+            .clickable(interactionSource = interactionSource, indication = null, onClick = onClick),
+        shape = cardShape,
         color = MaterialTheme.colorScheme.surfaceVariant,
     ) {
-        Box(modifier = Modifier.fillMaxSize()) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .posterDepthEffect(
+                    cardShape,
+                    surface = com.lagradost.cloudstream3.desktop.ui.theme.CardDepthSurface.TRAILERS,
+                ),
+        ) {
             // Thumbnail Image
             if (!trailer.thumbnailUrl.isNullOrBlank()) {
                 coil3.compose.AsyncImage(
@@ -295,7 +304,7 @@ private fun TrailerCard(
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
-                        .background(Color(0xFF1E1E28)),
+                        .background(Color(0xFF16181E)),
                 )
             }
 
@@ -306,7 +315,7 @@ private fun TrailerCard(
                     .background(
                         Brush.verticalGradient(
                             colors = listOf(
-                                Color.Black.copy(alpha = 0.4f),
+                                Color.Black.copy(alpha = 0.28f),
                                 Color.Transparent,
                                 Color.Black.copy(alpha = 0.88f),
                             ),
@@ -347,20 +356,22 @@ private fun TrailerCard(
                 )
             }
 
-            // Center Play Button with Hover Animation
+            // Sleek centered frosted play cue without muddy shadow halo
             Box(
                 modifier = Modifier
                     .align(Alignment.Center)
-                    .scale(playButtonScale)
-                    .size(52.dp)
-                    .shadow(8.dp, CircleShape)
+                    .graphicsLayer {
+                        scaleX = playScale
+                        scaleY = playScale
+                    }
+                    .size(44.dp)
                     .background(
-                        if (isHovered) MaterialTheme.colorScheme.primary else Color.Black.copy(alpha = 0.65f),
+                        if (isActiveVisual) Color.Black.copy(alpha = 0.82f) else Color.Black.copy(alpha = 0.60f),
                         CircleShape,
                     )
                     .border(
-                        1.5.dp,
-                        if (isHovered) MaterialTheme.colorScheme.primary else Color.White.copy(alpha = 0.7f),
+                        1.dp,
+                        if (isActiveVisual) Color.White.copy(alpha = 0.65f) else Color.White.copy(alpha = 0.28f),
                         CircleShape,
                     ),
                 contentAlignment = Alignment.Center,
@@ -368,8 +379,8 @@ private fun TrailerCard(
                 Icon(
                     imageVector = Icons.Default.PlayArrow,
                     contentDescription = "Play Trailer",
-                    tint = if (isHovered) MaterialTheme.colorScheme.onPrimary else Color.White,
-                    modifier = Modifier.size(28.dp),
+                    tint = Color.White,
+                    modifier = Modifier.size(24.dp).padding(start = 1.dp),
                 )
             }
 

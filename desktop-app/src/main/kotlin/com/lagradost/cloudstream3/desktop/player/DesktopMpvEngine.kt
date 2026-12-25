@@ -108,6 +108,7 @@ class DesktopMpvEngine(
         height: Int,
         onPreInit: ((handle: Pointer, wid: Long, w: Int, h: Int) -> Unit)? = null,
         onPostInit: ((handle: Pointer) -> Unit)? = null,
+        renderApiMode: Boolean = false,
     ): Pointer? {
         if (isDestroyed.get()) return null
 
@@ -123,6 +124,18 @@ class DesktopMpvEngine(
         val isLinux = com.lagradost.common.platform.PlatformPaths.currentOS == com.lagradost.common.platform.PlatformPaths.OS.LINUX
         if (!isLinux) {
             return initializeSingleHandle(lib, canvasWid, width, height, null, onPreInit, onPostInit)
+        }
+        if (renderApiMode) {
+            val outcome = tryCreateAndInitLinuxGlHandle(lib, width, height, onPreInit)
+            if (outcome.handle != null && outcome.initCode >= 0) {
+                mpvHandle = outcome.handle
+                return finishInitialization(lib, outcome.handle, onPostInit)
+            }
+            destroy()
+            onPlaybackError(
+                "MPV OpenGL render init failed (code=${outcome.initCode}${outcome.reason?.let { ", detail=$it" }.orEmpty()}).",
+            )
+            return null
         }
 
         val attempts = PlayerConfig.resolveLinuxGpuInitAttempts()
@@ -171,7 +184,9 @@ class DesktopMpvEngine(
         // Apply user preferences (including VO driver, scalers, tone-mapping, and shaders)
         PlayerConfig.applyMpvSettings(handle, lib)
 
-        lib.mpv_set_option_string(handle, "wid", canvasWid.toString())
+        if (canvasWid != 0L) {
+            lib.mpv_set_option_string(handle, "wid", canvasWid.toString())
+        }
         lib.mpv_set_option_string(handle, "input-default-bindings", "no")
         lib.mpv_set_option_string(handle, "input-vo-keyboard", "no")
         lib.mpv_set_option_string(handle, "save-position-on-quit", "no")
@@ -218,6 +233,62 @@ class DesktopMpvEngine(
             }
         }
         return lastError
+    }
+
+    private fun tryCreateAndInitLinuxGlHandle(
+        lib: MpvLibrary,
+        width: Int,
+        height: Int,
+        onPreInit: ((handle: Pointer, wid: Long, w: Int, h: Int) -> Unit)?,
+    ): LinuxInitOutcome {
+        runCatching { DesktopPlayerNativeHost.current.onBeforeMpvInit() }
+        val handle = try {
+            lib.mpv_create()
+        } catch (e: Throwable) {
+            AppLogger.e("DesktopMpvEngine", "mpv_create threw (linux-gl): ${e.message}", e)
+            return LinuxInitOutcome(null, -1, "mpv_create:${e.javaClass.simpleName}")
+        }
+        if (handle == null) {
+            return LinuxInitOutcome(null, -1, "mpv_create=null")
+        }
+
+        mpvHandle = handle
+        return try {
+            configureCommonMpvOptions(lib, handle, canvasWid = 0L)
+            lib.mpv_set_option_string(handle, "input-cursor", "no")
+            onPreInit?.invoke(handle, 0L, width, height)
+            lib.mpv_set_option_string(handle, "vo", "libmpv")
+            lib.mpv_set_option_string(handle, "gpu-api", "opengl")
+            lib.mpv_set_option_string(handle, "force-window", "no")
+            // vo=libmpv uses vo_gpu, which does not support vo_gpu_next's "spline" tone-mapping curve.
+            val toneMapping = DesktopDataStore.getKey<String>(PlayerConfig.PREF_HDR_TONE_MAPPING) ?: "spline"
+            if (toneMapping.equals("spline", ignoreCase = true)) {
+                lib.mpv_set_option_string(handle, "tone-mapping", "bt.2390")
+            }
+            // hwdec is applied by PlayerConfig.applyMpvSettings; keep auto-safe if unset.
+            val hwdecPref = DesktopDataStore.getKey<String>(PlayerConfig.PREF_HWDEC)?.takeIf { it.isNotBlank() } ?: "auto-safe"
+            lib.mpv_set_option_string(handle, "hwdec", hwdecPref)
+
+            AppLogger.i("DesktopMpvEngine", "Initializing Linux MPV render API (vo=libmpv, gpu-api=opengl, hwdec=$hwdecPref)")
+            lib.mpv_request_log_messages(handle, "info")
+            val initCode = lib.mpv_initialize(handle)
+            if (initCode < 0) {
+                val detail = drainMpvFailureDetail(lib, handle, "linux-gl")
+                mpvHandle = null
+                runCatching { lib.mpv_terminate_destroy(handle) }
+                runCatching { DesktopPlayerNativeHost.current.onMpvDestroyed() }
+                LinuxInitOutcome(null, initCode, detail)
+            } else {
+                runCatching { DesktopPlayerNativeHost.current.onAfterMpvInit() }
+                LinuxInitOutcome(handle, initCode)
+            }
+        } catch (e: Throwable) {
+            AppLogger.e("DesktopMpvEngine", "Exception during Linux GL MPV init: ${e.message}", e)
+            mpvHandle = null
+            runCatching { lib.mpv_terminate_destroy(handle) }
+            runCatching { DesktopPlayerNativeHost.current.onMpvDestroyed() }
+            LinuxInitOutcome(null, -1, e.message?.take(120) ?: e.javaClass.simpleName)
+        }
     }
 
     private fun tryCreateAndInitLinuxHandle(
@@ -274,6 +345,7 @@ class DesktopMpvEngine(
                 runCatching { DesktopPlayerNativeHost.current.onMpvDestroyed() }
                 LinuxInitOutcome(null, -1, "software-gl")
             } else {
+                lib.mpv_request_log_messages(handle, "info")
                 runCatching { DesktopPlayerNativeHost.current.onAfterMpvInit() }
                 LinuxInitOutcome(handle, initCode)
             }
@@ -344,6 +416,7 @@ class DesktopMpvEngine(
         val handle = mpvHandle ?: return -1
         if (isDestroyed.get()) return -1
         return try {
+            if (command.trimStart().substringBefore(' ') == "seek") eventLoop.notifySeek()
             MpvLibrary.INSTANCE.mpv_command_string(handle, command)
         } catch (e: Throwable) {
             AppLogger.e("DesktopMpvEngine", "executeCommand error for '$command': ${e.message}")
@@ -355,6 +428,7 @@ class DesktopMpvEngine(
         val handle = mpvHandle ?: return -1
         if (isDestroyed.get()) return -1
         return try {
+            if (args.firstOrNull() == "seek") eventLoop.notifySeek()
             MpvLibrary.INSTANCE.mpv_command(handle, args)
         } catch (e: Throwable) {
             AppLogger.e("DesktopMpvEngine", "executeCommandArray error: ${e.message}")
@@ -487,6 +561,7 @@ class DesktopMpvEngine(
         scope.launch(Dispatchers.IO) {
             val target = if (isEffectiveLive()) liveTarget(positionMs / 1000.0) else positionMs / 1000.0
             val sec = String.format(Locale.ROOT, "%.3f", target)
+            eventLoop.notifySeek()
             MpvLibrary.INSTANCE.mpv_command_string(handle, "seek $sec absolute")
         }
     }
@@ -495,6 +570,7 @@ class DesktopMpvEngine(
         val handle = mpvHandle ?: return
         if (isDestroyed.get()) return
         scope.launch(Dispatchers.IO) {
+            eventLoop.notifySeek()
             if (isEffectiveLive()) {
                 val target = liveTarget(eventLoop.lastPos + offsetMs / 1000.0)
                 val sec = String.format(Locale.ROOT, "%.3f", target)

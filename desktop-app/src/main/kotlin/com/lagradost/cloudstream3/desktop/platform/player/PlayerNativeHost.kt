@@ -22,17 +22,39 @@ interface TrickplayRenderSurface : Closeable {
     fun configureMpv(setOption: (key: String, value: String) -> Unit)
 }
 
+interface MpvGlRenderBridge {
+    fun ensureLoaded(): Boolean
+    fun setFrameCallback(cb: (() -> Unit)?)
+    fun withGlContext(displayPtr: Long, drawable: Long, glxCtxPtrPtr: Long, block: () -> Unit): Boolean {
+        block()
+        return true
+    }
+    fun initRenderContext(mpvHandlePtr: Long, mpvLibPath: String?): Int
+    fun createAndAttachTexture(slot: Int, width: Int, height: Int): Int
+    fun detachFbos()
+    fun renderFrame(width: Int, height: Int, flipY: Boolean, forceRender: Boolean): Int
+    fun getGlInfo(): String
+    fun destroyRenderContext()
+}
+
 interface PlayerNativeHost {
     val isOverlayBridgeAvailable: Boolean
         get() = true
     val overlayBridgeError: String?
         get() = null
+    val glRenderBridge: MpvGlRenderBridge?
+        get() = null
 
     fun loadNativeLibraries()
     fun initPlatformEarly() = Unit
+    fun warmupOverlay() = Unit
+    fun shutdownOverlayWarmup() = Unit
+    fun onMpvCommandReply(replyUserdata: Long) = Unit
     fun onBeforeMpvInit() = Unit
     fun onAfterMpvInit() = Unit
     fun onMpvDestroyed() = Unit
+    fun tryRecoverMpvDependencies(candidateDirs: List<java.io.File>): Boolean = false
+    fun diagnoseMpvLoadError(rawError: String?): String? = null
     fun hidePlaybackWindow(windowHandle: Long)
     fun createTrickplaySurface(): TrickplayRenderSurface
     fun inspectRuntimeDiagnostics(): PlayerRuntimeDiagnostics =

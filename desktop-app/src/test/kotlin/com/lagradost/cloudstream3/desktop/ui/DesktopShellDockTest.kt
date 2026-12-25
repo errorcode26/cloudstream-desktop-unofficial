@@ -19,7 +19,7 @@ class DesktopShellDockTest {
         )
 
         assertEquals(16.dp, padding.calculateStartPadding(LayoutDirection.Ltr))
-        assertEquals(80.dp, padding.calculateTopPadding()) // 64 + 16
+        assertEquals(94.dp, padding.calculateTopPadding()) // 78 + 16
         assertEquals(16.dp, padding.calculateEndPadding(LayoutDirection.Ltr))
         assertEquals(98.dp, padding.calculateBottomPadding()) // 82 + 16
     }
@@ -34,7 +34,7 @@ class DesktopShellDockTest {
         )
 
         assertEquals(98.dp, padding.calculateStartPadding(LayoutDirection.Ltr)) // 82 + 16
-        assertEquals(80.dp, padding.calculateTopPadding()) // 64 + 16
+        assertEquals(94.dp, padding.calculateTopPadding()) // 78 + 16
         assertEquals(16.dp, padding.calculateEndPadding(LayoutDirection.Ltr))
         assertEquals(16.dp, padding.calculateBottomPadding())
     }
@@ -49,7 +49,7 @@ class DesktopShellDockTest {
         )
 
         assertEquals(16.dp, padding.calculateStartPadding(LayoutDirection.Ltr))
-        assertEquals(80.dp, padding.calculateTopPadding())
+        assertEquals(94.dp, padding.calculateTopPadding()) // 78 + 16
         assertEquals(98.dp, padding.calculateEndPadding(LayoutDirection.Ltr)) // 82 + 16
         assertEquals(16.dp, padding.calculateBottomPadding())
     }
@@ -64,7 +64,7 @@ class DesktopShellDockTest {
         )
 
         assertEquals(16.dp, padding.calculateStartPadding(LayoutDirection.Ltr))
-        assertEquals(84.dp, padding.calculateTopPadding()) // 68 + 16
+        assertEquals(96.dp, padding.calculateTopPadding()) // 80 + 16
         assertEquals(16.dp, padding.calculateEndPadding(LayoutDirection.Ltr))
         assertEquals(16.dp, padding.calculateBottomPadding())
     }
@@ -79,7 +79,7 @@ class DesktopShellDockTest {
         )
 
         assertEquals(8.dp, padding.calculateStartPadding(LayoutDirection.Ltr))
-        assertEquals(62.dp, padding.calculateTopPadding()) // 54 + 8
+        assertEquals(72.dp, padding.calculateTopPadding()) // 64 + 8
         assertEquals(8.dp, padding.calculateEndPadding(LayoutDirection.Ltr))
         assertEquals(72.dp, padding.calculateBottomPadding()) // 64 + 8
     }

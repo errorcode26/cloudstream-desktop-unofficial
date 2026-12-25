@@ -29,8 +29,12 @@ object DesktopDimens {
     val ScreenMaxContentWidth: Dp = 1280.dp
     val TabInnerHorizontalPadding: Dp = 8.dp
     val TabInnerVerticalPadding: Dp = 8.dp
+    val TopChromeHorizontalPadding: Dp = 28.dp
+    val TopChromeTopPadding: Dp = 20.dp
+    val TopChromeCompactHorizontalPadding: Dp = 16.dp
+    val TopChromeCompactTopPadding: Dp = 12.dp
     val DrilldownHorizontalPadding: Dp = 28.dp
-    val DrilldownTopPadding: Dp = 68.dp
+    val DrilldownTopPadding: Dp = 78.dp
     val DrilldownBottomPadding: Dp = 24.dp
     val WatermarkBottomInset: Dp = 38.dp
 }

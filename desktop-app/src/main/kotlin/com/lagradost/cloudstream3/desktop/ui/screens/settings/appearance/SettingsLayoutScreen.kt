@@ -1,5 +1,6 @@
 package com.lagradost.cloudstream3.desktop.ui.screens.settings.appearance
 
+import androidx.compose.foundation.gestures.Orientation
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -9,6 +10,7 @@ import androidx.compose.material.icons.filled.Tune
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
+import com.lagradost.cloudstream3.desktop.ui.components.desktopDragScroll
 import com.lagradost.cloudstream3.desktop.ui.screens.settings.SettingsHubCard
 import com.lagradost.cloudstream3.desktop.ui.screens.settings.SettingsSubScreen
 
@@ -19,6 +21,7 @@ fun SettingsLayoutScreen(onNavigateToSubScreen: (SettingsSubScreen) -> Unit = {}
     Column(
         modifier = Modifier
             .fillMaxWidth()
+            .desktopDragScroll(scrollState, Orientation.Vertical)
             .verticalScroll(scrollState)
             .padding(top = 16.dp, bottom = 32.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp),

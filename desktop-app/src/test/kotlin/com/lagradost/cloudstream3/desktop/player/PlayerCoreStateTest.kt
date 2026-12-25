@@ -268,4 +268,51 @@ class PlayerCoreStateTest {
         }
         assertEquals("gpu-next", PlayerConfig.resolveEffectiveVoDriver())
     }
+
+    @Test
+    fun `MpvEventLoop detects failed video decoder initialization`() {
+        val h264Reason = MpvEventLoop.detectVideoDecoderFailure(
+            prefix = "vd",
+            text = "Failed to initialize a decoder for codec 'h264'.",
+            seenOpenH264Failure = true,
+        )
+        assertTrue(h264Reason != null && h264Reason.contains("h264") && h264Reason.contains("OpenH264"))
+
+        val hevcReason = MpvEventLoop.detectVideoDecoderFailure(
+            prefix = "vd",
+            text = "Failed to initialize a decoder for codec 'hevc'.",
+            seenOpenH264Failure = false,
+        )
+        assertTrue(hevcReason != null && hevcReason.contains("hevc"))
+
+        assertEquals(
+            null,
+            MpvEventLoop.detectVideoDecoderFailure(
+                prefix = "ad",
+                text = "Failed to initialize a decoder for codec 'aac'.",
+                seenOpenH264Failure = false,
+            ),
+        )
+    }
+
+    @Test
+    fun `LinuxPlayerNativeHost classifies H264 codec probe outcomes`() {
+        val ready = com.lagradost.cloudstream3.desktop.os.linux.player.LinuxPlayerNativeHost
+            .parseH264CodecProbeResult("ready:libopenh264", "ID=fedora")
+        assertTrue(ready != null && ready.isAvailable)
+
+        val stub = com.lagradost.cloudstream3.desktop.os.linux.player.LinuxPlayerNativeHost
+            .parseH264CodecProbeResult("stub:libopenh264", "ID=fedora")
+        assertTrue(stub != null && !stub.isAvailable && stub.installHint?.contains("openh264") == true)
+
+        val missing = com.lagradost.cloudstream3.desktop.os.linux.player.LinuxPlayerNativeHost
+            .parseH264CodecProbeResult("missing", "ID=ubuntu")
+        assertTrue(missing != null && !missing.isAvailable && missing.installHint?.contains("ffmpeg") == true)
+
+        assertEquals(
+            null,
+            com.lagradost.cloudstream3.desktop.os.linux.player.LinuxPlayerNativeHost
+                .parseH264CodecProbeResult("unavailable", "ID=fedora"),
+        )
+    }
 }

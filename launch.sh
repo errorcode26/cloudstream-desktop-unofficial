@@ -18,8 +18,8 @@ Linux Build & Runtime Requirements:
       pkg-config gcc g++ dpkg-dev fakeroot binutils
 
   Fedora / RHEL:
-    sudo dnf install java-21-openjdk-devel gcc gcc-c++ pkgconf-pkg-config \
-      mpv-libs mpv-libs-devel gtk3-devel webkit2gtk4.1-devel \
+    sudo dnf install --allowerasing java-25-openjdk-devel gcc gcc-c++ pkgconf-pkg-config \
+      mpv-libs mpv-devel openh264 gtk3-devel webkit2gtk4.1-devel \
       libX11-devel libXext-devel libXcomposite-devel xorg-x11-server-Xvfb \
       rpm-build binutils fakeroot
 
@@ -221,20 +221,102 @@ run_gradle() {
 pause_if_interactive() {
     if [ "$INTERACTIVE" -eq 1 ] && [ -t 0 ]; then
         echo ""
-        read -r -p "Press Enter to continue..." _
+        if ! read -r -p "Press Enter to continue..." _; then
+            echo ""
+            exit 0
+        fi
     fi
+}
+
+launch_isolated_dev() {
+    check_prerequisites || return 1
+    run_gradle :desktop-app:stageDevRuntime || return 1
+
+    local repo_dir stage_dir snapshots_root snapshot_dir
+    repo_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+    stage_dir="$repo_dir/desktop-app/build/dev-runtime"
+    snapshots_root="$repo_dir/desktop-app/build/run-snapshots"
+    mkdir -p "$snapshots_root"
+
+    local stale_dir stale_pid
+    for stale_dir in "$snapshots_root"/*; do
+        [ -d "$stale_dir" ] || continue
+        stale_pid="$(basename "$stale_dir")"
+        if [ -f "$stale_dir/.pid" ]; then
+            stale_pid="$(cat "$stale_dir/.pid" 2>/dev/null || true)"
+        fi
+        if [[ "$stale_pid" =~ ^[0-9]+$ ]] && ! kill -0 "$stale_pid" 2>/dev/null; then
+            rm -rf "$stale_dir"
+        fi
+    done
+
+    snapshot_dir="$snapshots_root/$$"
+    rm -rf "$snapshot_dir"
+    mkdir -p "$snapshot_dir"
+    cp -a "$stage_dir/workspace-cp" "$snapshot_dir/workspace-cp"
+    cp -a "$stage_dir/resources" "$snapshot_dir/resources"
+    printf '%s\n' "$$" > "$snapshot_dir/.pid"
+
+    local JAVA_EXE="" MAIN_CLASS=""
+    while IFS='=' read -r k v; do
+        case "$k" in
+            JAVA_EXE) JAVA_EXE="$v" ;;
+            MAIN_CLASS) MAIN_CLASS="$v" ;;
+        esac
+    done < "$stage_dir/metadata.env"
+
+    if [ -z "$JAVA_EXE" ] || [ ! -x "$JAVA_EXE" ] || [ -z "$MAIN_CLASS" ]; then
+        echo "[ERROR] Staged runtime metadata is invalid at $stage_dir"
+        rm -rf "$snapshot_dir"
+        return 1
+    fi
+
+    local -a cp_entries=() jvm_args=()
+    local line
+    while IFS= read -r line; do
+        [ -n "$line" ] || continue
+        while [[ "$line" == *"@SNAPSHOT_DIR@"* ]]; do
+            line="${line%%@SNAPSHOT_DIR@*}${snapshot_dir}${line#*@SNAPSHOT_DIR@}"
+        done
+        cp_entries+=("$line")
+    done < "$stage_dir/classpath.lines"
+
+    while IFS= read -r line; do
+        [ -n "$line" ] || continue
+        while [[ "$line" == *"@SNAPSHOT_DIR@"* ]]; do
+            line="${line%%@SNAPSHOT_DIR@*}${snapshot_dir}${line#*@SNAPSHOT_DIR@}"
+        done
+        jvm_args+=("$line")
+    done < "$stage_dir/jvm-args.lines"
+
+    local old_ifs="$IFS"
+    local cp_str
+    IFS=':'
+    cp_str="${cp_entries[*]}"
+    IFS="$old_ifs"
+
+    cleanup_snapshot() {
+        rm -rf "$snapshot_dir"
+    }
+    trap cleanup_snapshot EXIT INT TERM
+
+    "$JAVA_EXE" "${jvm_args[@]}" -cp "$cp_str" "$MAIN_CLASS" "$@"
+    local exit_code=$?
+    trap - EXIT INT TERM
+    cleanup_snapshot
+    return "$exit_code"
 }
 
 cmd_start() {
     check_prerequisites || return 1
     echo "[INFO] Starting CloudStream Desktop Client..."
-    run_gradle :desktop-app:run
+    launch_isolated_dev "$@"
 }
 
 cmd_dev() {
     check_prerequisites || return 1
     echo "[INFO] Starting CloudStream Desktop with Dev Studio..."
-    run_gradle :desktop-app:run --args="--dev"
+    launch_isolated_dev --dev "$@"
 }
 
 cmd_build() {
@@ -333,18 +415,33 @@ cmd_setup() {
         fi
         "${elev[@]}" apt-get update && "${elev[@]}" apt-get install -y --no-install-recommends "${pkgs[@]}" || return 1
     elif command -v dnf >/dev/null 2>&1; then
+        local mpv_dev_pkg="mpv-devel"
+        if ! dnf list --available mpv-devel >/dev/null 2>&1 && dnf list --available mpv-libs-devel >/dev/null 2>&1; then
+            mpv_dev_pkg="mpv-libs-devel"
+        fi
         local pkgs=(
-            gcc gcc-c++ pkgconf-pkg-config mpv-libs mpv-libs-devel
+            gcc gcc-c++ pkgconf-pkg-config mpv-libs "$mpv_dev_pkg"
             gtk3-devel webkit2gtk4.1-devel libX11-devel libXext-devel libXcomposite-devel
             xorg-x11-server-Xvfb rpm-build binutils fakeroot
         )
-        [ "$need_jdk" -eq 1 ] && pkgs+=(java-21-openjdk-devel)
+        if dnf list --available openh264 >/dev/null 2>&1; then
+            pkgs+=(openh264)
+        fi
+        if [ "$need_jdk" -eq 1 ]; then
+            if dnf list --available java-21-openjdk-devel >/dev/null 2>&1; then
+                pkgs+=(java-21-openjdk-devel)
+            elif dnf list --available java-25-openjdk-devel >/dev/null 2>&1; then
+                pkgs+=(java-25-openjdk-devel)
+            else
+                pkgs+=(java-latest-openjdk-devel)
+            fi
+        fi
         echo "[INFO] Detected dnf. Packages: ${pkgs[*]}"
         if [ "$auto_yes" -eq 0 ] && [ -t 0 ]; then
             read -r -p "Install Linux build/runtime dependencies via dnf? [Y/n]: " ans
             if [[ "${ans:-Y}" =~ ^[Nn]$ ]]; then return 1; fi
         fi
-        "${elev[@]}" dnf install -y "${pkgs[@]}" || return 1
+        "${elev[@]}" dnf install -y --allowerasing "${pkgs[@]}" || return 1
     elif command -v pacman >/dev/null 2>&1; then
         local pkgs=(
             base-devel pkgconf mpv gtk3 webkit2gtk-4.1
@@ -377,12 +474,16 @@ cmd_natives() {
 cmd_safemode() {
     check_prerequisites || return 1
     echo "[INFO] Starting CloudStream Desktop in Safe Mode (plugins bypassed)..."
-    run_gradle :desktop-app:run --args="--safe-mode"
+    launch_isolated_dev --safe-mode "$@"
 }
 
 show_menu() {
+    if [ ! -t 0 ]; then
+        echo "[ERROR] Interactive menu requires a TTY. Pass an explicit command: $0 [start|dev|build|test|smoke|deps]" >&2
+        exit 1
+    fi
     INTERACTIVE=1
-    while true; do
+    while [ -t 0 ]; do
         echo "==================================================="
         echo "       CloudStream Desktop Linux Launcher"
         echo "==================================================="
@@ -401,7 +502,10 @@ show_menu() {
         echo ""
         echo "  [Q] Exit"
         echo "==================================================="
-        read -r -p "Select option [0-10] (Default is 1): " choice
+        if ! read -r -p "Select option [0-10] (Default is 1): " choice; then
+            echo ""
+            exit 0
+        fi
         case "${choice:-1}" in
             0) cmd_setup; pause_if_interactive ;;
             1) cmd_start; pause_if_interactive ;;

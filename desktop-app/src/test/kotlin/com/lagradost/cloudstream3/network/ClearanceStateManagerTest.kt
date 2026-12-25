@@ -51,7 +51,11 @@ class ClearanceStateManagerTest {
 
         assertTrue(ClearanceStateManager.isStaticAsset("https://example.com/poster.webp".toHttpUrl()))
         assertTrue(ClearanceStateManager.isStaticAsset("https://example.com/video.mp4".toHttpUrl()))
+        assertTrue(ClearanceStateManager.isStaticAsset("https://example.com/movie.mkv".toHttpUrl()))
+        assertTrue(ClearanceStateManager.isStaticAsset("https://example.com/seg_01.m4s".toHttpUrl()))
+        assertTrue(ClearanceStateManager.isStaticAsset("https://example.com/clip.webm".toHttpUrl()))
         assertTrue(ClearanceStateManager.isStaticAsset("https://example.com/playlist.m3u8".toHttpUrl()))
+        assertTrue(ClearanceStateManager.isStaticAsset("https://example.com/subs.vtt".toHttpUrl()))
         assertFalse(ClearanceStateManager.isStaticAsset("https://example.com/api/data.json".toHttpUrl()))
     }
 

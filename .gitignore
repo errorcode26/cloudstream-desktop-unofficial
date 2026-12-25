@@ -33,6 +33,7 @@ temp_ext/
 *.tar.gz
 *.rar
 desktop-app/appResources/windows/mpv/libmpv-2.dll
+desktop-app/appResources/windows/mpv/vulkan-fallback/
 
 # Tracked Binary & SDK Exceptions (must stay after wildcards above)
 !gradle/wrapper/gradle-wrapper.jar

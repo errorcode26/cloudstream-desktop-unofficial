@@ -29,7 +29,9 @@ internal fun ActiveQueueCard(
     onCancel: (String) -> Unit,
     onViewAll: () -> Unit,
 ) {
-    val topTask = tasks.firstOrNull() ?: return
+    val topTask = tasks.firstOrNull { it.status == DownloadStatus.DOWNLOADING || it.status == DownloadStatus.QUEUED }
+        ?: tasks.firstOrNull()
+        ?: return
 
     Surface(
         modifier = Modifier.fillMaxWidth(),
@@ -164,9 +166,21 @@ internal fun ActiveDownloadRow(
                     )
                 } else {
                     Text(
-                        text = task.status.name,
+                        text = if (task.status == DownloadStatus.FAILED) "Failed" else task.status.name,
                         style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.primary,
+                        color = if (task.status == DownloadStatus.FAILED) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
+                    )
+                }
+            }
+
+            if (task.status == DownloadStatus.FAILED) {
+                task.errorMessage?.takeIf { it.isNotBlank() }?.let { message ->
+                    Text(
+                        text = message,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
                     )
                 }
             }
@@ -178,8 +192,12 @@ internal fun ActiveDownloadRow(
                     Icon(Icons.Default.Pause, contentDescription = "Pause")
                 }
             } else if (task.status == DownloadStatus.PAUSED || task.status == DownloadStatus.FAILED) {
+                val retry = task.status == DownloadStatus.FAILED
                 com.lagradost.cloudstream3.desktop.ui.components.DesktopIconButton(onClick = { onResume(task.id) }) {
-                    Icon(Icons.Default.PlayArrow, contentDescription = "Resume")
+                    Icon(
+                        imageVector = if (retry) Icons.Default.Refresh else Icons.Default.PlayArrow,
+                        contentDescription = if (retry) "Retry" else "Resume",
+                    )
                 }
             }
 

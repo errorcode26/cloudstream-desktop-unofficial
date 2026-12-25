@@ -24,20 +24,6 @@ fun DefaultLandingScreen.toConfig(): Config = when (this) {
     DefaultLandingScreen.HISTORY -> Config.History
 }
 
-private fun isTopLevelDestination(config: Config): Boolean = when (config) {
-    is Config.Home,
-    is Config.Explore,
-    is Config.MangaHome,
-    is Config.Search,
-    is Config.Library,
-    is Config.Downloads,
-    is Config.History,
-    is Config.Extensions,
-    is Config.Settings,
-    -> true
-    else -> false
-}
-
 class DefaultRootComponent(
     componentContext: ComponentContext,
     initialConfiguration: Config = Config.Home,
@@ -50,6 +36,14 @@ class DefaultRootComponent(
     }
 
     private val navigation = StackNavigation<Config>()
+    private val forwardStack = ArrayDeque<Config>()
+
+    override val canGoForward: Boolean
+        get() = forwardStack.isNotEmpty()
+
+    private companion object {
+        const val MAX_FORWARD_HISTORY = 32
+    }
 
     // Currently we don't serialize state, so we just use plain class name as serializer (which is allowed if not using StateKeeper serialization)
     // If we wanted to serialize, we would provide a kotlinx.serialization.KSerializer for Config,
@@ -178,27 +172,50 @@ class DefaultRootComponent(
 
     @OptIn(com.arkivanov.decompose.DelicateDecomposeApi::class)
     override fun push(config: Config) {
+        forwardStack.clear()
         navigation.push(config)
     }
 
     override fun pop() {
+        val current = childStack.value
+        if (current.backStack.isEmpty()) return
+        if (forwardStack.size >= MAX_FORWARD_HISTORY) {
+            forwardStack.removeFirst()
+        }
+        forwardStack.addLast(current.active.configuration)
         navigation.pop()
     }
 
+    override fun forward(): Boolean {
+        val target = forwardStack.removeLastOrNull() ?: return false
+        when {
+            target == homeAnchor -> navigation.replaceAll(homeAnchor)
+            isTopLevelDestination(target) -> navigation.navigate { listOf(homeAnchor, target) }
+            else -> navigation.navigate { stack -> stack.filterNot { it == target } + target }
+        }
+        return true
+    }
+
     override fun popTo(index: Int) {
+        forwardStack.clear()
         navigation.popTo(index)
     }
 
     override fun replaceAll(config: Config) {
+        forwardStack.clear()
         navigation.replaceAll(config)
     }
 
     fun setLandingRoot(config: Config) {
+        forwardStack.clear()
         homeAnchor = if (isTopLevelDestination(config)) config else Config.Home
         navigation.replaceAll(homeAnchor)
     }
 
     override fun bringToFront(config: Config) {
+        if (childStack.value.active.configuration != config) {
+            forwardStack.clear()
+        }
         when {
             config == homeAnchor -> {
                 navigation.replaceAll(homeAnchor)

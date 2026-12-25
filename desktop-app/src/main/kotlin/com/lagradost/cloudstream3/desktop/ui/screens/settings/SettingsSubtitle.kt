@@ -37,6 +37,7 @@ import androidx.compose.ui.unit.sp
 import com.lagradost.cloudstream3.desktop.player.PlayerConfig
 import com.lagradost.cloudstream3.desktop.ui.components.DesktopButton
 import com.lagradost.cloudstream3.desktop.ui.components.DesktopOutlinedButton
+import com.lagradost.cloudstream3.desktop.ui.components.DesktopSlider
 import com.lagradost.cloudstream3.desktop.ui.components.desktopInteractiveFocus
 import com.lagradost.cloudstream3.desktop.ui.screens.settings.contract.SettingsUiEvent
 import com.lagradost.cloudstream3.desktop.ui.screens.settings.contract.SettingsUiState
@@ -513,17 +514,12 @@ fun MviSubtitleSliderRow(
     ) {
         Text(label, style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium, modifier = Modifier.weight(1f))
         Text(localValue.toInt().toString(), modifier = Modifier.padding(end = 12.dp), color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium)
-        Slider(
+        DesktopSlider(
             value = localValue,
             onValueChange = { localValue = it },
             onValueChangeFinished = { onEvent(SettingsUiEvent.OnUpdateString(key, localValue.toInt().toString())) },
             valueRange = range,
             modifier = Modifier.width(200.dp),
-            colors = SliderDefaults.colors(
-                thumbColor = MaterialTheme.colorScheme.primary,
-                activeTrackColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.5f),
-                inactiveTrackColor = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.1f),
-            ),
         )
     }
 }

@@ -36,9 +36,9 @@ for tool in g++ pkg-config; do
     fi
 done
 
-for pkg in gtk+-3.0 webkit2gtk-4.1 x11 xcomposite xext; do
+for pkg in gtk+-3.0 webkit2gtk-4.1 x11 xcomposite xext gl; do
     if ! pkg-config --exists "$pkg"; then
-        echo "ERROR: Missing pkg-config package '$pkg'. Install libgtk-3-dev libwebkit2gtk-4.1-dev libx11-dev libxcomposite-dev libxext-dev."
+        echo "ERROR: Missing pkg-config package '$pkg'. Install libgtk-3-dev libwebkit2gtk-4.1-dev libx11-dev libxcomposite-dev libxext-dev libgl-dev."
         exit 1
     fi
 done
@@ -51,8 +51,8 @@ JAVA_INCLUDE="$JAVA_HOME/include"
 JAVA_INCLUDE_LINUX="$JAVA_HOME/include/linux"
 COMMON_INCLUDE="include"
 
-PKG_CFLAGS="$(pkg-config --cflags gtk+-3.0 webkit2gtk-4.1 x11 xcomposite xext)"
-PKG_LIBS="$(pkg-config --libs gtk+-3.0 webkit2gtk-4.1 x11 xcomposite xext)"
+PKG_CFLAGS="$(pkg-config --cflags gtk+-3.0 webkit2gtk-4.1 x11 xcomposite xext gl)"
+PKG_LIBS="$(pkg-config --libs gtk+-3.0 webkit2gtk-4.1 x11 xcomposite xext gl)"
 
 echo "Compiling libplayer_bridge.so for Linux..."
 
@@ -60,6 +60,7 @@ g++ -shared -fPIC -Wl,-z,defs -std=c++17 -O2 -Wall -Wextra -Wno-unused-parameter
     -o "$SO_OUTPUT" \
     common/mpv_core.cpp \
     linux/surface_linux.cpp \
+    linux/mpv_gl_render.cpp \
     -I"$COMMON_INCLUDE" \
     -I"$JAVA_INCLUDE" \
     -I"$JAVA_INCLUDE_LINUX" \

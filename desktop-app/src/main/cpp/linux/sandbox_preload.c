@@ -78,6 +78,7 @@ static pthread_once_t g_net_init_once = PTHREAD_ONCE_INIT;
 static int (*g_real_connect)(int, const struct sockaddr *, socklen_t) = NULL;
 static ssize_t (*g_real_sendto)(int, const void *, size_t, int, const struct sockaddr *, socklen_t) = NULL;
 static ssize_t (*g_real_sendmsg)(int, const struct msghdr *, int) = NULL;
+static int (*g_real_sendmmsg)(int, struct mmsghdr *, unsigned int, int) = NULL;
 
 static struct in_addr g_dns_v4[MAX_DNS_SERVERS];
 static size_t g_dns_v4_count = 0;
@@ -136,6 +137,7 @@ static void init_net_guard_state(void) {
     g_real_connect = (int (*)(int, const struct sockaddr *, socklen_t))dlsym(RTLD_NEXT, "connect");
     g_real_sendto = (ssize_t (*)(int, const void *, size_t, int, const struct sockaddr *, socklen_t))dlsym(RTLD_NEXT, "sendto");
     g_real_sendmsg = (ssize_t (*)(int, const struct msghdr *, int))dlsym(RTLD_NEXT, "sendmsg");
+    g_real_sendmmsg = (int (*)(int, struct mmsghdr *, unsigned int, int))dlsym(RTLD_NEXT, "sendmmsg");
     parse_resolv_conf();
 }
 
@@ -178,8 +180,10 @@ static int is_blocked_unix_socket(const struct sockaddr *addr, socklen_t addrlen
         return 1;
     }
     size_t path_len = strnlen(un->sun_path, max_len);
-    if (strstr(un->sun_path, "..") != NULL) {
-        return 1;
+    for (size_t i = 0; i + 1 < path_len; i++) {
+        if (un->sun_path[i] == '.' && un->sun_path[i + 1] == '.') {
+            return 1;
+        }
     }
     if (path_starts_with_dir(un->sun_path, path_len, g_sandbox_tmp) ||
         path_starts_with_dir(un->sun_path, path_len, g_sandbox_home)) {
@@ -238,14 +242,16 @@ static int is_blocked_destination(const struct sockaddr *addr, socklen_t addrlen
             return is_blocked_ipv4(a + 12);
         }
 
-        int all_zero_15 = 1;
-        for (int i = 0; i < 15; i++) {
+        int all_zero_12 = 1;
+        for (int i = 0; i < 12; i++) {
             if (a[i] != 0) {
-                all_zero_15 = 0;
+                all_zero_12 = 0;
                 break;
             }
         }
-        if (all_zero_15 && (a[15] == 0 || a[15] == 1)) return 1; // :: and ::1
+        if (all_zero_12) return 1;                               // ::, ::1, and IPv4-compatible ::a.b.c.d
+        if (a[0] == 0x00 && a[1] == 0x64 && a[2] == 0xff && a[3] == 0x9b) return 1; // 64:ff9b::/96 NAT64
+        if (a[0] == 0x20 && a[1] == 0x02) return 1;              // 2002::/16 6to4
         if ((a[0] & 0xfe) == 0xfc) return 1;                     // fc00::/7 ULA
         if (a[0] == 0xfe && (a[1] & 0xc0) == 0x80) return 1;     // fe80::/10 Link-local
         if (a[0] == 0xff) return 1;                              // ff00::/8 Multicast
@@ -294,6 +300,25 @@ ssize_t sendmsg(int sockfd, const struct msghdr *msg, int flags) {
         return -1;
     }
     return g_real_sendmsg(sockfd, msg, flags);
+}
+
+int sendmmsg(int sockfd, struct mmsghdr *msgvec, unsigned int vlen, int flags) {
+    ensure_net_guard_init();
+    if (!g_real_sendmmsg) {
+        errno = ENOSYS;
+        return -1;
+    }
+    if (g_net_guard_enabled && msgvec) {
+        for (unsigned int i = 0; i < vlen; i++) {
+            const struct msghdr *msg = &msgvec[i].msg_hdr;
+            if (msg->msg_name && msg->msg_namelen > 0 &&
+                is_blocked_destination((const struct sockaddr *)msg->msg_name, (socklen_t)msg->msg_namelen)) {
+                errno = EACCES;
+                return -1;
+            }
+        }
+    }
+    return g_real_sendmmsg(sockfd, msgvec, vlen, flags);
 }
 
 #define DENY_SYSCALL_ERRNO(nr_val, err_val) \
@@ -437,11 +462,13 @@ static int install_seccomp_filter(void) {
 
     if (prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) != 0) {
         fprintf(stderr, "cs3-sandbox-preload: PR_SET_NO_NEW_PRIVS failed (errno=%d)\n", errno);
+        __sync_lock_release(&g_seccomp_installed);
         return -1;
     }
 
     if (syscall(SYS_seccomp, SECCOMP_SET_MODE_FILTER, SECCOMP_FILTER_FLAG_TSYNC, &prog) != 0) {
         fprintf(stderr, "cs3-sandbox-preload: seccomp TSYNC filter failed (errno=%d)\n", errno);
+        __sync_lock_release(&g_seccomp_installed);
         return -1;
     }
     return 0;

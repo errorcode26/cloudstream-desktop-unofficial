@@ -55,7 +55,21 @@ class MihonSandboxedHost(
         private const val IDLE_SWEEP_INTERVAL_MS = 30_000L
         private const val CRITICAL_RECYCLE_METASPACE_RATIO = 0.90
 
-        val instance: MihonSandboxedHost by lazy { MihonSandboxedHost() }
+        @Volatile
+        private var initializedInstance: MihonSandboxedHost? = null
+
+        val instance: MihonSandboxedHost
+            get() = initializedInstance ?: synchronized(this) {
+                initializedInstance ?: MihonSandboxedHost().also { initializedInstance = it }
+            }
+
+        fun closeIfInitialized() {
+            val existing = initializedInstance ?: return
+            synchronized(this) {
+                initializedInstance = null
+            }
+            existing.close()
+        }
     }
 
     data class ExtensionMount(

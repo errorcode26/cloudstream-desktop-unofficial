@@ -5,9 +5,12 @@ import com.arkivanov.decompose.value.Value
 
 interface RootComponent {
     val childStack: Value<ChildStack<Config, Child>>
+    val canGoForward: Boolean
+        get() = false
 
     fun push(config: Config)
     fun pop()
+    fun forward(): Boolean = false
     fun popTo(index: Int)
     fun replaceAll(config: Config)
     fun bringToFront(config: Config)

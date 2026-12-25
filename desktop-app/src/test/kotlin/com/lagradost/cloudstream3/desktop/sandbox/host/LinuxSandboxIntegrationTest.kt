@@ -110,6 +110,19 @@ class LinuxSandboxIntegrationTest {
             } finally {
                 host.close()
             }
+
+            val mihonHost = com.lagradost.cloudstream3.desktop.sandbox.mihon.MihonSandboxedHost(
+                containerName = "Mihon.LinuxSandbox.Test.v1",
+            )
+            try {
+                mihonHost.start()
+                assertTrue(mihonHost.isAlive(), "Mihon Linux sandbox worker should stay alive after start")
+                assertTrue(mihonHost.ping(), "Mihon Linux sandbox worker should respond to ping (verifies java.security init)")
+                val mihonMem = mihonHost.memorySnapshot()
+                assertTrue(mihonMem.heapMaxBytes > 0L, "Expected positive heap max from Mihon Linux worker")
+            } finally {
+                mihonHost.close()
+            }
         } finally {
             DesktopDataStore.resetForTesting()
             if (prevDataDir != null) {

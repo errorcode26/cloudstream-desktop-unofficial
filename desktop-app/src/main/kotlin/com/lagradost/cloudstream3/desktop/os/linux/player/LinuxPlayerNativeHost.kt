@@ -1,5 +1,6 @@
 package com.lagradost.cloudstream3.desktop.os.linux.player
 
+import com.lagradost.cloudstream3.desktop.platform.player.MpvGlRenderBridge
 import com.lagradost.cloudstream3.desktop.platform.player.PlayerNativeHost
 import com.lagradost.cloudstream3.desktop.platform.player.PlayerRuntimeDependency
 import com.lagradost.cloudstream3.desktop.platform.player.PlayerRuntimeDiagnostics
@@ -9,6 +10,7 @@ import com.lagradost.common.logging.AppLogger
 import java.io.File
 
 internal object LinuxPlayerNativeHost : PlayerNativeHost {
+    override val glRenderBridge: MpvGlRenderBridge = LinuxMpvGlBridge
     private class LinuxX11TrickplaySurface : TrickplayRenderSurface {
         @Volatile
         private var trickplayWindowId: Long = 0L
@@ -69,6 +71,15 @@ internal object LinuxPlayerNativeHost : PlayerNativeHost {
     private external fun nativeInitGtkEarly()
 
     @JvmStatic
+    private external fun nativeWarmupOverlay()
+
+    @JvmStatic
+    private external fun nativeShutdownOverlayWarmup()
+
+    @JvmStatic
+    private external fun nativeOnMpvCommandReply(replyUserdata: Long)
+
+    @JvmStatic
     private external fun nativeIsGtkReady(): Boolean
 
     @JvmStatic
@@ -94,6 +105,71 @@ internal object LinuxPlayerNativeHost : PlayerNativeHost {
 
     @JvmStatic
     private external fun nativeHidePlaybackWindow()
+
+    @JvmStatic
+    private external fun nativeBeginWindowMoveResize(ownerXid: Long, direction: Int)
+
+    @JvmStatic
+    private external fun nativeApplyDarkBackground(ownerXid: Long)
+
+    @JvmStatic
+    private external fun nativeCreateOverlayShield(
+        ownerXid: Long,
+        relX: Int,
+        relY: Int,
+        width: Int,
+        height: Int,
+        argbPixels: IntArray,
+    ): Long
+
+    @JvmStatic
+    private external fun nativeDestroyOverlayShield(shieldHandle: Long)
+
+    @JvmStatic
+    private external fun nativeProbeH264Decoder(): String
+
+    internal fun buildH264CodecInstallHint(osReleaseText: String?): String {
+        val lower = osReleaseText?.lowercase().orEmpty()
+        return when {
+            lower.contains("fedora") || lower.contains("rhel") || lower.contains("centos") ->
+                "Fedora: sudo dnf install --allowerasing openh264 (or RPM Fusion libavcodec-freeworld / ffmpeg-libs)"
+            lower.contains("ubuntu") || lower.contains("debian") ->
+                "Ubuntu/Debian: sudo apt install -y ffmpeg libmpv2"
+            lower.contains("arch") ->
+                "Arch: sudo pacman -S ffmpeg mpv"
+            else ->
+                "Fedora: sudo dnf install --allowerasing openh264 | Ubuntu/Debian: sudo apt install -y ffmpeg | Arch: sudo pacman -S ffmpeg"
+        }
+    }
+
+    internal fun parseH264CodecProbeResult(
+        probeResult: String,
+        osReleaseText: String? = null,
+    ): PlayerRuntimeDependency? {
+        val status = probeResult.trim()
+        if (status.isEmpty() || status == "unavailable") return null
+        val installHint = buildH264CodecInstallHint(osReleaseText)
+        return when {
+            status.startsWith("ready:") -> PlayerRuntimeDependency(
+                name = "Video Codec Support (H.264)",
+                isAvailable = true,
+                detail = "Active decoder (${status.removePrefix("ready:").ifBlank { "h264" }})",
+            )
+            status.startsWith("stub:") -> PlayerRuntimeDependency(
+                name = "Video Codec Support (H.264)",
+                isAvailable = false,
+                detail = "Stubbed OpenH264 library (${status.removePrefix("stub:")}) cannot decode H.264 video (audio-only black screen).",
+                installHint = installHint,
+            )
+            status.startsWith("failed:") || status == "missing" -> PlayerRuntimeDependency(
+                name = "Video Codec Support (H.264)",
+                isAvailable = false,
+                detail = "No working H.264 decoder found in system FFmpeg/libavcodec ($status).",
+                installHint = installHint,
+            )
+            else -> null
+        }
+    }
 
     override fun initPlatformEarly() {
         loadNativeLibraries(logStatus = false)
@@ -192,7 +268,16 @@ internal object LinuxPlayerNativeHost : PlayerNativeHost {
             },
         )
 
-        val deps = listOf(mpvDep, bridgeDep, displayDep)
+        val deps = buildList {
+            add(mpvDep)
+            add(bridgeDep)
+            add(displayDep)
+            if (mpvAvailable && nativeBridgeLoaded) {
+                val probeRaw = runCatching { nativeProbeH264Decoder() }.getOrDefault("unavailable")
+                val osRelease = runCatching { File("/etc/os-release").takeIf { it.isFile }?.readText() }.getOrNull()
+                parseH264CodecProbeResult(probeRaw, osRelease)?.let { add(it) }
+            }
+        }
         val missingNames = deps.filterNot { it.isAvailable }.joinToString(", ") { it.name }
         val summary = if (missingNames.isEmpty()) {
             "Linux player runtime OK ($envDesc, libmpv=${MpvLibrary.loadedLibraryName ?: "ok"})"
@@ -228,9 +313,72 @@ internal object LinuxPlayerNativeHost : PlayerNativeHost {
         }
     }
 
+    override fun warmupOverlay() {
+        if (java.awt.GraphicsEnvironment.isHeadless()) return
+        if (com.lagradost.cloudstream3.desktop.ui.screens.player.isLinuxComposeGlPlayerEnabled()) return
+        if (!nativeBridgeLoaded) {
+            loadNativeLibraries(logStatus = false)
+        }
+        if (nativeBridgeLoaded) {
+            runCatching { nativeWarmupOverlay() }
+        }
+    }
+
+    override fun shutdownOverlayWarmup() {
+        if (nativeBridgeLoaded) {
+            runCatching { nativeShutdownOverlayWarmup() }
+        }
+    }
+
+    override fun onMpvCommandReply(replyUserdata: Long) {
+        if (nativeBridgeLoaded) {
+            runCatching { nativeOnMpvCommandReply(replyUserdata) }
+        }
+    }
+
     override fun hidePlaybackWindow(windowHandle: Long) {
         if (nativeBridgeLoaded) {
             runCatching { nativeHidePlaybackWindow() }
+        }
+    }
+
+    fun beginWindowMoveResize(ownerXid: Long, direction: Int) {
+        if (nativeBridgeLoaded && ownerXid != 0L) {
+            runCatching { nativeBeginWindowMoveResize(ownerXid, direction) }
+                .onFailure { AppLogger.w("LinuxPlayerNativeHost", "Window move/resize failed: ${it.message}") }
+        }
+    }
+
+    fun applyDarkWindowBackground(ownerXid: Long) {
+        if (ownerXid == 0L) return
+        if (!nativeBridgeLoaded) {
+            loadNativeLibraries(logStatus = false)
+        }
+        if (nativeBridgeLoaded) {
+            runCatching { nativeApplyDarkBackground(ownerXid) }
+        }
+    }
+
+    fun createOverlayShield(
+        ownerXid: Long,
+        relX: Int,
+        relY: Int,
+        width: Int,
+        height: Int,
+        argbPixels: IntArray,
+    ): Long {
+        if (!nativeBridgeLoaded) {
+            loadNativeLibraries(logStatus = false)
+        }
+        if (!nativeBridgeLoaded || ownerXid == 0L || width <= 0 || height <= 0) return 0L
+        return runCatching {
+            nativeCreateOverlayShield(ownerXid, relX, relY, width, height, argbPixels)
+        }.getOrDefault(0L)
+    }
+
+    fun destroyOverlayShield(shieldHandle: Long) {
+        if (nativeBridgeLoaded && shieldHandle != 0L) {
+            runCatching { nativeDestroyOverlayShield(shieldHandle) }
         }
     }
 

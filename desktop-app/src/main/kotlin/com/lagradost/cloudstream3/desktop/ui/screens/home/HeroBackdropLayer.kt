@@ -9,6 +9,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.blur
+import androidx.compose.ui.draw.BlurredEdgeTreatment
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
@@ -34,12 +35,17 @@ internal fun HeroBackdropLayer(
     heroBannerStyle: HeroBannerStyle = HeroBannerStyle.CINEMA_PEEKING,
     backdropHeight: Dp,
     dynamicHeight: Dp,
+    scrollAlpha: () -> Float = { 1f },
 ) {
     val performanceModeEnabled by AppearanceConfig.performanceModeEnabled.collectAsState()
     val isPeeking = heroBannerStyle == HeroBannerStyle.CINEMA_PEEKING
     val fadeStartRatio = if (backdropHeight.value > 0f) (dynamicHeight.value / backdropHeight.value).coerceIn(0f, 0.9f) else 0.65f
 
-    Box(modifier = Modifier.fillMaxSize()) {
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .graphicsLayer { alpha = scrollAlpha() },
+    ) {
         val enhancedAmbientBg = remember(ambientBg) { ImageUtils.enhanceBackdropUrl(ambientBg) }
         if (enhancedAmbientBg != null) {
             // Layer 1: Ambient Progressive Blur Bed (extends behind Continue Watching)
@@ -48,7 +54,6 @@ internal fun HeroBackdropLayer(
                     model = ImageRequest.Builder(LocalPlatformContext.current)
                         .data(enhancedAmbientBg)
                         .size(320, 180)
-                        .crossfade(true)
                         .build(),
                     contentDescription = null,
                     contentScale = ContentScale.Crop,
@@ -56,7 +61,7 @@ internal fun HeroBackdropLayer(
                     alignment = Alignment.TopCenter,
                     modifier = Modifier
                         .fillMaxSize()
-                        .blur(32.dp)
+                        .blur(32.dp, edgeTreatment = BlurredEdgeTreatment.Rectangle)
                         .graphicsLayer { alpha = 0.99f }
                         .drawWithCache {
                             val ambientFade = if (isPeeking) {
@@ -88,16 +93,15 @@ internal fun HeroBackdropLayer(
             AsyncImage(
                 model = ImageRequest.Builder(LocalPlatformContext.current)
                     .data(enhancedAmbientBg)
-                    .size(1920, 1080)
-                    .crossfade(true)
+                    .size(if (isBackdropNull) 640 else 1920, if (isBackdropNull) 360 else 1080)
                     .build(),
                 contentDescription = null,
                 contentScale = ContentScale.Crop,
-                filterQuality = FilterQuality.High,
+                filterQuality = if (isBackdropNull) FilterQuality.Low else FilterQuality.High,
                 alignment = Alignment.TopCenter,
                 modifier = Modifier
                     .fillMaxSize()
-                    .run { if (isBackdropNull && !performanceModeEnabled) this.blur(24.dp) else this }
+                    .run { if (isBackdropNull && !performanceModeEnabled) this.blur(24.dp, edgeTreatment = BlurredEdgeTreatment.Rectangle) else this }
                     .graphicsLayer { alpha = 0.99f }
                     .drawWithCache {
                         val verticalFade = if (isPeeking) {

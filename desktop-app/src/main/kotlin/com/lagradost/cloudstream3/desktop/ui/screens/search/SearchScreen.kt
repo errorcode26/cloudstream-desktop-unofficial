@@ -49,6 +49,8 @@ import coil3.compose.AsyncImage
 import com.lagradost.cloudstream3.TvType
 import com.lagradost.cloudstream3.desktop.explore.ui.ExploreProviderDialog
 import com.lagradost.cloudstream3.desktop.explore.ui.ExploreSearchResultsView
+import com.lagradost.cloudstream3.desktop.ui.components.DesktopNavigationTransitions
+import com.lagradost.cloudstream3.desktop.ui.components.FocusLayerBoundary
 import com.lagradost.cloudstream3.desktop.ui.components.desktopInteractiveFocus
 import com.lagradost.cloudstream3.desktop.ui.components.handleEscapeKey
 import com.lagradost.cloudstream3.desktop.ui.components.nonFocusableTap
@@ -474,128 +476,154 @@ fun ComposeSearchScreen(
                     }
                 },
         ) {
-            if (uiState.isAddonMode && (uiState.searchQuery.isNotBlank() || uiState.drilledSearchCategory != null)) {
-                ExploreSearchResultsView(
-                    searchQuery = uiState.searchQuery,
-                    searchResults = uiState.addonSearchResults,
-                    isSearching = uiState.isLoadingSearch,
-                    isShelvesMode = true,
-                    drilledCategory = uiState.drilledSearchCategory,
-                    recommendations = emptyList(),
-                    watchHistoryMap = emptyMap(),
-                    autoCleanTitles = true,
-                    onDrillCategory = { cat -> viewModel.onEvent(SearchUiEvent.OnDrillSearchCategory(cat)) },
-                    onReturnFromDrill = { viewModel.onEvent(SearchUiEvent.OnDrillSearchCategory(null)) },
-                    onClearSearch = { viewModel.onEvent(SearchUiEvent.OnClearSearch) },
-                    onItemClick = { item -> viewModel.onEvent(SearchUiEvent.OnOpenProviderPicker(item)) },
-                    contentTopPadding = 12.dp,
-                )
-            } else {
-                val hasResults = !searchResultsGrouped.isNullOrEmpty()
-                val showEmptyState = !hasResults && !isLoadingSearch
-                val showHistory = showEmptyState && uiState.searchQuery.isEmpty() && searchHistory.isNotEmpty()
+            val reducedMotion = DesktopNavigationTransitions.rememberReducedMotion()
+            val hasResults = !searchResultsGrouped.isNullOrEmpty()
+            val showEmptyState = !hasResults && !isLoadingSearch
+            val showHistory = showEmptyState && uiState.searchQuery.isEmpty() && searchHistory.isNotEmpty()
+            val searchStage = when {
+                uiState.isAddonMode && (uiState.searchQuery.isNotBlank() || uiState.drilledSearchCategory != null) -> SearchViewStage.ADDON
+                showHistory -> SearchViewStage.HISTORY
+                showEmptyState -> SearchViewStage.EMPTY
+                else -> SearchViewStage.RESULTS
+            }
 
-                if (showHistory) {
-                    Box(
-                        modifier = Modifier.fillMaxSize(),
-                        contentAlignment = Alignment.TopCenter,
-                    ) {
-                        Box(modifier = Modifier.fillMaxWidth().padding(start = dockPaddingStart, end = dockPaddingEnd)) {
-                            SearchHistoryView(
-                                searchHistory = searchHistory,
-                                onSelectHistoryItem = { item ->
-                                    viewModel.onEvent(SearchUiEvent.OnSearchQueryChange(item))
-                                    viewModel.onEvent(SearchUiEvent.OnSearch)
-                                },
-                                onRemoveHistoryItem = { item ->
-                                    viewModel.onEvent(SearchUiEvent.OnRemoveSearchHistoryItem(item))
-                                },
-                                onClearAll = {
-                                    viewModel.onEvent(SearchUiEvent.OnClearSearchHistory)
-                                },
+            AnimatedContent(
+                targetState = searchStage,
+                modifier = Modifier.fillMaxSize(),
+                transitionSpec = {
+                    DesktopNavigationTransitions.peerContentTransform(reducedMotion = reducedMotion)
+                },
+                label = "SearchStageTransition",
+            ) { stage ->
+                FocusLayerBoundary(
+                    active = (stage == searchStage),
+                    restoreFocus = false,
+                    modifier = Modifier.fillMaxSize(),
+                ) {
+                    when (stage) {
+                        SearchViewStage.ADDON -> {
+                            ExploreSearchResultsView(
+                                searchQuery = uiState.searchQuery,
+                                searchResults = uiState.addonSearchResults,
+                                isSearching = uiState.isLoadingSearch,
+                                isShelvesMode = true,
+                                drilledCategory = uiState.drilledSearchCategory,
+                                recommendations = emptyList(),
+                                watchHistoryMap = emptyMap(),
+                                autoCleanTitles = true,
+                                onDrillCategory = { cat -> viewModel.onEvent(SearchUiEvent.OnDrillSearchCategory(cat)) },
+                                onReturnFromDrill = { viewModel.onEvent(SearchUiEvent.OnDrillSearchCategory(null)) },
+                                onClearSearch = { viewModel.onEvent(SearchUiEvent.OnClearSearch) },
+                                onItemClick = { item -> viewModel.onEvent(SearchUiEvent.OnOpenProviderPicker(item)) },
+                                contentTopPadding = 12.dp,
                             )
                         }
-                    }
-                } else if (showEmptyState) {
-                    Column(
-                        modifier = Modifier.fillMaxSize().padding(top = 72.dp),
-                        verticalArrangement = Arrangement.Top,
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                    ) {
-                        Icon(
-                            Icons.Default.Search,
-                            contentDescription = null,
-                            modifier = Modifier.size(56.dp),
-                            tint = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.16f),
-                        )
-                        Spacer(modifier = Modifier.height(16.dp))
-                        Text(
-                            if (uiState.searchQuery.isEmpty()) {
-                                if (uiState.isAddonMode) "Search catalog addons" else "Search movies, series, or anime"
-                            } else {
-                                "No results found for \"${uiState.searchQuery}\""
-                            },
-                            style = MaterialTheme.typography.titleMedium,
-                            color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.60f),
-                            fontWeight = FontWeight.Medium,
-                        )
-                        Spacer(modifier = Modifier.height(8.dp))
-                        Text(
-                            if (uiState.searchQuery.isEmpty()) {
-                                if (uiState.isAddonMode) {
-                                    "Search across catalogs with multi-extension stream matching."
-                                } else if (uiState.selectedProviderNames.isEmpty()) {
-                                    "Searching across all installed plugins."
-                                } else {
-                                    "Searching across ${uiState.selectedProviderNames.size} selected sources."
-                                }
-                            } else {
-                                if (uiState.isAddonMode) {
-                                    "Try checking your spelling or search a different title."
-                                } else if (uiState.selectedProviderNames.isEmpty()) {
-                                    "Try checking your spelling or search a different title."
-                                } else {
-                                    "Try selecting more sources or check your spelling."
-                                }
-                            },
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.55f),
-                        )
-                        if (!uiState.isAddonMode && uiState.providers.isEmpty()) {
-                            Spacer(modifier = Modifier.height(16.dp))
-                            com.lagradost.cloudstream3.desktop.ui.components.DesktopButton(
-                                onClick = { onNavigate(Config.Extensions(initialTab = 0)) },
-                                shape = com.lagradost.cloudstream3.desktop.ui.theme.LocalDesktopButtonShapes.current.compact,
+
+                        SearchViewStage.HISTORY -> {
+                            Box(
+                                modifier = Modifier.fillMaxSize(),
+                                contentAlignment = Alignment.TopCenter,
                             ) {
-                                Icon(Icons.Default.Extension, contentDescription = null, modifier = Modifier.size(16.dp))
-                                Spacer(modifier = Modifier.width(6.dp))
-                                Text("Install Plugins", fontSize = 12.5.sp)
+                                Box(modifier = Modifier.fillMaxWidth().padding(start = dockPaddingStart, end = dockPaddingEnd)) {
+                                    SearchHistoryView(
+                                        searchHistory = searchHistory,
+                                        onSelectHistoryItem = { item ->
+                                            viewModel.onEvent(SearchUiEvent.OnSearchQueryChange(item))
+                                            viewModel.onEvent(SearchUiEvent.OnSearch)
+                                        },
+                                        onRemoveHistoryItem = { item ->
+                                            viewModel.onEvent(SearchUiEvent.OnRemoveSearchHistoryItem(item))
+                                        },
+                                        onClearAll = {
+                                            viewModel.onEvent(SearchUiEvent.OnClearSearchHistory)
+                                        },
+                                    )
+                                }
                             }
                         }
-                        Text(text = "", modifier = Modifier.size(0.dp)
-                        )
-                    }
-                } else {
-                    val resultsList = searchResultsGrouped?.values?.toList()
 
-                    SearchResults(
-                        searchResultsGrouped = resultsList,
-                        selectedCategories = selectedCategories,
-                        isLoadingSearch = isLoadingSearch,
-                        isLoadingMore = uiState.isLoadingMore,
-                        canPaginate = uiState.canPaginate,
-                        isGlobalSearchEnabled = isGlobalSearchEnabled || uiState.selectedProviderNames.isEmpty() || uiState.selectedProviderNames.size > 1,
-                        onLoadMore = { viewModel.onEvent(SearchUiEvent.OnLoadMore) },
-                        onViewAll = { provider, title, items ->
-                            CategoryGridCache.put(provider.name, title, items)
-                            onNavigate(Config.CategoryGrid(provider.name, title))
-                        },
-                        onItemClick = { provider, item, backdrop, autoPlay ->
-                            onNavigate(
-                                Config.Details(provider.name, item.url, item.name, item.posterUrl, backdrop, autoPlay),
+                        SearchViewStage.EMPTY -> {
+                            Column(
+                                modifier = Modifier.fillMaxSize().padding(top = 72.dp),
+                                verticalArrangement = Arrangement.Top,
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                            ) {
+                                Icon(
+                                    Icons.Default.Search,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(56.dp),
+                                    tint = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.16f),
+                                )
+                                Spacer(modifier = Modifier.height(16.dp))
+                                Text(
+                                    if (uiState.searchQuery.isEmpty()) {
+                                        if (uiState.isAddonMode) "Search catalog addons" else "Search movies, series, or anime"
+                                    } else {
+                                        "No results found for \"${uiState.searchQuery}\""
+                                    },
+                                    style = MaterialTheme.typography.titleMedium,
+                                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.60f),
+                                    fontWeight = FontWeight.Medium,
+                                )
+                                Spacer(modifier = Modifier.height(8.dp))
+                                Text(
+                                    if (uiState.searchQuery.isEmpty()) {
+                                        if (uiState.isAddonMode) {
+                                            "Search across catalogs with multi-extension stream matching."
+                                        } else if (uiState.selectedProviderNames.isEmpty()) {
+                                            "Searching across all installed plugins."
+                                        } else {
+                                            "Searching across ${uiState.selectedProviderNames.size} selected sources."
+                                        }
+                                    } else {
+                                        if (uiState.isAddonMode) {
+                                            "Try checking your spelling or search a different title."
+                                        } else if (uiState.selectedProviderNames.isEmpty()) {
+                                            "Try checking your spelling or search a different title."
+                                        } else {
+                                            "Try selecting more sources or check your spelling."
+                                        }
+                                    },
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.55f),
+                                )
+                                if (!uiState.isAddonMode && uiState.providers.isEmpty()) {
+                                    Spacer(modifier = Modifier.height(16.dp))
+                                    com.lagradost.cloudstream3.desktop.ui.components.DesktopButton(
+                                        onClick = { onNavigate(Config.Extensions(initialTab = 0)) },
+                                        shape = com.lagradost.cloudstream3.desktop.ui.theme.LocalDesktopButtonShapes.current.compact,
+                                    ) {
+                                        Icon(Icons.Default.Extension, contentDescription = null, modifier = Modifier.size(16.dp))
+                                        Spacer(modifier = Modifier.width(6.dp))
+                                        Text("Install Plugins", fontSize = 12.5.sp)
+                                    }
+                                }
+                            }
+                        }
+
+                        SearchViewStage.RESULTS -> {
+                            val resultsList = searchResultsGrouped?.values?.toList()
+
+                            SearchResults(
+                                searchResultsGrouped = resultsList,
+                                selectedCategories = selectedCategories,
+                                isLoadingSearch = isLoadingSearch,
+                                isLoadingMore = uiState.isLoadingMore,
+                                canPaginate = uiState.canPaginate,
+                                isGlobalSearchEnabled = isGlobalSearchEnabled || uiState.selectedProviderNames.isEmpty() || uiState.selectedProviderNames.size > 1,
+                                onLoadMore = { viewModel.onEvent(SearchUiEvent.OnLoadMore) },
+                                onViewAll = { provider, title, items ->
+                                    CategoryGridCache.put(provider.name, title, items)
+                                    onNavigate(Config.CategoryGrid(provider.name, title))
+                                },
+                                onItemClick = { provider, item, backdrop, autoPlay ->
+                                    onNavigate(
+                                        Config.Details(provider.name, item.url, item.name, item.posterUrl, backdrop, autoPlay),
+                                    )
+                                },
                             )
-                        },
-                    )
+                        }
+                    }
                 }
             }
         }
@@ -649,4 +677,11 @@ fun ComposeSearchScreen(
             )
         }
     }
+}
+
+private enum class SearchViewStage {
+    ADDON,
+    HISTORY,
+    EMPTY,
+    RESULTS,
 }

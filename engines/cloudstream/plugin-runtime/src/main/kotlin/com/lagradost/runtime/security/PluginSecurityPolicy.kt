@@ -230,10 +230,10 @@ object PluginSecurityPolicy {
     /**
      * Helper for ASM bytecode scanners where internal JVM names use '/' instead of '.'.
      */
-    fun isAsmOwnerAllowed(internalName: String, isTrusted: Boolean = false): Boolean {
+    fun isAsmOwnerAllowed(internalName: String, isTrusted: Boolean = false, hasSocketPermission: Boolean = false): Boolean {
         val cleanInternal = internalName.trimStart('[').removePrefix("L").removeSuffix(";")
         val dotName = cleanInternal.replace('/', '.')
-        return isClassAllowed(dotName, hasSocketPermission = false, isTrusted = isTrusted)
+        return isClassAllowed(dotName, hasSocketPermission = hasSocketPermission, isTrusted = isTrusted)
     }
 
     /**

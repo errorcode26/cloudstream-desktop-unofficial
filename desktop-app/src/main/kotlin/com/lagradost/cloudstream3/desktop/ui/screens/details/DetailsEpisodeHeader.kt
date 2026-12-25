@@ -118,41 +118,26 @@ fun DetailsEpisodeEmptyState(providerName: String) {
 
 @Composable
 fun DetailsEpisodeShimmer() {
-    Column(
+    BoxWithConstraints(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 24.dp, vertical = 16.dp),
-        verticalArrangement = Arrangement.spacedBy(16.dp),
+            .padding(top = 16.dp, bottom = 28.dp),
     ) {
-        Box(
-            modifier = Modifier
-                .width(130.dp)
-                .height(26.dp)
-                .clip(RoundedCornerShape(6.dp))
-                .shimmerBackground(),
-        )
-        Row(
-            horizontalArrangement = Arrangement.spacedBy(16.dp),
-        ) {
-            repeat(5) {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Box(
-                        modifier = Modifier
-                            .width(220.dp)
-                            .height(135.dp)
-                            .clip(RoundedCornerShape(12.dp))
-                            .shimmerBackground(),
-                    )
-                    Box(
-                        modifier = Modifier
-                            .width(140.dp)
-                            .height(14.dp)
-                            .clip(RoundedCornerShape(4.dp))
-                            .shimmerBackground(),
-                    )
-                }
-            }
+        val hPadding = when {
+            maxWidth < 600.dp -> 12.dp
+            maxWidth < 1100.dp -> 24.dp
+            else -> 64.dp
         }
+        com.lagradost.cloudstream3.desktop.ui.components.SkeletonShelfRow(
+            title = null,
+            showHeader = true,
+            headerWidth = 140.dp,
+            aspectRatio = 16f / 9f,
+            startPadding = (hPadding - 10.dp).coerceAtLeast(2.dp),
+            endPadding = (hPadding - 10.dp).coerceAtLeast(2.dp),
+            spacing = 14.dp,
+            showTitleLines = true,
+        )
     }
 }
 

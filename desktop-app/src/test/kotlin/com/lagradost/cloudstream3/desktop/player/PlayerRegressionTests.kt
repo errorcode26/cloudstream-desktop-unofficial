@@ -567,9 +567,10 @@ class PlayerRegressionTests {
         state._durationMs.value = 1_440_000L
         state.notifySeekTo(1_200_000L)
 
-        // Near-EOF tick immediately unlocks without a 10s freeze
+        // A synthetic near-EOF tick cannot acknowledge a seek to the middle.
         state.updatePositionFromPlayer(1_439_000L)
-        assertEquals(1_439_000L, state.positionMs.value)
+        assertEquals(1_200_000L, state.positionMs.value)
+        assertEquals(1_200_000L, state.targetSeekMs)
 
         // syncFinalPositionAtEof force-clears seek lock even for arbitrary clamped coordinates
         state.notifySeekTo(900_000L)
@@ -1202,5 +1203,85 @@ class PlayerRegressionTests {
         assertFalse(
             MpvEventLoop.isDemuxerCacheEof("""{"cache-duration":2.1,"eof":false}"""),
         )
+    }
+
+    @Test
+    fun `EmbeddedPlayerViewModel honors full playing retry budget across reconnects`() = runBlocking {
+        val fakeRepo = FakeWatchHistoryRepository()
+        val saveInteractor = SavePlaybackProgress(fakeRepo)
+        val linkFile = File(tempDir, "retry_test.mkv").apply { writeText("stub") }
+        val epLink = newExtractorLink("Offline", "Main", linkFile.absolutePath, ExtractorLinkType.VIDEO) {
+            this.quality = Qualities.P1080.value
+        }
+        val launchData = VideoLaunchData(
+            links = listOf(epLink),
+            initialIndex = 0,
+            title = "Retry Test",
+            subtitles = emptyList(),
+            startPositionMs = 0L,
+            history = WatchHistory(
+                parentId = "retry-parent",
+                showName = "Retry Test",
+                showUrl = "https://cdn.example.invalid/retry",
+                apiName = "Offline",
+                posterUrl = null,
+                episodeThumbnailUrl = null,
+                screenshotUrl = null,
+                episode = 1,
+                season = 1,
+                episodeId = "retry-ep-1",
+                position = 0L,
+                duration = 0L,
+            ),
+        )
+        val vm = EmbeddedPlayerViewModel(
+            savePlaybackProgress = saveInteractor,
+            trackerSyncEngine = null,
+            trackingRepository = null,
+        )
+        try {
+            vm.onEvent(PlayerUiEvent.OnInit(launchData))
+            vm.onEvent(PlayerUiEvent.OnPlaybackReady)
+            repeat(40) {
+                if (vm.uiState.value.phase is PlayerPhase.Playing) return@repeat
+                delay(15)
+            }
+            assertTrue(vm.uiState.value.phase is PlayerPhase.Playing)
+            vm.playerState._durationMs.value = 1_800_000L
+            vm.playerState.syncFinalPositionAtEof(600_000L, 1_800_000L)
+
+            vm.onEvent(PlayerUiEvent.OnPlaybackError(epLink.url, "Seek failed: HTTP 403 Forbidden"))
+            repeat(40) {
+                val ph = vm.uiState.value.phase
+                if (ph is PlayerPhase.Probing && ph.isRetry && vm.uiState.value.reloadNonce == 1) return@repeat
+                delay(15)
+            }
+            val firstRetry = vm.uiState.value.phase as PlayerPhase.Probing
+            assertTrue(firstRetry.isRetry)
+            assertEquals(1, vm.uiState.value.reloadNonce)
+            assertEquals(600_000L, vm.uiState.value.launchData?.startPositionMs)
+
+            // A second failure while the first reconnect probe is still active must
+            // still consume the 2nd playing retry rather than exhausting after 1 try.
+            vm.onEvent(PlayerUiEvent.OnPlaybackError(epLink.url, "Seek failed: HTTP 403 Forbidden"))
+            repeat(40) {
+                val ph = vm.uiState.value.phase
+                if (ph is PlayerPhase.Probing && ph.isRetry && vm.uiState.value.reloadNonce == 2) return@repeat
+                delay(15)
+            }
+            val secondRetry = vm.uiState.value.phase as PlayerPhase.Probing
+            assertTrue(secondRetry.isRetry)
+            assertEquals(2, vm.uiState.value.reloadNonce)
+
+            // Only after exhausting MAX_PLAYING_RETRIES (2) should single-link playback exhaust.
+            vm.onEvent(PlayerUiEvent.OnPlaybackError(epLink.url, "Seek failed: HTTP 403 Forbidden"))
+            repeat(40) {
+                if (vm.uiState.value.phase is PlayerPhase.Exhausted) return@repeat
+                delay(15)
+            }
+            assertTrue(vm.uiState.value.phase is PlayerPhase.Exhausted)
+        } finally {
+            vm.dispose()
+        }
     }
 }

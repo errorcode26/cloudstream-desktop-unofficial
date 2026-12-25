@@ -19,7 +19,7 @@ class ArtworkArbitratorTest {
         assertEquals("https://images.metahub.space/background/medium/tt1234567/img", cinemetaBannerWinner)
         assertEquals("https://images.metahub.space/logo/medium/tt1234567/img", cinemetaLogoWinner)
 
-        // TMDB arrives second with full original assets and wins
+        // TMDB arrives second with crisp original backdrop and logo assets and wins
         val tmdbBannerWinner = arb.submitBackdrop("https://image.tmdb.org/t/p/original/hero.jpg", ArtworkSource.TMDB)
         val tmdbLogoWinner = arb.submitLogo("https://image.tmdb.org/t/p/original/title.png", ArtworkSource.TMDB)
         assertEquals("https://image.tmdb.org/t/p/original/hero.jpg", tmdbBannerWinner)

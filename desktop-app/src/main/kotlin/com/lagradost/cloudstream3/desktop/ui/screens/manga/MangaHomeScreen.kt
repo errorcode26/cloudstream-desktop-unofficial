@@ -1,5 +1,6 @@
 package com.lagradost.cloudstream3.desktop.ui.screens.manga
 
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
@@ -10,6 +11,7 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.Orientation
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.hoverable
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -37,6 +39,7 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
+import androidx.compose.foundation.lazy.grid.LazyGridState
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
@@ -116,10 +119,16 @@ import com.lagradost.cloudstream3.desktop.ui.components.DesktopBadgePill
 import com.lagradost.cloudstream3.desktop.ui.components.CloudstreamAlertDialog
 import com.lagradost.cloudstream3.desktop.ui.components.CloudstreamCustomDialog
 import com.lagradost.cloudstream3.desktop.ui.components.DesktopButton
+import com.lagradost.cloudstream3.desktop.ui.components.DesktopLoadingIndicator
+import com.lagradost.cloudstream3.desktop.ui.components.DesktopNavigationTransitions
 import com.lagradost.cloudstream3.desktop.ui.components.DesktopOutlinedButton
 import com.lagradost.cloudstream3.desktop.ui.components.DesktopTextButton
 import com.lagradost.cloudstream3.desktop.ui.components.DesktopVerticalScrollbar
+import com.lagradost.cloudstream3.desktop.ui.components.desktopDragScroll
 import com.lagradost.cloudstream3.desktop.ui.components.FlagImage
+import com.lagradost.cloudstream3.desktop.ui.components.FocusLayerBoundary
+import com.lagradost.cloudstream3.desktop.ui.components.SkeletonPosterGrid
+import com.lagradost.cloudstream3.desktop.ui.components.SkeletonShelfRow
 import com.lagradost.cloudstream3.desktop.ui.components.LocalDesktopTheme
 import com.lagradost.cloudstream3.desktop.ui.components.collectIsKeyboardFocusedAsState
 import com.lagradost.cloudstream3.desktop.ui.components.desktopInteractiveFocus
@@ -163,7 +172,17 @@ fun MangaHomeScreen(
     val homeSpacingDp by AppearanceConfig.homeSpacingDp.collectAsState()
     val homeVerticalSpacingDp by AppearanceConfig.homeVerticalSpacingDp.collectAsState()
 
-    val gridState = rememberLazyGridState()
+    val bookmarksGridState = rememberLazyGridState()
+    val popularGridState = rememberLazyGridState()
+    val latestGridState = rememberLazyGridState()
+    val searchGridState = rememberLazyGridState()
+    fun browseGridStateFor(mode: MangaBrowseMode): LazyGridState = when (mode) {
+        MangaBrowseMode.POPULAR -> popularGridState
+        MangaBrowseMode.LATEST -> latestGridState
+        MangaBrowseMode.SEARCH -> searchGridState
+        else -> bookmarksGridState
+    }
+    val activeBrowseGridState = browseGridStateFor(state.browseMode)
     val discoverListState = rememberLazyListState()
     var showClearContinueConfirm by remember { mutableStateOf(false) }
 
@@ -204,17 +223,17 @@ fun MangaHomeScreen(
 
     // Reset grid scroll position on mode or source change
     LaunchedEffect(state.browseMode, state.selectedSourceId) {
-        if (state.browseMode != MangaBrowseMode.DISCOVER) {
-            gridState.scrollToItem(0)
-        } else {
-            discoverListState.scrollToItem(0)
+        when (state.browseMode) {
+            MangaBrowseMode.DISCOVER -> discoverListState.scrollToItem(0)
+            MangaBrowseMode.BOOKMARKS -> bookmarksGridState.scrollToItem(0)
+            else -> activeBrowseGridState.scrollToItem(0)
         }
     }
 
     // Automatic infinite scroll pagination (no manual Load More button)
-    val shouldLoadMore by remember {
+    val shouldLoadMore by remember(activeBrowseGridState) {
         derivedStateOf {
-            val layoutInfo = gridState.layoutInfo
+            val layoutInfo = activeBrowseGridState.layoutInfo
             val totalItems = layoutInfo.totalItemsCount
             val lastVisibleIndex = layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
             totalItems > 0 && lastVisibleIndex >= totalItems - 8
@@ -302,13 +321,37 @@ fun MangaHomeScreen(
         val contentTopPadding = headerTopPadding + if (isCompactHeader) 108.dp else 68.dp
 
         // Scrollable Full-Bleed Content Layer (sampled as Haze source for floating bar)
+        val reducedMotion = DesktopNavigationTransitions.rememberReducedMotion()
+        val mangaStage: MangaHomeStage = when {
+            state.browseMode == MangaBrowseMode.BOOKMARKS -> MangaHomeStage.Bookmarks
+            state.activeSources.isEmpty() -> MangaHomeStage.NoSources
+            state.isLoading && state.mangas.isEmpty() -> MangaHomeStage.Loading
+            state.errorMessage != null && state.mangas.isEmpty() && state.latestMangas.isEmpty() -> MangaHomeStage.Error
+            state.browseMode == MangaBrowseMode.DISCOVER -> MangaHomeStage.Discover
+            state.mangas.isEmpty() -> MangaHomeStage.EmptyBrowse
+            else -> MangaHomeStage.BrowseGrid(state.browseMode)
+        }
+
         Box(
             modifier = Modifier
                 .fillMaxSize()
                 .then(hazeSourceModifier),
         ) {
-            when {
-                state.browseMode == MangaBrowseMode.BOOKMARKS -> {
+            AnimatedContent(
+                targetState = mangaStage,
+                modifier = Modifier.fillMaxSize(),
+                transitionSpec = {
+                    DesktopNavigationTransitions.peerContentTransform(reducedMotion = reducedMotion)
+                },
+                label = "MangaHomeStageTransition",
+            ) { stage ->
+                FocusLayerBoundary(
+                    active = (stage == mangaStage),
+                    restoreFocus = false,
+                    modifier = Modifier.fillMaxSize(),
+                ) {
+                    when (stage) {
+                        MangaHomeStage.Bookmarks -> {
                     val trimmedBookmarkQuery = state.searchQuery.trim()
                     val filteredBookmarks = remember(state.bookmarks, trimmedBookmarkQuery) {
                         if (trimmedBookmarkQuery.isBlank()) {
@@ -356,7 +399,7 @@ fun MangaHomeScreen(
                     } else {
                         LazyVerticalGrid(
                             columns = GridCells.Adaptive(minSize = posterWidthDp.dp),
-                            state = gridState,
+                            state = bookmarksGridState,
                             contentPadding = PaddingValues(
                                 start = dockPaddingStart,
                                 end = dockPaddingEnd + 14.dp,
@@ -365,7 +408,9 @@ fun MangaHomeScreen(
                             ),
                             horizontalArrangement = Arrangement.spacedBy(spacingDp),
                             verticalArrangement = Arrangement.spacedBy(verticalSpacingDp),
-                            modifier = Modifier.fillMaxSize(),
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .desktopDragScroll(bookmarksGridState, Orientation.Vertical),
                         ) {
                             if (trimmedBookmarkQuery.isNotBlank()) {
                                 item(span = { GridItemSpan(maxLineSpan) }, key = "bookmarks_filter_banner") {
@@ -438,7 +483,7 @@ fun MangaHomeScreen(
                             }
                         }
                         DesktopVerticalScrollbar(
-                            gridState = gridState,
+                            gridState = bookmarksGridState,
                             modifier = Modifier
                                 .align(Alignment.CenterEnd)
                                 .fillMaxHeight()
@@ -447,7 +492,7 @@ fun MangaHomeScreen(
                     }
                 }
 
-                state.activeSources.isEmpty() -> {
+                MangaHomeStage.NoSources -> {
                     EmptyMangaState(
                         icon = Icons.AutoMirrored.Filled.MenuBook,
                         title = "No Mihon Sources Installed",
@@ -458,33 +503,38 @@ fun MangaHomeScreen(
                     )
                 }
 
-                state.isLoading && state.mangas.isEmpty() -> {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .padding(top = contentTopPadding, bottom = bottomInset),
-                        contentAlignment = Alignment.Center,
-                    ) {
+                MangaHomeStage.Loading -> {
+                    if (state.browseMode == MangaBrowseMode.DISCOVER) {
                         Column(
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.spacedBy(12.dp),
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .padding(top = contentTopPadding, bottom = bottomInset),
+                            verticalArrangement = Arrangement.spacedBy(20.dp),
                         ) {
-                            CircularProgressIndicator(
-                                color = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.size(36.dp),
-                                strokeWidth = 3.dp,
-                            )
-                            Text(
-                                text = "Loading from ${state.selectedSource?.name ?: "source"}...",
-                                fontSize = 13.sp,
-                                fontWeight = FontWeight.Medium,
-                                color = theme.TextMuted,
-                            )
+                            repeat(2) {
+                                SkeletonShelfRow(
+                                    startPadding = dockPaddingStart,
+                                    endPadding = dockPaddingEnd,
+                                )
+                            }
                         }
+                    } else {
+                        SkeletonPosterGrid(
+                            itemCount = 18,
+                            minItemSize = posterWidthDp.dp,
+                            horizontalSpacing = spacingDp,
+                            verticalSpacing = verticalSpacingDp,
+                            contentPadding = PaddingValues(
+                                start = dockPaddingStart,
+                                end = dockPaddingEnd,
+                                top = contentTopPadding,
+                                bottom = bottomInset,
+                            ),
+                        )
                     }
                 }
 
-                state.errorMessage != null && state.mangas.isEmpty() && state.latestMangas.isEmpty() -> {
+                MangaHomeStage.Error -> {
                     EmptyMangaState(
                         icon = Icons.AutoMirrored.Filled.MenuBook,
                         title = "Failed Loading Manga",
@@ -495,7 +545,7 @@ fun MangaHomeScreen(
                     )
                 }
 
-                state.browseMode == MangaBrowseMode.DISCOVER -> {
+                MangaHomeStage.Discover -> {
                     val activeSource = state.selectedSource
                     val sourceId = state.selectedSourceId ?: 0L
                     val sourceName = activeSource?.name ?: "Source"
@@ -514,7 +564,9 @@ fun MangaHomeScreen(
                             state = discoverListState,
                             contentPadding = PaddingValues(top = contentTopPadding, bottom = bottomInset),
                             verticalArrangement = Arrangement.spacedBy(verticalSpacingDp),
-                            modifier = Modifier.fillMaxSize(),
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .desktopDragScroll(discoverListState, Orientation.Vertical),
                         ) {
                             if (continueReadingItems.isNotEmpty()) {
                                 item(key = "shelf_continue_reading") {
@@ -737,7 +789,7 @@ fun MangaHomeScreen(
                     }
                 }
 
-                state.mangas.isEmpty() -> {
+                MangaHomeStage.EmptyBrowse -> {
                     val hasSourceFilters = state.selectedSource?.hasFilters == true
                     val emptySubtitle = when {
                         state.browseMode == MangaBrowseMode.SEARCH && activeFilterSummary.isNotEmpty() -> {
@@ -791,14 +843,15 @@ fun MangaHomeScreen(
                     )
                 }
 
-                else -> {
+                is MangaHomeStage.BrowseGrid -> {
                     val activeSource = state.selectedSource
                     val sourceId = state.selectedSourceId ?: 0L
                     val sourceName = activeSource?.name ?: "Source"
+                    val modeGridState = browseGridStateFor(stage.mode)
 
                     LazyVerticalGrid(
                         columns = GridCells.Adaptive(minSize = posterWidthDp.dp),
-                        state = gridState,
+                        state = modeGridState,
                         contentPadding = PaddingValues(
                             start = dockPaddingStart,
                             end = dockPaddingEnd + 14.dp,
@@ -807,9 +860,11 @@ fun MangaHomeScreen(
                         ),
                         horizontalArrangement = Arrangement.spacedBy(spacingDp),
                         verticalArrangement = Arrangement.spacedBy(verticalSpacingDp),
-                        modifier = Modifier.fillMaxSize(),
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .desktopDragScroll(modeGridState, Orientation.Vertical),
                     ) {
-                        if (state.browseMode == MangaBrowseMode.SEARCH) {
+                        if (stage.mode == MangaBrowseMode.SEARCH) {
                             item(span = { GridItemSpan(maxLineSpan) }, key = "search_header_row") {
                                 SearchResultsSummaryBanner(
                                     sourceName = sourceName,
@@ -859,23 +914,21 @@ fun MangaHomeScreen(
                                     modifier = Modifier.fillMaxWidth().padding(vertical = 18.dp),
                                     contentAlignment = Alignment.Center,
                                 ) {
-                                    CircularProgressIndicator(
-                                        color = MaterialTheme.colorScheme.primary,
-                                        modifier = Modifier.size(26.dp),
-                                        strokeWidth = 2.5.dp,
-                                    )
+                                    DesktopLoadingIndicator(size = 26.dp, strokeWidth = 2.5.dp)
                                 }
                             }
                         }
                     }
                     DesktopVerticalScrollbar(
-                        gridState = gridState,
+                        gridState = modeGridState,
                         modifier = Modifier
                             .align(Alignment.CenterEnd)
                             .fillMaxHeight()
                             .padding(top = contentTopPadding, bottom = bottomInset),
                     )
                 }
+            }
+            }
             }
         }
 
@@ -958,4 +1011,14 @@ fun MangaHomeScreen(
             onClose = { viewModel.onEvent(MangaHomeUiEvent.OnCloseFilters) },
         )
     }
+}
+
+private sealed interface MangaHomeStage {
+    data object Bookmarks : MangaHomeStage
+    data object NoSources : MangaHomeStage
+    data object Loading : MangaHomeStage
+    data object Error : MangaHomeStage
+    data object Discover : MangaHomeStage
+    data object EmptyBrowse : MangaHomeStage
+    data class BrowseGrid(val mode: MangaBrowseMode) : MangaHomeStage
 }

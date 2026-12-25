@@ -67,7 +67,6 @@ import androidx.compose.ui.unit.sp
 import com.lagradost.cloudstream3.desktop.AppConfig
 import com.lagradost.cloudstream3.desktop.ui.components.AppToastManager
 import com.lagradost.cloudstream3.desktop.ui.components.BrandIcons
-import com.lagradost.cloudstream3.desktop.ui.components.DISCORD_INVITE_URL
 import com.lagradost.cloudstream3.desktop.ui.components.DesktopBadgePill
 import com.lagradost.cloudstream3.desktop.ui.components.DesktopButton
 import com.lagradost.cloudstream3.desktop.ui.components.DesktopOutlinedButton
@@ -88,7 +87,6 @@ import kotlinx.coroutines.withContext
 import java.awt.Desktop
 import java.net.URI
 
-private val DiscordBlurple = Color(0xFF5865F2)
 private val WideGridBreakpoint = 720.dp
 
 private enum class AttributionCategory(val title: String) {
@@ -480,87 +478,6 @@ fun SettingsAbout() {
                 ctaText = "Open Docs",
                 onClick = { openUrl("https://recloudstream.github.io/csdocs/") },
             )
-        }
-
-        // 3. Community Discord (Consolidated Single Entry)
-        Column(modifier = Modifier.fillMaxWidth()) {
-            AboutSectionHeader(title = "Community & Support")
-            AboutThemedSurface(borderOverride = DiscordBlurple.copy(alpha = 0.42f)) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(18.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(16.dp),
-                ) {
-                    Surface(
-                        shape = RoundedCornerShape(12.dp),
-                        color = DiscordBlurple.copy(alpha = 0.16f),
-                        border = BorderStroke(1.dp, DiscordBlurple.copy(alpha = 0.38f)),
-                        modifier = Modifier.size(48.dp),
-                    ) {
-                        Box(contentAlignment = Alignment.Center) {
-                            Icon(
-                                imageVector = BrandIcons.Discord,
-                                contentDescription = "Discord",
-                                tint = DiscordBlurple,
-                                modifier = Modifier.size(26.dp),
-                            )
-                        }
-                    }
-
-                    Column(
-                        modifier = Modifier.weight(1f),
-                        verticalArrangement = Arrangement.spacedBy(4.dp),
-                    ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            Text(
-                                text = "Desktop Community Discord",
-                                style = MaterialTheme.typography.titleMedium,
-                                fontWeight = FontWeight.Bold,
-                                color = MaterialTheme.colorScheme.onSurface,
-                            )
-                            AboutBadgePill(
-                                text = "SUPPORT & BUG REPORTS",
-                                containerColor = DiscordBlurple.copy(alpha = 0.16f),
-                                contentColor = MaterialTheme.colorScheme.onSurface,
-                                borderColor = DiscordBlurple.copy(alpha = 0.4f),
-                            )
-                        }
-                        Text(
-                            text = "Single community hub for desktop troubleshooting, alpha build announcements, and reporting bugs with diagnostic logs below.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-
-                    DesktopButton(
-                        onClick = { openUrl(DISCORD_INVITE_URL) },
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = DiscordBlurple,
-                            contentColor = Color.White,
-                        ),
-                        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
-                    ) {
-                        Icon(
-                            imageVector = BrandIcons.Discord,
-                            contentDescription = null,
-                            modifier = Modifier.size(16.dp),
-                        )
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Text("Join Discord", fontWeight = FontWeight.SemiBold)
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Filled.OpenInNew,
-                            contentDescription = null,
-                            modifier = Modifier.size(14.dp),
-                        )
-                    }
-                }
-            }
         }
 
         // 4. Diagnostics & Logs (Dedicated Action Grid)

@@ -2,12 +2,16 @@ package com.lagradost.cloudstream3.desktop.ui.screens.home
 
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
 import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -26,15 +30,18 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.unit.Dp
@@ -149,79 +156,65 @@ fun calculateHeroLayoutPaddings(
 }
 
 @Composable
+internal fun Modifier.heroHorizontalSwipe(
+    enabled: Boolean,
+    thresholdPx: Float,
+    onDragActiveChange: (Boolean) -> Unit,
+    onDragOffsetPx: (Float) -> Unit,
+    onSwipeStep: (Int) -> Unit,
+): Modifier {
+    val currentOnDragActive by rememberUpdatedState(onDragActiveChange)
+    val currentOnDragOffset by rememberUpdatedState(onDragOffsetPx)
+    val currentOnSwipeStep by rememberUpdatedState(onSwipeStep)
+    if (!enabled) return this
+    return this.pointerInput(enabled, thresholdPx) {
+        var dragTotal = 0f
+        detectHorizontalDragGestures(
+            onDragStart = {
+                dragTotal = 0f
+                currentOnDragActive(true)
+                currentOnDragOffset(0f)
+            },
+            onDragEnd = {
+                currentOnDragActive(false)
+                val step = when {
+                    dragTotal <= -thresholdPx -> 1
+                    dragTotal >= thresholdPx -> -1
+                    else -> 0
+                }
+                dragTotal = 0f
+                currentOnDragOffset(0f)
+                if (step != 0) currentOnSwipeStep(step)
+            },
+            onDragCancel = {
+                dragTotal = 0f
+                currentOnDragActive(false)
+                currentOnDragOffset(0f)
+            },
+            onHorizontalDrag = { change, dragAmount ->
+                change.consume()
+                dragTotal += dragAmount
+                currentOnDragOffset(dragTotal)
+            },
+        )
+    }
+}
+
+@Composable
 fun HomeHeroCarousel(
     items: List<SearchResponse>,
     provider: MainAPI?,
     heroMetaMap: Map<String, HeroMeta>,
     allBookmarks: Map<String, DesktopBookmark>,
     isAutoSlidePaused: Boolean = false,
+    backdropScrollAlpha: () -> Float = { 1f },
     onPrefetchHeroItem: (MainAPI?, SearchResponse) -> Unit,
     onHeroBackgroundChanged: (String?) -> Unit,
     onItemClick: (SearchResponse, String?, Boolean) -> Unit,
 ) {
     if (items.isEmpty()) return
 
-    val displayItems = remember(items) { items.take(6) }
-
-    val autoSlideDelay by AppearanceConfig.heroAutoSlideDelaySeconds.collectAsState()
     val heroBannerStyle by AppearanceConfig.heroBannerStyle.collectAsState()
-    var currentIndex by rememberSaveable {
-        mutableIntStateOf(0)
-    }
-    var userInteractionTrigger by remember { mutableIntStateOf(0) }
-    var heroHasFocus by remember { mutableStateOf(false) }
-
-    LaunchedEffect(displayItems.size) {
-        if (displayItems.isEmpty() || currentIndex >= displayItems.size) {
-            currentIndex = 0
-        }
-    }
-
-    HeroAutoSlideEffect(
-        itemCount = displayItems.size,
-        autoSlideDelaySeconds = autoSlideDelay,
-        isPaused = heroHasFocus || isAutoSlidePaused,
-        restartKey = userInteractionTrigger,
-        onAdvance = { currentIndex = (currentIndex + 1) % displayItems.size },
-    )
-
-    LaunchedEffect(items) {
-        // Eagerly prefetch only the first 2 slides to keep startup lightweight
-        items.take(2).forEachIndexed { index, item ->
-            if (index > 0) delay(400L)
-            onPrefetchHeroItem(provider, item)
-        }
-    }
-
-    // Lazily prefetch the next upcoming slide as carousel advances
-    LaunchedEffect(currentIndex, items) {
-        if (items.isNotEmpty()) {
-            val nextIndex = (currentIndex + 1) % items.size
-            items.getOrNull(nextIndex)?.let { nextItem ->
-                if (!heroMetaMap.containsKey(nextItem.url)) {
-                    onPrefetchHeroItem(provider, nextItem)
-                }
-            }
-        }
-    }
-
-    LaunchedEffect(currentIndex) {
-        val currentItem = displayItems.getOrNull(currentIndex)
-        val currentMeta = currentItem?.let { heroMetaMap[it.url] }
-        val colorSourceUrl = currentMeta?.backdropUrl ?: provider?.fixUrlNull(currentItem?.posterUrl)
-        onHeroBackgroundChanged(colorSourceUrl)
-    }
-
-    val windowInfo = LocalWindowInfo.current
-    val density = LocalDensity.current
-    val rawHeight = with(density) { windowInfo.containerSize.height.toDp() }
-    val rawWidth = with(density) { windowInfo.containerSize.width.toDp() }
-    val dimensions = calculateHeroDimensions(rawWidth, rawHeight, heroBannerStyle)
-    val dynamicHeight = dimensions.dynamicHeight
-    val backdropHeight = dimensions.backdropHeight
-
-    val isLightMode = LocalDesktopTheme.current.isLightMode
-    val dockPosition by AppearanceConfig.dockPosition.collectAsState()
 
     if (heroBannerStyle == HeroBannerStyle.CARDS_CAROUSEL) {
         HomeHeroCardsCarousel(
@@ -250,11 +243,91 @@ fun HomeHeroCarousel(
         return
     }
 
+    val displayItems = remember(items) { items.take(6) }
+
+    val autoSlideDelay by AppearanceConfig.heroAutoSlideDelaySeconds.collectAsState()
+    var currentIndex by rememberSaveable {
+        mutableIntStateOf(0)
+    }
+    var userInteractionTrigger by remember { mutableIntStateOf(0) }
+    var heroHasFocus by remember { mutableStateOf(false) }
+    var isDraggingHero by remember { mutableStateOf(false) }
+    var heroDragPx by remember { mutableFloatStateOf(0f) }
+
+    LaunchedEffect(displayItems.size) {
+        if (displayItems.isEmpty() || currentIndex >= displayItems.size) {
+            currentIndex = 0
+        }
+    }
+
+    HeroAutoSlideEffect(
+        itemCount = displayItems.size,
+        autoSlideDelaySeconds = autoSlideDelay,
+        isPaused = heroHasFocus || isDraggingHero || isAutoSlidePaused,
+        restartKey = userInteractionTrigger,
+        onAdvance = { currentIndex = (currentIndex + 1) % displayItems.size },
+    )
+
+    LaunchedEffect(items) {
+        // Eagerly prefetch only the first 2 slides to keep startup lightweight
+        items.take(2).forEachIndexed { index, item ->
+            if (index > 0) delay(400L)
+            onPrefetchHeroItem(provider, item)
+        }
+    }
+
+    // Lazily prefetch the next upcoming slide as carousel advances
+    LaunchedEffect(currentIndex, items) {
+        if (items.isNotEmpty()) {
+            val nextIndex = (currentIndex + 1) % items.size
+            items.getOrNull(nextIndex)?.let { nextItem ->
+                if (!heroMetaMap.containsKey(nextItem.url)) {
+                    onPrefetchHeroItem(provider, nextItem)
+                }
+            }
+        }
+    }
+
+    LaunchedEffect(currentIndex, displayItems, heroMetaMap, provider) {
+        val currentItem = displayItems.getOrNull(currentIndex)
+        val currentMeta = currentItem?.let { heroMetaMap[it.url] }
+        val colorSourceUrl = currentMeta?.backdropUrl ?: provider?.fixUrlNull(currentItem?.posterUrl)
+        onHeroBackgroundChanged(colorSourceUrl)
+    }
+
+    val windowInfo = LocalWindowInfo.current
+    val density = LocalDensity.current
+    val rawHeight = with(density) { windowInfo.containerSize.height.toDp() }
+    val rawWidth = with(density) { windowInfo.containerSize.width.toDp() }
+    val dimensions = calculateHeroDimensions(rawWidth, rawHeight, heroBannerStyle)
+    val dynamicHeight = dimensions.dynamicHeight
+    val backdropHeight = dimensions.backdropHeight
+
+    val isLightMode = LocalDesktopTheme.current.isLightMode
+    val dockPosition by AppearanceConfig.dockPosition.collectAsState()
+    val dragThresholdPx = with(density) { 56.dp.toPx() }
+    val maxDragShiftPx = with(density) { 44.dp.toPx() }
+    val animatedDragShift by animateFloatAsState(
+        targetValue = if (isDraggingHero) (heroDragPx * 0.22f).coerceIn(-maxDragShiftPx, maxDragShiftPx) else 0f,
+        animationSpec = spring(stiffness = if (isDraggingHero) Spring.StiffnessHigh else Spring.StiffnessMediumLow),
+        label = "hero_drag_shift",
+    )
+
     BoxWithConstraints(
         modifier = Modifier
             .fillMaxWidth()
             .height(dynamicHeight)
             .onFocusChanged { heroHasFocus = it.hasFocus }
+            .heroHorizontalSwipe(
+                enabled = displayItems.size > 1,
+                thresholdPx = dragThresholdPx,
+                onDragActiveChange = { isDraggingHero = it },
+                onDragOffsetPx = { heroDragPx = it },
+                onSwipeStep = { step ->
+                    currentIndex = HomeHeroCardsLayoutMath.safeWrapIndex(currentIndex + step, displayItems.size)
+                    userInteractionTrigger++
+                },
+            )
             .graphicsLayer { clip = false },
     ) {
         val safeArea = LocalSafeArea.current
@@ -322,6 +395,7 @@ fun HomeHeroCarousel(
                         heroBannerStyle = heroBannerStyle,
                         backdropHeight = backdropHeight,
                         dynamicHeight = dynamicHeight,
+                        scrollAlpha = backdropScrollAlpha,
                     )
 
                     Box(
@@ -335,6 +409,7 @@ fun HomeHeroCarousel(
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
+                                .graphicsLayer { translationX = animatedDragShift }
                                 .padding(start = layoutPaddings.paddingStart, end = layoutPaddings.paddingEnd),
                             verticalAlignment = Alignment.Bottom,
                             horizontalArrangement = Arrangement.SpaceBetween,

@@ -33,6 +33,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
 import com.lagradost.cloudstream3.desktop.ui.DockPosition
 import com.lagradost.cloudstream3.desktop.ui.components.DesktopOutlinedButton
+import com.lagradost.cloudstream3.desktop.ui.components.DesktopSlider
 import com.lagradost.cloudstream3.desktop.ui.components.DesktopSwitch
 import com.lagradost.cloudstream3.desktop.ui.components.DesktopTextButton
 import com.lagradost.cloudstream3.desktop.ui.components.desktopInteractiveFocus
@@ -114,7 +115,7 @@ fun SettingsNavDockScreen() {
                     }
                 }
                 val sliderInteraction = remember { MutableInteractionSource() }
-                Slider(
+                DesktopSlider(
                     value = globalUiScale,
                     onValueChange = { AppearanceConfig.setGlobalUiScale(it, notify = false) },
                     valueRange = 0.70f..1.80f,

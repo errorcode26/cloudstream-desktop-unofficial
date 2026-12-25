@@ -6,7 +6,6 @@ import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
-import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.focusGroup
@@ -30,17 +29,24 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawWithContent
-import androidx.compose.ui.draw.scale
-import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.focus.FocusDirection
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.focusRestorer
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.RoundRect
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Outline
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.drawOutline
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.zIndex
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.isAltPressed
@@ -49,8 +55,6 @@ import androidx.compose.ui.input.key.isShiftPressed
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
-import androidx.compose.ui.input.pointer.PointerEventPass
-import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -237,15 +241,21 @@ fun AppDropdownMenu(
     offset: androidx.compose.ui.unit.DpOffset = androidx.compose.ui.unit.DpOffset(0.dp, 0.dp),
     content: @Composable ColumnScope.() -> Unit,
 ) {
-    val appThemeBackground by com.lagradost.cloudstream3.desktop.ui.theme.AppearanceConfig.appThemeBackground.collectAsState()
-    val isAmoled = appThemeBackground == "Pure Black"
-
+    val theme = LocalDesktopTheme.current
+    val menuShape = RoundedCornerShape(12.dp)
     val currentColorScheme = MaterialTheme.colorScheme
-    val amoledColorScheme = currentColorScheme.copy(
-        surface = if (isAmoled) Color(0xFF101010) else currentColorScheme.surface,
-    )
+    val menuSurface = when {
+        theme.isLightMode -> currentColorScheme.surface
+        theme.isAmoled -> Color(0xFF101012)
+        else -> Color(0xFF14161B)
+    }
+    val menuBorder = if (theme.isLightMode) Color.Black.copy(alpha = 0.11f) else Color.White.copy(alpha = 0.12f)
+    val menuColorScheme = currentColorScheme.copy(surface = menuSurface)
 
-    MaterialTheme(colorScheme = amoledColorScheme) {
+    MaterialTheme(
+        colorScheme = menuColorScheme,
+        shapes = MaterialTheme.shapes.copy(extraSmall = menuShape),
+    ) {
         DropdownMenu(
             expanded = expanded,
             onDismissRequest = onDismissRequest,
@@ -253,7 +263,7 @@ fun AppDropdownMenu(
                 .heightIn(max = 400.dp)
                 .widthIn(max = 350.dp)
                 .desktopDirectionalFocusNavigation()
-                .then(if (isAmoled) Modifier.border(1.dp, Color.White.copy(alpha = 0.1f), RoundedCornerShape(4.dp)) else Modifier),
+                .border(1.dp, menuBorder, menuShape),
             offset = offset,
             content = content,
         )
@@ -672,94 +682,263 @@ fun Modifier.posterHoverEffect(
     shape: androidx.compose.ui.graphics.Shape = RoundedCornerShape(12.dp),
     isFocused: Boolean = false,
     hoverEnabled: Boolean = true,
+    showFocusBorder: Boolean = true,
 ): Modifier {
     val interaction = remember { MutableInteractionSource() }
     val hovered by interaction.collectIsHoveredAsState()
-    val isActive = (hoverEnabled && hovered) || isFocused
+    val isHoverActive = hoverEnabled && hovered
+    val isKeyboardFocused = isFocused && DesktopKeyboardFocusState.isKeyboardModeActive
+    val isActive = isHoverActive || isKeyboardFocused
+
     val scale by animateFloatAsState(
-        targetValue = if (isActive) 1.05f else 1f,
-        animationSpec = tween(180),
+        targetValue = if (isActive) 1.045f else 1f,
+        animationSpec = spring(
+            stiffness = 440f,
+            dampingRatio = Spring.DampingRatioNoBouncy,
+        ),
         label = "posterScale",
     )
-    val elevation by animateFloatAsState(
-        targetValue = if (isActive) 12f else 4f,
-        animationSpec = tween(180),
-        label = "posterElevation",
-    )
+
+    val theme = LocalDesktopTheme.current
+    val depthStyle = LocalCardDepthStyle.current
+    val primary = MaterialTheme.colorScheme.primary
+    val targetBorderColor = when {
+        showFocusBorder && isKeyboardFocused -> primary
+        isHoverActive -> if (theme.isLightMode) Color.Black.copy(alpha = 0.28f) else Color.White.copy(alpha = 0.34f)
+        depthStyle.restingCardEdgeEnabled -> if (theme.isLightMode) Color.Black.copy(alpha = 0.10f) else Color.White.copy(alpha = 0.10f)
+        else -> Color.Transparent
+    }
     val borderColor by androidx.compose.animation.animateColorAsState(
-        targetValue = if (isActive) MaterialTheme.colorScheme.primary else Color.Transparent,
-        animationSpec = tween(180),
+        targetValue = targetBorderColor,
+        animationSpec = tween(150),
         label = "posterBorderColor",
     )
+    val restingDp = depthStyle.edgeThicknessDp.coerceIn(
+        com.lagradost.cloudstream3.desktop.ui.theme.CardDepthStyleState.MIN_EDGE_THICKNESS_DP,
+        com.lagradost.cloudstream3.desktop.ui.theme.CardDepthStyleState.MAX_EDGE_THICKNESS_DP,
+    )
+    val borderWidth = when {
+        showFocusBorder && isKeyboardFocused -> maxOf(restingDp + 0.65f, 1.75f).dp
+        isHoverActive -> maxOf(restingDp + 0.35f, 1.35f).dp
+        depthStyle.restingCardEdgeEnabled -> restingDp.dp
+        else -> 0.dp
+    }
+
     return this
-        .scale(scale)
+        .zIndex(if (isActive) 1f else 0f)
+        .graphicsLayer {
+            scaleX = scale
+            scaleY = scale
+        }
         .hoverable(interaction)
-        .shadow(elevation.dp.applyShadowMultiplier(), shape)
-        .border(2.dp, borderColor, shape)
+        .drawWithCache {
+            val outline = shape.createOutline(size, layoutDirection, this)
+            val strokePx = if (borderWidth > 0.dp) borderWidth.toPx().coerceAtLeast(1f) else 0f
+            val halfStroke = strokePx * 0.5f
+            val insetOutline = insetOutlineBy(outline, halfStroke)
+            val stroke = Stroke(width = strokePx)
+            onDrawWithContent {
+                drawContent()
+                if (strokePx > 0f && borderColor != Color.Transparent) {
+                    when (insetOutline) {
+                        is Outline.Rounded -> {
+                            val rr = insetOutline.roundRect
+                            drawRoundRect(
+                                color = borderColor,
+                                topLeft = Offset(rr.left, rr.top),
+                                size = androidx.compose.ui.geometry.Size(rr.width, rr.height),
+                                cornerRadius = rr.topLeftCornerRadius,
+                                style = stroke,
+                            )
+                        }
+                        else -> drawOutline(outline = insetOutline, color = borderColor, style = stroke)
+                    }
+                }
+            }
+        }
+}
+
+private fun insetOutlineBy(outline: Outline, inset: Float): Outline = when (outline) {
+    is Outline.Rectangle -> {
+        val rect = outline.rect
+        Outline.Rectangle(
+            androidx.compose.ui.geometry.Rect(
+                left = rect.left + inset,
+                top = rect.top + inset,
+                right = (rect.right - inset).coerceAtLeast(rect.left + inset),
+                bottom = (rect.bottom - inset).coerceAtLeast(rect.top + inset),
+            ),
+        )
+    }
+    is Outline.Rounded -> {
+        val rr = outline.roundRect
+        val radiusX = (rr.topLeftCornerRadius.x - inset).coerceAtLeast(0f)
+        val radiusY = (rr.topLeftCornerRadius.y - inset).coerceAtLeast(0f)
+        Outline.Rounded(
+            RoundRect(
+                left = rr.left + inset,
+                top = rr.top + inset,
+                right = (rr.right - inset).coerceAtLeast(rr.left + inset),
+                bottom = (rr.bottom - inset).coerceAtLeast(rr.top + inset),
+                cornerRadius = CornerRadius(radiusX, radiusY),
+            ),
+        )
+    }
+    is Outline.Generic -> outline
+}
+
+val LocalCardDepthStyle = staticCompositionLocalOf {
+    com.lagradost.cloudstream3.desktop.ui.theme.CardDepthStyleState()
 }
 
 /**
- * Optical 2-layer card depth visual effect:
- * 1. Directional Overhead Bevel / Rim Light Border (vertical gradient border fading from top to bottom)
- * 2. Top Surface Laminated Glass Sheen (drawWithContent Skia glare across the top 22% of the card)
+ * Optical card rim bevel & laminated top sheen tuned via Card Depth settings.
  */
+@Composable
 fun Modifier.posterDepthEffect(
     shape: androidx.compose.ui.graphics.Shape,
     enabled: Boolean = true,
+    surface: com.lagradost.cloudstream3.desktop.ui.theme.CardDepthSurface =
+        com.lagradost.cloudstream3.desktop.ui.theme.CardDepthSurface.POSTERS,
+): Modifier {
+    if (!enabled) return this
+    val depth = LocalCardDepthStyle.current
+    if (!depth.isEnabledFor(surface)) return this
+    return this.cardDepthVisual(
+        shape = shape,
+        edgeStrength = depth.edgeStrength,
+        sheenStrength = depth.sheenStrength,
+        edgeCoverage = depth.edgeCoverage,
+        bottomShadowAlpha = depth.bottomContourAlpha,
+        edgeThicknessDp = depth.edgeThicknessDp,
+    )
+}
+
+fun Modifier.cardDepthVisual(
+    shape: androidx.compose.ui.graphics.Shape,
     edgeStrength: Float = 0.28f,
     sheenStrength: Float = 0.10f,
     edgeCoverage: Float = 0.0f,
+    bottomShadowAlpha: Float = 0.22f,
+    edgeThicknessDp: Float = 1.0f,
 ): Modifier {
-    if (!enabled) return this
-
     val edgeTop = edgeStrength.coerceIn(0f, 1f)
     val sheen = sheenStrength.coerceIn(0f, 1f)
     val coverage = edgeCoverage.coerceIn(0f, 1f)
+    val bottomShadow = bottomShadowAlpha.coerceIn(0f, 1f)
+    if (edgeTop <= 0f && sheen <= 0f && bottomShadow <= 0f) return this
 
-    val withEdge = if (edgeTop > 0f) {
-        border(
-            width = 1.dp,
-            brush = androidx.compose.ui.graphics.Brush.verticalGradient(
+    return this.drawWithCache {
+        val outline = shape.createOutline(size, layoutDirection, this)
+        val strokePx = edgeThicknessDp.dp.toPx().coerceAtLeast(1f)
+        val insetOutline = insetOutlineBy(outline, strokePx * 0.5f)
+        val stroke = Stroke(width = strokePx)
+        val edgeBrush = if (edgeTop > 0f) {
+            Brush.verticalGradient(
                 colors = listOf(
                     Color.White.copy(alpha = edgeTop),
                     Color.White.copy(alpha = edgeTop * (0.33f + 0.67f * coverage)),
                     Color.White.copy(alpha = edgeTop * coverage),
                 ),
-            ),
-            shape = shape,
-        )
-    } else {
-        this
-    }
+                startY = 0f,
+                endY = size.height,
+            )
+        } else {
+            null
+        }
+        val bottomEdgeBrush = if (bottomShadow > 0f && coverage < 0.5f) {
+            Brush.verticalGradient(
+                colorStops = arrayOf(
+                    0f to Color.Transparent,
+                    0.55f to Color.Transparent,
+                    1f to Color.Black.copy(alpha = bottomShadow * (1f - coverage * 2f)),
+                ),
+                startY = 0f,
+                endY = size.height,
+            )
+        } else {
+            null
+        }
+        val sheenHeight = size.height * 0.22f
+        val sheenSize = if (sheen > 0f && sheenHeight > 0f) {
+            androidx.compose.ui.geometry.Size(size.width, sheenHeight)
+        } else {
+            null
+        }
+        val sheenBrush = if (sheenSize != null) {
+            Brush.verticalGradient(
+                colors = listOf(
+                    Color.White.copy(alpha = sheen * 0.90f),
+                    Color.Transparent,
+                ),
+                startY = 0f,
+                endY = sheenHeight,
+            )
+        } else {
+            null
+        }
+        val roundRect = (outline as? Outline.Rounded)?.roundRect
+        val canFastSheen = sheenSize != null &&
+            roundRect != null &&
+            roundRect.topLeftCornerRadius == roundRect.topRightCornerRadius &&
+            roundRect.topLeftCornerRadius.y <= sheenHeight / 2f &&
+            roundRect.topLeftCornerRadius.x <= size.width / 2f
+        val sheenCornerRadius = if (canFastSheen) roundRect.topLeftCornerRadius else null
+        val clipShapePath = if (sheenBrush != null && !canFastSheen && outline !is Outline.Rectangle) {
+            when (outline) {
+                is Outline.Rounded -> Path().apply { addRoundRect(outline.roundRect) }
+                is Outline.Generic -> outline.path
+                is Outline.Rectangle -> null
+            }
+        } else {
+            null
+        }
 
-    return if (sheen > 0f) {
-        withEdge.drawWithContent {
-            drawContent()
-            val sheenHeight = size.height * 0.22f
-            if (sheenHeight > 0f) {
-                val outline = shape.createOutline(size, layoutDirection, this)
-                val shapePath = when (outline) {
-                    is androidx.compose.ui.graphics.Outline.Rectangle -> androidx.compose.ui.graphics.Path().apply { addRect(outline.rect) }
-                    is androidx.compose.ui.graphics.Outline.Rounded -> androidx.compose.ui.graphics.Path().apply { addRoundRect(outline.roundRect) }
-                    is androidx.compose.ui.graphics.Outline.Generic -> outline.path
+        fun androidx.compose.ui.graphics.drawscope.DrawScope.drawRimStroke(brush: Brush) {
+            when (insetOutline) {
+                is Outline.Rounded -> {
+                    val rr = insetOutline.roundRect
+                    if (rr.topLeftCornerRadius == rr.bottomLeftCornerRadius &&
+                        rr.topLeftCornerRadius == rr.topRightCornerRadius &&
+                        rr.bottomLeftCornerRadius == rr.bottomRightCornerRadius
+                    ) {
+                        drawRoundRect(
+                            brush = brush,
+                            topLeft = Offset(rr.left, rr.top),
+                            size = androidx.compose.ui.geometry.Size(rr.width, rr.height),
+                            cornerRadius = rr.topLeftCornerRadius,
+                            style = stroke,
+                        )
+                    } else {
+                        drawOutline(outline = insetOutline, brush = brush, style = stroke)
+                    }
                 }
-                clipPath(shapePath) {
-                    drawRect(
-                        brush = androidx.compose.ui.graphics.Brush.verticalGradient(
-                            colors = listOf(
-                                Color.White.copy(alpha = sheen),
-                                Color.Transparent,
-                            ),
-                            startY = 0f,
-                            endY = sheenHeight,
-                        ),
-                        size = androidx.compose.ui.geometry.Size(size.width, sheenHeight),
-                    )
-                }
+                else -> drawOutline(outline = insetOutline, brush = brush, style = stroke)
             }
         }
-    } else {
-        withEdge
+
+        onDrawWithContent {
+            drawContent()
+            if (sheenBrush != null && sheenSize != null) {
+                when {
+                    sheenCornerRadius != null -> drawRoundRect(
+                        brush = sheenBrush,
+                        size = sheenSize,
+                        cornerRadius = sheenCornerRadius,
+                    )
+                    clipShapePath != null -> clipPath(clipShapePath) {
+                        drawRect(brush = sheenBrush, size = sheenSize)
+                    }
+                    else -> drawRect(brush = sheenBrush, size = sheenSize)
+                }
+            }
+            if (bottomEdgeBrush != null) {
+                drawRimStroke(bottomEdgeBrush)
+            }
+            if (edgeBrush != null) {
+                drawRimStroke(edgeBrush)
+            }
+        }
     }
 }
 
@@ -785,92 +964,78 @@ fun androidx.compose.ui.unit.Dp.applyShadowMultiplier(): androidx.compose.ui.uni
     return if (enabled) this * multiplier else 0.dp
 }
 
-fun Modifier.desktopDragScroll(
-    state: androidx.compose.foundation.lazy.LazyListState,
-): Modifier {
-    return this.pointerInput(state) {
-        awaitPointerEventScope {
-            while (true) {
-                val downEvent = awaitPointerEvent(pass = androidx.compose.ui.input.pointer.PointerEventPass.Initial)
-                val down = downEvent.changes.firstOrNull { it.pressed } ?: continue
-                var totalDx = 0f
-                var totalDy = 0f
-                var dragging = false
+/**
+ * Clean desktop slider with a smooth track (no step tick dots) and subtle hover/press thumb scale.
+ */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun DesktopSlider(
+    value: Float,
+    onValueChange: (Float) -> Unit,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+    valueRange: ClosedFloatingPointRange<Float> = 0f..1f,
+    steps: Int = 0,
+    onValueChangeFinished: (() -> Unit)? = null,
+    interactionSource: MutableInteractionSource = remember { MutableInteractionSource() },
+) {
+    val isHovered by interactionSource.collectIsHoveredAsState()
+    val isPressed by interactionSource.collectIsPressedAsState()
+    val thumbSize by androidx.compose.animation.core.animateDpAsState(
+        targetValue = when {
+            !enabled -> 14.dp
+            isPressed -> 19.dp
+            isHovered -> 18.dp
+            else -> 16.dp
+        },
+        animationSpec = tween(120),
+        label = "desktopSliderThumb",
+    )
+    val span = (valueRange.endInclusive - valueRange.start).takeIf { it > 0f } ?: 1f
+    val fraction = ((value - valueRange.start) / span).coerceIn(0f, 1f)
+    val activeColor = if (enabled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.25f)
+    val inactiveColor = MaterialTheme.colorScheme.onSurface.copy(alpha = if (enabled) 0.14f else 0.08f)
 
-                while (true) {
-                    val event = awaitPointerEvent(pass = androidx.compose.ui.input.pointer.PointerEventPass.Initial)
-                    val change = event.changes.firstOrNull { it.id == down.id } ?: break
-                    if (!change.pressed) {
-                        if (dragging) {
-                            change.consume()
-                        }
-                        break
-                    }
-
-                    val delta = change.position - change.previousPosition
-                    totalDx += delta.x
-                    totalDy += delta.y
-
-                    if (!dragging) {
-                        val horizontalDrag = kotlin.math.abs(totalDx) > viewConfiguration.touchSlop && kotlin.math.abs(totalDx) > kotlin.math.abs(totalDy)
-                        val verticalDrag = kotlin.math.abs(totalDy) > viewConfiguration.touchSlop && kotlin.math.abs(totalDy) > kotlin.math.abs(totalDx)
-
-                        when {
-                            verticalDrag -> break
-                            horizontalDrag -> dragging = true
-                            else -> continue
-                        }
-                    }
-
-                    state.dispatchRawDelta(-delta.x)
-                    change.consume()
+    Slider(
+        value = value,
+        onValueChange = onValueChange,
+        onValueChangeFinished = onValueChangeFinished,
+        valueRange = valueRange,
+        steps = steps,
+        enabled = enabled,
+        interactionSource = interactionSource,
+        modifier = modifier,
+        thumb = {
+            Box(
+                modifier = Modifier
+                    .size(thumbSize)
+                    .clip(CircleShape)
+                    .background(activeColor)
+                    .border(2.dp, Color.White.copy(alpha = if (enabled) 0.85f else 0.35f), CircleShape),
+            )
+        },
+        track = {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(20.dp),
+                contentAlignment = Alignment.CenterStart,
+            ) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(5.dp)
+                        .clip(CircleShape)
+                        .background(inactiveColor),
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth(fraction)
+                            .fillMaxHeight()
+                            .background(activeColor),
+                    )
                 }
             }
-        }
-    }
-}
-
-fun Modifier.desktopDragScroll(
-    state: ScrollState,
-): Modifier {
-    return this.pointerInput(state) {
-        awaitPointerEventScope {
-            while (true) {
-                val downEvent = awaitPointerEvent(pass = androidx.compose.ui.input.pointer.PointerEventPass.Initial)
-                val down = downEvent.changes.firstOrNull { it.pressed } ?: continue
-                var totalDx = 0f
-                var totalDy = 0f
-                var dragging = false
-
-                while (true) {
-                    val event = awaitPointerEvent(pass = androidx.compose.ui.input.pointer.PointerEventPass.Initial)
-                    val change = event.changes.firstOrNull { it.id == down.id } ?: break
-                    if (!change.pressed) {
-                        if (dragging) {
-                            change.consume()
-                        }
-                        break
-                    }
-
-                    val delta = change.position - change.previousPosition
-                    totalDx += delta.x
-                    totalDy += delta.y
-
-                    if (!dragging) {
-                        val horizontalDrag = kotlin.math.abs(totalDx) > viewConfiguration.touchSlop && kotlin.math.abs(totalDx) > kotlin.math.abs(totalDy)
-                        val verticalDrag = kotlin.math.abs(totalDy) > viewConfiguration.touchSlop && kotlin.math.abs(totalDy) > kotlin.math.abs(totalDx)
-
-                        when {
-                            verticalDrag -> break
-                            horizontalDrag -> dragging = true
-                            else -> continue
-                        }
-                    }
-
-                    state.dispatchRawDelta(-delta.x)
-                    change.consume()
-                }
-            }
-        }
-    }
+        },
+    )
 }

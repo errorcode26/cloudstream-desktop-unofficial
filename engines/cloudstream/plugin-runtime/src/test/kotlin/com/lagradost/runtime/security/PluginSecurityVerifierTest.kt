@@ -241,6 +241,46 @@ class PluginSecurityVerifierTest {
     }
 
     @Test
+    fun `raw socket call asks for Network Sockets permission and passes once granted`() {
+        val classBytes = buildClassWithCall(
+            "SocketPlugin",
+            "java/net/Socket",
+            "getInputStream",
+            "()Ljava/io/InputStream;",
+        )
+        val jar = jarWith("SocketPlugin", classBytes)
+        val pluginId = "socket-permission-plugin"
+        val prefs = java.util.prefs.Preferences.userRoot().node("cloudstream_desktop_permissions")
+        val original = prefs.get("granted", null)
+        try {
+            assertFailsWith<RequiresPermissionException> {
+                PluginSecurityVerifier.verifyJar(jar, pluginId)
+            }
+            com.lagradost.runtime.permission.PluginPermissionAPI.grantPermission(
+                pluginId,
+                com.lagradost.runtime.permission.PluginPermission.NETWORK_SOCKETS,
+            )
+            PluginSecurityVerifier.verifyJar(jar, pluginId)
+        } finally {
+            if (original == null) prefs.remove("granted") else prefs.put("granted", original)
+        }
+    }
+
+    @Test
+    fun `raw multicast socket call asks for Network Sockets permission`() {
+        val classBytes = buildClassWithCall(
+            "MulticastSocketPlugin",
+            "java/net/MulticastSocket",
+            "getInputStream",
+            "()Ljava/io/InputStream;",
+        )
+        val jar = jarWith("MulticastSocketPlugin", classBytes)
+        assertFailsWith<RequiresPermissionException> {
+            PluginSecurityVerifier.verifyJar(jar, "multicast-socket-plugin")
+        }
+    }
+
+    @Test
     fun `verify real installed extensions pass pure whitelist verification`() {
         val appData = System.getenv("APPDATA") ?: return
         val extRoot = File(appData, "CloudStreamDesktop/Extensions")
@@ -264,6 +304,33 @@ class PluginSecurityVerifierTest {
                 // Log local warning without breaking hermetic unit test execution
                 println("[PluginSecurityVerifierTest] Local extension ${jar.name} warning: ${e.message}")
             }
+        }
+    }
+
+    @Test
+    fun `verified socket jar is rechecked after grant revocation`() {
+        val pluginId = "review-cache-revoke"
+        val permission = com.lagradost.runtime.permission.PluginPermission.NETWORK_SOCKETS
+        val permissions = com.lagradost.runtime.permission.PluginPermissionAPI
+        val jar = jarWith("ReviewSocketPlugin", buildClassWithCall(
+            "ReviewSocketPlugin", "java/net/Socket", "getInputStream", "()Ljava/io/InputStream;",
+        ))
+        try {
+            permissions.grantPermission(pluginId, permission)
+            PluginSecurityVerifier.verifyJar(jar, pluginId)
+            assertFailsWith<RequiresPermissionException> {
+                PluginSecurityVerifier.verifyJar(jar, "review-cache-ungranted")
+            }
+
+            permissions.revokePermission(pluginId, permission)
+            assertFailsWith<RequiresPermissionException> {
+                PluginSecurityVerifier.verifyJar(jar, pluginId)
+            }
+
+            permissions.grantPermission(pluginId, permission)
+            PluginSecurityVerifier.verifyJar(jar, pluginId)
+        } finally {
+            permissions.revokePermission(pluginId, permission)
         }
     }
 }

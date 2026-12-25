@@ -1,5 +1,6 @@
 package com.lagradost.cloudstream3.desktop.ui.screens.search
 
+import androidx.compose.foundation.gestures.Orientation
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.grid.GridCells
@@ -19,8 +20,12 @@ import com.lagradost.cloudstream3.SearchResponse
 import com.lagradost.cloudstream3.TvType
 import com.lagradost.cloudstream3.desktop.ui.DockPosition
 import com.lagradost.cloudstream3.desktop.ui.components.CategoryRowWithHeader
+import com.lagradost.cloudstream3.desktop.ui.components.DesktopLoadingIndicator
 import com.lagradost.cloudstream3.desktop.ui.components.DesktopVerticalScrollbar
 import com.lagradost.cloudstream3.desktop.ui.components.PosterCard
+import com.lagradost.cloudstream3.desktop.ui.components.SkeletonPosterGrid
+import com.lagradost.cloudstream3.desktop.ui.components.SkeletonShelfRow
+import com.lagradost.cloudstream3.desktop.ui.components.desktopDragScroll
 import com.lagradost.cloudstream3.desktop.ui.theme.AppearanceConfig
 
 @Composable
@@ -50,11 +55,32 @@ fun SearchResults(
         val availableWidth = maxWidth - (if (isCompact) 12.dp else (dockPaddingStart + dockPaddingEnd))
 
         if (isLoadingSearch && searchResultsGrouped.isNullOrEmpty()) {
-            Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                    CircularProgressIndicator()
-                    Spacer(modifier = Modifier.height(16.dp))
-                    Text("Loading...", style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.onBackground)
+            if (!isGlobalSearchEnabled) {
+                SkeletonPosterGrid(
+                    itemCount = 15,
+                    minItemSize = if (isCompact) 105.dp else posterWidthDp.dp,
+                    horizontalSpacing = spacingDp,
+                    verticalSpacing = if (homeVerticalSpacingDp > 0) homeVerticalSpacingDp.dp else 16.dp,
+                    contentPadding = PaddingValues(
+                        start = if (isCompact) 8.dp else dockPaddingStart,
+                        end = if (isCompact) 8.dp else dockPaddingEnd,
+                        top = 8.dp,
+                        bottom = 32.dp,
+                    ),
+                )
+            } else {
+                Column(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(top = 8.dp),
+                    verticalArrangement = Arrangement.spacedBy(20.dp),
+                ) {
+                    repeat(3) {
+                        SkeletonShelfRow(
+                            startPadding = if (isCompact) 6.dp else dockPaddingStart,
+                            endPadding = if (isCompact) 6.dp else dockPaddingEnd,
+                        )
+                    }
                 }
             }
         } else if (searchResultsGrouped != null) {
@@ -108,7 +134,7 @@ fun SearchResults(
                             ),
                             horizontalArrangement = Arrangement.spacedBy(spacingDp),
                             verticalArrangement = Arrangement.spacedBy(if (homeVerticalSpacingDp > 0) homeVerticalSpacingDp.dp else 16.dp),
-                            modifier = Modifier.fillMaxSize(),
+                            modifier = Modifier.fillMaxSize().desktopDragScroll(gridState, Orientation.Vertical),
                         ) {
                             items(items.size, key = { index -> "${items[index].url}_$index" }) { index ->
                                 val item = items[index]
@@ -134,7 +160,7 @@ fun SearchResults(
                                             .padding(vertical = 24.dp),
                                         contentAlignment = Alignment.Center,
                                     ) {
-                                        CircularProgressIndicator(modifier = Modifier.size(32.dp))
+                                        DesktopLoadingIndicator(size = 28.dp, strokeWidth = 2.5.dp)
                                     }
                                 }
                             }
@@ -156,7 +182,7 @@ fun SearchResults(
                     Box(modifier = Modifier.fillMaxSize()) {
                         LazyColumn(
                             state = listState,
-                            modifier = Modifier.fillMaxSize(),
+                            modifier = Modifier.fillMaxSize().desktopDragScroll(listState, Orientation.Vertical),
                             contentPadding = PaddingValues(
                                 top = 8.dp,
                                 bottom = 16.dp,

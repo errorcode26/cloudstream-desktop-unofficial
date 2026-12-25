@@ -1,8 +1,10 @@
 package com.lagradost.cloudstream3.desktop.ui.screens.manga
 
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.Orientation
 import androidx.compose.foundation.hoverable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsHoveredAsState
@@ -102,6 +104,9 @@ import com.lagradost.cloudstream3.desktop.ui.components.DesktopDrilldownScaffold
 import com.lagradost.cloudstream3.desktop.ui.components.DesktopOutlinedButton
 import com.lagradost.cloudstream3.desktop.ui.components.DesktopTextButton
 import com.lagradost.cloudstream3.desktop.ui.components.DesktopVerticalScrollbar
+import com.lagradost.cloudstream3.desktop.ui.components.desktopDragScroll
+import com.lagradost.cloudstream3.desktop.ui.components.SkeletonMediaList
+import com.lagradost.cloudstream3.desktop.ui.components.SkeletonPosterGrid
 import com.lagradost.cloudstream3.desktop.ui.components.LocalDesktopTheme
 import com.lagradost.cloudstream3.desktop.ui.components.desktopInteractiveFocus
 import com.lagradost.cloudstream3.desktop.ui.navigation.Config
@@ -125,6 +130,7 @@ fun MangaDetailsScreen(
     val posterRoundingDp by AppearanceConfig.posterRoundingDp.collectAsState()
     val chapterListState = rememberLazyListState()
     val chapterGridState = rememberLazyGridState()
+    val chapterCompactGridState = rememberLazyGridState()
     val infoScrollState = rememberScrollState()
     val coroutineScope = rememberCoroutineScope()
 
@@ -305,6 +311,7 @@ fun MangaDetailsScreen(
                     Column(
                         modifier = Modifier
                             .fillMaxSize()
+                            .desktopDragScroll(infoScrollState, Orientation.Vertical)
                             .verticalScroll(infoScrollState)
                             .padding(start = 18.dp, top = 18.dp, bottom = 18.dp, end = 22.dp),
                         verticalArrangement = Arrangement.spacedBy(14.dp),
@@ -641,8 +648,8 @@ fun MangaDetailsScreen(
                                         coroutineScope.launch {
                                             when (state.chapterViewMode) {
                                                 MangaChapterViewMode.LIST -> chapterListState.animateScrollToItem(lastReadIndex)
-                                                MangaChapterViewMode.CARDS, MangaChapterViewMode.COMPACT ->
-                                                    chapterGridState.animateScrollToItem(lastReadIndex)
+                                                MangaChapterViewMode.CARDS -> chapterGridState.animateScrollToItem(lastReadIndex)
+                                                MangaChapterViewMode.COMPACT -> chapterCompactGridState.animateScrollToItem(lastReadIndex)
                                             }
                                         }
                                     },
@@ -833,142 +840,195 @@ fun MangaDetailsScreen(
                         }
                     }
 
+                    val reducedMotion = com.lagradost.cloudstream3.desktop.ui.components.DesktopNavigationTransitions.rememberReducedMotion()
+                    val chapterStage = when {
+                        state.isLoadingChapters && state.chapters.isEmpty() -> MangaChapterStage.LOADING
+                        state.errorMessage != null && state.chapters.isEmpty() -> MangaChapterStage.ERROR
+                        state.chapters.isEmpty() -> MangaChapterStage.EMPTY_SOURCE
+                        filteredChapters.isEmpty() -> MangaChapterStage.EMPTY_FILTERED
+                        state.chapterViewMode == MangaChapterViewMode.LIST -> MangaChapterStage.LIST
+                        state.chapterViewMode == MangaChapterViewMode.CARDS -> MangaChapterStage.CARDS
+                        else -> MangaChapterStage.COMPACT
+                    }
+
                     Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
-                        when {
-                            state.isLoadingChapters && state.chapters.isEmpty() -> {
-                                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                                    CircularProgressIndicator()
-                                }
-                            }
-                            state.errorMessage != null && state.chapters.isEmpty() -> {
-                                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                                    Column(
-                                        horizontalAlignment = Alignment.CenterHorizontally,
-                                        verticalArrangement = Arrangement.spacedBy(10.dp),
-                                    ) {
-                                        Text(state.errorMessage ?: "Failed loading chapters", color = theme.TextMuted)
-                                        DesktopButton(onClick = { viewModel.onEvent(MangaDetailsUiEvent.OnRefresh) }) {
-                                            Text("Retry")
+                        AnimatedContent(
+                            targetState = chapterStage,
+                            modifier = Modifier.fillMaxSize(),
+                            transitionSpec = {
+                                com.lagradost.cloudstream3.desktop.ui.components.DesktopNavigationTransitions.peerContentTransform(
+                                    reducedMotion = reducedMotion,
+                                )
+                            },
+                            label = "MangaDetailsChapterStageTransition",
+                        ) { stage ->
+                            com.lagradost.cloudstream3.desktop.ui.components.FocusLayerBoundary(
+                                active = (stage == chapterStage),
+                                restoreFocus = false,
+                                modifier = Modifier.fillMaxSize(),
+                            ) {
+                                when (stage) {
+                                    MangaChapterStage.LOADING -> {
+                                        if (state.chapterViewMode == MangaChapterViewMode.LIST) {
+                                            SkeletonMediaList(
+                                                rowCount = 9,
+                                                contentPadding = PaddingValues(end = 14.dp, bottom = 12.dp),
+                                            )
+                                        } else {
+                                            SkeletonPosterGrid(
+                                                itemCount = 12,
+                                                minItemSize = if (state.chapterViewMode == MangaChapterViewMode.CARDS) 216.dp else 126.dp,
+                                                aspectRatio = if (state.chapterViewMode == MangaChapterViewMode.CARDS) 1.55f else 2.2f,
+                                                horizontalSpacing = if (state.chapterViewMode == MangaChapterViewMode.CARDS) 10.dp else 8.dp,
+                                                verticalSpacing = if (state.chapterViewMode == MangaChapterViewMode.CARDS) 10.dp else 8.dp,
+                                                contentPadding = PaddingValues(end = 14.dp, bottom = 12.dp),
+                                                showTitleLines = false,
+                                            )
                                         }
                                     }
-                                }
-                            }
-                            state.chapters.isEmpty() -> {
-                                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                                    Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                        Icon(Icons.AutoMirrored.Filled.MenuBook, contentDescription = null, modifier = Modifier.size(40.dp), tint = theme.TextMuted)
-                                        Text("No chapters found on source.", color = theme.TextMuted)
-                                    }
-                                }
-                            }
-                            filteredChapters.isEmpty() -> {
-                                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                                    Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                        Text(
-                                            text = if (state.unreadOnly && state.chapterFilterQuery.isBlank()) {
-                                                "All chapters marked as read."
-                                            } else {
-                                                "No chapters match \"${state.chapterFilterQuery}\""
-                                            },
-                                            color = theme.TextMuted,
-                                            fontSize = 13.sp,
-                                        )
-                                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                            if (state.chapterFilterQuery.isNotBlank()) {
-                                                DesktopOutlinedButton(onClick = { viewModel.onEvent(MangaDetailsUiEvent.OnChapterFilterChanged("")) }) {
-                                                    Text("Clear Filter", fontSize = 12.sp)
-                                                }
-                                            }
-                                            if (state.unreadOnly) {
-                                                DesktopOutlinedButton(onClick = { viewModel.onEvent(MangaDetailsUiEvent.OnToggleUnreadOnly) }) {
-                                                    Text("Show All Chapters", fontSize = 12.sp)
+                                    MangaChapterStage.ERROR -> {
+                                        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                                            Column(
+                                                horizontalAlignment = Alignment.CenterHorizontally,
+                                                verticalArrangement = Arrangement.spacedBy(10.dp),
+                                            ) {
+                                                Text(state.errorMessage ?: "Failed loading chapters", color = theme.TextMuted)
+                                                DesktopButton(onClick = { viewModel.onEvent(MangaDetailsUiEvent.OnRefresh) }) {
+                                                    Text("Retry")
                                                 }
                                             }
                                         }
                                     }
-                                }
-                            }
-                            state.chapterViewMode == MangaChapterViewMode.LIST -> {
-                                LazyColumn(
-                                    state = chapterListState,
-                                    contentPadding = PaddingValues(end = 14.dp, bottom = 12.dp),
-                                    verticalArrangement = Arrangement.spacedBy(6.dp),
-                                    modifier = Modifier.fillMaxSize(),
-                                ) {
-                                    listItemsIndexed(filteredChapters, key = { idx, ch -> "${ch.url}_$idx" }) { _, chapter ->
-                                        val isCurrent = state.readingProgress?.chapterUrl == chapter.url
-                                        val isRead = chapter.url in readChapterUrls
-                                        val chapterProgress = state.readingProgress?.progressForChapter(chapter.url)
-                                            ?.takeIf { isCurrent || !isRead }
-                                        MangaChapterListRow(
-                                            chapter = chapter,
-                                            chapterProgress = chapterProgress,
-                                            isHighlighted = isCurrent,
-                                            isRead = isRead,
-                                            downloadTask = state.chapterDownloads[chapter.url],
-                                            actions = buildChapterActions(viewModel, chapter),
-                                            onClick = { openReader(chapter) },
-                                        )
+                                    MangaChapterStage.EMPTY_SOURCE -> {
+                                        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                                            Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                                Icon(Icons.AutoMirrored.Filled.MenuBook, contentDescription = null, modifier = Modifier.size(40.dp), tint = theme.TextMuted)
+                                                Text("No chapters found on source.", color = theme.TextMuted)
+                                            }
+                                        }
+                                    }
+                                    MangaChapterStage.EMPTY_FILTERED -> {
+                                        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                                            Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                                Text(
+                                                    text = if (state.unreadOnly && state.chapterFilterQuery.isBlank()) {
+                                                        "All chapters marked as read."
+                                                    } else {
+                                                        "No chapters match \"${state.chapterFilterQuery}\""
+                                                    },
+                                                    color = theme.TextMuted,
+                                                    fontSize = 13.sp,
+                                                )
+                                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                                    if (state.chapterFilterQuery.isNotBlank()) {
+                                                        DesktopOutlinedButton(onClick = { viewModel.onEvent(MangaDetailsUiEvent.OnChapterFilterChanged("")) }) {
+                                                            Text("Clear Filter", fontSize = 12.sp)
+                                                        }
+                                                    }
+                                                    if (state.unreadOnly) {
+                                                        DesktopOutlinedButton(onClick = { viewModel.onEvent(MangaDetailsUiEvent.OnToggleUnreadOnly) }) {
+                                                            Text("Show All Chapters", fontSize = 12.sp)
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                    MangaChapterStage.LIST -> {
+                                        Box(modifier = Modifier.fillMaxSize()) {
+                                            LazyColumn(
+                                                state = chapterListState,
+                                                contentPadding = PaddingValues(end = 14.dp, bottom = 12.dp),
+                                                verticalArrangement = Arrangement.spacedBy(6.dp),
+                                                modifier = Modifier
+                                                    .fillMaxSize()
+                                                    .desktopDragScroll(chapterListState, Orientation.Vertical),
+                                            ) {
+                                                listItemsIndexed(filteredChapters, key = { idx, ch -> "${ch.url}_$idx" }) { _, chapter ->
+                                                    val isCurrent = state.readingProgress?.chapterUrl == chapter.url
+                                                    val isRead = chapter.url in readChapterUrls
+                                                    val chapterProgress = state.readingProgress?.progressForChapter(chapter.url)
+                                                        ?.takeIf { isCurrent || !isRead }
+                                                    MangaChapterListRow(
+                                                        chapter = chapter,
+                                                        chapterProgress = chapterProgress,
+                                                        isHighlighted = isCurrent,
+                                                        isRead = isRead,
+                                                        downloadTask = state.chapterDownloads[chapter.url],
+                                                        actions = buildChapterActions(viewModel, chapter),
+                                                        onClick = { openReader(chapter) },
+                                                    )
+                                                }
+                                            }
+                                            DesktopVerticalScrollbar(
+                                                listState = chapterListState,
+                                                modifier = Modifier.align(Alignment.CenterEnd).fillMaxHeight(),
+                                            )
+                                        }
+                                    }
+                                    MangaChapterStage.CARDS -> {
+                                        Box(modifier = Modifier.fillMaxSize()) {
+                                            LazyVerticalGrid(
+                                                columns = GridCells.Adaptive(minSize = 216.dp),
+                                                state = chapterGridState,
+                                                contentPadding = PaddingValues(end = 14.dp, bottom = 12.dp),
+                                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                                verticalArrangement = Arrangement.spacedBy(10.dp),
+                                                modifier = Modifier
+                                                    .fillMaxSize()
+                                                    .desktopDragScroll(chapterGridState, Orientation.Vertical),
+                                            ) {
+                                                gridItemsIndexed(filteredChapters, key = { idx, ch -> "${ch.url}_$idx" }) { _, chapter ->
+                                                    val isCurrent = state.readingProgress?.chapterUrl == chapter.url
+                                                    val isRead = chapter.url in readChapterUrls
+                                                    val chapterProgress = state.readingProgress?.progressForChapter(chapter.url)
+                                                        ?.takeIf { isCurrent || !isRead }
+                                                    MangaChapterGridCard(
+                                                        chapter = chapter,
+                                                        chapterProgress = chapterProgress,
+                                                        isHighlighted = isCurrent,
+                                                        isRead = isRead,
+                                                        downloadTask = state.chapterDownloads[chapter.url],
+                                                        actions = buildChapterActions(viewModel, chapter),
+                                                        onClick = { openReader(chapter) },
+                                                    )
+                                                }
+                                            }
+                                            DesktopVerticalScrollbar(
+                                                gridState = chapterGridState,
+                                                modifier = Modifier.align(Alignment.CenterEnd).fillMaxHeight(),
+                                            )
+                                        }
+                                    }
+                                    MangaChapterStage.COMPACT -> {
+                                        Box(modifier = Modifier.fillMaxSize()) {
+                                            LazyVerticalGrid(
+                                                columns = GridCells.Adaptive(minSize = 126.dp),
+                                                state = chapterCompactGridState,
+                                                contentPadding = PaddingValues(end = 14.dp, bottom = 12.dp),
+                                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                                                modifier = Modifier
+                                                    .fillMaxSize()
+                                                    .desktopDragScroll(chapterCompactGridState, Orientation.Vertical),
+                                            ) {
+                                                gridItemsIndexed(filteredChapters, key = { idx, ch -> "${ch.url}_$idx" }) { _, chapter ->
+                                                    MangaChapterCompactTile(
+                                                        chapter = chapter,
+                                                        isHighlighted = state.readingProgress?.chapterUrl == chapter.url,
+                                                        isRead = chapter.url in readChapterUrls,
+                                                        downloadTask = state.chapterDownloads[chapter.url],
+                                                        onClick = { openReader(chapter) },
+                                                    )
+                                                }
+                                            }
+                                            DesktopVerticalScrollbar(
+                                                gridState = chapterCompactGridState,
+                                                modifier = Modifier.align(Alignment.CenterEnd).fillMaxHeight(),
+                                            )
+                                        }
                                     }
                                 }
-                                DesktopVerticalScrollbar(
-                                    listState = chapterListState,
-                                    modifier = Modifier.align(Alignment.CenterEnd).fillMaxHeight(),
-                                )
-                            }
-                            state.chapterViewMode == MangaChapterViewMode.CARDS -> {
-                                LazyVerticalGrid(
-                                    columns = GridCells.Adaptive(minSize = 216.dp),
-                                    state = chapterGridState,
-                                    contentPadding = PaddingValues(end = 14.dp, bottom = 12.dp),
-                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                                    verticalArrangement = Arrangement.spacedBy(10.dp),
-                                    modifier = Modifier.fillMaxSize(),
-                                ) {
-                                    gridItemsIndexed(filteredChapters, key = { idx, ch -> "${ch.url}_$idx" }) { _, chapter ->
-                                        val isCurrent = state.readingProgress?.chapterUrl == chapter.url
-                                        val isRead = chapter.url in readChapterUrls
-                                        val chapterProgress = state.readingProgress?.progressForChapter(chapter.url)
-                                            ?.takeIf { isCurrent || !isRead }
-                                        MangaChapterGridCard(
-                                            chapter = chapter,
-                                            chapterProgress = chapterProgress,
-                                            isHighlighted = isCurrent,
-                                            isRead = isRead,
-                                            downloadTask = state.chapterDownloads[chapter.url],
-                                            actions = buildChapterActions(viewModel, chapter),
-                                            onClick = { openReader(chapter) },
-                                        )
-                                    }
-                                }
-                                DesktopVerticalScrollbar(
-                                    gridState = chapterGridState,
-                                    modifier = Modifier.align(Alignment.CenterEnd).fillMaxHeight(),
-                                )
-                            }
-                            else -> {
-                                LazyVerticalGrid(
-                                    columns = GridCells.Adaptive(minSize = 126.dp),
-                                    state = chapterGridState,
-                                    contentPadding = PaddingValues(end = 14.dp, bottom = 12.dp),
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                                    modifier = Modifier.fillMaxSize(),
-                                ) {
-                                    gridItemsIndexed(filteredChapters, key = { idx, ch -> "${ch.url}_$idx" }) { _, chapter ->
-                                        MangaChapterCompactTile(
-                                            chapter = chapter,
-                                            isHighlighted = state.readingProgress?.chapterUrl == chapter.url,
-                                            isRead = chapter.url in readChapterUrls,
-                                            downloadTask = state.chapterDownloads[chapter.url],
-                                            onClick = { openReader(chapter) },
-                                        )
-                                    }
-                                }
-                                DesktopVerticalScrollbar(
-                                    gridState = chapterGridState,
-                                    modifier = Modifier.align(Alignment.CenterEnd).fillMaxHeight(),
-                                )
                             }
                         }
                     }
@@ -976,6 +1036,16 @@ fun MangaDetailsScreen(
             }
         }
     }
+}
+
+private enum class MangaChapterStage {
+    LOADING,
+    ERROR,
+    EMPTY_SOURCE,
+    EMPTY_FILTERED,
+    LIST,
+    CARDS,
+    COMPACT,
 }
 
 private fun buildChapterActions(

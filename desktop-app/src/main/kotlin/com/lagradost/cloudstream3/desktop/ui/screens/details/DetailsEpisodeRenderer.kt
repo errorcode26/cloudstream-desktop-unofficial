@@ -21,6 +21,7 @@ import com.lagradost.cloudstream3.Episode
 import com.lagradost.cloudstream3.LoadResponse
 import com.lagradost.cloudstream3.MainAPI
 import com.lagradost.cloudstream3.desktop.ui.components.DesktopFilterChip
+import com.lagradost.cloudstream3.desktop.ui.components.DesktopHorizontalScrollbar
 import com.lagradost.cloudstream3.desktop.ui.components.DesktopIconButton
 import com.lagradost.cloudstream3.desktop.ui.components.desktopDragScroll
 import com.lagradost.cloudstream3.desktop.ui.screens.details.contract.DetailsUiState
@@ -36,7 +37,6 @@ fun RenderEpisodesSection(
     latestHistory: WatchHistory?,
     historyLookup: EpisodeHistoryLookup,
     lockUnreleasedEpisodes: Boolean,
-    posterHoverGlowEnabled: Boolean,
     uiCardOpacity: Float,
     showTrackerIndicators: Boolean = true,
     hasRemoteTrackerWatched: Boolean = false,
@@ -164,7 +164,6 @@ fun RenderEpisodesSection(
                                 compactFooterLabels = cardWidth < 320.dp,
                                 thumbnailVersion = uiState?.episodeThumbnailVersion ?: 0,
                                 lockUnreleasedEpisodes = lockUnreleasedEpisodes,
-                                posterHoverGlowEnabled = posterHoverGlowEnabled,
                                 modifier = Modifier
                                     .width(cardWidth)
                                     .then(
@@ -238,7 +237,6 @@ fun RenderEpisodesSection(
                                 compactFooterLabels = cardWidth < 320.dp,
                                 thumbnailVersion = uiState?.episodeThumbnailVersion ?: 0,
                                 lockUnreleasedEpisodes = lockUnreleasedEpisodes,
-                                posterHoverGlowEnabled = posterHoverGlowEnabled,
                                 modifier = Modifier
                                     .width(cardWidth)
                                     .then(
@@ -295,23 +293,39 @@ fun EpisodeCarouselNavButtons(
     hPadding: Dp,
     episodesScrollState: LazyListState,
     coroutineScope: CoroutineScope,
+    showNavButtons: Boolean = true,
 ) {
-    Spacer(modifier = Modifier.height(16.dp))
+    val canScroll = episodesScrollState.canScrollBackward || episodesScrollState.canScrollForward
+    if (!canScroll && !showNavButtons) return
+    Spacer(modifier = Modifier.height(10.dp))
     Row(
         modifier = Modifier.fillMaxWidth().padding(horizontal = hPadding),
-        horizontalArrangement = Arrangement.End,
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            DesktopIconButton(
-                icon = Icons.AutoMirrored.Filled.KeyboardArrowLeft,
-                contentDescription = "Scroll Left",
-                onClick = { coroutineScope.launch { episodesScrollState.animateScrollBy(-600f) } },
+        if (canScroll) {
+            DesktopHorizontalScrollbar(
+                listState = episodesScrollState,
+                modifier = Modifier.weight(1f),
             )
-            DesktopIconButton(
-                icon = Icons.AutoMirrored.Filled.KeyboardArrowRight,
-                contentDescription = "Scroll Right",
-                onClick = { coroutineScope.launch { episodesScrollState.animateScrollBy(600f) } },
-            )
+        } else {
+            Spacer(modifier = Modifier.weight(1f))
+        }
+        if (showNavButtons) {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                DesktopIconButton(
+                    icon = Icons.AutoMirrored.Filled.KeyboardArrowLeft,
+                    contentDescription = "Scroll Left",
+                    enabled = episodesScrollState.canScrollBackward,
+                    onClick = { coroutineScope.launch { episodesScrollState.animateScrollBy(-600f) } },
+                )
+                DesktopIconButton(
+                    icon = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                    contentDescription = "Scroll Right",
+                    enabled = episodesScrollState.canScrollForward,
+                    onClick = { coroutineScope.launch { episodesScrollState.animateScrollBy(600f) } },
+                )
+            }
         }
     }
 }

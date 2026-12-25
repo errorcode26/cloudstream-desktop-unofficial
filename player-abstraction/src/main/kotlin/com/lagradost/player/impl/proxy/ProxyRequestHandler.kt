@@ -219,20 +219,15 @@ internal object ProxyRequestHandler {
                 }
             }
 
-            if (response != null && !response.isSuccessful && mergedHeaders.containsKey("Range")) {
+            val hasRangeHeader = mergedHeaders.keys.any { it.equals("Range", ignoreCase = true) }
+            if (response != null && !response.isSuccessful && hasRangeHeader) {
                 val code = response.code
                 if (code == 403 || code == 400 || code == 416 || code == 405) {
                     AppLogger.w("Proxy:LocalStream", "Range request failed with HTTP $code, retrying WITHOUT Range header for URL: $url")
                     response.body?.close()
                     val retryHeaders = mergedHeaders.toMutableMap()
-                    retryHeaders.remove("Range")
-                    if (code == 403) {
-                        retryHeaders.keys.filter { key ->
-                            key.equals("Cookie", ignoreCase = true) ||
-                                key.equals("Authorization", ignoreCase = true)
-                        }.forEach { retryHeaders.remove(it) }
-                    }
-                    val retryBuilder = Request.Builder().url(url)
+                    retryHeaders.keys.filter { it.equals("Range", ignoreCase = true) }.toList().forEach { retryHeaders.remove(it) }
+                    val retryBuilder = Request.Builder().url(url).cacheControl(CacheControl.FORCE_NETWORK)
                     retryHeaders.forEach { (k, v) -> retryBuilder.safeHeader(k, v) }
 
                     var retryResponse: okhttp3.Response? = null
@@ -265,6 +260,10 @@ internal object ProxyRequestHandler {
 
             if (!response.isSuccessful) {
                 AppLogger.e("Proxy:LocalStream", "Proxy Request Failed! Code: ${response.code} URL: $url")
+                if (response.code == 403 || response.code == 429) {
+                    LocalStreamProxy.recordUpstreamRejection(sessionId, response.code)
+                }
+                if (response.code == 416) response.header("Content-Range")?.let { call.response.header("Content-Range", it) }
                 response.body?.close()
                 call.respond(HttpStatusCode.fromValue(response.code))
                 return
@@ -278,6 +277,7 @@ internal object ProxyRequestHandler {
                 ProxyPrefetchEngine.rawInitSegmentCache[url] = InitCacheEntry(rawBytes, System.currentTimeMillis())
                 val cleaned = StreamDecryptor.cleanInitSegment(rawBytes)
                 ProxyPrefetchEngine.initSegmentCache[url] = InitCacheEntry(cleaned, System.currentTimeMillis())
+                ProxyPrefetchEngine.cleanupSegmentCache()
                 call.response.header("Content-Type", "video/mp4")
                 call.response.header("Accept-Ranges", "bytes")
                 call.respondBytes(cleaned, status = HttpStatusCode.OK)
@@ -305,6 +305,7 @@ internal object ProxyRequestHandler {
                                 ProxyPrefetchEngine.rawInitSegmentCache[initUrl] = InitCacheEntry(fetchedRaw, System.currentTimeMillis())
                                 val cleaned = StreamDecryptor.cleanInitSegment(fetchedRaw)
                                 ProxyPrefetchEngine.initSegmentCache[initUrl] = InitCacheEntry(cleaned, System.currentTimeMillis())
+                                ProxyPrefetchEngine.cleanupSegmentCache()
                             }
                         } catch (e: Exception) {
                             AppLogger.w("Proxy:LocalStream", "Failed to fetch init segment: ${e.message}")
@@ -410,42 +411,71 @@ internal object ProxyRequestHandler {
                 return
             } else {
                 stage = "media transfer"
-                var finalCode = response.code
-                var skipBytes = 0L
                 val origRange = call.request.headers["Range"]
-                if (origRange != null && origRange.startsWith("bytes=", ignoreCase = true) && response.code == 200) {
-                    skipBytes = origRange.substringAfter("=").substringBefore("-").toLongOrNull() ?: 0L
-                    if (skipBytes > 0) {
-                        finalCode = 206
+                val transferRange = StreamTransferEngine.resolveTransferRange(response, origRange)
+                if (transferRange == null) {
+                    val size = response.body?.contentLength() ?: -1L
+                    response.close()
+                    if (response.code == 200 && size >= 0) {
+                        call.response.header("Content-Range", "bytes */$size")
+                        call.respond(HttpStatusCode.fromValue(416))
+                    } else {
+                        call.respond(HttpStatusCode.BadGateway)
                     }
+                    return
                 }
 
                 var detectedTsOffset = 0
-                if (skipBytes == 0L) {
-                    try {
-                        val peekSource = response.body?.source()?.peek()
-                        if (peekSource != null) {
-                            val peekBuf = ByteArray(32768)
-                            val n = peekSource.read(peekBuf)
-                            if (n > 188 * 3 && peekBuf[0] != 0x47.toByte()) {
-                                val offset = StreamTransferEngine.findTsSyncOffset(peekBuf, n)
-                                if (offset > 0) {
-                                    detectedTsOffset = offset
-                                    AppLogger.i("Proxy:LocalStream", "Stripping $detectedTsOffset bytes of prepended header from segment: $url")
+                val lowerContentType = contentTypeStr.lowercase()
+                val lowerUrlPath = url.substringBefore('?').lowercase()
+                val isKnownNonTsExt = lowerUrlPath.endsWith(".mkv") ||
+                    lowerUrlPath.endsWith(".mp4") ||
+                    lowerUrlPath.endsWith(".webm") ||
+                    lowerUrlPath.endsWith(".mov") ||
+                    lowerUrlPath.endsWith(".m4v") ||
+                    lowerUrlPath.endsWith(".avi") ||
+                    lowerUrlPath.endsWith(".flv") ||
+                    lowerUrlPath.endsWith(".m4s") ||
+                    lowerUrlPath.endsWith(".aac") ||
+                    lowerUrlPath.endsWith(".m4a") ||
+                    lowerUrlPath.endsWith(".flac") ||
+                    lowerUrlPath.endsWith(".mp3") ||
+                    lowerUrlPath.endsWith(".opus") ||
+                    lowerUrlPath.endsWith(".ogg")
+                val upstreamLength = response.body?.contentLength() ?: -1L
+                val mayBeTs = lowerContentType.contains("mp2t") ||
+                    lowerContentType.contains("mpegts") ||
+                    lowerUrlPath.endsWith(".ts") ||
+                    (lowerContentType.contains("octet-stream") && !isKnownNonTsExt && upstreamLength <= 32L * 1024L * 1024L)
+                if (origRange == null && response.code == 200 && mayBeTs) {
+                    detectedTsOffset = withContext(Dispatchers.IO) {
+                        try {
+                            val peekSource = response.body?.source()?.peek()
+                            if (peekSource != null) {
+                                val peekBuf = ByteArray(32768)
+                                val n = peekSource.read(peekBuf)
+                                if (n > 188 * 3 && peekBuf[0] != 0x47.toByte()) {
+                                    val offset = StreamTransferEngine.findTsSyncOffset(peekBuf, n)
+                                    if (offset > 0) {
+                                        AppLogger.i("Proxy:LocalStream", "Stripping $offset bytes of prepended header from segment: $url")
+                                        offset
+                                    } else {
+                                        0
+                                    }
+                                } else {
+                                    0
                                 }
+                            } else {
+                                0
                             }
+                        } catch (e: Exception) {
+                            AppLogger.d("Proxy:LocalStream", "TS sync offset probe note: ${e.message}")
+                            0
                         }
-                    } catch (e: Exception) {
-                        AppLogger.d("Proxy:LocalStream", "TS sync offset probe note: ${e.message}")
                     }
                 }
 
-                val cl = response.body?.contentLength() ?: -1L
-                val contentLengthParam = if (skipBytes == 0L && cl >= 0) {
-                    if (detectedTsOffset > 0) cl - detectedTsOffset else cl
-                } else {
-                    null
-                }
+                val contentLengthParam = transferRange.length?.let { maxOf(0L, it - detectedTsOffset) }
 
                 val parsedContentType = try {
                     ContentType.parse(contentTypeStr)
@@ -453,27 +483,21 @@ internal object ProxyRequestHandler {
                     ContentType.Application.OctetStream
                 }
 
-                if (skipBytes > 0) {
-                    val endPart = origRange?.substringAfter("-")
-                    val endPos = if (endPart.isNullOrBlank()) (if (cl > 0) cl - 1 else "") else endPart
-                    call.response.header("Content-Range", "bytes $skipBytes-$endPos/${if (cl > 0) cl else "*"}")
-                } else {
-                    response.header("Content-Range")?.let { call.response.header("Content-Range", it) }
-                }
+                transferRange.contentRange?.let { call.response.header("Content-Range", it) }
 
-                call.response.header("Accept-Ranges", response.header("Accept-Ranges") ?: "bytes")
+                val acceptRanges = response.header("Accept-Ranges") ?: if (transferRange.status == 206) "bytes" else null
+                acceptRanges?.let { call.response.header("Accept-Ranges", it) }
 
                 StreamTransferEngine.transferStream(
                     call = call,
                     response = response,
                     parsedContentType = parsedContentType,
-                    finalCode = finalCode,
+                    finalCode = transferRange.status,
                     contentLengthParam = contentLengthParam,
-                    skipBytes = skipBytes,
+                    skipBytes = transferRange.skipBytes,
                     detectedTsOffset = detectedTsOffset,
                     url = url,
                     requestBuilder = requestBuilder,
-                    mergedHeaders = mergedHeaders,
                     client = client,
                     tracksListener = tracksListener,
                 )

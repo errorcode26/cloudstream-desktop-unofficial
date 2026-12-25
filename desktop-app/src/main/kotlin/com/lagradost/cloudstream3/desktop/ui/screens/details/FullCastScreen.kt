@@ -6,6 +6,7 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.Orientation
 import androidx.compose.foundation.hoverable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsHoveredAsState
@@ -33,7 +34,9 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import com.lagradost.cloudstream3.desktop.ui.components.DesktopKeyboardFocusState
 import com.lagradost.cloudstream3.desktop.ui.components.collectIsKeyboardFocusedAsState
+import com.lagradost.cloudstream3.desktop.ui.components.desktopDragScroll
 import com.lagradost.cloudstream3.desktop.ui.components.desktopFocusRing
 import com.lagradost.cloudstream3.desktop.ui.components.desktopInteractiveFocus
 import androidx.compose.ui.unit.dp
@@ -43,8 +46,12 @@ import coil3.request.crossfade
 import com.lagradost.cloudstream3.ActorData
 import com.lagradost.cloudstream3.MainAPI
 import com.lagradost.cloudstream3.desktop.ui.components.DesktopDrilldownScaffold
+import com.lagradost.cloudstream3.desktop.ui.components.DesktopNavigationTransitions
 import com.lagradost.cloudstream3.desktop.ui.components.DesktopVerticalScrollbar
+import com.lagradost.cloudstream3.desktop.ui.components.FocusLayerBoundary
 import com.lagradost.cloudstream3.desktop.ui.components.LocalDesktopTheme
+import com.lagradost.cloudstream3.desktop.ui.components.SkeletonPosterGrid
+import com.lagradost.cloudstream3.desktop.ui.components.posterDepthEffect
 import com.lagradost.cloudstream3.desktop.ui.components.posterHoverEffect
 import com.lagradost.cloudstream3.desktop.ui.navigation.Config
 import com.lagradost.cloudstream3.desktop.ui.screens.details.contract.FullCastUiEvent
@@ -65,12 +72,16 @@ fun FullCastScreen(
     onBack: () -> Unit,
     onNavigate: (Config) -> Unit,
     viewModel: FullCastViewModel,
+    backdropUrl: String? = null,
 ) {
     val uiState by viewModel.uiState.collectAsState()
     val invertedMap = remember { mutableStateMapOf<ActorData, Boolean>() }
     val theme = LocalDesktopTheme.current
 
-    DesktopDrilldownScaffold(onBack = onBack) {
+    DesktopDrilldownScaffold(
+        onBack = onBack,
+        backgroundOverlay = { AmbientBlurredBackdrop(backdropUrl = backdropUrl) },
+    ) {
         Column(modifier = Modifier.fillMaxSize()) {
                 // Header Row: Titles & Subtitle + Search Bar
                 Row(
@@ -266,80 +277,106 @@ fun FullCastScreen(
                 Spacer(modifier = Modifier.height(24.dp))
 
                 // Virtualized Grid
-                if (uiState.isLoadingSeasonCredits) {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .weight(1f),
-                        contentAlignment = Alignment.Center,
+                val reducedMotion = DesktopNavigationTransitions.rememberReducedMotion()
+                val castStage = when {
+                    uiState.isLoadingSeasonCredits -> FullCastStage.LOADING
+                    uiState.filteredMembers.isEmpty() -> FullCastStage.EMPTY
+                    else -> FullCastStage.GRID
+                }
+                androidx.compose.animation.AnimatedContent(
+                    targetState = castStage,
+                    transitionSpec = {
+                        DesktopNavigationTransitions.peerContentTransform(reducedMotion = reducedMotion)
+                    },
+                    label = "FullCastStageTransition",
+                    modifier = Modifier.fillMaxWidth().weight(1f),
+                ) { stage ->
+                    FocusLayerBoundary(
+                        active = (stage == castStage),
+                        restoreFocus = false,
+                        modifier = Modifier.fillMaxSize(),
                     ) {
-                        CircularProgressIndicator(
-                            color = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(36.dp),
-                        )
-                    }
-                } else if (uiState.filteredMembers.isEmpty()) {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .weight(1f),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Column(
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.spacedBy(12.dp),
-                        ) {
-                            Icon(
-                                Icons.Default.Person,
-                                contentDescription = null,
-                                modifier = Modifier.size(56.dp),
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.4f),
-                            )
-                            Text(
-                                text = if (uiState.searchQuery.isNotBlank()) "No cast or crew found matching \"${uiState.searchQuery}\"" else "No members in this category",
-                                style = MaterialTheme.typography.bodyLarge,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                        }
-                    }
-                } else {
-                    val gridState = rememberLazyGridState()
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .weight(1f),
-                    ) {
-                        LazyVerticalGrid(
-                            state = gridState,
-                            columns = GridCells.Adaptive(minSize = 140.dp),
-                            horizontalArrangement = Arrangement.spacedBy(16.dp),
-                            verticalArrangement = Arrangement.spacedBy(20.dp),
-                            contentPadding = PaddingValues(top = 4.dp, end = 12.dp, bottom = 32.dp),
-                            modifier = Modifier.fillMaxSize(),
-                        ) {
-                            itemsIndexed(uiState.filteredMembers, key = { index, it -> "${it.actor.name}_${it.roleString}_${it.voiceActor?.name}_$index" }) { _, actor ->
-                                FullCastCard(
-                                    actor = actor,
-                                    provider = provider,
-                                    isInverted = invertedMap[actor] == true,
-                                    onInvertToggle = { invertedMap[actor] = !(invertedMap[actor] ?: false) },
-                                    onClick = {
-                                        val searchName = actor.voiceActor?.name?.takeIf { it.isNotBlank() } ?: actor.actor.name
-                                        onNavigate(Config.Person(name = searchName, image = actor.actor.image, tmdbId = null))
-                                    },
+                        when (stage) {
+                            FullCastStage.LOADING -> {
+                                SkeletonPosterGrid(
+                                    itemCount = 15,
+                                    minItemSize = 140.dp,
+                                    aspectRatio = 2f / 3f,
+                                    horizontalSpacing = 16.dp,
+                                    verticalSpacing = 20.dp,
+                                    contentPadding = PaddingValues(top = 4.dp, end = 12.dp, bottom = 32.dp),
+                                    showTitleLines = true,
+                                    showSubtitleLines = true,
                                 )
                             }
-                        }
+                            FullCastStage.EMPTY -> {
+                                Box(
+                                    modifier = Modifier.fillMaxSize(),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Column(
+                                        horizontalAlignment = Alignment.CenterHorizontally,
+                                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                                    ) {
+                                        Icon(
+                                            Icons.Default.Person,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(56.dp),
+                                            tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.4f),
+                                        )
+                                        Text(
+                                            text = if (uiState.searchQuery.isNotBlank()) "No cast or crew found matching \"${uiState.searchQuery}\"" else "No members in this category",
+                                            style = MaterialTheme.typography.bodyLarge,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        )
+                                    }
+                                }
+                            }
+                            FullCastStage.GRID -> {
+                                val gridState = rememberLazyGridState()
+                                Box(modifier = Modifier.fillMaxSize()) {
+                                    LazyVerticalGrid(
+                                        state = gridState,
+                                        columns = GridCells.Adaptive(minSize = 140.dp),
+                                        horizontalArrangement = Arrangement.spacedBy(16.dp),
+                                        verticalArrangement = Arrangement.spacedBy(20.dp),
+                                        contentPadding = PaddingValues(top = 4.dp, end = 12.dp, bottom = 32.dp),
+                                        modifier = Modifier
+                                            .fillMaxSize()
+                                            .desktopDragScroll(gridState, Orientation.Vertical),
+                                    ) {
+                                        itemsIndexed(uiState.filteredMembers, key = { index, it -> "${it.actor.name}_${it.roleString}_${it.voiceActor?.name}_$index" }) { _, actor ->
+                                            FullCastCard(
+                                                actor = actor,
+                                                provider = provider,
+                                                isInverted = invertedMap[actor] == true,
+                                                onInvertToggle = { invertedMap[actor] = !(invertedMap[actor] ?: false) },
+                                                onClick = {
+                                                    val searchName = actor.voiceActor?.name?.takeIf { it.isNotBlank() } ?: actor.actor.name
+                                                    onNavigate(Config.Person(name = searchName, image = actor.actor.image, tmdbId = null, backdropUrl = backdropUrl))
+                                                },
+                                            )
+                                        }
+                                    }
 
-                        DesktopVerticalScrollbar(
-                            gridState = gridState,
-                            modifier = Modifier.align(Alignment.CenterEnd).fillMaxHeight(),
-                        )
+                                    DesktopVerticalScrollbar(
+                                        gridState = gridState,
+                                        modifier = Modifier.align(Alignment.CenterEnd).fillMaxHeight(),
+                                    )
+                                }
+                            }
+                        }
                     }
                 }
             }
         }
     }
+
+private enum class FullCastStage {
+    LOADING,
+    EMPTY,
+    GRID,
+}
 
 @Composable
 private fun FullCastCard(
@@ -400,9 +437,16 @@ private fun FullCastCard(
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .posterHoverEffect(profileShapes.card, isFocused = isFocused)
-                    .desktopFocusRing(isFocused = isFocused, shape = profileShapes.card)
+                    .posterHoverEffect(profileShapes.card, isFocused = isFocused, showFocusBorder = false)
+                    .desktopFocusRing(
+                        isFocused = isFocused && DesktopKeyboardFocusState.isKeyboardModeActive,
+                        shape = profileShapes.card,
+                    )
                     .clip(profileShapes.card)
+                    .posterDepthEffect(
+                        profileShapes.card,
+                        surface = com.lagradost.cloudstream3.desktop.ui.theme.CardDepthSurface.CAST,
+                    )
                     .background(MaterialTheme.colorScheme.surfaceVariant),
             ) {
                 val actorImg = provider?.fixUrlNull(mainImgRaw) ?: mainImgRaw

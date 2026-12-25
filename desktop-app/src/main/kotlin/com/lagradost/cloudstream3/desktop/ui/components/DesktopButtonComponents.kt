@@ -241,44 +241,88 @@ fun HeroPrimaryCtaButton(
     )
 
     val glowElevation by animateDpAsState(
-        targetValue = if (isActiveVisual) 16.dp else 0.dp,
+        targetValue = when {
+            isActiveVisual -> 14.dp
+            isUnavailable -> 0.dp
+            else -> 6.dp
+        },
         animationSpec = tween(durationMillis = 180),
         label = "heroCtaGlow",
     )
 
     val borderWidth by animateDpAsState(
         targetValue = when {
-            isUnavailable && isActiveVisual -> 1.8.dp
-            isUnavailable -> 1.2.dp
-            isPressed -> 2.4.dp
-            isActiveVisual -> 2.dp
-            else -> 0.dp
+            isActiveVisual || isPressed -> 1.25.dp
+            else -> 1.dp
         },
         animationSpec = tween(durationMillis = 160),
         label = "heroCtaBorderWidth",
     )
 
-    val borderColor by animateColorAsState(
+    val topBorderColor by animateColorAsState(
         targetValue = when {
-            isUnavailable && isActiveVisual -> Color(0xFFFF6B6B).copy(alpha = 0.85f)
-            isUnavailable -> Color(0xFFE50914).copy(alpha = 0.5f)
-            isActiveVisual || isPressed -> accentColor.copy(alpha = 0.95f)
-            else -> Color.Transparent
+            isUnavailable && isActiveVisual -> Color(0xFFFF9A9A).copy(alpha = 0.85f)
+            isUnavailable -> Color(0xFFFF7A7A).copy(alpha = 0.48f)
+            isPressed -> Color.White.copy(alpha = 0.82f)
+            else -> Color.White.copy(alpha = 0.96f)
         },
         animationSpec = tween(durationMillis = 160),
-        label = "heroCtaBorderColor",
+        label = "heroCtaTopBorderColor",
+    )
+
+    val midBorderColor by animateColorAsState(
+        targetValue = when {
+            isUnavailable && isActiveVisual -> Color(0xFFE50914).copy(alpha = 0.55f)
+            isUnavailable -> Color(0xFFE50914).copy(alpha = 0.30f)
+            isActiveVisual || isPressed -> accentColor.copy(alpha = 0.45f)
+            else -> Color.White.copy(alpha = 0.42f)
+        },
+        animationSpec = tween(durationMillis = 160),
+        label = "heroCtaMidBorderColor",
+    )
+
+    val bottomBorderColor by animateColorAsState(
+        targetValue = when {
+            isUnavailable && isActiveVisual -> Color(0xFFE50914).copy(alpha = 0.85f)
+            isUnavailable -> Color(0xFFE50914).copy(alpha = 0.38f)
+            isActiveVisual || isPressed -> accentColor.copy(alpha = 0.92f)
+            else -> Color.Black.copy(alpha = 0.24f)
+        },
+        animationSpec = tween(durationMillis = 160),
+        label = "heroCtaBottomBorderColor",
+    )
+
+    val bgTopColor by animateColorAsState(
+        targetValue = when {
+            isUnavailable && isActiveVisual -> Color(0xFFE50914).copy(alpha = 0.28f)
+            isUnavailable -> Color(0xFFE50914).copy(alpha = 0.18f)
+            isPressed -> Color(0xFFE4E4E8)
+            else -> Color.White
+        },
+        animationSpec = tween(durationMillis = 150),
+        label = "heroCtaBgTopColor",
     )
 
     val bgColor by animateColorAsState(
         targetValue = when {
-            isUnavailable && isActiveVisual -> Color(0xFFE50914).copy(alpha = 0.24f)
-            isUnavailable -> Color(0xFFE50914).copy(alpha = 0.15f)
-            isPressed -> Color(0xFFE5E5E5)
-            isActiveVisual -> Color.White
-            else -> Color(0xFFF5F5F5)
+            isUnavailable && isActiveVisual -> Color(0xFFE50914).copy(alpha = 0.20f)
+            isUnavailable -> Color(0xFFE50914).copy(alpha = 0.12f)
+            isPressed -> Color(0xFFD6D6DC)
+            isActiveVisual -> Color(0xFFF2F3F7)
+            else -> Color(0xFFE8E8EE)
         },
         animationSpec = tween(durationMillis = 150),
         label = "heroCtaBgColor",
+    )
+
+    val borderBrush = Brush.verticalGradient(
+        0.0f to topBorderColor,
+        0.52f to midBorderColor,
+        1.0f to bottomBorderColor,
+    )
+    val bgBrush = Brush.verticalGradient(
+        0.0f to bgTopColor,
+        1.0f to bgColor,
     )
 
     val contentTint = if (isUnavailable) Color(0xFFFF6B6B) else Color(0xFF0F0F0F)
@@ -317,11 +361,11 @@ fun HeroPrimaryCtaButton(
             .shadow(
                 elevation = glowElevation,
                 shape = shape,
-                ambientColor = glowColor.copy(alpha = if (isActiveVisual) 0.55f else 0f),
-                spotColor = glowColor.copy(alpha = if (isActiveVisual) 0.75f else 0f),
+                ambientColor = if (isActiveVisual) glowColor.copy(alpha = 0.42f) else Color.Black.copy(alpha = 0.26f),
+                spotColor = if (isActiveVisual) glowColor.copy(alpha = 0.58f) else Color.Black.copy(alpha = 0.34f),
             )
             .clip(shape)
-            .background(bgColor)
+            .background(bgBrush)
             .drawWithContent {
                 drawContent()
                 val progress = sheenProgress.value
@@ -344,13 +388,7 @@ fun HeroPrimaryCtaButton(
                     )
                 }
             }
-            .then(
-                if (borderWidth > 0.dp) {
-                    Modifier.border(BorderStroke(borderWidth, borderColor), shape)
-                } else {
-                    Modifier
-                },
-            )
+            .border(BorderStroke(borderWidth, borderBrush), shape)
             .desktopInteractiveFocus(interactionSource = interactionSource, shape = shape)
             .pointerHoverIcon(PointerIcon.Hand)
             .hoverable(interactionSource)
@@ -417,32 +455,62 @@ fun HeroSecondaryButton(
         label = "heroSecondaryScale",
     )
 
-    val containerColor by animateColorAsState(
+    val topFill by animateColorAsState(
         targetValue = when {
-            isPressed -> Color.White.copy(alpha = 0.26f)
-            isActiveVisual -> Color.White.copy(alpha = 0.22f)
-            isActive -> Color.White.copy(alpha = 0.18f)
+            isPressed -> Color.White.copy(alpha = 0.28f)
+            isActiveVisual -> Color.White.copy(alpha = 0.24f)
+            isActive -> Color.White.copy(alpha = 0.20f)
+            else -> Color.White.copy(alpha = 0.15f)
+        },
+        animationSpec = tween(durationMillis = 150),
+        label = "heroSecondaryTopBg",
+    )
+
+    val bottomFill by animateColorAsState(
+        targetValue = when {
+            isPressed -> Color.White.copy(alpha = 0.18f)
+            isActiveVisual -> Color.White.copy(alpha = 0.14f)
+            isActive -> Color.White.copy(alpha = 0.11f)
+            else -> Color.White.copy(alpha = 0.07f)
+        },
+        animationSpec = tween(durationMillis = 150),
+        label = "heroSecondaryBottomBg",
+    )
+
+    val topBorderColor by animateColorAsState(
+        targetValue = when {
+            isFocused -> MaterialTheme.colorScheme.primary
+            isHovered || isActive -> Color.White.copy(alpha = 0.72f)
+            else -> Color.White.copy(alpha = 0.40f)
+        },
+        animationSpec = tween(durationMillis = 150),
+        label = "heroSecondaryTopBorder",
+    )
+
+    val bottomBorderColor by animateColorAsState(
+        targetValue = when {
+            isFocused -> MaterialTheme.colorScheme.primary.copy(alpha = 0.65f)
+            isHovered || isActive -> Color.White.copy(alpha = 0.24f)
             else -> Color.White.copy(alpha = 0.12f)
         },
         animationSpec = tween(durationMillis = 150),
-        label = "heroSecondaryBg",
-    )
-
-    val borderColor by animateColorAsState(
-        targetValue = when {
-            isFocused -> MaterialTheme.colorScheme.primary
-            isHovered || isActive -> Color.White.copy(alpha = 0.60f)
-            else -> Color.White.copy(alpha = 0.28f)
-        },
-        animationSpec = tween(durationMillis = 150),
-        label = "heroSecondaryBorder",
+        label = "heroSecondaryBottomBorder",
     )
 
     val borderWidth by animateDpAsState(
-        targetValue = if (isActiveVisual || isActive) 1.5.dp else 1.2.dp,
+        targetValue = if (isActiveVisual || isActive) 1.25.dp else 1.dp,
         animationSpec = tween(durationMillis = 150),
         label = "heroSecondaryBorderWidth",
     )
+
+    val elevation by animateDpAsState(
+        targetValue = if (isActiveVisual) 8.dp else 0.dp,
+        animationSpec = tween(durationMillis = 160),
+        label = "heroSecondaryElevation",
+    )
+
+    val fillBrush = Brush.verticalGradient(0.0f to topFill, 1.0f to bottomFill)
+    val borderBrush = Brush.verticalGradient(0.0f to topBorderColor, 1.0f to bottomBorderColor)
 
     Surface(
         onClick = onClick,
@@ -451,11 +519,19 @@ fun HeroSecondaryButton(
                 scaleX = scale
                 scaleY = scale
             }
+            .shadow(
+                elevation = elevation,
+                shape = shape,
+                ambientColor = Color.Black.copy(alpha = if (isActiveVisual) 0.24f else 0f),
+                spotColor = Color.Black.copy(alpha = if (isActiveVisual) 0.32f else 0f),
+            )
+            .clip(shape)
+            .background(fillBrush)
             .desktopInteractiveFocus(interactionSource = interactionSource, shape = shape)
             .pointerHoverIcon(PointerIcon.Hand),
         shape = shape,
-        color = containerColor,
-        border = BorderStroke(borderWidth, borderColor),
+        color = Color.Transparent,
+        border = BorderStroke(borderWidth, borderBrush),
         interactionSource = interactionSource,
     ) {
         content(isActiveVisual)

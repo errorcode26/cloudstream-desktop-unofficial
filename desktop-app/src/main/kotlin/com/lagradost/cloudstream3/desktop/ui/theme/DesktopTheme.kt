@@ -4,6 +4,7 @@ import androidx.compose.material3.ColorScheme
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.luminance
 import com.lagradost.cloudstream3.desktop.ui.components.DesktopThemeColors
 import com.lagradost.cloudstream3.desktop.ui.components.darkDesktopColors
@@ -94,36 +95,67 @@ fun buildColorScheme(primaryColor: Color, desktopColors: DesktopThemeColors, isL
     val onPrimaryColor = if (safePrimary.luminance() > 0.45f) Color(0xFF0F172A) else Color.White
 
     return if (isLightMode) {
+        val surfaceHighest = lerp(desktopColors.SurfaceElevated, desktopColors.Divider, 0.35f)
         lightColorScheme(
             primary = safePrimary,
             onPrimary = onPrimaryColor,
+            primaryContainer = lerp(desktopColors.SurfaceCard, safePrimary, 0.14f),
+            onPrimaryContainer = desktopColors.TextPrimary,
             secondary = safePrimary,
             onSecondary = onPrimaryColor,
-            secondaryContainer = desktopColors.SurfaceElevated,
+            secondaryContainer = lerp(desktopColors.SurfaceElevated, safePrimary, 0.10f),
             onSecondaryContainer = desktopColors.TextPrimary,
+            tertiary = lerp(safePrimary, desktopColors.TextPrimary, 0.20f),
+            onTertiary = onPrimaryColor,
+            tertiaryContainer = desktopColors.SurfaceElevated,
+            onTertiaryContainer = desktopColors.TextPrimary,
             surface = desktopColors.SurfaceCard,
             onSurface = desktopColors.TextPrimary,
             surfaceVariant = desktopColors.SurfaceElevated,
             onSurfaceVariant = desktopColors.TextMuted,
+            surfaceTint = Color.Transparent,
+            surfaceContainerLowest = desktopColors.Background,
+            surfaceContainerLow = desktopColors.SurfaceCard,
+            surfaceContainer = desktopColors.SurfaceCard,
+            surfaceContainerHigh = desktopColors.SurfaceElevated,
+            surfaceContainerHighest = surfaceHighest,
             background = desktopColors.Background,
             onBackground = desktopColors.TextPrimary,
             outline = desktopColors.Divider,
-            outlineVariant = desktopColors.Divider.copy(alpha = 0.6f),
+            outlineVariant = desktopColors.Divider.copy(alpha = 0.65f),
             error = Color(0xFFEF4444),
             onError = Color.White,
         )
     } else {
+        val containerTint = if (desktopColors.isAmoled) 0.16f else 0.20f
+        val surfaceHighest = lerp(desktopColors.SurfaceElevated, Color.White, 0.05f)
         darkColorScheme(
             primary = safePrimary,
             onPrimary = onPrimaryColor,
+            primaryContainer = lerp(desktopColors.SurfaceElevated, safePrimary, containerTint),
+            onPrimaryContainer = Color.White,
+            secondary = lerp(safePrimary, desktopColors.TextPrimary, 0.10f),
+            onSecondary = onPrimaryColor,
+            secondaryContainer = lerp(desktopColors.SurfaceElevated, safePrimary, 0.12f),
+            onSecondaryContainer = Color.White,
+            tertiary = lerp(safePrimary, Color.White, 0.24f),
+            onTertiary = Color(0xFF0F172A),
+            tertiaryContainer = desktopColors.SurfaceElevated,
+            onTertiaryContainer = desktopColors.TextPrimary,
             surface = desktopColors.SurfaceCard,
             onSurface = desktopColors.TextPrimary,
             surfaceVariant = desktopColors.SurfaceElevated,
             onSurfaceVariant = desktopColors.TextMuted,
+            surfaceTint = Color.Transparent,
+            surfaceContainerLowest = desktopColors.Background,
+            surfaceContainerLow = desktopColors.SurfaceCard,
+            surfaceContainer = desktopColors.SurfaceCard,
+            surfaceContainerHigh = desktopColors.SurfaceElevated,
+            surfaceContainerHighest = surfaceHighest,
             background = desktopColors.Background,
             onBackground = desktopColors.TextPrimary,
-            outline = Color.White.copy(alpha = 0.22f),
-            outlineVariant = Color.White.copy(alpha = 0.12f),
+            outline = Color.White.copy(alpha = 0.18f),
+            outlineVariant = Color.White.copy(alpha = 0.10f),
             error = Color(0xFFEF4444),
             onError = Color.White,
         )

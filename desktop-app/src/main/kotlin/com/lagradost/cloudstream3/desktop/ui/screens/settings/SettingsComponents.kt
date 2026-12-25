@@ -1,9 +1,13 @@
 package com.lagradost.cloudstream3.desktop.ui.screens.settings
 
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.Orientation
 import androidx.compose.foundation.hoverable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsHoveredAsState
@@ -15,12 +19,14 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowForward
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.composed
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.LayoutCoordinates
@@ -35,10 +41,13 @@ import com.lagradost.cloudstream3.desktop.ui.components.AppDropdownMenu
 import com.lagradost.cloudstream3.desktop.ui.components.DesktopBadgePill
 import com.lagradost.cloudstream3.desktop.ui.components.DesktopDropdownMenuItem
 import com.lagradost.cloudstream3.desktop.ui.components.DesktopFilledTonalButton
+import com.lagradost.cloudstream3.desktop.ui.components.DesktopMaterialFilterChip
+import com.lagradost.cloudstream3.desktop.ui.components.DesktopSlider
 import com.lagradost.cloudstream3.desktop.ui.components.DesktopSwitch
 import com.lagradost.cloudstream3.desktop.ui.components.DesktopVerticalScrollbar
 import com.lagradost.cloudstream3.desktop.ui.components.LocalDesktopTheme
 import com.lagradost.cloudstream3.desktop.ui.components.collectIsKeyboardFocusedAsState
+import com.lagradost.cloudstream3.desktop.ui.components.desktopDragScroll
 import com.lagradost.cloudstream3.desktop.ui.components.desktopInteractiveFocus
 import com.lagradost.cloudstream3.desktop.ui.screens.settings.contract.SettingsUiEvent
 import com.lagradost.cloudstream3.desktop.ui.screens.settings.contract.SettingsUiState
@@ -74,6 +83,7 @@ fun SettingsScrollablePage(
                     .widthIn(max = maxContentWidth)
                     .fillMaxWidth()
                     .onGloballyPositioned { containerCoordinates = it }
+                    .desktopDragScroll(scrollState, Orientation.Vertical)
                     .verticalScroll(scrollState)
                     .padding(contentPadding),
                 verticalArrangement = Arrangement.spacedBy(verticalSpacing),
@@ -108,18 +118,18 @@ fun SettingsIntroBannerCard(
     val uiCardOpacity = theme.cardOpacity
 
     Surface(
-        shape = RoundedCornerShape(16.dp),
+        shape = RoundedCornerShape(20.dp),
         color = when {
             isLightMode -> theme.SurfaceCard
-            amoledMode -> Color.Black
-            else -> MaterialTheme.colorScheme.surfaceVariant.copy(alpha = uiCardOpacity)
+            amoledMode -> Color(0xFF090A0E)
+            else -> theme.SurfaceCard.copy(alpha = uiCardOpacity.coerceAtLeast(0.86f))
         },
         border = BorderStroke(
-            1.dp,
+            0.75.dp,
             when {
                 isLightMode -> theme.Divider
-                amoledMode -> Color.White.copy(alpha = 0.12f)
-                else -> MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f)
+                amoledMode -> Color.White.copy(alpha = 0.11f)
+                else -> Color.White.copy(alpha = 0.08f)
             },
         ),
         shadowElevation = if (isLightMode) 1.dp else 0.dp,
@@ -141,7 +151,8 @@ fun SettingsIntroBannerCard(
                     modifier = Modifier
                         .size(44.dp)
                         .clip(RoundedCornerShape(12.dp))
-                        .background(iconTint.copy(alpha = 0.15f)),
+                        .background(iconTint.copy(alpha = 0.14f))
+                        .border(1.dp, iconTint.copy(alpha = 0.22f), RoundedCornerShape(12.dp)),
                     contentAlignment = Alignment.Center,
                 ) {
                     Icon(
@@ -236,24 +247,24 @@ fun SettingsGroupCard(
     Column(modifier = modifier.fillMaxWidth().highlightAndScrollIfRequested(title)) {
         Text(
             text = title,
-            style = MaterialTheme.typography.titleMedium,
-            color = MaterialTheme.colorScheme.primary,
+            style = MaterialTheme.typography.titleSmall.copy(letterSpacing = 0.25.sp),
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
             fontWeight = FontWeight.SemiBold,
-            modifier = Modifier.padding(start = 4.dp, bottom = 12.dp),
+            modifier = Modifier.padding(start = 6.dp, bottom = 10.dp),
         )
         Surface(
-            shape = RoundedCornerShape(16.dp),
+            shape = RoundedCornerShape(20.dp),
             color = when {
                 isLightMode -> theme.SurfaceCard
-                amoledMode -> Color.Black
-                else -> MaterialTheme.colorScheme.surfaceVariant.copy(alpha = uiCardOpacity)
+                amoledMode -> Color(0xFF090A0E)
+                else -> theme.SurfaceCard.copy(alpha = uiCardOpacity.coerceAtLeast(0.86f))
             },
             border = androidx.compose.foundation.BorderStroke(
-                1.dp,
+                0.75.dp,
                 when {
                     isLightMode -> theme.Divider
-                    amoledMode -> Color.White.copy(alpha = 0.12f)
-                    else -> MaterialTheme.colorScheme.outline.copy(alpha = 0.25f)
+                    amoledMode -> Color.White.copy(alpha = 0.11f)
+                    else -> Color.White.copy(alpha = 0.07f)
                 },
             ),
             shadowElevation = if (isLightMode) 1.dp else 0.dp,
@@ -263,7 +274,7 @@ fun SettingsGroupCard(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(vertical = 12.dp, horizontal = 16.dp),
-                verticalArrangement = Arrangement.spacedBy(0.dp),
+                verticalArrangement = Arrangement.spacedBy(2.dp),
             ) {
                 content()
             }
@@ -279,8 +290,29 @@ fun SettingsToggleItem(
     enabled: Boolean = true,
     onCheckedChange: (Boolean) -> Unit,
 ) {
+    val rowInteraction = remember { MutableInteractionSource() }
+    val isHovered by rowInteraction.collectIsHoveredAsState()
+    val rowShape = RoundedCornerShape(12.dp)
+
     Row(
-        modifier = Modifier.fillMaxWidth().highlightAndScrollIfRequested(label).padding(vertical = 4.dp, horizontal = 4.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .highlightAndScrollIfRequested(label)
+            .clip(rowShape)
+            .background(
+                if (enabled && isHovered) {
+                    MaterialTheme.colorScheme.onSurface.copy(alpha = 0.05f)
+                } else {
+                    Color.Transparent
+                },
+            )
+            .hoverable(interactionSource = rowInteraction, enabled = enabled)
+            .clickable(
+                enabled = enabled,
+                interactionSource = rowInteraction,
+                indication = null,
+            ) { onCheckedChange(!checked) }
+            .padding(vertical = 8.dp, horizontal = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.SpaceBetween,
     ) {
@@ -292,6 +324,7 @@ fun SettingsToggleItem(
                 fontWeight = FontWeight.Medium,
             )
             if (subtitle != null) {
+                Spacer(modifier = Modifier.height(2.dp))
                 Text(
                     text = subtitle,
                     style = MaterialTheme.typography.bodySmall,
@@ -303,10 +336,6 @@ fun SettingsToggleItem(
             checked = checked,
             enabled = enabled,
             onCheckedChange = onCheckedChange,
-            colors = SwitchDefaults.colors(
-                checkedThumbColor = MaterialTheme.colorScheme.primary,
-                checkedTrackColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.5f),
-            ),
         )
     }
 }
@@ -322,9 +351,34 @@ fun <T> SettingsDropdownItem(
     onSelectionChanged: (T) -> Unit,
 ) {
     var expanded by remember { mutableStateOf(false) }
+    val rowInteraction = remember { MutableInteractionSource() }
+    val isHovered by rowInteraction.collectIsHoveredAsState()
+    val rowShape = RoundedCornerShape(12.dp)
+    val chevronRotation by animateFloatAsState(
+        targetValue = if (expanded) 180f else 0f,
+        animationSpec = tween(durationMillis = 150),
+        label = "dropdown_chevron_rotation",
+    )
 
     Row(
-        modifier = Modifier.fillMaxWidth().highlightAndScrollIfRequested(label).padding(vertical = 4.dp, horizontal = 4.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .highlightAndScrollIfRequested(label)
+            .clip(rowShape)
+            .background(
+                if (enabled && isHovered) {
+                    MaterialTheme.colorScheme.onSurface.copy(alpha = 0.05f)
+                } else {
+                    Color.Transparent
+                },
+            )
+            .hoverable(interactionSource = rowInteraction, enabled = enabled)
+            .clickable(
+                enabled = enabled,
+                interactionSource = rowInteraction,
+                indication = null,
+            ) { expanded = true }
+            .padding(vertical = 8.dp, horizontal = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.SpaceBetween,
     ) {
@@ -336,6 +390,7 @@ fun <T> SettingsDropdownItem(
                 fontWeight = FontWeight.Medium,
             )
             if (subtitle != null) {
+                Spacer(modifier = Modifier.height(2.dp))
                 Text(
                     text = subtitle,
                     style = MaterialTheme.typography.bodySmall,
@@ -348,11 +403,22 @@ fun <T> SettingsDropdownItem(
             DesktopFilledTonalButton(
                 onClick = { expanded = true },
                 enabled = enabled,
+                contentPadding = PaddingValues(start = 14.dp, end = 10.dp, top = 8.dp, bottom = 8.dp),
             ) {
                 val currentTitle = options.find { it.first == currentValue }?.second ?: currentValue.toString()
                 Text(
                     text = currentTitle,
                     fontFamily = fontFamilyForOption?.invoke(currentValue),
+                    fontWeight = FontWeight.Medium,
+                )
+                Spacer(modifier = Modifier.width(6.dp))
+                Icon(
+                    imageVector = Icons.Default.KeyboardArrowDown,
+                    contentDescription = null,
+                    modifier = Modifier
+                        .size(16.dp)
+                        .rotate(chevronRotation),
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
             AppDropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
@@ -362,6 +428,8 @@ fun <T> SettingsDropdownItem(
                             Text(
                                 text = title,
                                 fontFamily = fontFamilyForOption?.invoke(value),
+                                fontWeight = if (value == currentValue) FontWeight.SemiBold else FontWeight.Normal,
+                                color = if (value == currentValue) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
                             )
                         },
                         onClick = {
@@ -407,7 +475,7 @@ fun SettingsSliderItem(
             }
         }
         val sliderInteraction = remember { MutableInteractionSource() }
-        Slider(
+        DesktopSlider(
             value = value,
             onValueChange = onValueChange,
             valueRange = valueRange,
@@ -416,13 +484,8 @@ fun SettingsSliderItem(
             modifier = Modifier
                 .widthIn(max = 400.dp)
                 .fillMaxWidth()
-                .padding(horizontal = 8.dp)
+                .padding(horizontal = 4.dp)
                 .desktopInteractiveFocus(interactionSource = sliderInteraction, shape = CircleShape),
-            colors = SliderDefaults.colors(
-                thumbColor = MaterialTheme.colorScheme.primary,
-                activeTrackColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.5f),
-                inactiveTrackColor = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.1f),
-            ),
         )
     }
 }
@@ -461,17 +524,12 @@ fun SettingsChipGroupItem(
             options.forEach { (id, title) ->
                 val chipInteraction = remember { MutableInteractionSource() }
                 val chipShape = com.lagradost.cloudstream3.desktop.ui.theme.LocalDesktopButtonShapes.current.compact
-                FilterChip(
+                DesktopMaterialFilterChip(
                     selected = selectedValue == id,
                     onClick = { onSelectionChanged(id) },
-                    label = { Text(title) },
+                    label = { Text(title, fontWeight = if (selectedValue == id) FontWeight.SemiBold else FontWeight.Normal) },
                     shape = chipShape,
                     interactionSource = chipInteraction,
-                    modifier = Modifier.desktopInteractiveFocus(interactionSource = chipInteraction, shape = chipShape),
-                    colors = FilterChipDefaults.filterChipColors(
-                        selectedContainerColor = MaterialTheme.colorScheme.primary,
-                        selectedLabelColor = MaterialTheme.colorScheme.onPrimary,
-                    ),
                 )
             }
         }
@@ -487,19 +545,19 @@ fun SettingsNavigationItem(
     val interactionSource = remember { MutableInteractionSource() }
     val isHovered by interactionSource.collectIsHoveredAsState()
     val isFocused by interactionSource.collectIsKeyboardFocusedAsState()
-    val rowShape = RoundedCornerShape(10.dp)
+    val rowShape = RoundedCornerShape(12.dp)
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .highlightAndScrollIfRequested(label)
             .clip(rowShape)
             .background(
-                if (isHovered || isFocused) MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.25f) else Color.Transparent,
+                if (isHovered || isFocused) MaterialTheme.colorScheme.onSurface.copy(alpha = 0.05f) else Color.Transparent,
             )
             .desktopInteractiveFocus(interactionSource = interactionSource, shape = rowShape)
             .hoverable(interactionSource)
             .clickable(interactionSource = interactionSource, indication = null, onClick = onClick)
-            .padding(vertical = 8.dp, horizontal = 8.dp),
+            .padding(vertical = 10.dp, horizontal = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.SpaceBetween,
     ) {
@@ -652,29 +710,38 @@ fun SettingsNavigationRow(
     val interactionSource = remember { MutableInteractionSource() }
     val isHovered by interactionSource.collectIsHoveredAsState()
     val isFocused by interactionSource.collectIsKeyboardFocusedAsState()
-    val rowShape = RoundedCornerShape(10.dp)
+    val rowShape = RoundedCornerShape(12.dp)
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .highlightAndScrollIfRequested(title)
             .clip(rowShape)
             .background(
-                if (isHovered || isFocused) MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.25f) else Color.Transparent,
+                if (isHovered || isFocused) MaterialTheme.colorScheme.onSurface.copy(alpha = 0.05f) else Color.Transparent,
             )
             .desktopInteractiveFocus(interactionSource = interactionSource, shape = rowShape)
             .hoverable(interactionSource)
             .clickable(interactionSource = interactionSource, indication = null) { onClick() }
-            .padding(horizontal = 8.dp, vertical = 12.dp),
+            .padding(horizontal = 8.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         if (icon != null) {
-            Icon(
-                imageVector = icon,
-                contentDescription = null,
-                tint = MaterialTheme.colorScheme.primary,
-                modifier = Modifier.size(24.dp),
-            )
-            Spacer(modifier = Modifier.width(16.dp))
+            Box(
+                modifier = Modifier
+                    .size(38.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.13f))
+                    .border(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.22f), RoundedCornerShape(10.dp)),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    imageVector = icon,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(20.dp),
+                )
+            }
+            Spacer(modifier = Modifier.width(14.dp))
         }
         Column(
             modifier = Modifier
@@ -717,21 +784,26 @@ fun SettingsHubCard(
     val amoledMode = theme.isAmoled
     val uiCardOpacity = theme.cardOpacity
     val cardInteraction = remember { MutableInteractionSource() }
-    val cardShape = RoundedCornerShape(16.dp)
+    val isHovered by cardInteraction.collectIsHoveredAsState()
+    val isFocused by cardInteraction.collectIsKeyboardFocusedAsState()
+    val isHighlighted = isHovered || isFocused
+    val cardShape = RoundedCornerShape(20.dp)
 
     Surface(
         shape = cardShape,
         color = when {
             isLightMode -> theme.SurfaceCard
-            amoledMode -> Color.Black
-            else -> MaterialTheme.colorScheme.surfaceVariant.copy(alpha = uiCardOpacity)
+            amoledMode -> if (isHighlighted) Color(0xFF101118) else Color(0xFF090A0E)
+            isHighlighted -> theme.SurfaceElevated.copy(alpha = (uiCardOpacity + 0.12f).coerceAtLeast(0.92f).coerceAtMost(1f))
+            else -> theme.SurfaceCard.copy(alpha = uiCardOpacity.coerceAtLeast(0.86f))
         },
         border = BorderStroke(
-            1.dp,
+            0.75.dp,
             when {
+                isHighlighted -> MaterialTheme.colorScheme.primary.copy(alpha = 0.42f)
                 isLightMode -> theme.Divider
-                amoledMode -> Color.White.copy(alpha = 0.12f)
-                else -> MaterialTheme.colorScheme.outline.copy(alpha = 0.25f)
+                amoledMode -> Color.White.copy(alpha = 0.11f)
+                else -> Color.White.copy(alpha = 0.07f)
             },
         ),
         shadowElevation = if (isLightMode) 1.dp else 0.dp,
@@ -746,27 +818,28 @@ fun SettingsHubCard(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(20.dp),
+                .padding(horizontal = 20.dp, vertical = 18.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween,
         ) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(18.dp),
+                horizontalArrangement = Arrangement.spacedBy(16.dp),
                 modifier = Modifier.weight(1f).padding(end = 16.dp),
             ) {
                 Box(
                     modifier = Modifier
-                        .size(48.dp)
+                        .size(46.dp)
                         .clip(RoundedCornerShape(12.dp))
-                        .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.15f)),
+                        .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.14f))
+                        .border(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.22f), RoundedCornerShape(12.dp)),
                     contentAlignment = Alignment.Center,
                 ) {
                     Icon(
                         imageVector = icon,
                         contentDescription = null,
                         tint = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.size(24.dp),
+                        modifier = Modifier.size(22.dp),
                     )
                 }
 

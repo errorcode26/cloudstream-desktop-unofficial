@@ -89,8 +89,8 @@ object NativePlayerBridge {
     external fun setFullscreen(hwnd: Long, fullscreen: Boolean, x: Int, y: Int, width: Int, height: Int)
 
     /**
-     * Installs/removes the PiP-only top-level window subclass that blocks
-     * WM_DPICHANGED to prevent AWT from resizing the PiP window on monitor change.
+     * Applies PiP-specific native window handling. Windows suppresses DPI-driven
+     * resizing, and Linux updates X11 window decorations and overlay stacking.
      */
     @JvmStatic
     external fun setPipSubclass(hwnd: Long, enable: Boolean)

@@ -235,22 +235,20 @@ internal fun ComposeNativeWebPlayer(
     val activeSubtitleOverrideEnabled by (playerState?.subtitleOverrideEnabled ?: TRUE_FLOW).collectAsState(true)
 
     var hasAutoSelectedQuality by remember(link) { mutableStateOf(false) }
+    var activeValidatedLink by remember(link) {
+        mutableStateOf<com.lagradost.player.impl.PlayerLinkHandler.ValidatedLink?>(null)
+    }
 
     val trickplayEngine = remember(link) {
         if (link != null) DesktopTrickplayEngine(scope) else null
     }
     val currentTrickplayEngine by rememberUpdatedState(trickplayEngine)
 
-    LaunchedEffect(trickplayEngine, link, title) {
-        if (trickplayEngine != null && link != null) {
-            withContext(Dispatchers.IO) {
-                runCatching {
-                    val validated = com.lagradost.player.impl.PlayerLinkHandler.validate(link, title).getOrNull()
-                    val targetUrl = validated?.url ?: link.url
-                    val targetHeaders = validated?.headers ?: link.headers
-                    trickplayEngine.start(targetUrl, targetHeaders)
-                }
-            }
+    val canStartTrickplay = !isLoading && !isProbing && !isAudioOnlyStream && !isAudioMode
+    LaunchedEffect(trickplayEngine, activeValidatedLink, canStartTrickplay) {
+        val validated = activeValidatedLink
+        if (canStartTrickplay && trickplayEngine != null && validated != null && !trickplayEngine.isStarted()) {
+            trickplayEngine.configureLazy(validated.url, validated.headers)
         }
     }
 
@@ -494,8 +492,10 @@ internal fun ComposeNativeWebPlayer(
     }
 
     val p2pTelemetry by com.lagradost.cloudstream3.desktop.torrent.DesktopTorrentEngine.telemetry.collectAsState()
+    var lastSentP2pActive by remember(webViewSession) { mutableStateOf(false) }
     LaunchedEffect(isUiReady, p2pTelemetry) {
-        if (isUiReady) {
+        if (isUiReady && (p2pTelemetry.active || lastSentP2pActive)) {
+            lastSentP2pActive = p2pTelemetry.active
             val payload = P2pStatsUpdatePayload(
                 active = p2pTelemetry.active,
                 downloadSpeed = p2pTelemetry.downloadSpeed,
@@ -624,6 +624,7 @@ internal fun ComposeNativeWebPlayer(
             currentOnPositionChange(posMs, durMs)
         },
         onCloseRequest = currentOnCloseRequest,
+        nativeUiReady = { isUiReady },
         isLive = isLive,
         onFullscreenToggle = currentOnFullscreenToggle,
         playerState = playerState,
@@ -752,26 +753,61 @@ internal fun ComposeNativeWebPlayer(
         onPostInitialize = { handle ->
             if (webViewSession.isCurrent()) currentHandleValue = com.sun.jna.Pointer.nativeValue(handle)
         },
+        onLinkValidated = { validated ->
+            activeValidatedLink = validated
+        },
         videoRenderer = { videoCanvas, _ ->
             DisposableEffect(videoCanvas) {
+                val syncLayout = {
+                    webViewSession.ifCurrent { NativePlayerBridge.resizeWebViewForComponent(videoCanvas) }
+                }
                 val componentListener = object : ComponentAdapter() {
                     override fun componentResized(e: ComponentEvent) {
-                        webViewSession.ifCurrent { NativePlayerBridge.resizeWebViewForComponent(e.component) }
+                        syncLayout()
                     }
 
                     override fun componentMoved(e: ComponentEvent) {
-                        webViewSession.ifCurrent { NativePlayerBridge.resizeWebViewForComponent(e.component) }
+                        syncLayout()
+                    }
+
+                    override fun componentShown(e: ComponentEvent) {
+                        syncLayout()
                     }
                 }
                 val propertyListener = java.beans.PropertyChangeListener { evt ->
                     if (evt.propertyName == "graphicsConfiguration") {
-                        webViewSession.ifCurrent { NativePlayerBridge.resizeWebViewForComponent(videoCanvas) }
+                        syncLayout()
+                    }
+                }
+                var attachedAncestor: java.awt.Window? = null
+                val ancestorWindowStateListener = java.awt.event.WindowStateListener { syncLayout() }
+                val attachAncestor = {
+                    val next = javax.swing.SwingUtilities.getWindowAncestor(videoCanvas)
+                    if (next !== attachedAncestor) {
+                        attachedAncestor?.removeComponentListener(componentListener)
+                        attachedAncestor?.removeWindowStateListener(ancestorWindowStateListener)
+                        attachedAncestor = next
+                        next?.addComponentListener(componentListener)
+                        next?.addWindowStateListener(ancestorWindowStateListener)
+                    }
+                }
+                val hierarchyListener = java.awt.event.HierarchyListener { evt ->
+                    if ((evt.changeFlags and java.awt.event.HierarchyEvent.PARENT_CHANGED.toLong()) != 0L ||
+                        (evt.changeFlags and java.awt.event.HierarchyEvent.SHOWING_CHANGED.toLong()) != 0L
+                    ) {
+                        attachAncestor()
+                        syncLayout()
                     }
                 }
                 videoCanvas.addComponentListener(componentListener)
                 videoCanvas.addPropertyChangeListener("graphicsConfiguration", propertyListener)
-                webViewSession.ifCurrent { NativePlayerBridge.resizeWebViewForComponent(videoCanvas) }
+                videoCanvas.addHierarchyListener(hierarchyListener)
+                attachAncestor()
+                syncLayout()
                 onDispose {
+                    attachedAncestor?.removeComponentListener(componentListener)
+                    attachedAncestor?.removeWindowStateListener(ancestorWindowStateListener)
+                    videoCanvas.removeHierarchyListener(hierarchyListener)
                     videoCanvas.removeComponentListener(componentListener)
                     videoCanvas.removePropertyChangeListener("graphicsConfiguration", propertyListener)
 

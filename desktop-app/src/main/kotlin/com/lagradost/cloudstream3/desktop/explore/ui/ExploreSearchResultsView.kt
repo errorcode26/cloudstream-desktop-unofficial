@@ -1,11 +1,14 @@
 package com.lagradost.cloudstream3.desktop.explore.ui
 
+import androidx.compose.foundation.gestures.Orientation
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Search
@@ -24,6 +27,8 @@ import com.lagradost.cloudstream3.desktop.explore.search.ExploreSearchResults
 import com.lagradost.cloudstream3.desktop.ui.DockPosition
 import com.lagradost.cloudstream3.desktop.ui.components.CategoryRowWithHeader
 import com.lagradost.cloudstream3.desktop.ui.components.LocalDesktopTheme
+import com.lagradost.cloudstream3.desktop.ui.components.SkeletonShelfRow
+import com.lagradost.cloudstream3.desktop.ui.components.desktopDragScroll
 import com.lagradost.cloudstream3.desktop.ui.theme.AppearanceConfig
 import com.lagradost.common.storage.DesktopDataStore
 import com.lagradost.common.storage.WatchHistory
@@ -81,32 +86,29 @@ internal fun ExploreSearchResultsView(
         }
 
         if ((results == null || !hasAnyResults) && isSearching) {
-            Box(
+            Column(
                 modifier = Modifier
                     .fillMaxSize()
-                    .padding(top = contentTopPadding),
-                contentAlignment = Alignment.Center,
+                    .padding(top = contentTopPadding + 10.dp),
+                verticalArrangement = Arrangement.spacedBy(20.dp),
             ) {
-                Column(
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(14.dp),
-                ) {
-                    CircularProgressIndicator(
-                        color = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.size(36.dp),
-                        strokeWidth = 3.dp,
-                    )
-                    Text(
-                        text = "Searching sources for \"$searchQuery\"...",
-                        fontSize = 13.5.sp,
-                        fontWeight = FontWeight.Medium,
-                        color = theme.TextMuted,
-                    )
-                }
+                SkeletonShelfRow(
+                    title = if (searchQuery.isNotBlank()) "Searching \"$searchQuery\"" else null,
+                    startPadding = searchRowPaddingStart,
+                    endPadding = searchRowPaddingEnd,
+                )
+                SkeletonShelfRow(
+                    startPadding = searchRowPaddingStart,
+                    endPadding = searchRowPaddingEnd,
+                )
             }
         } else if (!hasAnyResults && !isSearching) {
+            val emptyResultsListState = rememberLazyListState()
             LazyColumn(
-                modifier = Modifier.fillMaxSize(),
+                state = emptyResultsListState,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .desktopDragScroll(emptyResultsListState, Orientation.Vertical),
                 verticalArrangement = Arrangement.spacedBy((homeVerticalSpacingDp * 0.5f).dp),
                 contentPadding = PaddingValues(
                     top = contentTopPadding,
@@ -204,9 +206,13 @@ internal fun ExploreSearchResultsView(
                 else -> results?.addonGroups?.firstOrNull { it.addonName == drilledCategory }?.items.orEmpty()
             }
 
+            val drilledGridState = rememberLazyGridState()
             LazyVerticalGrid(
+                state = drilledGridState,
                 columns = GridCells.Adaptive(minSize = minPosterSize),
-                modifier = Modifier.fillMaxSize(),
+                modifier = Modifier
+                    .fillMaxSize()
+                    .desktopDragScroll(drilledGridState, Orientation.Vertical),
                 contentPadding = PaddingValues(
                     start = dockPaddingStart,
                     end = dockPaddingEnd,
@@ -244,9 +250,13 @@ internal fun ExploreSearchResultsView(
                 }
             }
 
+            val allResultsGridState = rememberLazyGridState()
             LazyVerticalGrid(
+                state = allResultsGridState,
                 columns = GridCells.Adaptive(minSize = minPosterSize),
-                modifier = Modifier.fillMaxSize(),
+                modifier = Modifier
+                    .fillMaxSize()
+                    .desktopDragScroll(allResultsGridState, Orientation.Vertical),
                 contentPadding = PaddingValues(
                     start = dockPaddingStart,
                     end = dockPaddingEnd,
@@ -274,8 +284,12 @@ internal fun ExploreSearchResultsView(
                 }
             }
         } else {
+            val shelvesListState = rememberLazyListState()
             LazyColumn(
-                modifier = Modifier.fillMaxSize(),
+                state = shelvesListState,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .desktopDragScroll(shelvesListState, Orientation.Vertical),
                 verticalArrangement = Arrangement.spacedBy((homeVerticalSpacingDp * 0.5f).dp),
                 contentPadding = PaddingValues(
                     top = contentTopPadding,

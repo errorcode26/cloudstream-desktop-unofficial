@@ -78,20 +78,32 @@ object LocalStreamProxy {
         val mpdCache: ConcurrentHashMap<String, MpdCacheEntry> = ConcurrentHashMap(),
         val interceptor: Interceptor? = null,
         val originalUrl: String? = null,
-    )
+        @Volatile var cachedClient: OkHttpClient? = null,
+        @Volatile var upstreamThrottledCode: Int? = null,
+    ) {
+        fun cancelPending() {
+            masterCache.values.forEach { it.cancel() }
+            masterCache.clear()
+            mpdCache.clear()
+            NativeMpdConverter.clearSequenceStateForMpd(originalUrl)
+            cachedClient = null
+        }
+    }
 
     // Capped LRU cache to prevent memory leaks from abandoned video sessions
     private val sessions = Collections.synchronizedMap(
         object : LinkedHashMap<String, ProxySession>(100, 0.75f, true) {
             override fun removeEldestEntry(eldest: Map.Entry<String, ProxySession>): Boolean {
-                return size > 100
+                val evict = size > 100
+                if (evict) eldest.value.cancelPending()
+                return evict
             }
         },
     )
 
     private val proxyClient by lazy {
         app.baseClient.newBuilder()
-            .fastFallback(false)
+            .fastFallback(true)
             .followRedirects(true)
             .followSslRedirects(true)
             .connectTimeout(5, TimeUnit.SECONDS)
@@ -108,7 +120,9 @@ object LocalStreamProxy {
             .apply {
                 interceptors().removeAll {
                     it.javaClass.simpleName == "RateLimitInterceptor" ||
-                        it.javaClass.simpleName == "DevNetworkInterceptor"
+                        it.javaClass.simpleName == "DevNetworkInterceptor" ||
+                        it.javaClass.simpleName == "AutoRetryInterceptor" ||
+                        it.javaClass.simpleName == "TmdbMirrorInterceptor"
                 }
             }
             .build()
@@ -116,7 +130,11 @@ object LocalStreamProxy {
 
     fun getClientForSession(session: ProxySession?): OkHttpClient {
         val interceptor = session?.interceptor ?: return proxyClient
-        return proxyClient.newBuilder().addInterceptor(interceptor).build()
+        return session.cachedClient ?: synchronized(session) {
+            session.cachedClient ?: proxyClient.newBuilder().addInterceptor(interceptor).build().also {
+                session.cachedClient = it
+            }
+        }
     }
 
     fun resolveEffectiveUserAgent(
@@ -172,12 +190,12 @@ object LocalStreamProxy {
             }
         }
         s.engineConfig.requestReadTimeoutSeconds = 0
-        s.engineConfig.responseWriteTimeoutSeconds = 120
+        s.engineConfig.responseWriteTimeoutSeconds = 0
         s.engineConfig.tcpKeepAlive = true
         val cpuCores = Runtime.getRuntime().availableProcessors()
-        s.engineConfig.connectionGroupSize = 2
-        s.engineConfig.workerGroupSize = cpuCores.coerceIn(4, 16)
-        s.engineConfig.callGroupSize = cpuCores.coerceIn(4, 16)
+        s.engineConfig.connectionGroupSize = 1
+        s.engineConfig.workerGroupSize = cpuCores.coerceIn(2, 6)
+        s.engineConfig.callGroupSize = cpuCores.coerceIn(2, 8)
         server = s.start(wait = false)
 
         port = kotlinx.coroutines.runBlocking {
@@ -188,6 +206,7 @@ object LocalStreamProxy {
 
     fun clearMediaCaches() {
         ProxyPrefetchEngine.clearMediaCaches()
+        NativeMpdConverter.clearSequenceState()
     }
 
     fun cleanupSegmentCache() {
@@ -195,10 +214,15 @@ object LocalStreamProxy {
     }
 
     fun stop() {
-        server?.stop(1000, 2000)
+        server?.stop(500, 1500)
         server = null
-        sessions.clear()
+        synchronized(sessions) {
+            sessions.values.forEach { it.cancelPending() }
+            sessions.clear()
+        }
         clearMediaCaches()
+        ProxyImageHandler.shutdownIfInitialized()
+        runCatching { proxyClient.connectionPool.evictAll() }
     }
 
     fun registerSession(headers: Map<String, String>, interceptor: Interceptor? = null, originalUrl: String? = null): String {
@@ -210,6 +234,16 @@ object LocalStreamProxy {
 
     fun hasInterceptor(sessionId: String): Boolean {
         return sessions[sessionId]?.interceptor != null
+    }
+
+    fun isSessionThrottled(sessionId: String): Boolean {
+        return sessions[sessionId]?.upstreamThrottledCode != null
+    }
+
+    internal fun recordUpstreamRejection(sessionId: String, statusCode: Int) {
+        if (statusCode == 403 || statusCode == 429) {
+            sessions[sessionId]?.upstreamThrottledCode = statusCode
+        }
     }
 
     fun buildProxyUrl(sessionId: String, url: String, action: String? = null, clearKey: String? = null): String {

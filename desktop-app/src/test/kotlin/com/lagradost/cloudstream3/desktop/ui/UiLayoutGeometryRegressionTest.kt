@@ -475,4 +475,46 @@ class UiLayoutGeometryRegressionTest {
             allowHorizontalEllipsisFor = setOf("Extremely Long"),
         )
     }
+
+    @Test
+    fun `CrashRecoveryDialog action buttons remain single-line without vertical text squeeze`() {
+        val prevDataDir = System.getProperty("cloudstream.data.dir")
+        val prevDialogCount = com.lagradost.cloudstream3.desktop.ui.components.GlobalDialogState.activeDialogCount
+        val tempDir = java.nio.file.Files.createTempDirectory("cs3-crash-dialog-ui-").toFile()
+        try {
+            System.setProperty("cloudstream.data.dir", tempDir.absolutePath)
+            java.io.File(tempDir, ".session_active").writeText("999999999")
+            com.lagradost.cloudstream3.desktop.init.CrashRecoveryManager.resetForTesting()
+            com.lagradost.cloudstream3.desktop.init.CrashRecoveryManager.checkPreviousSession()
+            assertTrue(com.lagradost.cloudstream3.desktop.init.CrashRecoveryManager.hasCrashDetected)
+
+            runComposeUiTest {
+                setContent {
+                    MaterialTheme {
+                        Box(modifier = Modifier.size(960.dp, 640.dp)) {
+                            com.lagradost.cloudstream3.desktop.ui.components.CrashRecoveryDialog()
+                        }
+                    }
+                }
+
+                waitForIdle()
+
+                val allTexts = onAllNodes(SemanticsMatcher.keyIsDefined(SemanticsProperties.Text), useUnmergedTree = true).fetchSemanticsNodes()
+                assertAllMatchingTextsSingleLineAndContained(
+                    nodes = allTexts,
+                    labelsToVerify = setOf("Dismiss", "Backups", "Open Logs", "Copy Crash Report"),
+                    viewportLabel = "CrashRecoveryDialog@960dp",
+                )
+            }
+        } finally {
+            com.lagradost.cloudstream3.desktop.init.CrashRecoveryManager.resetForTesting()
+            com.lagradost.cloudstream3.desktop.ui.components.GlobalDialogState.activeDialogCount = prevDialogCount
+            if (prevDataDir != null) {
+                System.setProperty("cloudstream.data.dir", prevDataDir)
+            } else {
+                System.clearProperty("cloudstream.data.dir")
+            }
+            tempDir.deleteRecursively()
+        }
+    }
 }

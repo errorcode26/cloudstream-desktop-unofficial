@@ -5,10 +5,13 @@ import io.ktor.http.ContentType
 import io.ktor.http.HttpStatusCode
 import io.ktor.server.application.ApplicationCall
 import io.ktor.server.request.httpMethod
+import io.ktor.server.request.uri
 import io.ktor.server.response.header
 import io.ktor.server.response.respond
 import io.ktor.server.response.respondBytes
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import okhttp3.CacheControl
 import okhttp3.OkHttpClient
@@ -16,6 +19,8 @@ import okhttp3.Request
 import okhttp3.Response
 import java.time.ZonedDateTime
 import java.time.format.DateTimeFormatter
+import java.util.Collections
+import java.util.LinkedHashMap
 import java.util.concurrent.ConcurrentHashMap
 
 internal data class DashEntry(
@@ -32,13 +37,18 @@ internal data class DashEntry(
     @Volatile var timeline: DashTimeline? = null
     @Volatile var clockOffsetMs = 0L
     @Volatile var manifestAt = 0L
-    val manifestLock = Any()
+    val manifestMutex = Mutex()
 
     fun serverNow(): Long = System.currentTimeMillis() + clockOffsetMs
 }
 
 internal object DashProxyHandler {
-    private val dashEntries = ConcurrentHashMap<String, DashEntry>()
+    private const val MAX_DASH_ENTRIES = 50
+    private val dashEntries = Collections.synchronizedMap(
+        object : LinkedHashMap<String, DashEntry>(MAX_DASH_ENTRIES, 0.75f, true) {
+            override fun removeEldestEntry(eldest: Map.Entry<String, DashEntry>): Boolean = size > MAX_DASH_ENTRIES
+        },
+    )
     private const val DASH_PUBLISH_WAIT_MS = 6_000L
     private val TIMED_SEGMENT_REGEX = Regex("""\d{6,}(\.[A-Za-z0-9]+)$""")
 
@@ -52,7 +62,6 @@ internal object DashProxyHandler {
     }
 
     fun buildDashProxyUrl(port: Int, sessionId: String, url: String): String {
-        if (dashEntries.size > 50) dashEntries.clear()
         val id = Integer.toHexString(url.hashCode()) + "-" + System.nanoTime().toString(16)
         val name = url.substringBefore('?').substringAfterLast('/').replace(Regex("[^A-Za-z0-9._-]"), "_").takeLast(80).ifEmpty { "manifest.mpd" }
         dashEntries[id] = DashEntry(url, sessionId, name)
@@ -78,33 +87,32 @@ internal object DashProxyHandler {
         session: LocalStreamProxy.ProxySession,
         getClient: (LocalStreamProxy.ProxySession?) -> OkHttpClient,
     ) {
-        withContext(Dispatchers.IO) {
-            synchronized(entry.manifestLock) {
-                if (System.currentTimeMillis() - entry.manifestAt < 1000L) return@withContext
-                runCatching {
-                    val builder = Request.Builder().url(entry.url)
-                    val mergedHeaders = session.headers.toMutableMap()
-                    mergedHeaders.remove("Host")
-                    mergedHeaders.remove("Range")
-                    mergedHeaders.remove("Content-Length")
-                    mergedHeaders["Accept-Encoding"] = "identity"
-                    mergedHeaders.forEach { (k, v) -> builder.safeHeader(k, v) }
-                    builder.cacheControl(CacheControl.FORCE_NETWORK)
-                    val client = getClient(session)
-                    val response = client.newCall(builder.build()).execute()
-                    response.use { r ->
-                        if (r.isSuccessful) {
-                            val bodyBytes = r.body?.bytes()
-                            if (bodyBytes != null) {
-                                learnTimeline(entry, bodyBytes, r.header("Date"))
-                            }
-                        } else {
-                            entry.manifestAt = System.currentTimeMillis()
+        entry.manifestMutex.withLock {
+            if (System.currentTimeMillis() - entry.manifestAt < 1000L) return
+            try {
+                val builder = Request.Builder().url(entry.url)
+                val mergedHeaders = session.headers.toMutableMap()
+                mergedHeaders.remove("Host")
+                mergedHeaders.remove("Range")
+                mergedHeaders.remove("Content-Length")
+                mergedHeaders["Accept-Encoding"] = "identity"
+                mergedHeaders.forEach { (k, v) -> builder.safeHeader(k, v) }
+                builder.cacheControl(CacheControl.FORCE_NETWORK)
+                val client = getClient(session)
+                client.newCall(builder.build()).await().use { r ->
+                    if (r.isSuccessful) {
+                        val bodyBytes = withContext(Dispatchers.IO) { r.body?.bytes() }
+                        if (bodyBytes != null) {
+                            learnTimeline(entry, bodyBytes, r.header("Date"))
                         }
+                    } else {
+                        entry.manifestAt = System.currentTimeMillis()
                     }
-                }.onFailure {
-                    entry.manifestAt = System.currentTimeMillis()
                 }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                entry.manifestAt = System.currentTimeMillis()
             }
         }
     }
@@ -158,11 +166,7 @@ internal object DashProxyHandler {
 
             val rest = call.parameters.getAll("name")?.joinToString("/") ?: ""
             val isManifest = rest == entry.name
-            val rawQuery = call.request.queryParameters.let { qp ->
-                qp.names().joinToString("&") { name ->
-                    qp.getAll(name)?.joinToString("&") { value -> "$name=$value" } ?: name
-                }
-            }
+            val rawQuery = call.request.uri.substringAfter('?', "")
             val querySuffix = if (rawQuery.isNotBlank()) "?$rawQuery" else ""
             val url = if (isManifest) entry.url else entry.baseDir + rest + querySuffix
 
@@ -260,16 +264,6 @@ internal object DashProxyHandler {
                 return
             }
 
-            var finalCode = response.code
-            var skipBytes = 0L
-            val origRange = rangeHeader
-            if (origRange != null && origRange.startsWith("bytes=", ignoreCase = true) && response.code == 200) {
-                skipBytes = origRange.substringAfter("=").substringBefore("-").toLongOrNull() ?: 0L
-                if (skipBytes > 0) {
-                    finalCode = 206
-                }
-            }
-
             val cl = response.body?.contentLength() ?: -1L
             if (call.request.httpMethod.value.equals("HEAD", ignoreCase = true)) {
                 call.response.header("Content-Length", maxOf(cl, 0).toString())
@@ -281,21 +275,25 @@ internal object DashProxyHandler {
             val parsedContentType = try {
                 ContentType.parse(response.header("Content-Type") ?: "video/mp4")
             } catch (e: Exception) {
-                AppLogger.d("Proxy:Dash", "Client disconnected during socket write: ${e.message}")
+                AppLogger.d("Proxy:Dash", "Invalid upstream Content-Type, falling back to octet-stream: ${e.message}")
                 ContentType.Application.OctetStream
             }
 
-            if (skipBytes > 0) {
-                val endPart = origRange?.substringAfter("-")
-                val endPos = if (endPart.isNullOrBlank()) (if (cl > 0) cl - 1 else "") else endPart
-                call.response.header("Content-Range", "bytes $skipBytes-$endPos/${if (cl > 0) cl else "*"}")
-            } else {
-                response.header("Content-Range")?.let { call.response.header("Content-Range", it) }
+            val transferRange = StreamTransferEngine.resolveTransferRange(response, rangeHeader)
+            if (transferRange == null) {
+                response.close()
+                if (response.code == 200 && cl >= 0) {
+                    call.response.header("Content-Range", "bytes */$cl")
+                    call.respond(HttpStatusCode.fromValue(416))
+                } else {
+                    call.respond(HttpStatusCode.BadGateway)
+                }
+                return
             }
+            transferRange.contentRange?.let { call.response.header("Content-Range", it) }
 
-            call.response.header("Accept-Ranges", response.header("Accept-Ranges") ?: "bytes")
-
-            val contentLengthParam = if (skipBytes == 0L && cl >= 0) cl else null
+            val acceptRanges = response.header("Accept-Ranges") ?: if (transferRange.status == 206) "bytes" else null
+            acceptRanges?.let { call.response.header("Accept-Ranges", it) }
 
             val transferReqBuilder = Request.Builder().url(url)
             mergedHeaders.forEach { (k, v) -> transferReqBuilder.safeHeader(k, v) }
@@ -306,13 +304,12 @@ internal object DashProxyHandler {
                     call = call,
                     response = response,
                     parsedContentType = parsedContentType,
-                    finalCode = finalCode,
-                    contentLengthParam = contentLengthParam,
-                    skipBytes = skipBytes,
+                    finalCode = transferRange.status,
+                    contentLengthParam = transferRange.length,
+                    skipBytes = transferRange.skipBytes,
                     detectedTsOffset = 0,
                     url = url,
                     requestBuilder = transferReqBuilder,
-                    mergedHeaders = mergedHeaders,
                     client = client,
                     tracksListener = null,
                 )
@@ -338,8 +335,8 @@ internal object DashProxyHandler {
                 AppLogger.e("Proxy:LocalStream", "DASH proxy error: ${e.message}", e)
                 try {
                     call.respond(HttpStatusCode.InternalServerError)
-                } catch (e: Exception) {
-                    AppLogger.d("Proxy:Dash", "Stream socket/body close note: ${e.message}")
+                } catch (respEx: Exception) {
+                    AppLogger.d("Proxy:Dash", "Failed to send 500 error response: ${respEx.message}")
                 }
             }
         }

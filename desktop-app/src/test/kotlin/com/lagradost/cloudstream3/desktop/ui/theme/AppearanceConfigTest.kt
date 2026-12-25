@@ -126,4 +126,77 @@ class AppearanceConfigTest {
             }
         }
     }
+
+    @Test
+    fun testCardDepthStylePresetsClampingAndSurfaces() {
+        val defaultState = CardDepthStyleState()
+        assertTrue(defaultState.enabled)
+        assertTrue(defaultState.restingCardEdgeEnabled)
+        assertEquals(CardDepthPreset.BALANCED, defaultState.matchingPreset())
+        assertEquals(CardDepthSurface.entries.size, defaultState.activeSurfaceCount())
+        assertEquals(0.42f, defaultState.edgeStrength, 0.0001f)
+        assertEquals(0.10f, defaultState.sheenStrength, 0.0001f)
+        assertEquals(0.25f, defaultState.edgeCoverage, 0.0001f)
+        assertEquals(0.22f, defaultState.bottomContourAlpha, 0.0001f)
+        assertEquals(1.15f, defaultState.edgeThicknessDp, 0.0001f)
+
+        val subtle = defaultState.applyingPreset(CardDepthPreset.SUBTLE)
+        assertEquals(CardDepthPreset.SUBTLE, subtle.matchingPreset())
+        assertEquals(28, subtle.edgeStrengthPercent)
+        assertEquals(0.85f, subtle.edgeThicknessDp, 0.0001f)
+        assertTrue(subtle.enabled)
+
+        val crisp = subtle.applyingPreset(CardDepthPreset.CRISP)
+        assertEquals(CardDepthPreset.CRISP, crisp.matchingPreset())
+        assertEquals(56, crisp.edgeStrengthPercent)
+        assertEquals(18, crisp.sheenStrengthPercent)
+        assertEquals(100, crisp.edgeCoveragePercent)
+        assertEquals(16, crisp.bottomContourAlphaPercent)
+        assertEquals(1.65f, crisp.edgeThicknessDp, 0.0001f)
+
+        val custom = crisp.copy(edgeStrengthPercent = 65)
+        assertEquals(CardDepthPreset.CUSTOM, custom.matchingPreset())
+
+        val thickCustom = crisp.copy(edgeThicknessDp = 2.5f)
+        assertEquals(CardDepthPreset.CUSTOM, thickCustom.matchingPreset())
+
+        val disabled = custom.applyingPreset(CardDepthPreset.OFF)
+        assertFalse(disabled.enabled)
+        assertEquals(CardDepthPreset.OFF, disabled.matchingPreset())
+        assertEquals(0, disabled.activeSurfaceCount())
+        CardDepthSurface.entries.forEach { surface ->
+            assertFalse(disabled.isEnabledFor(surface))
+        }
+
+        val unclamped = CardDepthStyleState(
+            edgeStrengthPercent = -15,
+            sheenStrengthPercent = 140,
+            edgeCoveragePercent = 220,
+            bottomContourAlphaPercent = -4,
+            edgeThicknessDp = 9.5f,
+        ).normalized()
+        assertEquals(0, unclamped.edgeStrengthPercent)
+        assertEquals(100, unclamped.sheenStrengthPercent)
+        assertEquals(100, unclamped.edgeCoveragePercent)
+        assertEquals(0, unclamped.bottomContourAlphaPercent)
+        assertEquals(CardDepthStyleState.MAX_EDGE_THICKNESS_DP, unclamped.edgeThicknessDp, 0.0001f)
+
+        val tooThinOrNan = CardDepthStyleState(edgeThicknessDp = -1.0f).normalized()
+        assertEquals(CardDepthStyleState.MIN_EDGE_THICKNESS_DP, tooThinOrNan.edgeThicknessDp, 0.0001f)
+        assertEquals(
+            CardDepthStyleState.DEFAULT_EDGE_THICKNESS_DP,
+            CardDepthStyleState(edgeThicknessDp = Float.NaN).normalized().edgeThicknessDp,
+            0.0001f,
+        )
+
+        val trailersOff = defaultState.withSurfaceEnabled(CardDepthSurface.TRAILERS, false)
+        assertFalse(trailersOff.isEnabledFor(CardDepthSurface.TRAILERS))
+        assertTrue(trailersOff.isEnabledFor(CardDepthSurface.POSTERS))
+        assertEquals(CardDepthSurface.entries.size - 1, trailersOff.activeSurfaceCount())
+
+        val maskedOff = trailersOff.copy(enabled = false)
+        assertFalse(maskedOff.isEnabledFor(CardDepthSurface.POSTERS))
+        assertTrue(maskedOff.applyToPosters)
+        assertFalse(maskedOff.applyToTrailers)
+    }
 }

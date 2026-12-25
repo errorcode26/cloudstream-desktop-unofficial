@@ -17,6 +17,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.lagradost.cloudstream3.desktop.ui.components.CloudstreamCustomDialog
 import com.lagradost.cloudstream3.desktop.ui.components.DesktopBadgePill
+import com.lagradost.cloudstream3.desktop.ui.components.DesktopSlider
 import com.lagradost.cloudstream3.desktop.utils.NativeFileDialog
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -159,7 +160,7 @@ fun DownloadSettingsDialog(
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
-                    Slider(
+                    DesktopSlider(
                         value = localMaxConcurrent,
                         onValueChange = { localMaxConcurrent = it },
                         onValueChangeFinished = { onUpdateMaxConcurrent(localMaxConcurrent) },
@@ -203,7 +204,7 @@ fun DownloadSettingsDialog(
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
-                    Slider(
+                    DesktopSlider(
                         value = localDownloadThreads,
                         onValueChange = { localDownloadThreads = it },
                         onValueChangeFinished = { onUpdateThreads(localDownloadThreads) },

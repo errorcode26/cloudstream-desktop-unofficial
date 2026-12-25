@@ -33,12 +33,12 @@ fi
 
 mkdir -p "$BIN_DIR" "$JNI_DIR"
 
-gcc -std=c11 -O2 -Wall -Wextra \
+gcc -std=c11 -O2 -Wall -Wextra -fstack-protector-strong -D_FORTIFY_SOURCE=2 -fPIE -pie -Wl,-z,relro,-z,now \
     -o "$BIN_DIR/cs3-sandbox-launcher" \
     "$SCRIPT_DIR/sandbox_launcher.c"
 chmod +x "$BIN_DIR/cs3-sandbox-launcher"
 
-gcc -std=c11 -shared -fPIC -O2 -Wall -Wextra \
+gcc -std=c11 -shared -fPIC -O2 -Wall -Wextra -fstack-protector-strong -D_FORTIFY_SOURCE=2 -Wl,-z,relro,-z,now \
     -I"$JAVA_HOME/include" \
     -I"$JAVA_HOME/include/linux" \
     -o "$JNI_DIR/libcs3_linux_sandbox.so" \

@@ -35,6 +35,7 @@ import androidx.compose.ui.unit.sp
 import coil3.compose.AsyncImage
 import com.lagradost.cloudstream3.desktop.ui.components.AppDropdownMenu
 import com.lagradost.cloudstream3.desktop.ui.components.DesktopDropdownMenuItem
+import com.lagradost.cloudstream3.desktop.ui.components.DesktopKeyboardFocusState
 import com.lagradost.cloudstream3.desktop.ui.components.collectIsKeyboardFocusedAsState
 import com.lagradost.cloudstream3.desktop.ui.components.desktopFocusRing
 import com.lagradost.cloudstream3.desktop.ui.components.desktopInteractiveFocus
@@ -43,6 +44,7 @@ import com.lagradost.cloudstream3.ActorData
 import com.lagradost.cloudstream3.LoadResponse
 import com.lagradost.cloudstream3.MainAPI
 import com.lagradost.cloudstream3.desktop.ui.components.desktopDragScroll
+import com.lagradost.cloudstream3.desktop.ui.components.posterDepthEffect
 import com.lagradost.cloudstream3.desktop.ui.components.posterHoverEffect
 import com.lagradost.cloudstream3.desktop.ui.navigation.Config
 import com.lagradost.cloudstream3.desktop.ui.screens.details.contract.DetailsUiState
@@ -63,6 +65,7 @@ fun DetailsCastSection(
     seasonCredits: Map<Int, List<ActorData>>? = null,
     onSeasonChange: ((Int?) -> Unit)? = null,
     availableSeasons: List<Int> = emptyList(),
+    backdropUrl: String? = null,
 ) {
     val baseActors = uiState?.enrichedActors ?: data.actors ?: emptyList()
     val hasAnimeDualCast = baseActors.any { it.voiceActor != null }
@@ -127,6 +130,7 @@ fun DetailsCastSection(
                 tmdbId = uiState?.tmdbId ?: data.syncData["tmdb"]?.toIntOrNull(),
                 availableSeasons = availableSeasons,
                 initialSeason = selectedSeason,
+                backdropUrl = backdropUrl,
             ),
         )
     }
@@ -454,12 +458,16 @@ private fun ActorCard(
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .posterHoverEffect(profileShapes.card, isFocused = isFocused)
+                    .posterHoverEffect(profileShapes.card, isFocused = isFocused, showFocusBorder = false)
                     .desktopFocusRing(
-                        isFocused = isFocused,
+                        isFocused = isFocused && DesktopKeyboardFocusState.isKeyboardModeActive,
                         shape = profileShapes.card,
                     )
                     .clip(profileShapes.card)
+                    .posterDepthEffect(
+                        profileShapes.card,
+                        surface = com.lagradost.cloudstream3.desktop.ui.theme.CardDepthSurface.CAST,
+                    )
                     .background(MaterialTheme.colorScheme.surfaceVariant),
             ) {
                 val actorImg = provider.fixUrlNull(mainImgRaw)

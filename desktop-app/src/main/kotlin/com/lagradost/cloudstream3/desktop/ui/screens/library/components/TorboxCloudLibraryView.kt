@@ -1,9 +1,11 @@
 package com.lagradost.cloudstream3.desktop.ui.screens.library.components
 
+import androidx.compose.foundation.gestures.Orientation
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
@@ -24,6 +26,8 @@ import com.lagradost.cloudstream3.desktop.debrid.torbox.TorboxStorageType
 import com.lagradost.cloudstream3.desktop.debrid.torbox.TorboxTorrentData
 import com.lagradost.cloudstream3.desktop.ui.LocalVideoPlayer
 import com.lagradost.cloudstream3.desktop.ui.components.CloudstreamAlertDialog
+import com.lagradost.cloudstream3.desktop.ui.components.SkeletonCardGrid
+import com.lagradost.cloudstream3.desktop.ui.components.desktopDragScroll
 import com.lagradost.cloudstream3.desktop.ui.navigation.Config
 import com.lagradost.cloudstream3.desktop.ui.screens.library.TorboxCloudLibraryViewModel
 import com.lagradost.cloudstream3.desktop.ui.screens.library.contract.TorboxLibraryUiEvent
@@ -227,9 +231,13 @@ fun TorboxCloudLibraryView(
         }
 
         if (isLoading) {
-            Box(modifier = Modifier.fillMaxWidth().weight(1f), contentAlignment = Alignment.Center) {
-                CircularProgressIndicator()
-            }
+            SkeletonCardGrid(
+                itemCount = 9,
+                minCardWidth = 300.dp,
+                cardHeight = 132.dp,
+                spacing = 12.dp,
+                modifier = Modifier.fillMaxWidth().weight(1f),
+            )
         } else if (errorMessage != null) {
             Box(modifier = Modifier.fillMaxWidth().weight(1f), contentAlignment = Alignment.Center) {
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
@@ -263,11 +271,16 @@ fun TorboxCloudLibraryView(
                 }
             }
         } else {
+            val gridState = rememberLazyGridState()
             LazyVerticalGrid(
+                state = gridState,
                 columns = GridCells.Adaptive(minSize = 300.dp),
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
-                modifier = Modifier.weight(1f).fillMaxWidth(),
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+                    .desktopDragScroll(gridState, Orientation.Vertical),
             ) {
                 items(filteredItems, key = { "${it.storageType}_${it.id}" }) { item ->
                     val videoFiles = remember(item.files) {

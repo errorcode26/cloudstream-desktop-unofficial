@@ -283,7 +283,12 @@ fun StreamingPlatformCard(
     )
 
     val cardShape = RoundedCornerShape(14.dp)
-    val unhoveredBorderColor = if (posterDepthEffectEnabled) Color.Transparent else Color.White.copy(alpha = borderAlpha)
+    val depthStyle = com.lagradost.cloudstream3.desktop.ui.components.LocalCardDepthStyle.current
+    val unhoveredBorderColor = if (!depthStyle.restingCardEdgeEnabled || posterDepthEffectEnabled) {
+        Color.Transparent
+    } else {
+        Color.White.copy(alpha = borderAlpha)
+    }
 
     Box(
         modifier = modifier

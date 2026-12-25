@@ -11,6 +11,7 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.Orientation
 import androidx.compose.foundation.hoverable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsHoveredAsState
@@ -105,6 +106,7 @@ import com.lagradost.cloudstream3.desktop.ui.components.DesktopVerticalScrollbar
 import com.lagradost.cloudstream3.desktop.ui.components.FocusLayerBoundary
 import com.lagradost.cloudstream3.desktop.ui.components.LocalDesktopTheme
 import com.lagradost.cloudstream3.desktop.ui.components.collectIsKeyboardFocusedAsState
+import com.lagradost.cloudstream3.desktop.ui.components.desktopDragScroll
 import com.lagradost.cloudstream3.desktop.ui.components.desktopInteractiveFocus
 import com.lagradost.cloudstream3.desktop.ui.theme.LocalDesktopButtonShapes
 
@@ -535,7 +537,9 @@ internal fun ExtensionAdaptiveGrid(
         LazyVerticalGrid(
             state = gridState,
             columns = GridCells.Adaptive(minSize = effectiveMinColumnWidth),
-            modifier = Modifier.fillMaxSize(),
+            modifier = Modifier
+                .fillMaxSize()
+                .desktopDragScroll(gridState, Orientation.Vertical),
             contentPadding = contentPadding,
             horizontalArrangement = Arrangement.spacedBy(horizontalSpacing),
             verticalArrangement = Arrangement.spacedBy(verticalSpacing),
@@ -829,9 +833,12 @@ internal fun ExtensionEcosystemWorkspace(
             }
         }
 
+        val reducedMotion = com.lagradost.cloudstream3.desktop.ui.components.DesktopNavigationTransitions.rememberReducedMotion()
         AnimatedContent(
             targetState = activeSection,
-            transitionSpec = { fadeIn(tween(150)) togetherWith fadeOut(tween(100)) },
+            transitionSpec = {
+                com.lagradost.cloudstream3.desktop.ui.components.DesktopNavigationTransitions.peerContentTransform(reducedMotion)
+            },
             label = "EcosystemSectionTransition",
             modifier = Modifier.weight(1f).fillMaxWidth(),
         ) { targetSection ->

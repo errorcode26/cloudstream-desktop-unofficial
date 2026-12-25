@@ -1,47 +1,56 @@
 package com.lagradost.cloudstream3.desktop.ui.screens.studio
 
-import androidx.compose.animation.*
-import androidx.compose.animation.core.tween
-import androidx.compose.foundation.*
-import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.interaction.collectIsHoveredAsState
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.Orientation
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
-import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.filled.*
+import androidx.compose.material.icons.filled.Business
+import androidx.compose.material.icons.filled.Movie
+import androidx.compose.material.icons.filled.Tv
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.blur
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil3.compose.AsyncImage
 import com.lagradost.cloudstream3.TvType
-import com.lagradost.cloudstream3.desktop.ui.components.DesktopBadgePill
-import com.lagradost.cloudstream3.desktop.ui.components.DesktopCountPill
-import com.lagradost.cloudstream3.desktop.ui.components.DesktopDrilldownScaffold
-import com.lagradost.cloudstream3.desktop.ui.components.LocalDesktopTheme
-import com.lagradost.cloudstream3.desktop.ui.components.collectIsKeyboardFocusedAsState
-import com.lagradost.cloudstream3.desktop.ui.components.desktopFocusRing
-import com.lagradost.cloudstream3.desktop.ui.components.desktopInteractiveFocus
-import com.lagradost.cloudstream3.desktop.ui.navigation.Config
 import com.lagradost.cloudstream3.desktop.explore.models.ExploreItem
 import com.lagradost.cloudstream3.desktop.explore.ui.ExploreProviderDialog
+import com.lagradost.cloudstream3.desktop.ui.components.DesktopBadgePill
+import com.lagradost.cloudstream3.desktop.ui.components.DesktopDrilldownScaffold
+import com.lagradost.cloudstream3.desktop.ui.components.DesktopNavigationTransitions
+import com.lagradost.cloudstream3.desktop.ui.components.DesktopVerticalScrollbar
+import com.lagradost.cloudstream3.desktop.ui.components.LocalDesktopTheme
+import com.lagradost.cloudstream3.desktop.ui.components.SplitCatalogLayout
+import com.lagradost.cloudstream3.desktop.ui.components.SplitCatalogPosterCard
+import com.lagradost.cloudstream3.desktop.ui.components.SplitCatalogSectionHeader
+import com.lagradost.cloudstream3.desktop.ui.components.SplitCategoryTabPill
+import com.lagradost.cloudstream3.desktop.ui.components.SplitSidebarDetailRow
+import com.lagradost.cloudstream3.desktop.ui.components.SplitSidebarDivider
+import com.lagradost.cloudstream3.desktop.ui.components.SplitSidebarScrollPane
+import com.lagradost.cloudstream3.desktop.ui.components.desktopDragScroll
+import com.lagradost.cloudstream3.desktop.ui.components.getTextShadow
+import com.lagradost.cloudstream3.desktop.ui.components.posterDepthEffect
+import com.lagradost.cloudstream3.desktop.ui.navigation.Config
+import com.lagradost.cloudstream3.desktop.ui.screens.details.AmbientBlurredBackdrop
 import com.lagradost.cloudstream3.desktop.ui.screens.studio.model.StudioCategory
 import com.lagradost.cloudstream3.desktop.ui.screens.studio.model.StudioDetail
 import com.lagradost.cloudstream3.desktop.ui.screens.studio.model.StudioMediaItem
+import com.lagradost.cloudstream3.desktop.ui.theme.AppearanceConfig
 
 @Composable
 fun StudioScreen(
@@ -50,6 +59,7 @@ fun StudioScreen(
     logoUrl: String? = null,
     originCountry: String? = null,
     isNetwork: Boolean = false,
+    backdropUrl: String? = null,
     onBack: () -> Unit,
     onNavigate: (Config) -> Unit,
     viewModel: StudioViewModel = remember { StudioViewModel() },
@@ -64,18 +74,10 @@ fun StudioScreen(
     DesktopDrilldownScaffold(
         onBack = onBack,
         backgroundOverlay = {
-            val ambientLogo = uiState.studioDetail?.logoUrl ?: logoUrl
-            if (!ambientLogo.isNullOrBlank()) {
-                AsyncImage(
-                    model = ambientLogo,
-                    contentDescription = null,
-                    contentScale = ContentScale.Fit,
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .blur(120.dp)
-                        .graphicsLayer(alpha = 0.08f),
-                )
-            }
+            AmbientBlurredBackdrop(
+                backdropUrl = backdropUrl?.takeIf { it.isNotBlank() }
+                    ?: uiState.studioDetail?.allTitles?.firstOrNull { !it.backdropUrl.isNullOrBlank() }?.backdropUrl,
+            )
         },
         dialogs = {
             uiState.selectedItemForMatch?.let { selectedItem ->
@@ -127,15 +129,10 @@ fun StudioScreen(
         },
     ) {
         if (uiState.isLoading) {
-            Box(
-                modifier = Modifier.fillMaxSize(),
-                contentAlignment = Alignment.Center,
-            ) {
-                CircularProgressIndicator(
-                    color = theme.Accent,
-                    modifier = Modifier.size(48.dp),
-                )
-            }
+            com.lagradost.cloudstream3.desktop.ui.components.SkeletonSplitMediaCatalog(
+                sidebarWidth = 415.dp,
+                portraitAspectRatio = 16f / 9f,
+            )
         } else if (uiState.error != null && uiState.studioDetail == null) {
             Column(
                 modifier = Modifier.fillMaxSize(),
@@ -164,65 +161,27 @@ fun StudioScreen(
             }
         } else {
             val detail = uiState.studioDetail ?: return@DesktopDrilldownScaffold
-            BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
-                    if (maxWidth >= 900.dp) {
-                        // Desktop Split-View
-                        Row(
-                            modifier = Modifier.fillMaxSize(),
-                            horizontalArrangement = Arrangement.spacedBy(32.dp),
-                        ) {
-                            // Left Sidebar: Studio Info
-                            StudioHeroSidebar(
-                                detail = detail,
-                                fallbackLogo = logoUrl,
-                                fallbackCountry = originCountry,
-                                isScrollable = true,
-                                modifier = Modifier
-                                    .width(320.dp)
-                                    .fillMaxHeight(),
-                            )
-
-                            // Right Area: Catalog Tabs & Grid
-                            Column(
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .fillMaxHeight(),
-                            ) {
-                                StudioCatalogSection(
-                                    uiState = uiState,
-                                    onSelectCategory = { viewModel.onEvent(StudioUiEvent.SelectCategory(it)) },
-                                    onItemClick = { viewModel.onEvent(StudioUiEvent.SelectItemForMatch(it)) },
-                                )
-                            }
-                        }
-                    } else {
-                        // Compact Vertical Scroll
-                        val scrollState = rememberScrollState()
-                        Column(
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .verticalScroll(scrollState),
-                            verticalArrangement = Arrangement.spacedBy(24.dp),
-                        ) {
-                            StudioHeroSidebar(
-                                detail = detail,
-                                fallbackLogo = logoUrl,
-                                fallbackCountry = originCountry,
-                                isScrollable = false,
-                                modifier = Modifier.fillMaxWidth(),
-                            )
-
-                            StudioCatalogSection(
-                                uiState = uiState,
-                                onSelectCategory = { viewModel.onEvent(StudioUiEvent.SelectCategory(it)) },
-                                onItemClick = { viewModel.onEvent(StudioUiEvent.SelectItemForMatch(it)) },
-                            )
-                        }
-                    }
-                }
-            }
+            SplitCatalogLayout(
+                sidebarContent = { isScrollable ->
+                    StudioHeroSidebar(
+                        detail = detail,
+                        fallbackLogo = logoUrl,
+                        fallbackCountry = originCountry,
+                        isScrollable = isScrollable,
+                        modifier = if (isScrollable) Modifier.fillMaxSize() else Modifier.fillMaxWidth(),
+                    )
+                },
+                catalogContent = {
+                    StudioCatalogSection(
+                        uiState = uiState,
+                        onSelectCategory = { viewModel.onEvent(StudioUiEvent.SelectCategory(it)) },
+                        onItemClick = { viewModel.onEvent(StudioUiEvent.SelectItemForMatch(it)) },
+                    )
+                },
+            )
         }
     }
+}
 
 @Composable
 private fun StudioHeroSidebar(
@@ -232,29 +191,30 @@ private fun StudioHeroSidebar(
     isScrollable: Boolean = true,
     modifier: Modifier = Modifier,
 ) {
-    val scrollState = rememberScrollState()
     val theme = LocalDesktopTheme.current
     var isDescExpanded by remember { mutableStateOf(false) }
 
-    Column(
-        modifier = modifier.then(if (isScrollable) Modifier.verticalScroll(scrollState) else Modifier),
-        horizontalAlignment = Alignment.CenterHorizontally,
+    SplitSidebarScrollPane(
+        isScrollable = isScrollable,
+        modifier = modifier,
     ) {
-        // High-res Studio Logo Card
+        val logoShape = RoundedCornerShape(16.dp)
+        // Frosted light-neutral card preserves dark TMDB studio/network wordmarks on dark and OLED themes.
         Surface(
-            shape = RoundedCornerShape(16.dp),
-            color = Color.White.copy(alpha = 0.95f),
-            border = BorderStroke(1.dp, Color.White.copy(alpha = 0.2f)),
+            shape = logoShape,
+            color = Color(0xFFF1F5F9),
+            border = BorderStroke(1.dp, Color.White.copy(alpha = 0.22f)),
             modifier = Modifier
-                .width(220.dp)
-                .height(130.dp),
+                .width(240.dp)
+                .height(136.dp)
+                .posterDepthEffect(shape = logoShape),
         ) {
             val logo = detail.logoUrl ?: fallbackLogo
             if (!logo.isNullOrBlank()) {
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
-                        .padding(16.dp),
+                        .padding(18.dp),
                     contentAlignment = Alignment.Center,
                 ) {
                     AsyncImage(
@@ -283,38 +243,58 @@ private fun StudioHeroSidebar(
 
         Spacer(modifier = Modifier.height(18.dp))
 
-        // Studio Name
         Text(
             text = detail.name,
-            style = MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.Bold),
+            style = MaterialTheme.typography.headlineSmall.copy(
+                fontWeight = FontWeight.Bold,
+                shadow = getTextShadow(),
+            ),
             color = theme.TextPrimary,
+            textAlign = TextAlign.Center,
         )
 
-        // Studio Info Card
-        Spacer(modifier = Modifier.height(16.dp))
-        Surface(
-            shape = RoundedCornerShape(16.dp),
-            color = theme.SurfaceCard,
-            border = BorderStroke(1.dp, theme.Divider),
+        Spacer(modifier = Modifier.height(8.dp))
+
+        DesktopBadgePill(
+            text = if (detail.isNetwork) "Network" else "Production Studio",
+            containerColor = theme.Accent.copy(alpha = 0.14f),
+            contentColor = theme.Accent,
+            shape = RoundedCornerShape(8.dp),
+            border = BorderStroke(1.dp, theme.Accent.copy(alpha = 0.28f)),
+            fontWeight = FontWeight.SemiBold,
+            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+        )
+
+        Spacer(modifier = Modifier.height(20.dp))
+        SplitSidebarDivider()
+        Spacer(modifier = Modifier.height(20.dp))
+
+        Column(
             modifier = Modifier.fillMaxWidth(),
+            horizontalAlignment = Alignment.Start,
         ) {
+            Text(
+                text = if (detail.isNetwork) "Network Info" else "Studio Info",
+                style = MaterialTheme.typography.titleMedium.copy(
+                    fontWeight = FontWeight.Bold,
+                    shadow = getTextShadow(),
+                ),
+                color = theme.TextPrimary,
+            )
+
+            Spacer(modifier = Modifier.height(12.dp))
+
             Column(
-                modifier = Modifier.padding(16.dp),
+                modifier = Modifier.fillMaxWidth(),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                Text(
-                    text = if (detail.isNetwork) "Network Info" else "Studio Info",
-                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
-                    color = theme.TextPrimary,
-                )
-
                 val country = detail.originCountry ?: fallbackCountry
                 if (!country.isNullOrBlank()) {
-                    DetailRow(label = "Origin Country", value = country.uppercase())
+                    SplitSidebarDetailRow(label = "Origin Country", value = country.uppercase())
                 }
 
                 if (!detail.headquarters.isNullOrBlank()) {
-                    DetailRow(label = "Headquarters", value = detail.headquarters)
+                    SplitSidebarDetailRow(label = "Headquarters", value = detail.headquarters)
                 }
 
                 val catalogSummary = if (detail.isNetwork && detail.movieTitles.isEmpty()) {
@@ -324,67 +304,56 @@ private fun StudioHeroSidebar(
                 } else {
                     "${detail.movieTitles.size} Movies • ${detail.tvTitles.size} TV Shows"
                 }
-                DetailRow(
-                    label = "Catalog",
-                    value = catalogSummary,
-                )
+                SplitSidebarDetailRow(label = "Catalog", value = catalogSummary)
             }
         }
 
-        // Description / Overview Section
         if (!detail.description.isNullOrBlank()) {
-            Spacer(modifier = Modifier.height(16.dp))
-            Surface(
-                shape = RoundedCornerShape(16.dp),
-                color = theme.SurfaceCard,
-                border = BorderStroke(1.dp, theme.Divider),
+            Spacer(modifier = Modifier.height(20.dp))
+            SplitSidebarDivider()
+            Spacer(modifier = Modifier.height(20.dp))
+
+            Column(
                 modifier = Modifier.fillMaxWidth(),
+                horizontalAlignment = Alignment.Start,
             ) {
-                Column(modifier = Modifier.padding(16.dp)) {
-                    Text(
-                        text = "About",
-                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
-                        color = theme.TextPrimary,
-                    )
+                Text(
+                    text = "About",
+                    style = MaterialTheme.typography.titleMedium.copy(
+                        fontWeight = FontWeight.Bold,
+                        shadow = getTextShadow(),
+                    ),
+                    color = theme.TextPrimary,
+                )
+
+                Spacer(modifier = Modifier.height(12.dp))
+
+                Text(
+                    text = detail.description.replace("\r\n", "\n").trim(),
+                    style = MaterialTheme.typography.bodyMedium.copy(
+                        lineHeight = 22.sp,
+                        letterSpacing = 0.15.sp,
+                        shadow = getTextShadow(),
+                    ),
+                    color = theme.TextPrimary.copy(alpha = 0.84f),
+                    textAlign = TextAlign.Start,
+                    maxLines = if (isDescExpanded) Int.MAX_VALUE else 7,
+                    overflow = TextOverflow.Ellipsis,
+                )
+
+                if (detail.description.length > 280) {
                     Spacer(modifier = Modifier.height(8.dp))
                     Text(
-                        text = detail.description,
-                        style = MaterialTheme.typography.bodyMedium.copy(lineHeight = 22.sp),
-                        color = theme.TextMuted,
-                        maxLines = if (isDescExpanded) Int.MAX_VALUE else 6,
-                        overflow = TextOverflow.Ellipsis,
+                        text = if (isDescExpanded) "Show Less" else "Read More",
+                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                        color = theme.Accent,
+                        modifier = Modifier
+                            .clickable { isDescExpanded = !isDescExpanded }
+                            .padding(vertical = 4.dp),
                     )
-                    if (detail.description.length > 280) {
-                        Spacer(modifier = Modifier.height(8.dp))
-                        Text(
-                            text = if (isDescExpanded) "Show Less" else "Read More",
-                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
-                            color = theme.Accent,
-                            modifier = Modifier
-                                .clickable { isDescExpanded = !isDescExpanded }
-                                .padding(vertical = 4.dp),
-                        )
-                    }
                 }
             }
         }
-    }
-}
-
-@Composable
-private fun DetailRow(label: String, value: String) {
-    val theme = LocalDesktopTheme.current
-    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-        Text(
-            text = label,
-            style = MaterialTheme.typography.labelSmall,
-            color = theme.TextMuted.copy(alpha = 0.7f),
-        )
-        Text(
-            text = value,
-            style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
-            color = theme.TextPrimary,
-        )
     }
 }
 
@@ -396,43 +365,49 @@ private fun StudioCatalogSection(
 ) {
     val detail = uiState.studioDetail ?: return
     val theme = LocalDesktopTheme.current
+    val posterWidthDp by AppearanceConfig.posterWidthDp.collectAsState()
+    val showMoviesTab = !detail.isNetwork || detail.movieTitles.isNotEmpty()
+    val effectiveCategory = if (!showMoviesTab && uiState.selectedCategory == StudioCategory.MOVIES) {
+        StudioCategory.ALL
+    } else {
+        uiState.selectedCategory
+    }
 
     Column(modifier = Modifier.fillMaxSize()) {
-        // Category Filter Tabs
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(bottom = 16.dp),
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
-            verticalAlignment = Alignment.CenterVertically,
+        SplitCatalogSectionHeader(
+            title = "Catalog",
+            totalCount = detail.allTitles.size,
         ) {
-            CategoryTabPill(
+            SplitCategoryTabPill(
                 title = "All",
                 count = detail.allTitles.size,
-                isSelected = uiState.selectedCategory == StudioCategory.ALL,
+                isSelected = effectiveCategory == StudioCategory.ALL,
                 onClick = { onSelectCategory(StudioCategory.ALL) },
             )
-            CategoryTabPill(
-                title = "Movies",
-                count = detail.movieTitles.size,
-                isSelected = uiState.selectedCategory == StudioCategory.MOVIES,
-                onClick = { onSelectCategory(StudioCategory.MOVIES) },
-            )
-            CategoryTabPill(
+            if (showMoviesTab) {
+                SplitCategoryTabPill(
+                    title = "Movies",
+                    count = detail.movieTitles.size,
+                    isSelected = effectiveCategory == StudioCategory.MOVIES,
+                    onClick = { onSelectCategory(StudioCategory.MOVIES) },
+                )
+            }
+            SplitCategoryTabPill(
                 title = "TV Series",
                 count = detail.tvTitles.size,
-                isSelected = uiState.selectedCategory == StudioCategory.TV_SHOWS,
+                isSelected = effectiveCategory == StudioCategory.TV_SHOWS,
                 onClick = { onSelectCategory(StudioCategory.TV_SHOWS) },
             )
         }
 
-        // Animated Catalog Grid
+        val reducedMotion = DesktopNavigationTransitions.rememberReducedMotion()
+        val allGridState = rememberLazyGridState()
+        val moviesGridState = rememberLazyGridState()
+        val tvGridState = rememberLazyGridState()
+
         AnimatedContent(
-            targetState = uiState.selectedCategory,
-            transitionSpec = {
-                (fadeIn(tween(180)) + scaleIn(tween(180), initialScale = 0.98f))
-                    .togetherWith(fadeOut(tween(120)))
-            },
+            targetState = effectiveCategory,
+            transitionSpec = { DesktopNavigationTransitions.peerContentTransform(reducedMotion) },
             label = "StudioCategoryTransition",
             modifier = Modifier.fillMaxSize(),
         ) { targetCategory ->
@@ -440,6 +415,11 @@ private fun StudioCatalogSection(
                 StudioCategory.ALL -> detail.allTitles
                 StudioCategory.MOVIES -> detail.movieTitles
                 StudioCategory.TV_SHOWS -> detail.tvTitles
+            }
+            val gridState = when (targetCategory) {
+                StudioCategory.ALL -> allGridState
+                StudioCategory.MOVIES -> moviesGridState
+                StudioCategory.TV_SHOWS -> tvGridState
             }
 
             if (displayedTitles.isEmpty()) {
@@ -456,192 +436,40 @@ private fun StudioCatalogSection(
                     )
                 }
             } else {
-                LazyVerticalGrid(
-                    columns = GridCells.Adaptive(minSize = 160.dp),
-                    modifier = Modifier.fillMaxSize(),
-                    contentPadding = PaddingValues(bottom = 32.dp),
-                    horizontalArrangement = Arrangement.spacedBy(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(20.dp),
-                ) {
-                    items(displayedTitles, key = { "${it.mediaType}-${it.tmdbId}" }) { item ->
-                        StudioMediaCard(
-                            item = item,
-                            onClick = { onItemClick(item) },
-                        )
-                    }
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun CategoryTabPill(
-    title: String,
-    count: Int,
-    isSelected: Boolean,
-    onClick: () -> Unit,
-) {
-    val theme = LocalDesktopTheme.current
-
-    val pillBg by animateColorAsState(
-        targetValue = if (isSelected) theme.Accent else theme.SurfaceCard,
-        animationSpec = tween(180),
-        label = "pillBg",
-    )
-    val pillBorder by animateColorAsState(
-        targetValue = if (isSelected) theme.Accent else theme.Divider,
-        animationSpec = tween(180),
-        label = "pillBorder",
-    )
-    val textColor by animateColorAsState(
-        targetValue = if (isSelected) Color.White else theme.TextPrimary,
-        animationSpec = tween(180),
-        label = "textColor",
-    )
-
-    val pillInteraction = remember { MutableInteractionSource() }
-    val pillShape = com.lagradost.cloudstream3.desktop.ui.theme.LocalDesktopButtonShapes.current.compact
-    Surface(
-        onClick = onClick,
-        interactionSource = pillInteraction,
-        shape = pillShape,
-        color = pillBg,
-        border = BorderStroke(1.dp, pillBorder),
-        modifier = Modifier.desktopInteractiveFocus(interactionSource = pillInteraction, shape = pillShape),
-    ) {
-        Row(
-            modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            Text(
-                text = title,
-                style = MaterialTheme.typography.labelLarge.copy(fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium),
-                color = textColor,
-                maxLines = 1,
-                softWrap = false,
-            )
-            DesktopCountPill(
-                count = count,
-                containerColor = if (isSelected) Color.White.copy(alpha = 0.25f) else Color.White.copy(alpha = 0.08f),
-                contentColor = if (isSelected) Color.White else theme.TextMuted,
-                shape = CircleShape,
-                style = MaterialTheme.typography.labelSmall,
-                contentPadding = PaddingValues(horizontal = 7.dp, vertical = 2.dp),
-            )
-        }
-    }
-}
-
-@Composable
-private fun StudioMediaCard(
-    item: StudioMediaItem,
-    onClick: () -> Unit,
-) {
-    val theme = LocalDesktopTheme.current
-    val interactionSource = remember { MutableInteractionSource() }
-    val isHovered by interactionSource.collectIsHoveredAsState()
-    val isFocused by interactionSource.collectIsKeyboardFocusedAsState()
-    val isActiveVisual = isHovered || isFocused
-    val cardShape = RoundedCornerShape(12.dp)
-
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .hoverable(interactionSource)
-            .desktopInteractiveFocus(interactionSource = interactionSource, shape = cardShape, showRing = false)
-            .clickable(interactionSource = interactionSource, indication = null) { onClick() },
-    ) {
-        // Poster Box
-        Surface(
-            shape = cardShape,
-            color = theme.SurfaceCard,
-            border = BorderStroke(
-                1.dp,
-                if (isActiveVisual) theme.Accent.copy(alpha = 0.75f) else theme.Divider,
-            ),
-            modifier = Modifier
-                .fillMaxWidth()
-                .aspectRatio(2f / 3f)
-                .desktopFocusRing(isFocused = isFocused, shape = cardShape),
-        ) {
-            Box(modifier = Modifier.fillMaxSize()) {
-                if (!item.posterUrl.isNullOrBlank()) {
-                    AsyncImage(
-                        model = item.posterUrl,
-                        contentDescription = item.title,
-                        contentScale = ContentScale.Crop,
-                        modifier = Modifier.fillMaxSize(),
-                    )
-                } else {
-                    Box(
+                Box(modifier = Modifier.fillMaxSize()) {
+                    LazyVerticalGrid(
+                        state = gridState,
+                        columns = GridCells.Adaptive(minSize = posterWidthDp.dp),
                         modifier = Modifier
                             .fillMaxSize()
-                            .background(Color(0xFF181818)),
-                        contentAlignment = Alignment.Center,
+                            .desktopDragScroll(gridState, Orientation.Vertical),
+                        contentPadding = PaddingValues(end = 14.dp, bottom = 32.dp),
+                        horizontalArrangement = Arrangement.spacedBy(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(20.dp),
                     ) {
-                        Icon(
-                            imageVector = if (item.mediaType == TvType.TvSeries) Icons.Default.Tv else Icons.Default.Movie,
-                            contentDescription = null,
-                            tint = Color.White.copy(alpha = 0.3f),
-                            modifier = Modifier.size(36.dp),
-                        )
+                        items(displayedTitles, key = { "${it.mediaType}-${it.tmdbId}" }) { item ->
+                            val subtitleText = listOfNotNull(
+                                if (item.mediaType == TvType.TvSeries) "TV Series" else "Movie",
+                                item.releaseYear?.takeIf { it.isNotBlank() },
+                            ).joinToString(" • ")
+                            SplitCatalogPosterCard(
+                                title = item.title,
+                                posterUrl = item.posterUrl,
+                                fallbackIcon = if (item.mediaType == TvType.TvSeries) Icons.Default.Tv else Icons.Default.Movie,
+                                topStartBadge = item.releaseYear,
+                                rating = item.voteAverage,
+                                subtitle = subtitleText,
+                                onClick = { onItemClick(item) },
+                            )
+                        }
                     }
-                }
 
-                // Top Media Type / Year Badge
-                if (!item.releaseYear.isNullOrBlank()) {
-                    DesktopBadgePill(
-                        text = item.releaseYear,
-                        containerColor = Color.Black.copy(alpha = 0.75f),
-                        contentColor = Color.White,
-                        fontWeight = FontWeight.Bold,
-                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp),
-                        modifier = Modifier
-                            .align(Alignment.TopStart)
-                            .padding(8.dp),
-                    )
-                }
-
-                // Rating Badge
-                if (item.voteAverage != null && item.voteAverage > 0) {
-                    DesktopBadgePill(
-                        text = String.format(java.util.Locale.US, "%.1f", item.voteAverage),
-                        containerColor = Color.Black.copy(alpha = 0.75f),
-                        contentColor = Color.White,
-                        fontWeight = FontWeight.Bold,
-                        leadingIcon = Icons.Default.Star,
-                        leadingIconSize = 12.dp,
-                        leadingIconTint = Color(0xFFFFC107),
-                        itemSpacing = 3.dp,
-                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp),
-                        modifier = Modifier
-                            .align(Alignment.TopEnd)
-                            .padding(8.dp),
+                    DesktopVerticalScrollbar(
+                        gridState = gridState,
+                        modifier = Modifier.align(Alignment.CenterEnd).fillMaxHeight(),
                     )
                 }
             }
         }
-
-        Spacer(modifier = Modifier.height(8.dp))
-
-        // Title
-        Text(
-            text = item.title,
-            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
-            color = if (isHovered) theme.Accent else theme.TextPrimary,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-        )
-
-        // Media Type subtitle
-        Text(
-            text = if (item.mediaType == TvType.TvSeries) "TV Series" else "Movie",
-            style = MaterialTheme.typography.bodySmall,
-            color = theme.TextMuted.copy(alpha = 0.75f),
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-        )
     }
 }

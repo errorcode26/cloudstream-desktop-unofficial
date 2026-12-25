@@ -3,9 +3,11 @@ package com.lagradost.cloudstream3.desktop.ui.screens.history
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
 import com.lagradost.cloudstream3.desktop.data.history.WatchHistorySource
 import com.lagradost.cloudstream3.desktop.data.history.WatchHistorySourceResolver
 import com.lagradost.cloudstream3.desktop.ui.components.AppToastManager
@@ -35,10 +37,12 @@ internal class WatchHistoryNavigation(
 ) {
     private val resolver = WatchHistorySourceResolver()
     private val missingSources = mutableStateMapOf<Pair<String, String>, Boolean>()
-    private var pending: Pair<String, String>? = null
+    private var pending by mutableStateOf<Pair<String, String>?>(null)
     private var openJob: Job? = null
 
     fun isMissing(history: WatchHistory): Boolean = missingSources[history.apiName to history.showUrl] == true
+
+    fun isLoading(history: WatchHistory): Boolean = pending == (history.apiName to history.showUrl)
 
     fun open(history: WatchHistory, autoPlay: Boolean) {
         val key = history.apiName to history.showUrl
@@ -46,27 +50,33 @@ internal class WatchHistoryNavigation(
         openJob?.cancel()
         pending = key
         openJob = scope.launch {
-            val source = withContext(Dispatchers.IO) { resolver.resolve(history) }
-            when (source) {
-                is WatchHistorySource.Ready -> {
-                    missingSources.remove(key)
-                    navigate(Config.Details(
-                        providerName = source.provider.name,
-                        url = history.showUrl,
-                        preloadedName = history.showName,
-                        preloadedPoster = history.posterUrl,
-                        autoPlay = autoPlay,
-                        targetSeason = history.season,
-                        targetEpisodeId = history.episodeId,
-                    ))
+            try {
+                val source = withContext(Dispatchers.IO) { resolver.resolve(history) }
+                when (source) {
+                    is WatchHistorySource.Ready -> {
+                        missingSources.remove(key)
+                        navigate(Config.Details(
+                            providerName = source.provider.name,
+                            url = history.showUrl,
+                            preloadedName = history.showName,
+                            preloadedPoster = history.posterUrl,
+                            autoPlay = autoPlay,
+                            targetSeason = history.season,
+                            targetEpisodeId = history.episodeId,
+                        ))
+                    }
+                    WatchHistorySource.Missing -> {
+                        missingSources[key] = true
+                        relink(history)
+                    }
+                    WatchHistorySource.Unavailable -> {
+                        missingSources.remove(key)
+                        AppToastManager.showWarning("Could not open the saved source. Try again.")
+                    }
                 }
-                WatchHistorySource.Missing -> {
-                    missingSources[key] = true
-                    relink(history)
-                }
-                WatchHistorySource.Unavailable -> {
-                    missingSources.remove(key)
-                    AppToastManager.showWarning("Could not open the saved source. Try again.")
+            } finally {
+                if (pending == key) {
+                    pending = null
                 }
             }
         }

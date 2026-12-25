@@ -18,14 +18,8 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawWithContent
-import androidx.compose.ui.draw.shadow
-import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.Outline
-import androidx.compose.ui.graphics.Path
-import androidx.compose.ui.graphics.drawscope.clipPath
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
@@ -35,105 +29,36 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil3.compose.AsyncImage
-
-private fun Modifier.contextCardDepth(
-    shape: RoundedCornerShape,
-    edgeStrength: Float = 28f,
-    sheenStrength: Float = 10f,
-): Modifier {
-    val edgeTop = edgeStrength.coerceIn(0f, 100f) / 100f
-    val sheen = sheenStrength.coerceIn(0f, 100f) / 100f
-
-    val withEdge = if (edgeTop > 0f) {
-        border(
-            width = 1.dp,
-            brush = Brush.verticalGradient(
-                colors = listOf(
-                    Color.White.copy(alpha = edgeTop),
-                    Color.White.copy(alpha = edgeTop * 0.45f),
-                    Color.White.copy(alpha = edgeTop * 0.15f),
-                ),
-            ),
-            shape = shape,
-        )
-    } else {
-        this
-    }
-
-    return if (sheen > 0f) {
-        withEdge.drawWithContent {
-            drawContent()
-            val sheenHeight = size.height * 0.22f
-            if (sheenHeight > 0f) {
-                val outline = shape.createOutline(size, layoutDirection, this)
-                val shapePath = when (outline) {
-                    is Outline.Rectangle -> Path().apply { addRect(outline.rect) }
-                    is Outline.Rounded -> Path().apply { addRoundRect(outline.roundRect) }
-                    is Outline.Generic -> outline.path
-                }
-                clipPath(shapePath) {
-                    drawRect(
-                        brush = Brush.verticalGradient(
-                            colors = listOf(
-                                Color.White.copy(alpha = sheen),
-                                Color.Transparent,
-                            ),
-                            startY = 0f,
-                            endY = sheenHeight,
-                        ),
-                        size = Size(size.width, sheenHeight),
-                    )
-                }
-            }
-        }
-    } else {
-        withEdge
-    }
-}
+import com.lagradost.cloudstream3.desktop.ui.theme.AppearanceConfig
 
 @Composable
-internal fun ContextMenuCardPreview(
+internal fun ContextMenuThumbnailCard(
     isEpisode: Boolean,
     posterUrl: String?,
-    epDate: String?,
-    epRuntimeText: String?,
     isWatched: Boolean,
     progress: Float,
-    posterWidth: Dp,
-    posterHeight: Dp,
-    actionCardWidth: Dp,
-    titleText: String?,
-    subtitleText: String,
-    epCleanPlot: String?,
-    isAntiSpoiler: Boolean,
     timeLeftText: String? = null,
+    cardCornerRadius: Dp,
+    modifier: Modifier = Modifier,
 ) {
-    // Proportional rounded rectangle geometry: landscape episodes use tighter radii, portrait posters use deeper radii
-    val cardCornerRadius = remember(isEpisode, posterHeight) {
-        if (isEpisode) {
-            (posterHeight * 0.055f).coerceIn(14.dp, 16.dp)
-        } else {
-            (posterHeight * 0.052f).coerceIn(18.dp, 22.dp)
-        }
-    }
+    val posterDepthEffectEnabled by AppearanceConfig.posterDepthEffectEnabled.collectAsState()
     val cardShape = remember(cardCornerRadius) { RoundedCornerShape(cardCornerRadius) }
 
-    // 1. Poster / Thumbnail Surface with directional bevel lighting and top glass sheen
     Surface(
-        modifier = Modifier
+        modifier = modifier
             .testTag("context_menu_thumbnail")
-            .width(posterWidth)
-            .height(posterHeight)
-            .shadow(
-                elevation = 22.dp,
-                shape = cardShape,
-                spotColor = Color.Black.copy(alpha = 0.70f),
-                ambientColor = Color.Black.copy(alpha = 0.40f),
-            )
-            .contextCardDepth(cardShape),
+            .posterDepthEffect(
+                cardShape,
+                enabled = posterDepthEffectEnabled,
+                surface = if (isEpisode) {
+                    com.lagradost.cloudstream3.desktop.ui.theme.CardDepthSurface.EPISODE_CARDS
+                } else {
+                    com.lagradost.cloudstream3.desktop.ui.theme.CardDepthSurface.POSTERS
+                },
+            ),
         shape = cardShape,
         color = Color(0xFF18181A),
-        tonalElevation = 8.dp,
+        tonalElevation = 0.dp,
         shadowElevation = 0.dp,
     ) {
         Box(modifier = Modifier.fillMaxSize()) {
@@ -146,7 +71,6 @@ internal fun ContextMenuCardPreview(
                 )
             }
 
-            // Watched Check Badge (Top-Right)
             if (isWatched) {
                 Box(
                     modifier = Modifier
@@ -166,7 +90,6 @@ internal fun ContextMenuCardPreview(
                 }
             }
 
-            // Time Remaining Badge on the thumbnail (Bottom-Right, above progress bar)
             if (!isWatched && !timeLeftText.isNullOrBlank()) {
                 DesktopBadgePill(
                     text = timeLeftText,
@@ -184,7 +107,6 @@ internal fun ContextMenuCardPreview(
                 )
             }
 
-            // Floating Pill Progress Bar (inset organically from borders with rounded caps)
             if (progress > 0f && !isWatched) {
                 Box(
                     modifier = Modifier
@@ -206,12 +128,51 @@ internal fun ContextMenuCardPreview(
             }
         }
     }
+}
 
-    Spacer(modifier = Modifier.height(14.dp))
+@Composable
+internal fun ContextMenuHeaderMeta(
+    isEpisode: Boolean,
+    epDate: String?,
+    epRuntimeText: String?,
+    isWatched: Boolean,
+    posterWidth: Dp,
+    actionCardWidth: Dp,
+    titleText: String?,
+    subtitleText: String,
+    epCleanPlot: String?,
+    isAntiSpoiler: Boolean,
+    headerProgress: () -> Float = { 1f },
+) {
+    if (titleText.isNullOrBlank()) return
 
-    // 2. Standalone Centered Title, Subtitle & Plot Summary
-    if (!titleText.isNullOrBlank()) {
-        val headerMaxWidth = if (isEpisode) posterWidth else posterWidth.coerceAtLeast(actionCardWidth).coerceAtLeast(360.dp)
+    val headerMaxWidth = if (isEpisode) posterWidth else posterWidth.coerceAtLeast(actionCardWidth).coerceAtLeast(360.dp)
+    val formattedDate = remember(epDate) {
+        epDate?.trim()?.let { raw ->
+            try {
+                val parsed = java.time.LocalDate.parse(raw)
+                parsed.format(java.time.format.DateTimeFormatter.ofPattern("MMM d, yyyy", java.util.Locale.ENGLISH))
+            } catch (_: Exception) {
+                raw
+            }
+        }
+    }
+
+    val displaySubtitle = remember(subtitleText, epRuntimeText, formattedDate, isEpisode) {
+        if (isEpisode) {
+            listOfNotNull(
+                subtitleText.takeIf { it.isNotBlank() },
+                epRuntimeText.takeIf { !it.isNullOrBlank() },
+                formattedDate.takeIf { !it.isNullOrBlank() },
+            ).joinToString(" • ")
+        } else {
+            subtitleText
+        }
+    }
+
+    Column(
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
         Text(
             text = titleText,
             color = Color.White,
@@ -224,30 +185,18 @@ internal fun ContextMenuCardPreview(
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier
                 .then(if (isEpisode) Modifier.width(posterWidth) else Modifier.widthIn(max = headerMaxWidth))
-                .padding(horizontal = if (isEpisode) 8.dp else 12.dp),
+                .padding(horizontal = if (isEpisode) 8.dp else 12.dp)
+                .graphicsLayer {
+                    val raw = headerProgress()
+                    val clamped = raw.coerceIn(0f, 1f)
+                    alpha = clamped
+                    // Slide smoothly out from beneath the lifted card while keeping slight spring settle.
+                    translationY = -(1f - raw) * 12.dp.toPx()
+                    val scale = 0.94f + 0.06f * raw
+                    scaleX = scale
+                    scaleY = scale
+                },
         )
-        val formattedDate = remember(epDate) {
-            epDate?.trim()?.let { raw ->
-                try {
-                    val parsed = java.time.LocalDate.parse(raw)
-                    parsed.format(java.time.format.DateTimeFormatter.ofPattern("MMM d, yyyy", java.util.Locale.ENGLISH))
-                } catch (_: Exception) {
-                    raw
-                }
-            }
-        }
-
-        val displaySubtitle = remember(subtitleText, epRuntimeText, formattedDate, isEpisode) {
-            if (isEpisode) {
-                listOfNotNull(
-                    subtitleText.takeIf { it.isNotBlank() },
-                    epRuntimeText.takeIf { !it.isNullOrBlank() },
-                    formattedDate.takeIf { !it.isNullOrBlank() },
-                ).joinToString(" • ")
-            } else {
-                subtitleText
-            }
-        }
 
         if (displaySubtitle.isNotBlank()) {
             Spacer(modifier = Modifier.height(if (isEpisode) 5.dp else 6.dp))
@@ -259,11 +208,16 @@ internal fun ContextMenuCardPreview(
                 textAlign = TextAlign.Center,
                 modifier = Modifier
                     .then(if (isEpisode) Modifier.width(posterWidth) else Modifier.widthIn(max = headerMaxWidth))
-                    .padding(horizontal = if (isEpisode) 8.dp else 12.dp),
+                    .padding(horizontal = if (isEpisode) 8.dp else 12.dp)
+                    .graphicsLayer {
+                        val raw = headerProgress()
+                        val staggered = ((raw - 0.08f) / 0.92f).coerceIn(0f, 1f)
+                        alpha = staggered
+                        translationY = (1f - staggered) * 6.dp.toPx()
+                    },
             )
         }
 
-        // Full Episode Plot Summary
         if (isEpisode && !epCleanPlot.isNullOrBlank()) {
             var isSpoilerRevealed by remember { mutableStateOf(!isAntiSpoiler || isWatched) }
             val synopsisShape = RoundedCornerShape(12.dp)
@@ -273,6 +227,12 @@ internal fun ContextMenuCardPreview(
                 modifier = Modifier
                     .testTag("context_menu_synopsis")
                     .width(posterWidth)
+                    .graphicsLayer {
+                        val raw = headerProgress()
+                        val staggered = ((raw - 0.14f) / 0.86f).coerceIn(0f, 1f)
+                        alpha = staggered
+                        translationY = (1f - staggered) * 8.dp.toPx()
+                    }
                     .clip(synopsisShape)
                     .then(
                         if (isAntiSpoiler && !isSpoilerRevealed) {
@@ -318,4 +278,57 @@ internal fun ContextMenuCardPreview(
             }
         }
     }
+}
+
+@Composable
+internal fun ContextMenuCardPreview(
+    isEpisode: Boolean,
+    posterUrl: String?,
+    epDate: String?,
+    epRuntimeText: String?,
+    isWatched: Boolean,
+    progress: Float,
+    posterWidth: Dp,
+    posterHeight: Dp,
+    actionCardWidth: Dp,
+    titleText: String?,
+    subtitleText: String,
+    epCleanPlot: String?,
+    isAntiSpoiler: Boolean,
+    timeLeftText: String? = null,
+) {
+    val cardCornerRadius = remember(isEpisode, posterHeight) {
+        if (isEpisode) {
+            (posterHeight * 0.055f).coerceIn(14.dp, 16.dp)
+        } else {
+            (posterHeight * 0.052f).coerceIn(18.dp, 22.dp)
+        }
+    }
+
+    ContextMenuThumbnailCard(
+        isEpisode = isEpisode,
+        posterUrl = posterUrl,
+        isWatched = isWatched,
+        progress = progress,
+        timeLeftText = timeLeftText,
+        cardCornerRadius = cardCornerRadius,
+        modifier = Modifier
+            .width(posterWidth)
+            .height(posterHeight),
+    )
+
+    Spacer(modifier = Modifier.height(14.dp))
+
+    ContextMenuHeaderMeta(
+        isEpisode = isEpisode,
+        epDate = epDate,
+        epRuntimeText = epRuntimeText,
+        isWatched = isWatched,
+        posterWidth = posterWidth,
+        actionCardWidth = actionCardWidth,
+        titleText = titleText,
+        subtitleText = subtitleText,
+        epCleanPlot = epCleanPlot,
+        isAntiSpoiler = isAntiSpoiler,
+    )
 }

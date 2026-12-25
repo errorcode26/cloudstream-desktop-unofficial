@@ -15,6 +15,7 @@ object SettledPageCache {
     private const val TAG = "SettledPageCache"
     private const val TTL_MS = 60_000L // 60 seconds TTL
 
+    private const val MAX_ENTRIES = 16
     private val cache = ConcurrentHashMap<String, SettledEntry>()
 
     private fun normalizeUrl(url: String): String {
@@ -40,6 +41,10 @@ object SettledPageCache {
         AppLogger.d("$TAG: Caching settled HTML for $normalized (length=${html.length})")
         cache[normalized] = SettledEntry(url = normalized, html = html, userAgent = userAgent)
         cleanupExpired()
+        while (cache.size > MAX_ENTRIES) {
+            val oldest = cache.entries.minByOrNull { it.value.timestamp }?.key ?: break
+            cache.remove(oldest)
+        }
     }
 
     /**
@@ -61,7 +66,7 @@ object SettledPageCache {
     fun get(url: String): SettledEntry? {
         val normalized = normalizeUrl(url)
         val entry = cache[normalized] ?: run {
-            AppLogger.d("$TAG: Cache MISS for $url (cached keys=${cache.keys().toList()})")
+            AppLogger.d("$TAG: Cache MISS for $url (cachedCount=${cache.size})")
             return null
         }
 

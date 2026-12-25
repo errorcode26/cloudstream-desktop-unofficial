@@ -4,6 +4,7 @@ import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.LocalBringIntoViewSpec
+import androidx.compose.foundation.gestures.Orientation
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
@@ -35,7 +36,10 @@ import com.lagradost.cloudstream3.desktop.ui.DockPosition
 import com.lagradost.cloudstream3.desktop.ui.LocalSafeArea
 import com.lagradost.cloudstream3.desktop.ui.components.CategoryRowWithHeader
 import com.lagradost.cloudstream3.desktop.ui.components.DesktopVerticalScrollbar
+import com.lagradost.cloudstream3.desktop.ui.components.desktopDragScroll
 import com.lagradost.cloudstream3.desktop.ui.components.LocalDesktopTheme
+import com.lagradost.cloudstream3.desktop.ui.components.SkeletonHeroSpotlight
+import com.lagradost.cloudstream3.desktop.ui.components.SkeletonShelfRow
 import com.lagradost.cloudstream3.desktop.ui.components.rememberDesktopVerticalBringIntoViewSpec
 import com.lagradost.cloudstream3.desktop.ui.navigation.Config
 import com.lagradost.cloudstream3.desktop.ui.screens.home.HomeHeroCarousel
@@ -176,6 +180,24 @@ internal fun ExploreShelvesView(
         }
     }
 
+    if (filteredShelves.isEmpty() && isShelvesLoading) {
+        val shelfPaddingStart = if (dockPosition == DockPosition.LEFT) 88.dp else 22.dp
+        val shelfPaddingEnd = if (dockPosition == DockPosition.RIGHT) 88.dp else 22.dp
+        Column(
+            modifier = Modifier.fillMaxSize(),
+            verticalArrangement = Arrangement.spacedBy(18.dp),
+        ) {
+            if (searchQuery.isBlank()) {
+                SkeletonHeroSpotlight()
+            } else {
+                Spacer(modifier = Modifier.height(124.dp))
+            }
+            SkeletonShelfRow(startPadding = shelfPaddingStart, endPadding = shelfPaddingEnd)
+            SkeletonShelfRow(startPadding = shelfPaddingStart, endPadding = shelfPaddingEnd)
+        }
+        return
+    }
+
     if (filteredShelves.isEmpty()) {
         Box(
             modifier = Modifier.fillMaxSize(),
@@ -274,7 +296,9 @@ internal fun ExploreShelvesView(
     CompositionLocalProvider(LocalBringIntoViewSpec provides bringIntoViewSpec) {
     LazyColumn(
         state = state,
-        modifier = Modifier.fillMaxSize(),
+        modifier = Modifier
+            .fillMaxSize()
+            .desktopDragScroll(state, Orientation.Vertical),
         verticalArrangement = Arrangement.spacedBy((homeVerticalSpacingDp * 0.5f).dp),
         contentPadding = PaddingValues(
             top = topPadding,
@@ -322,19 +346,16 @@ internal fun ExploreShelvesView(
                 shelf.catalog.type.equals("tv", ignoreCase = true) ||
                 shelf.catalog.type.equals("channel", ignoreCase = true)
 
+            val shelfPaddingStart = if (dockPosition == DockPosition.LEFT) 88.dp else 22.dp
+            val shelfPaddingEnd = if (dockPosition == DockPosition.RIGHT) 88.dp else 22.dp
+
             if (shelf.isLoading && shelf.items.isEmpty()) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(if (isLandscape) 140.dp else 225.dp),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    CircularProgressIndicator(
-                        color = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.size(24.dp),
-                        strokeWidth = 2.dp,
-                    )
-                }
+                SkeletonShelfRow(
+                    title = shelf.catalog.name,
+                    aspectRatio = if (isLandscape) 16f / 9f else 2f / 3f,
+                    startPadding = shelfPaddingStart,
+                    endPadding = shelfPaddingEnd,
+                )
             } else if (shelf.items.isEmpty()) {
                 if (shelf.error != null) {
                     Box(
@@ -352,8 +373,6 @@ internal fun ExploreShelvesView(
                     }
                 }
             } else {
-                val shelfPaddingStart = if (dockPosition == DockPosition.LEFT) 88.dp else 22.dp
-                val shelfPaddingEnd = if (dockPosition == DockPosition.RIGHT) 88.dp else 22.dp
 
                 BoxWithConstraints(
                     modifier = Modifier
@@ -478,6 +497,24 @@ internal fun PlatformShelvesView(
         }
     }
 
+    if (filteredShelves.isEmpty() && isPlatformShelvesLoading) {
+        val shelfPaddingStart = if (dockPosition == DockPosition.LEFT) 88.dp else 22.dp
+        val shelfPaddingEnd = if (dockPosition == DockPosition.RIGHT) 88.dp else 22.dp
+        Column(
+            modifier = Modifier.fillMaxSize(),
+            verticalArrangement = Arrangement.spacedBy(18.dp),
+        ) {
+            if (searchQuery.isBlank()) {
+                SkeletonHeroSpotlight()
+            } else {
+                Spacer(modifier = Modifier.height(124.dp))
+            }
+            SkeletonShelfRow(startPadding = shelfPaddingStart, endPadding = shelfPaddingEnd)
+            SkeletonShelfRow(startPadding = shelfPaddingStart, endPadding = shelfPaddingEnd)
+        }
+        return
+    }
+
     if (filteredShelves.isEmpty()) {
         Box(
             modifier = Modifier.fillMaxSize(),
@@ -510,7 +547,9 @@ internal fun PlatformShelvesView(
     CompositionLocalProvider(LocalBringIntoViewSpec provides bringIntoViewSpec) {
     LazyColumn(
         state = platformListState,
-        modifier = Modifier.fillMaxSize(),
+        modifier = Modifier
+            .fillMaxSize()
+            .desktopDragScroll(platformListState, Orientation.Vertical),
         verticalArrangement = Arrangement.spacedBy((homeVerticalSpacingDp * 0.5f).dp),
         contentPadding = PaddingValues(
             top = if (shouldPadTop) 124.dp else 0.dp,
@@ -542,19 +581,16 @@ internal fun PlatformShelvesView(
                 shelf.catalog.type.equals("tv", ignoreCase = true) ||
                 shelf.catalog.type.equals("channel", ignoreCase = true)
 
+            val shelfPaddingStart = if (dockPosition == DockPosition.LEFT) 88.dp else 22.dp
+            val shelfPaddingEnd = if (dockPosition == DockPosition.RIGHT) 88.dp else 22.dp
+
             if (shelf.isLoading && shelf.items.isEmpty()) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(if (isLandscape) 140.dp else 225.dp),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    CircularProgressIndicator(
-                        color = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.size(24.dp),
-                        strokeWidth = 2.dp,
-                    )
-                }
+                SkeletonShelfRow(
+                    title = shelf.catalog.name,
+                    aspectRatio = if (isLandscape) 16f / 9f else 2f / 3f,
+                    startPadding = shelfPaddingStart,
+                    endPadding = shelfPaddingEnd,
+                )
             } else if (shelf.items.isEmpty()) {
                 if (shelf.error != null) {
                     Box(
@@ -572,8 +608,6 @@ internal fun PlatformShelvesView(
                     }
                 }
             } else {
-                val shelfPaddingStart = if (dockPosition == DockPosition.LEFT) 88.dp else 22.dp
-                val shelfPaddingEnd = if (dockPosition == DockPosition.RIGHT) 88.dp else 22.dp
 
                 BoxWithConstraints(
                     modifier = Modifier

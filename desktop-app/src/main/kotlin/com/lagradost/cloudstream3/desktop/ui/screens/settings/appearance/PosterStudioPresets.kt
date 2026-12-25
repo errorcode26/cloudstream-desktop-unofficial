@@ -87,10 +87,10 @@ object PosterStudioPresets {
         AppearanceConfig.setPosterTitleMaxLines(2)
         AppearanceConfig.setContinueWatchingStyle(ContinueWatchingStyle.PREMIUM)
         AppearanceConfig.setProviderBadgeDisplayMode(ProviderBadgeDisplayMode.HIDDEN)
-        AppearanceConfig.setPosterHoverGlowEnabled(true)
         CardMetadataConfig.setAutoCleanTitles(true)
         CardMetadataConfig.setAutoDetectSubDub(true)
         CardMetadataConfig.setAutoDetectQuality(true)
         CardMetadataConfig.setShowRatingBadges(true)
+        AppearanceConfig.resetCardDepthSettings()
     }
 }

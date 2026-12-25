@@ -4,8 +4,6 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
-import androidx.compose.animation.scaleIn
-import androidx.compose.animation.scaleOut
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -19,20 +17,17 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Lock
-import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Star
-import androidx.compose.material.icons.filled.Sync
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.BlurredEdgeTreatment
-import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.zIndex
 import androidx.compose.ui.input.pointer.PointerButton
 import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.pointerInput
@@ -49,8 +44,10 @@ import com.lagradost.cloudstream3.desktop.tracking.UnifiedLibraryEntry
 import com.lagradost.cloudstream3.desktop.tracking.UnifiedWatchStatus
 import com.lagradost.cloudstream3.desktop.ui.components.DesktopBadgePill
 import com.lagradost.cloudstream3.desktop.ui.components.DesktopUi
+import com.lagradost.cloudstream3.desktop.ui.components.LocalPosterCardStyle
 import com.lagradost.cloudstream3.desktop.ui.components.collectIsKeyboardFocusedAsState
 import com.lagradost.cloudstream3.desktop.ui.components.desktopFocusableCard
+import com.lagradost.cloudstream3.desktop.ui.components.posterDepthEffect
 import com.lagradost.cloudstream3.desktop.ui.components.posterHoverEffect
 import com.lagradost.cloudstream3.desktop.ui.screens.library.contract.LocalBookmarkProgress
 import com.lagradost.cloudstream3.desktop.ui.screens.library.contract.LocalTrackerLinkInfo
@@ -78,10 +75,10 @@ private fun LibraryPosterCardShell(
     isSelectedForEdit: Boolean = false,
     onClick: () -> Unit,
     onSecondaryClick: (Rect) -> Unit,
-    centerHoverContent: @Composable () -> Unit,
     topOverlayContent: @Composable BoxScope.(isHovered: Boolean) -> Unit,
     bottomOverlayContent: @Composable ColumnScope.(isHovered: Boolean) -> Unit,
 ) {
+    val style = LocalPosterCardStyle.current
     val interactionSource = remember { MutableInteractionSource() }
     val isHovered by interactionSource.collectIsHoveredAsState()
     val isFocused by interactionSource.collectIsKeyboardFocusedAsState()
@@ -90,27 +87,25 @@ private fun LibraryPosterCardShell(
     val shape = remember(posterCornerRadius) { RoundedCornerShape(posterCornerRadius.dp) }
     val primary = MaterialTheme.colorScheme.primary
     var bounds by remember { mutableStateOf(Rect.Zero) }
+    val highlightBorder = when {
+        isSelectedForEdit -> BorderStroke(1.5.dp, accentOverride ?: primary)
+        isWarningState -> BorderStroke(1.dp, Color(0xFFFFA726).copy(alpha = if (isActiveVisual) 0.90f else 0.55f))
+        else -> null
+    }
 
-    Box(modifier = Modifier.fillMaxWidth()) {
-        if (isActiveVisual || isSelectedForEdit) {
-            val glowColor = when {
-                isSelectedForEdit && accentOverride != null -> accentOverride.copy(alpha = 0.65f)
-                isWarningState -> Color(0xFFE65100).copy(alpha = 0.65f)
-                accentOverride != null && isActiveVisual -> accentOverride.copy(alpha = 0.55f)
-                else -> primary.copy(alpha = 0.65f)
-            }
-            Box(
-                modifier = Modifier
-                    .matchParentSize()
-                    .blur(32.dp, edgeTreatment = BlurredEdgeTreatment.Unbounded)
-                    .background(glowColor, shape),
-            )
-        }
-
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .zIndex(if (isActiveVisual || isSelectedForEdit) 1f else 0f),
+    ) {
         Surface(
             modifier = Modifier
                 .fillMaxWidth()
-                .posterHoverEffect(shape, isFocused = isFocused)
+                .posterHoverEffect(
+                    shape = shape,
+                    isFocused = isFocused,
+                    showFocusBorder = !isSelectedForEdit && !isWarningState,
+                )
                 .clip(shape)
                 .hoverable(interactionSource)
                 .onGloballyPositioned { coords -> bounds = coords.boundsInWindow() }
@@ -137,24 +132,14 @@ private fun LibraryPosterCardShell(
                 },
             shape = shape,
             color = DesktopUi.SurfaceCard,
-            tonalElevation = if (isActiveVisual || isSelectedForEdit) 8.dp else 2.dp,
-            border = when {
-                isSelectedForEdit -> BorderStroke(2.dp, accentOverride ?: primary)
-                isActiveVisual -> BorderStroke(
-                    2.dp,
-                    when {
-                        isWarningState -> Color(0xFFFFA726)
-                        accentOverride != null -> accentOverride
-                        else -> primary
-                    },
-                )
-                else -> null
-            },
+            tonalElevation = 2.dp,
+            border = highlightBorder,
         ) {
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .aspectRatio(2f / 3f),
+                    .aspectRatio(2f / 3f)
+                    .posterDepthEffect(shape, enabled = style.depthEffectEnabled),
             ) {
                 if (!posterUrl.isNullOrBlank()) {
                     val enhancedPoster = remember(posterUrl) { ImageUtils.enhancePosterUrl(posterUrl) }
@@ -179,23 +164,6 @@ private fun LibraryPosterCardShell(
                             fontWeight = FontWeight.Bold,
                         )
                     }
-                }
-
-                AnimatedVisibility(
-                    visible = isActiveVisual,
-                    enter = fadeIn(),
-                    exit = fadeOut(),
-                ) {
-                    Box(modifier = Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.40f)))
-                }
-
-                AnimatedVisibility(
-                    visible = isActiveVisual,
-                    enter = fadeIn(animationSpec = tween(200)) + scaleIn(initialScale = 0.8f, animationSpec = tween(200)),
-                    exit = fadeOut(animationSpec = tween(200)) + scaleOut(targetScale = 0.8f, animationSpec = tween(200)),
-                    modifier = Modifier.align(Alignment.Center),
-                ) {
-                    centerHoverContent()
                 }
 
                 topOverlayContent(isActiveVisual)
@@ -231,23 +199,6 @@ fun LocalBookmarkCard(
         isWarningState = isProviderMissing,
         onClick = onClick,
         onSecondaryClick = onSecondaryClick,
-        centerHoverContent = {
-            Box(
-                modifier = Modifier
-                    .size(56.dp)
-                    .clip(CircleShape)
-                    .background(if (isProviderMissing) Color(0xFFE65100).copy(alpha = 0.35f) else Color.White.copy(alpha = 0.16f))
-                    .border(1.dp, if (isProviderMissing) Color(0xFFFFA726) else Color.White.copy(alpha = 0.42f), CircleShape),
-                contentAlignment = Alignment.Center,
-            ) {
-                Icon(
-                    imageVector = if (isProviderMissing) Icons.Default.Sync else Icons.Default.PlayArrow,
-                    contentDescription = if (isProviderMissing) "Re-link" else "Open",
-                    tint = Color.White,
-                    modifier = Modifier.size(30.dp),
-                )
-            }
-        },
         topOverlayContent = { _ ->
             Row(
                 modifier = Modifier
@@ -405,23 +356,6 @@ fun TrackerLibraryCard(
         isSelectedForEdit = isSelectedForEdit,
         onClick = onClick,
         onSecondaryClick = { onQuickEdit() },
-        centerHoverContent = {
-            Box(
-                modifier = Modifier
-                    .size(56.dp)
-                    .clip(CircleShape)
-                    .background(brandColor.copy(alpha = 0.30f))
-                    .border(1.dp, syncedColor.copy(alpha = 0.65f), CircleShape),
-                contentAlignment = Alignment.Center,
-            ) {
-                Icon(
-                    imageVector = Icons.Default.PlayArrow,
-                    contentDescription = if (linkedBookmark != null) "Open Linked" else "Find Stream",
-                    tint = Color.White,
-                    modifier = Modifier.size(30.dp),
-                )
-            }
-        },
         topOverlayContent = { isHovered ->
             AnimatedVisibility(
                 visible = isHovered || isSelectedForEdit,

@@ -169,11 +169,11 @@ fun HomeHeroCardsCarousel(
         animateToPosition(base + delta)
     }
 
-    // Prioritize metadata prefetch center-outwards across all 4 peeking layers per side
+    // Prioritize metadata prefetch center-outwards across visible peeking layers (plus 1 preload ahead)
     LaunchedEffect(settledIndex, displayItems) {
         if (displayItems.isEmpty()) return@LaunchedEffect
-        val seenUrls = HashSet<String>(9)
-        val relativeOffsets = intArrayOf(0, 1, -1, 2, -2, 3, -3, 4, -4)
+        val seenUrls = HashSet<String>(7)
+        val relativeOffsets = intArrayOf(0, 1, -1, 2, -2, 3, -3)
         var fetchedCount = 0
         for (rel in relativeOffsets) {
             val actualIndex = HomeHeroCardsLayoutMath.safeWrapIndex(settledIndex + rel, displayItems.size)
@@ -188,7 +188,7 @@ fun HomeHeroCardsCarousel(
     }
 
     // Sync home ambient background blur with the active centered card
-    LaunchedEffect(settledIndex, heroMetaMap, displayItems) {
+    LaunchedEffect(settledIndex, heroMetaMap, displayItems, provider) {
         val currentItem = displayItems.getOrNull(settledIndex)
         val currentMeta = currentItem?.let { heroMetaMap[it.url] }
         val colorSourceUrl = currentMeta?.backdropUrl ?: provider?.fixUrlNull(currentItem?.posterUrl)
@@ -260,7 +260,7 @@ fun HomeHeroCardsCarousel(
         val cardWidth = if (isCompact) {
             (stageWidth - 24.dp).coerceAtLeast(260.dp)
         } else {
-            (stageWidth * 0.48f).coerceIn(500.dp, 860.dp)
+            (stageWidth * 0.54f).coerceIn(520.dp, 920.dp)
         }
 
         val effectivePeeks = remember(totalItems, isCompact) {
@@ -568,7 +568,7 @@ private fun HeroStackedCard(
             AsyncImage(
                 model = ImageRequest.Builder(LocalPlatformContext.current)
                     .data(enhancedBackdrop)
-                    .size(1280, 720)
+                    .size(1920, 1080)
                     .crossfade(true)
                     .build(),
                 contentDescription = item.name,

@@ -16,15 +16,24 @@ object NetworkMonitor {
     val isChecking: StateFlow<Boolean> = _isChecking.asStateFlow()
 
     private val scope = CoroutineScope(Dispatchers.IO + SupervisorJob())
+    private val started = java.util.concurrent.atomic.AtomicBoolean(false)
+    private var monitorJob: Job? = null
 
     fun initialize() {
-        scope.launch {
+        if (!started.compareAndSet(false, true)) return
+        monitorJob = scope.launch {
             checkConnectivity()
             while (isActive) {
                 delay(if (_isOnline.value) 60_000L else 10_000L)
                 checkConnectivity()
             }
         }
+    }
+
+    fun stop() {
+        started.set(false)
+        monitorJob?.cancel()
+        monitorJob = null
     }
 
     suspend fun checkConnectivity(): Boolean = withContext(Dispatchers.IO) {
@@ -73,9 +82,10 @@ object NetworkMonitor {
     }
 
     private fun testHttp(): Boolean {
+        var conn: java.net.HttpURLConnection? = null
         return try {
             val url = java.net.URI("https://www.cloudflare.com/cdn-cgi/trace").toURL()
-            val conn = (url.openConnection() as java.net.HttpURLConnection).apply {
+            conn = (url.openConnection() as java.net.HttpURLConnection).apply {
                 connectTimeout = 2000
                 readTimeout = 2000
                 requestMethod = "HEAD"
@@ -84,6 +94,8 @@ object NetworkMonitor {
             conn.responseCode in 200..399
         } catch (_: Exception) {
             false
+        } finally {
+            conn?.disconnect()
         }
     }
 }

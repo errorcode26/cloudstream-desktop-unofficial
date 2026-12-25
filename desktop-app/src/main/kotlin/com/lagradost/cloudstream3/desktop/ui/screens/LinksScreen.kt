@@ -2,6 +2,7 @@ package com.lagradost.cloudstream3.desktop.ui.screens
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.gestures.Orientation
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -18,6 +19,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Info
@@ -56,6 +58,7 @@ import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
 import coil3.compose.AsyncImage
@@ -72,6 +75,7 @@ import com.lagradost.cloudstream3.desktop.ui.components.AppToastManager
 import com.lagradost.cloudstream3.desktop.ui.components.DesktopBackButton
 import com.lagradost.cloudstream3.desktop.ui.components.LocalDesktopTheme
 import com.lagradost.cloudstream3.desktop.ui.components.WindowControlsPill
+import com.lagradost.cloudstream3.desktop.ui.components.desktopDragScroll
 import com.lagradost.cloudstream3.desktop.ui.components.desktopFocusZone
 import com.lagradost.cloudstream3.desktop.ui.components.handleEscapeKey
 import com.lagradost.cloudstream3.desktop.ui.screens.details.FloatingEpisodeCard
@@ -480,7 +484,10 @@ fun LinksSidePanel(
                 awaitPointerEventScope {
                     while (true) {
                         val event = awaitPointerEvent(PointerEventPass.Initial)
-                        if (event.type == PointerEventType.Release && event.button == PointerButton.Back) {
+                        if (event.type == PointerEventType.Release &&
+                            event.button == PointerButton.Back &&
+                            event.changes.any { !it.isConsumed }
+                        ) {
                             onClose()
                             event.changes.forEach { it.consume() }
                         }
@@ -545,8 +552,12 @@ fun LinksSidePanel(
                 )
 
                 // Stream Link List
+                val linksListState = rememberLazyListState()
                 LazyColumn(
-                    modifier = Modifier.fillMaxSize(),
+                    state = linksListState,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .desktopDragScroll(linksListState, Orientation.Vertical),
                     contentPadding = PaddingValues(horizontal = 20.dp, vertical = 10.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
@@ -655,6 +666,16 @@ fun LinksSidePanel(
     }
 }
 
+internal fun resolveLinksPanelWidth(rootMaxWidth: Dp): Dp = when {
+    rootMaxWidth >= 1000.dp -> rootMaxWidth * 0.50f
+    rootMaxWidth <= 0.dp -> 0.dp
+    else -> {
+        val maxPanelWidth = rootMaxWidth * 0.85f
+        val minPanelWidth = minOf(480.dp, maxPanelWidth)
+        (rootMaxWidth * 0.60f).coerceIn(minPanelWidth, maxPanelWidth)
+    }
+}
+
 @Composable
 fun ComposeLinksScreen(
     provider: MainAPI,
@@ -725,7 +746,7 @@ fun ComposeLinksScreen(
         val bodyRequester = remember { FocusRequester() }
 
         Box(modifier = Modifier.fillMaxSize()) {
-            val panelWidth = if (rootMaxWidth >= 1000.dp) rootMaxWidth * 0.50f else (rootMaxWidth * 0.60f).coerceIn(480.dp, rootMaxWidth * 0.85f)
+            val panelWidth = resolveLinksPanelWidth(rootMaxWidth)
             val leftZoneWidth = rootMaxWidth - panelWidth
 
             Box(
@@ -805,26 +826,19 @@ fun ComposeLinksScreen(
             }
             }
 
-            Row(
+            com.lagradost.cloudstream3.desktop.ui.components.DesktopFloatingTopActions(
+                onBack = onBack,
+                isHome = false,
+                isCompact = rootMaxWidth < 600.dp,
                 modifier = Modifier
                     .align(Alignment.TopCenter)
-                    .fillMaxWidth()
-                    .padding(start = 16.dp, end = 16.dp, top = 7.dp)
                     .zIndex(100f)
                     .desktopFocusZone(
                         zoneRequester = topActionsRequester,
                         restoreFocus = false,
                         down = bodyRequester,
                     ),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
-            ) {
-                DesktopBackButton(onClick = onBack)
-                WindowControlsPill(
-                    isHome = false,
-                    isCompact = rootMaxWidth < 600.dp,
-                )
-            }
+            )
         }
     }
 }

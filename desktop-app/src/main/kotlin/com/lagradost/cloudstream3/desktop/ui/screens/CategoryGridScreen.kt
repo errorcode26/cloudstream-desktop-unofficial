@@ -2,6 +2,7 @@ package com.lagradost.cloudstream3.desktop.ui.screens
 
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.Orientation
 import androidx.compose.foundation.hoverable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsHoveredAsState
@@ -44,6 +45,7 @@ import com.lagradost.cloudstream3.desktop.ui.DesktopDimens
 import com.lagradost.cloudstream3.desktop.ui.LocalSafeArea
 import com.lagradost.cloudstream3.desktop.ui.components.DesktopVerticalScrollbar
 import com.lagradost.cloudstream3.desktop.ui.components.PosterCard
+import com.lagradost.cloudstream3.desktop.ui.components.desktopDragScroll
 import com.lagradost.cloudstream3.desktop.ui.navigation.Config
 import com.lagradost.cloudstream3.desktop.ui.theme.AppearanceConfig
 
@@ -110,7 +112,7 @@ fun ComposeCategoryGridScreen(
                 contentPadding = PaddingValues(start = dockPaddingStart, end = dockPaddingEnd, bottom = 32.dp),
                 horizontalArrangement = Arrangement.spacedBy(spacingDp),
                 verticalArrangement = Arrangement.spacedBy(verticalSpacingDp),
-                modifier = Modifier.fillMaxSize(),
+                modifier = Modifier.fillMaxSize().desktopDragScroll(gridState, Orientation.Vertical),
             ) {
                 items(count = items.size, key = { index -> "${items[index].url}_$index" }) { index ->
                     val item = items[index]

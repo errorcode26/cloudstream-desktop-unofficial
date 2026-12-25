@@ -66,6 +66,16 @@ class PlayerUiValidationTest {
     }
 
     @Test
+    fun testNativeShortcutCatalogIsRenderedFromSharedSettings() {
+        val catalog = com.lagradost.cloudstream3.desktop.player.webview.PlayerWebViewPage.renderShortcutsHtml()
+        assertTrue(loadResource("player.html").contains("<!-- SHORTCUTS_INJECT -->"))
+        assertTrue(catalog.contains("Playback &amp; Speed"))
+        assertTrue(catalog.contains("F1"))
+        assertTrue(catalog.contains("Show keyboard shortcuts"))
+        assertTrue(catalog.contains("Seek backward (default 10 seconds)"))
+    }
+
+    @Test
     fun testPlayerCssIntegrity() {
         val css = loadResource("player.css")
         assertTrue(css.isNotBlank(), "player.css must not be empty")
@@ -142,6 +152,9 @@ class PlayerUiValidationTest {
 
         // Critical global exports used by Kotlin and C++
         assertTrue(js.contains("window.playerUpdate"), "player.js must export window.playerUpdate")
+        assertTrue(js.contains("window.__cs3MouseSideSeek"), "player.js must export window.__cs3MouseSideSeek")
+        assertTrue(js.contains("window.__syncCursorState"), "player.js must export window.__syncCursorState")
+        assertTrue(js.contains("'cursor_state'"), "player.js must post cursor_state updates to native Linux bridge")
 
         // Critical message types handled by player.js
         assertTrue(js.contains("'playback_ready'"), "player.js must accept playback readiness")

@@ -11,6 +11,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.gestures.LocalBringIntoViewSpec
+import androidx.compose.foundation.gestures.Orientation
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -53,6 +54,7 @@ import com.lagradost.cloudstream3.desktop.ui.components.DesktopThemeColors.*
 import com.lagradost.cloudstream3.desktop.ui.components.FocusLayerBoundary
 import com.lagradost.cloudstream3.desktop.ui.components.LocalDesktopTheme
 import com.lagradost.cloudstream3.desktop.ui.components.WindowControlsPill
+import com.lagradost.cloudstream3.desktop.ui.components.desktopDragScroll
 import com.lagradost.cloudstream3.desktop.ui.components.desktopLazyColumnBoundaryScroll
 import com.lagradost.cloudstream3.desktop.ui.components.handleEscapeKey
 import com.lagradost.cloudstream3.desktop.ui.components.rememberDesktopVerticalBringIntoViewSpec
@@ -228,19 +230,34 @@ fun ComposeDetailsScreen(
                                 }
                             }
                             .distinctBy { it.url },
-                        width = 1600,
-                        height = 900,
+                        width = 1920,
+                        height = 1080,
                     )
                 } else null
                 val screenshotArtwork = if (currentStage != com.lagradost.cloudstream3.desktop.ui.components.ScreenStage.ERROR && screenshot != null) {
                     rememberDetailsArtwork(
                         owner = viewModel,
                         candidates = listOfNotNull(ImageUtils.enhanceBackdropUrl(screenshot)?.let { ArtworkCandidate(it) }),
-                        width = 1600,
-                        height = 900,
+                        width = 1920,
+                        height = 1080,
                     )
                 } else null
                 val activeBackdrop = screenshotArtwork ?: backdrop
+                val detailsBackdropUrl = remember(
+                    backdrop,
+                    uiState.enrichedBackdropUrl,
+                    response?.backgroundPosterUrl,
+                    providerPoster,
+                    viewModel.preloadedBg,
+                    preloadedPoster,
+                ) {
+                    backdrop?.candidate?.url
+                        ?: provider.fixUrlNull(uiState.enrichedBackdropUrl)
+                        ?: provider.fixUrlNull(response?.backgroundPosterUrl)
+                        ?: providerPoster
+                        ?: provider.fixUrlNull(viewModel.preloadedBg)
+                        ?: preloadedPoster
+                }
                 val hasGenuineBackdrop = com.lagradost.cloudstream3.desktop.ui.screens.details.isGenuineLandscapeBackdrop(activeBackdrop)
                 if (currentStage != com.lagradost.cloudstream3.desktop.ui.components.ScreenStage.ERROR) {
                     DetailsBackdrop(
@@ -276,6 +293,7 @@ fun ComposeDetailsScreen(
                             onBack = onBack,
                             preloadedName = viewModel.preloadedName,
                             providerName = provider.name,
+                            showTopActions = false,
                         )
                     },
                     content = {
@@ -314,6 +332,7 @@ fun ComposeDetailsScreen(
                                 logo = logo,
                                 hasGenuineBackdrop = hasGenuineBackdrop,
                                 preloadedPoster = preloadedPoster,
+                                backdropUrl = detailsBackdropUrl,
                                 onEvent = viewModel::onEvent,
                                 topActionsRequester = topActionsRequester,
                                 detailsContentRequester = detailsContentRequester,
@@ -408,36 +427,31 @@ fun ComposeDetailsScreen(
                 )
             }
 
-            // Hoisted Floating Top Action Layer (Corner-anchored)
-            if (currentStage != com.lagradost.cloudstream3.desktop.ui.components.ScreenStage.LOADING) {
-                FocusLayerBoundary(
-                    active = !uiState.trackers.isDrawerOpen &&
-                        !isPanelOpen &&
-                        uiState.activeTrailer == null &&
-                        uiState.pendingExternalUrl == null,
-                    restoreFocus = false,
-                    focusRequester = topActionsRequester,
-                    down = detailsContentRequester,
-                    modifier = Modifier
-                        .align(Alignment.TopCenter)
-                        .fillMaxWidth()
-                        .zIndex(100f),
-                ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(start = 16.dp, end = 16.dp, top = 7.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                    ) {
-                        DesktopBackButton(onClick = onBack)
-
-                        WindowControlsPill(
-                            isHome = false,
-                            isCompact = rootMaxWidth < 600.dp,
-                        )
-                    }
-                }
+            // Hoisted Floating Top Action Layer (single persistent instance across loading/content/error so clicks never drop mid-crossfade)
+            FocusLayerBoundary(
+                active = !uiState.trackers.isDrawerOpen &&
+                    !isPanelOpen &&
+                    uiState.activeTrailer == null &&
+                    uiState.pendingExternalUrl == null,
+                restoreFocus = false,
+                focusRequester = topActionsRequester,
+                down = detailsContentRequester,
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .fillMaxWidth()
+                    .zIndex(100f),
+            ) {
+                com.lagradost.cloudstream3.desktop.ui.components.DesktopFloatingTopActions(
+                    onBack = {
+                        when {
+                            uiState.trackers.isDrawerOpen -> viewModel.onEvent(DetailsUiEvent.OnDismissTrackerDrawer)
+                            isPanelOpen -> viewModel.onEvent(DetailsUiEvent.OnCloseLinksPanel)
+                            else -> onBack()
+                        }
+                    },
+                    isHome = false,
+                    isCompact = rootMaxWidth < 600.dp,
+                )
             }
         }
     }
@@ -470,6 +484,7 @@ private fun DetailsContent(
     logo: DetailsArtwork?,
     hasGenuineBackdrop: Boolean = true,
     preloadedPoster: String? = null,
+    backdropUrl: String? = null,
     onEvent: (DetailsUiEvent) -> Unit = {},
     topActionsRequester: FocusRequester = remember { FocusRequester() },
     detailsContentRequester: FocusRequester = remember { FocusRequester() },
@@ -489,6 +504,7 @@ private fun DetailsContent(
         ) {
         val viewportHeight = maxHeight
         val viewportWidth = maxWidth
+        val sectionHorizontalPadding = if (viewportWidth < 1100.dp) 24.dp else 64.dp
         val isWindowCompact = viewportWidth < 600.dp
         val isLinksPanelOpen = uiState?.isPanelOpen == true
         val mainLayerActive = !isTrackerDrawerOpen &&
@@ -553,6 +569,7 @@ private fun DetailsContent(
             state = scrollState,
             modifier = Modifier
                 .fillMaxSize()
+                .desktopDragScroll(scrollState, Orientation.Vertical)
                 .desktopLazyColumnBoundaryScroll(
                     listState = scrollState,
                     topItemFocusRequester = playFocusRequester,
@@ -599,7 +616,7 @@ private fun DetailsContent(
                         },
                         onActorClick = { actor ->
                             val searchName = actor.voiceActor?.name?.takeIf { it.isNotBlank() } ?: actor.actor.name
-                            onNavigate(Config.Person(name = searchName, image = actor.actor.image, tmdbId = null))
+                            onNavigate(Config.Person(name = searchName, image = actor.actor.image, tmdbId = null, backdropUrl = backdropUrl))
                         },
                         onTrailerClick = { url ->
                             val trailer = uiState?.enrichedTrailers?.find { it.url == url }
@@ -616,10 +633,8 @@ private fun DetailsContent(
                     com.lagradost.cloudstream3.desktop.ui.screens.details.contract.DetailsSectionKey.EPISODES -> {
                         if (!isMovieLike) {
                             item(key = "Episodes") {
-                                BoxWithConstraints(modifier = Modifier.animateItem().fillMaxWidth()) {
-                                    val hPadding = if (maxWidth < 1100.dp) 24.dp else 64.dp
-                                    Box(modifier = Modifier.fillMaxWidth().padding(top = 40.dp)) {
-                                        com.lagradost.cloudstream3.desktop.ui.screens.details.DetailsEpisodeSection(
+                                Box(modifier = Modifier.animateItem().fillMaxWidth().padding(top = 40.dp)) {
+                                    com.lagradost.cloudstream3.desktop.ui.screens.details.DetailsEpisodeSection(
                                             provider = provider,
                                             data = data,
                                             showHistory = showHistory,
@@ -647,55 +662,49 @@ private fun DetailsContent(
                                             selectedSeason = currentSeason,
                                             onSeasonChange = { onEvent(DetailsUiEvent.OnSelectSeason(it)) },
                                         )
-                                    }
                                 }
                             }
                         }
                     }
                     com.lagradost.cloudstream3.desktop.ui.screens.details.contract.DetailsSectionKey.CAST -> {
                         item(key = "Cast") {
-                            BoxWithConstraints(modifier = Modifier.animateItem().fillMaxWidth()) {
-                                val hPadding = if (maxWidth < 1100.dp) 24.dp else 64.dp
-                                Column(modifier = Modifier.fillMaxWidth().padding(top = 48.dp)) {
-                                    com.lagradost.cloudstream3.desktop.ui.screens.details.DetailsCastSection(
-                                        data = data,
-                                        provider = provider,
-                                        uiState = uiState,
-                                        onActorClick = { actor ->
-                                            val searchName = actor.voiceActor?.name?.takeIf { it.isNotBlank() } ?: actor.actor.name
-                                            onNavigate(Config.Person(name = searchName, image = actor.actor.image, tmdbId = null))
-                                        },
-                                        onNavigate = onNavigate,
-                                        horizontalPadding = hPadding,
-                                        selectedSeason = uiState?.selectedSeason ?: currentSeason,
-                                        seasonCredits = uiState?.seasonCredits,
-                                        onSeasonChange = { onEvent(DetailsUiEvent.OnSelectSeason(it)) },
-                                        availableSeasons = availableSeasons,
-                                    )
-                                }
+                            Column(modifier = Modifier.animateItem().fillMaxWidth().padding(top = 48.dp)) {
+                                com.lagradost.cloudstream3.desktop.ui.screens.details.DetailsCastSection(
+                                    data = data,
+                                    provider = provider,
+                                    uiState = uiState,
+                                    onActorClick = { actor ->
+                                        val searchName = actor.voiceActor?.name?.takeIf { it.isNotBlank() } ?: actor.actor.name
+                                        onNavigate(Config.Person(name = searchName, image = actor.actor.image, tmdbId = null, backdropUrl = backdropUrl))
+                                    },
+                                    onNavigate = onNavigate,
+                                    horizontalPadding = sectionHorizontalPadding,
+                                    selectedSeason = uiState?.selectedSeason ?: currentSeason,
+                                    seasonCredits = uiState?.seasonCredits,
+                                    onSeasonChange = { onEvent(DetailsUiEvent.OnSelectSeason(it)) },
+                                    availableSeasons = availableSeasons,
+                                    backdropUrl = backdropUrl,
+                                )
                             }
                         }
                     }
                     com.lagradost.cloudstream3.desktop.ui.screens.details.contract.DetailsSectionKey.INFO -> {
                         if (com.lagradost.cloudstream3.desktop.ui.screens.details.hasDetailsStats(uiState, data)) {
                             item(key = "Info") {
-                                BoxWithConstraints(modifier = Modifier.animateItem().fillMaxWidth()) {
-                                    val hPadding = if (maxWidth < 1100.dp) 24.dp else 64.dp
-                                    val sectionTitle = if (isMovieLike) "Movie Details" else "Show Details"
-                                    Column(modifier = Modifier.fillMaxWidth().padding(top = 48.dp)) {
-                                        Text(
-                                            sectionTitle,
-                                            style = MaterialTheme.typography.titleLarge,
-                                            fontWeight = FontWeight.Bold,
-                                            color = Color.White,
-                                            modifier = Modifier.padding(horizontal = hPadding).padding(bottom = 16.dp),
-                                        )
-                                        com.lagradost.cloudstream3.desktop.ui.screens.details.DetailsStatsSection(
-                                            data = data,
-                                            uiState = uiState,
-                                            modifier = Modifier.padding(horizontal = hPadding),
-                                        )
-                                    }
+                                val sectionTitle = if (isMovieLike) "Movie Details" else "Show Details"
+                                Column(modifier = Modifier.animateItem().fillMaxWidth().padding(top = 48.dp)) {
+                                    Text(
+                                        sectionTitle,
+                                        style = MaterialTheme.typography.titleLarge,
+                                        fontWeight = FontWeight.Bold,
+                                        color = Color.White,
+                                        modifier = Modifier.padding(horizontal = sectionHorizontalPadding).padding(bottom = 16.dp),
+                                    )
+                                    com.lagradost.cloudstream3.desktop.ui.screens.details.DetailsStatsSection(
+                                        data = data,
+                                        uiState = uiState,
+                                        modifier = Modifier.padding(horizontal = sectionHorizontalPadding),
+                                    )
                                 }
                             }
                         }
@@ -703,25 +712,23 @@ private fun DetailsContent(
                     com.lagradost.cloudstream3.desktop.ui.screens.details.contract.DetailsSectionKey.NETWORKS -> {
                         if (com.lagradost.cloudstream3.desktop.ui.screens.details.hasNetworks(uiState)) {
                             item(key = "Networks") {
-                                BoxWithConstraints(modifier = Modifier.animateItem().fillMaxWidth()) {
-                                    val hPadding = if (maxWidth < 1100.dp) 24.dp else 64.dp
-                                    Box(modifier = Modifier.fillMaxWidth().padding(top = 48.dp)) {
-                                        com.lagradost.cloudstream3.desktop.ui.screens.details.DetailsNetworksSection(
-                                            uiState = uiState,
-                                            modifier = Modifier.padding(horizontal = hPadding),
-                                            onCompanyClick = { comp ->
-                                                onNavigate(
-                                                    Config.Studio(
-                                                        name = comp.name,
-                                                        companyId = comp.id.takeIf { it > 0 },
-                                                        logoUrl = comp.logoUrl,
-                                                        originCountry = comp.originCountry,
-                                                        isNetwork = true,
-                                                    ),
-                                                )
-                                            },
-                                        )
-                                    }
+                                Box(modifier = Modifier.animateItem().fillMaxWidth().padding(top = 48.dp)) {
+                                    com.lagradost.cloudstream3.desktop.ui.screens.details.DetailsNetworksSection(
+                                        uiState = uiState,
+                                        modifier = Modifier.padding(horizontal = sectionHorizontalPadding),
+                                        onCompanyClick = { comp ->
+                                            onNavigate(
+                                                Config.Studio(
+                                                    name = comp.name,
+                                                    companyId = comp.id.takeIf { it > 0 },
+                                                    logoUrl = comp.logoUrl,
+                                                    originCountry = comp.originCountry,
+                                                    isNetwork = true,
+                                                    backdropUrl = backdropUrl,
+                                                ),
+                                            )
+                                        },
+                                    )
                                 }
                             }
                         }
@@ -729,25 +736,23 @@ private fun DetailsContent(
                     com.lagradost.cloudstream3.desktop.ui.screens.details.contract.DetailsSectionKey.STUDIOS -> {
                         if (com.lagradost.cloudstream3.desktop.ui.screens.details.hasStudios(uiState)) {
                             item(key = "Studios") {
-                                BoxWithConstraints(modifier = Modifier.animateItem().fillMaxWidth()) {
-                                    val hPadding = if (maxWidth < 1100.dp) 24.dp else 64.dp
-                                    Box(modifier = Modifier.fillMaxWidth().padding(top = 48.dp)) {
-                                        com.lagradost.cloudstream3.desktop.ui.screens.details.DetailsStudiosSection(
-                                            uiState = uiState,
-                                            modifier = Modifier.padding(horizontal = hPadding),
-                                            onCompanyClick = { comp ->
-                                                onNavigate(
-                                                    Config.Studio(
-                                                        name = comp.name,
-                                                        companyId = comp.id.takeIf { it > 0 },
-                                                        logoUrl = comp.logoUrl,
-                                                        originCountry = comp.originCountry,
-                                                        isNetwork = comp.isNetwork,
-                                                    ),
-                                                )
-                                            },
-                                        )
-                                    }
+                                Box(modifier = Modifier.animateItem().fillMaxWidth().padding(top = 48.dp)) {
+                                    com.lagradost.cloudstream3.desktop.ui.screens.details.DetailsStudiosSection(
+                                        uiState = uiState,
+                                        modifier = Modifier.padding(horizontal = sectionHorizontalPadding),
+                                        onCompanyClick = { comp ->
+                                            onNavigate(
+                                                Config.Studio(
+                                                    name = comp.name,
+                                                    companyId = comp.id.takeIf { it > 0 },
+                                                    logoUrl = comp.logoUrl,
+                                                    originCountry = comp.originCountry,
+                                                    isNetwork = comp.isNetwork,
+                                                    backdropUrl = backdropUrl,
+                                                ),
+                                            )
+                                        },
+                                    )
                                 }
                             }
                         }
@@ -756,21 +761,18 @@ private fun DetailsContent(
                         val enrichedTrailers = uiState?.enrichedTrailers ?: emptyList()
                         if (enrichedTrailers.isNotEmpty()) {
                             item(key = "Trailers") {
-                                BoxWithConstraints(modifier = Modifier.animateItem().fillMaxWidth()) {
-                                    val hPadding = if (maxWidth < 1100.dp) 24.dp else 64.dp
-                                    Box(modifier = Modifier.fillMaxWidth().padding(top = 48.dp)) {
-                                        com.lagradost.cloudstream3.desktop.ui.screens.details.DetailsTrailersSection(
-                                            trailers = enrichedTrailers,
-                                            trailersExpanded = trailersExpanded,
-                                            onToggleExpand = { trailersExpanded = !trailersExpanded },
-                                            onTrailerClick = { url ->
-                                                val trailer = enrichedTrailers.find { it.url == url }
-                                                    ?: com.lagradost.cloudstream3.desktop.ui.screens.details.contract.TrailerData(id = url, name = "${data.name} Official Trailer", url = url)
-                                                onEvent(DetailsUiEvent.OnSelectTrailer(trailer))
-                                            },
-                                            horizontalPadding = hPadding,
-                                        )
-                                    }
+                                Box(modifier = Modifier.animateItem().fillMaxWidth().padding(top = 48.dp)) {
+                                    com.lagradost.cloudstream3.desktop.ui.screens.details.DetailsTrailersSection(
+                                        trailers = enrichedTrailers,
+                                        trailersExpanded = trailersExpanded,
+                                        onToggleExpand = { trailersExpanded = !trailersExpanded },
+                                        onTrailerClick = { url ->
+                                            val trailer = enrichedTrailers.find { it.url == url }
+                                                ?: com.lagradost.cloudstream3.desktop.ui.screens.details.contract.TrailerData(id = url, name = "${data.name} Official Trailer", url = url)
+                                            onEvent(DetailsUiEvent.OnSelectTrailer(trailer))
+                                        },
+                                        horizontalPadding = sectionHorizontalPadding,
+                                    )
                                 }
                             }
                         }
@@ -778,15 +780,12 @@ private fun DetailsContent(
                     com.lagradost.cloudstream3.desktop.ui.screens.details.contract.DetailsSectionKey.SCREENSHOTS -> {
                         if (!screenshots.isNullOrEmpty()) {
                             item(key = "Screenshots") {
-                                BoxWithConstraints(modifier = Modifier.animateItem().fillMaxWidth()) {
-                                    val hPadding = if (maxWidth < 1100.dp) 24.dp else 64.dp
-                                    Box(modifier = Modifier.fillMaxWidth().padding(top = 48.dp)) {
-                                        com.lagradost.cloudstream3.desktop.ui.screens.details.DetailsScreenshotsSection(
-                                            screenshots = screenshots,
-                                            onThumbnailClick = { lightboxIndex = it },
-                                            horizontalPadding = hPadding,
-                                        )
-                                    }
+                                Box(modifier = Modifier.animateItem().fillMaxWidth().padding(top = 48.dp)) {
+                                    com.lagradost.cloudstream3.desktop.ui.screens.details.DetailsScreenshotsSection(
+                                        screenshots = screenshots,
+                                        onThumbnailClick = { lightboxIndex = it },
+                                        horizontalPadding = sectionHorizontalPadding,
+                                    )
                                 }
                             }
                         }
@@ -797,18 +796,15 @@ private fun DetailsContent(
                         val collItems = uiState?.enrichedCollectionItems ?: emptyList()
                         if (!collName.isNullOrBlank()) {
                             item(key = "Collection") {
-                                BoxWithConstraints(modifier = Modifier.animateItem().fillMaxWidth()) {
-                                    val hPadding = if (maxWidth < 1100.dp) 24.dp else 64.dp
-                                    Box(modifier = Modifier.fillMaxWidth().padding(top = 48.dp).then(backdropDimModifier)) {
-                                        com.lagradost.cloudstream3.desktop.ui.screens.details.DetailsCollectionSection(
-                                            collName = collName,
-                                            collBg = collBg,
-                                            collItems = collItems,
-                                            provider = provider,
-                                            onNavigate = onNavigate,
-                                            horizontalPadding = hPadding,
-                                        )
-                                    }
+                                Box(modifier = Modifier.animateItem().fillMaxWidth().padding(top = 48.dp).then(backdropDimModifier)) {
+                                    com.lagradost.cloudstream3.desktop.ui.screens.details.DetailsCollectionSection(
+                                        collName = collName,
+                                        collBg = collBg,
+                                        collItems = collItems,
+                                        provider = provider,
+                                        onNavigate = onNavigate,
+                                        horizontalPadding = sectionHorizontalPadding,
+                                    )
                                 }
                             }
                         }
@@ -818,15 +814,12 @@ private fun DetailsContent(
                             ?.filter { com.lagradost.cloudstream3.APIHolder.getApiFromNameNull(it.apiName) != null } ?: emptyList()
                         if (validRecs.isNotEmpty()) {
                             item(key = "Recommendations") {
-                                BoxWithConstraints(modifier = Modifier.animateItem().fillMaxWidth()) {
-                                    val hPadding = if (maxWidth < 1100.dp) 24.dp else 64.dp
-                                    Box(modifier = Modifier.fillMaxWidth().padding(top = 48.dp).then(backdropDimModifier)) {
-                                        com.lagradost.cloudstream3.desktop.ui.screens.details.DetailsRecommendationsSection(
-                                            validRecs = validRecs,
-                                            onNavigate = onNavigate,
-                                            horizontalPadding = hPadding,
-                                        )
-                                    }
+                                Box(modifier = Modifier.animateItem().fillMaxWidth().padding(top = 48.dp).then(backdropDimModifier)) {
+                                    com.lagradost.cloudstream3.desktop.ui.screens.details.DetailsRecommendationsSection(
+                                        validRecs = validRecs,
+                                        onNavigate = onNavigate,
+                                        horizontalPadding = sectionHorizontalPadding,
+                                    )
                                 }
                             }
                         }
@@ -834,14 +827,11 @@ private fun DetailsContent(
                     com.lagradost.cloudstream3.desktop.ui.screens.details.contract.DetailsSectionKey.REVIEWS -> {
                         if (uiState?.enrichedReviews?.isNotEmpty() == true) {
                             item(key = "Reviews") {
-                                BoxWithConstraints(modifier = Modifier.animateItem().fillMaxWidth()) {
-                                    val hPadding = if (maxWidth < 1100.dp) 24.dp else 64.dp
-                                    Box(modifier = Modifier.fillMaxWidth().padding(top = 48.dp).then(backdropDimModifier)) {
-                                        com.lagradost.cloudstream3.desktop.ui.screens.details.DetailsReviewsSection(
-                                            reviews = uiState.enrichedReviews,
-                                            horizontalPadding = hPadding,
-                                        )
-                                    }
+                                Box(modifier = Modifier.animateItem().fillMaxWidth().padding(top = 48.dp).then(backdropDimModifier)) {
+                                    com.lagradost.cloudstream3.desktop.ui.screens.details.DetailsReviewsSection(
+                                        reviews = uiState.enrichedReviews,
+                                        horizontalPadding = sectionHorizontalPadding,
+                                    )
                                 }
                             }
                         }
@@ -897,9 +887,17 @@ private fun DetailsContent(
             )
         }
 
+        val dialogTrailers = remember(uiState?.enrichedTrailers) {
+            (uiState?.enrichedTrailers ?: emptyList())
+                .distinctBy { it.rawKey ?: it.url }
+                .distinctBy { it.name.lowercase().trim() }
+        }
         com.lagradost.cloudstream3.desktop.ui.screens.details.dialogs.TrailerPlayerDialog(
             trailer = uiState?.activeTrailer,
             onDismissRequest = { onEvent(DetailsUiEvent.OnSelectTrailer(null)) },
+            mediaTitle = uiState?.response?.name ?: uiState?.preloadedName,
+            trailers = dialogTrailers,
+            onSelectTrailer = { nextTrailer -> onEvent(DetailsUiEvent.OnSelectTrailer(nextTrailer)) },
         )
     }
 }

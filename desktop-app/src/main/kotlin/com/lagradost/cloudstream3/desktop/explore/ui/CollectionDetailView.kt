@@ -2,6 +2,7 @@ package com.lagradost.cloudstream3.desktop.explore.ui
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.gestures.Orientation
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
@@ -46,6 +47,7 @@ import com.lagradost.cloudstream3.desktop.explore.client.ExploreCollectionDetail
 import com.lagradost.cloudstream3.desktop.explore.models.ExploreItem
 import com.lagradost.cloudstream3.desktop.ui.DockPosition
 import com.lagradost.cloudstream3.desktop.ui.components.LocalDesktopTheme
+import com.lagradost.cloudstream3.desktop.ui.components.desktopDragScroll
 import com.lagradost.cloudstream3.desktop.ui.theme.AppearanceConfig
 import com.lagradost.common.storage.DesktopDataStore
 import com.lagradost.common.storage.WatchHistory
@@ -168,7 +170,9 @@ internal fun CollectionDetailView(
         LazyVerticalGrid(
             columns = GridCells.Adaptive(minSize = posterWidthDp.dp.coerceAtLeast(145.dp)),
             state = gridState,
-            modifier = Modifier.fillMaxSize(),
+            modifier = Modifier
+                .fillMaxSize()
+                .desktopDragScroll(gridState, Orientation.Vertical),
             horizontalArrangement = Arrangement.spacedBy(homeSpacingDp.dp.coerceAtLeast(14.dp)),
             verticalArrangement = Arrangement.spacedBy(20.dp),
             contentPadding = PaddingValues(

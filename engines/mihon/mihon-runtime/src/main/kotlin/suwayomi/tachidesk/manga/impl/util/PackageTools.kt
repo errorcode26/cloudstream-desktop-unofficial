@@ -118,7 +118,14 @@ object PackageTools {
     fun getPackageInfo(apkFile: Path): PackageInfo =
         ApkParsers.getMetaInfo(apkFile.toFile()).toPackageInfo(apkFile.toFile()).apply {
             ApkFile(apkFile.toFile()).use { parsed ->
-                val dbFactory = DocumentBuilderFactory.newInstance()
+                val dbFactory = DocumentBuilderFactory.newInstance().apply {
+                    setFeature("http://apache.org/xml/features/disallow-doctype-decl", true)
+                    setFeature("http://xml.org/sax/features/external-general-entities", false)
+                    setFeature("http://xml.org/sax/features/external-parameter-entities", false)
+                    setFeature("http://apache.org/xml/features/nonvalidating/load-external-dtd", false)
+                    isXIncludeAware = false
+                    isExpandEntityReferences = false
+                }
                 val dBuilder = dbFactory.newDocumentBuilder()
                 val doc = parsed.manifestXml.byteInputStream().use { dBuilder.parse(it) }
 

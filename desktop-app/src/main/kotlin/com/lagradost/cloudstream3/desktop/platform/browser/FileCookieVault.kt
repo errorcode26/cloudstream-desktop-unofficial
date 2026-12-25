@@ -6,6 +6,7 @@ import com.fasterxml.jackson.databind.DeserializationFeature
 import com.fasterxml.jackson.module.kotlin.jacksonObjectMapper
 import com.fasterxml.jackson.module.kotlin.readValue
 import com.lagradost.cloudstream3.desktop.network.DesktopCookieJar
+import com.lagradost.cloudstream3.desktop.utils.replaceFileAtomically
 import com.lagradost.common.logging.AppLogger
 import com.lagradost.common.platform.PlatformPaths
 import okhttp3.Cookie
@@ -229,10 +230,7 @@ internal class FileCookieVault(
             tempFile.writeBytes(protectedBytes)
             protector.applyFilePermissions(tempFile)
 
-            if (!tempFile.renameTo(target)) {
-                target.delete()
-                tempFile.renameTo(target)
-            }
+            replaceFileAtomically(tempFile, target)
             protector.applyFilePermissions(target)
             AppLogger.d("$TAG: Persisted ${validEntries.size} cookies to vault.")
         } catch (e: Exception) {

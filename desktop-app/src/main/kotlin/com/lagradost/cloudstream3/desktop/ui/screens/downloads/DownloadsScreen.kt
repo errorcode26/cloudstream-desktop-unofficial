@@ -3,6 +3,7 @@ package com.lagradost.cloudstream3.desktop.ui.screens.downloads
 import androidx.compose.animation.*
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.gestures.Orientation
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.foundation.layout.*
@@ -44,9 +45,12 @@ import com.lagradost.cloudstream3.desktop.downloader.MangaChapterDownloadTask
 import com.lagradost.cloudstream3.desktop.ui.DesktopDimens
 import com.lagradost.cloudstream3.desktop.ui.components.CloudstreamAlertDialog
 import com.lagradost.cloudstream3.desktop.ui.components.DesktopBadgePill
+import com.lagradost.cloudstream3.desktop.ui.components.DesktopNavigationTransitions
 import com.lagradost.cloudstream3.desktop.ui.components.DesktopTabHeader
 import com.lagradost.cloudstream3.desktop.ui.components.DesktopTabScaffold
 import com.lagradost.cloudstream3.desktop.ui.components.DesktopVerticalScrollbar
+import com.lagradost.cloudstream3.desktop.ui.components.desktopDragScroll
+import com.lagradost.cloudstream3.desktop.ui.components.FocusLayerBoundary
 import com.lagradost.cloudstream3.desktop.ui.components.collectIsKeyboardFocusedAsState
 import com.lagradost.cloudstream3.desktop.ui.components.desktopFocusableCard
 import com.lagradost.cloudstream3.desktop.ui.components.desktopTextInputFocus
@@ -304,104 +308,122 @@ fun DownloadsScreen(
         },
     ) {
         // Main Content Area
-        Column(modifier = Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(16.dp)) {
-            if (uiState.activeTab == DownloadsTab.ACTIVE_QUEUE) {
-                Column(
-                    modifier = Modifier.fillMaxSize(),
-                    verticalArrangement = Arrangement.spacedBy(14.dp),
-                ) {
-                    if (uiState.activeMangaTasks.isNotEmpty()) {
-                        MangaActiveQueueCardList(
-                            tasks = uiState.activeMangaTasks,
-                            onPause = { taskId -> viewModel.onEvent(DownloadsUiEvent.PauseMangaTask(taskId)) },
-                            onResume = { taskId -> viewModel.onEvent(DownloadsUiEvent.ResumeMangaTask(taskId)) },
-                            onCancel = { taskId -> viewModel.onEvent(DownloadsUiEvent.CancelMangaTask(taskId)) },
-                        )
-                    }
-                    ActiveQueueView(
-                        tasks = uiState.activeTasks,
-                        onPause = { taskId -> viewModel.onEvent(DownloadsUiEvent.PauseTask(taskId)) },
-                        onResume = { taskId -> viewModel.onEvent(DownloadsUiEvent.ResumeTask(taskId)) },
-                        onCancel = { taskId ->
-                            val task = uiState.tasks.find { it.id == taskId }
-                            if (task != null) taskPendingDelete = task
-                        },
-                    )
-                }
-            } else {
-                // Show Active Queue Card at the top if there are downloading items
-                if (uiState.activeTasks.isNotEmpty() && uiState.activeTab == DownloadsTab.ALL) {
-                    ActiveQueueCard(
-                        tasks = uiState.activeTasks,
-                        onPause = { taskId -> viewModel.onEvent(DownloadsUiEvent.PauseTask(taskId)) },
-                        onResume = { taskId -> viewModel.onEvent(DownloadsUiEvent.ResumeTask(taskId)) },
-                        onCancel = { taskId ->
-                            val task = uiState.tasks.find { it.id == taskId }
-                            if (task != null) taskPendingDelete = task
-                        },
-                        onViewAll = { viewModel.onEvent(DownloadsUiEvent.SelectTab(DownloadsTab.ACTIVE_QUEUE)) },
-                    )
-                }
-
-                val showMangaQueueBanner = uiState.activeMangaTasks.isNotEmpty() &&
-                    (uiState.activeTab == DownloadsTab.MANGA || uiState.activeTab == DownloadsTab.ALL)
-                if (showMangaQueueBanner) {
-                    MangaActiveQueueCardList(
-                        tasks = uiState.activeMangaTasks.take(if (uiState.activeTab == DownloadsTab.MANGA) 8 else 3),
-                        onPause = { taskId -> viewModel.onEvent(DownloadsUiEvent.PauseMangaTask(taskId)) },
-                        onResume = { taskId -> viewModel.onEvent(DownloadsUiEvent.ResumeMangaTask(taskId)) },
-                        onCancel = { taskId -> viewModel.onEvent(DownloadsUiEvent.CancelMangaTask(taskId)) },
-                    )
-                }
-
-                val completedVideos = uiState.filteredCompletedTasks
-                val completedManga = if (uiState.activeTab == DownloadsTab.ALL || uiState.activeTab == DownloadsTab.MANGA) {
-                    uiState.completedMangaSeries
-                } else {
-                    emptyList()
-                }
-                val isEmptyView = completedVideos.isEmpty() &&
-                    completedManga.isEmpty() &&
-                    uiState.activeTasks.isEmpty() &&
-                    !showMangaQueueBanner
-
-                if (isEmptyView) {
-                    EmptyDownloadsPlaceholder()
-                } else {
-                    val gridState = rememberLazyGridState()
-                    Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
-                        LazyVerticalGrid(
-                            columns = GridCells.Adaptive(minSize = 180.dp),
-                            state = gridState,
-                            contentPadding = PaddingValues(end = 14.dp, bottom = DesktopDimens.WatermarkBottomInset),
-                            horizontalArrangement = Arrangement.spacedBy(16.dp),
-                            verticalArrangement = Arrangement.spacedBy(16.dp),
+        val reducedMotion = DesktopNavigationTransitions.rememberReducedMotion()
+        AnimatedContent(
+            targetState = uiState.activeTab,
+            modifier = Modifier.fillMaxSize(),
+            transitionSpec = {
+                DesktopNavigationTransitions.peerContentTransform(reducedMotion = reducedMotion)
+            },
+            label = "DownloadsTabTransition",
+        ) { activeTab ->
+            FocusLayerBoundary(
+                active = (activeTab == uiState.activeTab),
+                restoreFocus = false,
+                modifier = Modifier.fillMaxSize(),
+            ) {
+                Column(modifier = Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(16.dp)) {
+                    if (activeTab == DownloadsTab.ACTIVE_QUEUE) {
+                        Column(
                             modifier = Modifier.fillMaxSize(),
+                            verticalArrangement = Arrangement.spacedBy(14.dp),
                         ) {
-                            items(completedVideos, key = { it.id }) { task ->
-                                DownloadedItemCard(
-                                    task = task,
-                                    allCompletedTasks = completedVideos,
-                                    onPlay = { onPlayOffline(task) },
-                                    onDelete = { taskPendingDelete = task },
-                                    onDeleteShow = { showPendingDeleteShow = task.showName },
+                            if (uiState.activeMangaTasks.isNotEmpty()) {
+                                MangaActiveQueueCardList(
+                                    tasks = uiState.activeMangaTasks,
+                                    onPause = { taskId -> viewModel.onEvent(DownloadsUiEvent.PauseMangaTask(taskId)) },
+                                    onResume = { taskId -> viewModel.onEvent(DownloadsUiEvent.ResumeMangaTask(taskId)) },
+                                    onCancel = { taskId -> viewModel.onEvent(DownloadsUiEvent.CancelMangaTask(taskId)) },
                                 )
                             }
+                            ActiveQueueView(
+                                tasks = uiState.activeTasks,
+                                onPause = { taskId -> viewModel.onEvent(DownloadsUiEvent.PauseTask(taskId)) },
+                                onResume = { taskId -> viewModel.onEvent(DownloadsUiEvent.ResumeTask(taskId)) },
+                                onCancel = { taskId ->
+                                    val task = uiState.tasks.find { it.id == taskId }
+                                    if (task != null) taskPendingDelete = task
+                                },
+                            )
+                        }
+                    } else {
+                        // Show Active Queue Card at the top if there are downloading items
+                        if (uiState.activeTasks.isNotEmpty() && activeTab == DownloadsTab.ALL) {
+                            ActiveQueueCard(
+                                tasks = uiState.activeTasks,
+                                onPause = { taskId -> viewModel.onEvent(DownloadsUiEvent.PauseTask(taskId)) },
+                                onResume = { taskId -> viewModel.onEvent(DownloadsUiEvent.ResumeTask(taskId)) },
+                                onCancel = { taskId ->
+                                    val task = uiState.tasks.find { it.id == taskId }
+                                    if (task != null) taskPendingDelete = task
+                                },
+                                onViewAll = { viewModel.onEvent(DownloadsUiEvent.SelectTab(DownloadsTab.ACTIVE_QUEUE)) },
+                            )
+                        }
 
-                            items(completedManga, key = { "manga_${it.mangaKey}" }) { summary ->
-                                DownloadedMangaSeriesCard(
-                                    summary = summary,
-                                    onOpenSeries = { onOpenMangaSeries(summary) },
-                                    onOpenChapters = { activeMangaChaptersSeriesKey = summary.mangaKey },
-                                    onDeleteSeries = { mangaSeriesPendingDelete = summary },
+                        val showMangaQueueBanner = uiState.activeMangaTasks.isNotEmpty() &&
+                            (activeTab == DownloadsTab.MANGA || activeTab == DownloadsTab.ALL)
+                        if (showMangaQueueBanner) {
+                            MangaActiveQueueCardList(
+                                tasks = uiState.activeMangaTasks.take(if (activeTab == DownloadsTab.MANGA) 8 else 3),
+                                onPause = { taskId -> viewModel.onEvent(DownloadsUiEvent.PauseMangaTask(taskId)) },
+                                onResume = { taskId -> viewModel.onEvent(DownloadsUiEvent.ResumeMangaTask(taskId)) },
+                                onCancel = { taskId -> viewModel.onEvent(DownloadsUiEvent.CancelMangaTask(taskId)) },
+                            )
+                        }
+
+                        val completedVideos = uiState.filteredCompletedTasks
+                        val completedManga = if (activeTab == DownloadsTab.ALL || activeTab == DownloadsTab.MANGA) {
+                            uiState.completedMangaSeries
+                        } else {
+                            emptyList()
+                        }
+                        val isEmptyView = completedVideos.isEmpty() &&
+                            completedManga.isEmpty() &&
+                            uiState.activeTasks.isEmpty() &&
+                            !showMangaQueueBanner
+
+                        if (isEmptyView) {
+                            EmptyDownloadsPlaceholder()
+                        } else {
+                            val gridState = rememberLazyGridState()
+                            Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+                                LazyVerticalGrid(
+                                    columns = GridCells.Adaptive(minSize = 180.dp),
+                                    state = gridState,
+                                    contentPadding = PaddingValues(end = 14.dp, bottom = DesktopDimens.WatermarkBottomInset),
+                                    horizontalArrangement = Arrangement.spacedBy(16.dp),
+                                    verticalArrangement = Arrangement.spacedBy(16.dp),
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .desktopDragScroll(gridState, Orientation.Vertical),
+                                ) {
+                                    items(completedVideos, key = { it.id }) { task ->
+                                        DownloadedItemCard(
+                                            task = task,
+                                            allCompletedTasks = completedVideos,
+                                            onPlay = { onPlayOffline(task) },
+                                            onDelete = { taskPendingDelete = task },
+                                            onDeleteShow = { showPendingDeleteShow = task.showName },
+                                        )
+                                    }
+
+                                    items(completedManga, key = { "manga_${it.mangaKey}" }) { summary ->
+                                        DownloadedMangaSeriesCard(
+                                            summary = summary,
+                                            onOpenSeries = { onOpenMangaSeries(summary) },
+                                            onOpenChapters = { activeMangaChaptersSeriesKey = summary.mangaKey },
+                                            onDeleteSeries = { mangaSeriesPendingDelete = summary },
+                                        )
+                                    }
+                                }
+
+                                DesktopVerticalScrollbar(
+                                    gridState = gridState,
+                                    modifier = Modifier.align(Alignment.CenterEnd).fillMaxHeight(),
                                 )
                             }
                         }
-
-                        DesktopVerticalScrollbar(
-                            gridState = gridState,
-                            modifier = Modifier.align(Alignment.CenterEnd).fillMaxHeight(),
-                        )
                     }
                 }
             }

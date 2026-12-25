@@ -187,13 +187,17 @@ fun BaseMpvPlayer(
     // Called after mpv_create() but before mpv_initialize().
     // Use this to override VO, WID, or other pre-init options.
     onPreInitialize: ((handle: com.sun.jna.Pointer, canvasWid: Long, width: Int, height: Int) -> Unit)? = null,
+    nativeUiReady: (() -> Boolean)? = null,
     // Called immediately after mpv_initialize(). Use this to run post-init setup (like WebView).
     onPostInitialize: ((handle: com.sun.jna.Pointer) -> Unit)? = null,
+    onLinkValidated: ((PlayerLinkHandler.ValidatedLink?) -> Unit)? = null,
+    useComposeGlSurface: Boolean = false,
     videoRenderer: @Composable (videoCanvas: Canvas, mpvHandle: com.sun.jna.Pointer?) -> Unit,
 ) {
     val scope = rememberCoroutineScope()
     var showShortcutsModal by remember { mutableStateOf(false) }
     var isEngineReady by remember { mutableStateOf(false) }
+    var initializedHandle by remember { mutableStateOf<com.sun.jna.Pointer?>(null) }
 
     val currentOnPlaybackReady by rememberUpdatedState(onPlaybackReady)
     val currentOnPlaybackError by rememberUpdatedState(onPlaybackError)
@@ -202,9 +206,11 @@ fun BaseMpvPlayer(
     val currentOnCloseRequest by rememberUpdatedState(onCloseRequest)
     val currentOnFullscreenToggle by rememberUpdatedState(onFullscreenToggle)
     val currentOnShowShortcuts: () -> Unit by rememberUpdatedState({ showShortcutsModal = true })
+    val currentNativeUiReady by rememberUpdatedState(nativeUiReady)
     val currentPrepareVideoWindow by rememberUpdatedState(prepareVideoWindow)
     val currentOnVideoWindowClosing by rememberUpdatedState(onVideoWindowClosing)
     val currentWithVideoWindow by rememberUpdatedState(withVideoWindow)
+    val currentOnLinkValidated by rememberUpdatedState(onLinkValidated)
 
     val engine = remember {
         DesktopMpvEngine(
@@ -241,7 +247,14 @@ fun BaseMpvPlayer(
         if (!isEngineReady) return@LaunchedEffect
 
         if (link == null) {
+            currentOnLinkValidated?.invoke(null)
             com.lagradost.cloudstream3.desktop.torrent.DesktopTorrentEngine.stopStream()
+            if (isExiting && useComposeGlSurface) {
+                // Keep the last decoded GL frame intact while the Compose exit transition fades out.
+                engine.pause()
+                playerState?._isPaused?.value = true
+                return@LaunchedEffect
+            }
             engine.notifyLoadFile()
             engine.stop()
             engine.pause()
@@ -298,11 +311,13 @@ fun BaseMpvPlayer(
             engine.setPropertyString("ytdl-raw-options", "")
         }
 
-        playerState?.reset()
+        playerState?.reset(preserveEpisodeMetadata = true)
         val validated = PlayerLinkHandler.validate(resolvedLink, title).getOrElse {
+            currentOnLinkValidated?.invoke(null)
             currentOnPlaybackError(it.message ?: "Validation failed")
             return@LaunchedEffect
         }
+        currentOnLinkValidated?.invoke(validated)
 
         // Clear previous lavf options to prevent bleeding across stream loads
         engine.setPropertyString("demuxer-lavf-o", "")
@@ -450,6 +465,7 @@ fun BaseMpvPlayer(
         val safeUrl = urlTarget.replace("\\", "/")
         com.lagradost.common.logging.AppLogger.i("Loading embedded MPV URL: $safeUrl")
 
+        engine.setPropertyString("network-timeout", "20")
         engine.notifyLoadFile()
         engine.executeCommand("stop")
 
@@ -506,8 +522,6 @@ fun BaseMpvPlayer(
             }
         }
 
-        engine.setPropertyString("network-timeout", "20")
-
         scope.launch(kotlinx.coroutines.Dispatchers.IO) {
             SubtitleExtractionService.clearActiveTracks()
             val candidateLangs = LanguagePriorityHelper.getOrderedSubtitleLanguages()
@@ -563,7 +577,7 @@ fun BaseMpvPlayer(
 
             override fun addNotify() {
                 super.addNotify()
-                if (engine.isHandleValid()) return
+                if (useComposeGlSurface || engine.isHandleValid()) return
 
                 val wid = com.sun.jna.Native.getComponentID(this)
                 val (physW, physH) = NativePlayerBridge.getPhysicalDimensions(this)
@@ -622,6 +636,7 @@ fun BaseMpvPlayer(
                     return
                 }
 
+                initializedHandle = handle
                 playerState?.attachEngine(engine)
                 isEngineReady = true
 
@@ -636,26 +651,29 @@ fun BaseMpvPlayer(
                 })
 
                 canvas.addMouseListener(object : MouseAdapter() {
+                    private val isLinuxHost = com.lagradost.common.platform.PlatformPaths.currentOS ==
+                        com.lagradost.common.platform.PlatformPaths.OS.LINUX
+
+                    private fun sideSeekDirection(button: Int): Int = when (button) {
+                        4 -> -1
+                        5 -> 1
+                        6 -> if (isLinuxHost) -1 else 0
+                        7 -> if (isLinuxHost) 1 else 0
+                        else -> 0
+                    }
+
                     override fun mousePressed(e: MouseEvent) {
-                        val seekSecs = PlayerConfig.getSeekDurationSeconds()
-                        if (e.button == 4) {
+                        val sideDir = sideSeekDirection(e.button)
+                        if (sideDir != 0) {
+                            val seekSecs = PlayerConfig.getSeekDurationSeconds()
                             if (playerState?.isSeekable?.value == false) {
                                 playerState.showToast("Stream does not support seeking")
                                 return
                             }
-                            engine.executeCommand("seek -$seekSecs")
+                            engine.executeCommand(if (sideDir < 0) "seek -$seekSecs" else "seek $seekSecs")
+                            val feedbackDir = if (sideDir < 0) "left" else "right"
                             dispatchWindowAction {
-                                NativePlayerBridge.executeScript("if (window.triggerSeekFeedback) window.triggerSeekFeedback('left');")
-                            }
-                            return
-                        } else if (e.button == 5) {
-                            if (playerState?.isSeekable?.value == false) {
-                                playerState.showToast("Stream does not support seeking")
-                                return
-                            }
-                            engine.executeCommand("seek $seekSecs")
-                            dispatchWindowAction {
-                                NativePlayerBridge.executeScript("if (window.triggerSeekFeedback) window.triggerSeekFeedback('right');")
+                                NativePlayerBridge.executeScript("if (window.triggerSeekFeedback) window.triggerSeekFeedback('$feedbackDir');")
                             }
                             return
                         }
@@ -669,7 +687,7 @@ fun BaseMpvPlayer(
                         engine.executeCommand("keydown $btn")
                     }
                     override fun mouseReleased(e: MouseEvent) {
-                        if (e.button == 4 || e.button == 5) return
+                        if (sideSeekDirection(e.button) != 0) return
                         val btn = when (e.button) {
                             MouseEvent.BUTTON1 -> "MBTN_LEFT"
                             MouseEvent.BUTTON2 -> "MBTN_MID"
@@ -696,7 +714,24 @@ fun BaseMpvPlayer(
                         val mpvKey = awtKeyToMpv(e)
                         val lower = mpvKey?.lowercase() ?: ""
                         if (mpvKey?.contains("QUIT_OVERRIDE") == true || e.keyCode == KeyEvent.VK_ESCAPE) {
-                            currentOnCloseRequest()
+                            if (e.keyCode == KeyEvent.VK_ESCAPE && currentNativeUiReady?.invoke() == true) {
+                                dispatchWindowAction {
+                                    NativePlayerBridge.executeScript("window.__handleNativeEscape('close')")
+                                }
+                            } else {
+                                currentOnCloseRequest()
+                            }
+                            return@KeyEventDispatcher true
+                        }
+                        if (e.keyCode == KeyEvent.VK_F1) {
+                            if (currentNativeUiReady != null) {
+                                dispatchWindowAction {
+                                    NativePlayerBridge.executeScript("window.openShortcutsModal && window.openShortcutsModal()")
+                                    NativePlayerBridge.focusWebView()
+                                }
+                            } else {
+                                currentOnShowShortcuts()
+                            }
                             return@KeyEventDispatcher true
                         }
                         // When native WebView is active, player.js handles all player shortcuts directly.
@@ -785,6 +820,10 @@ fun BaseMpvPlayer(
             }
 
             override fun removeNotify() {
+                if (useComposeGlSurface) {
+                    super.removeNotify()
+                    return
+                }
                 windowPreparation?.cancel()
                 val isLinux = com.lagradost.common.platform.PlatformPaths.currentOS == com.lagradost.common.platform.PlatformPaths.OS.LINUX
                 if (isLinux) {
@@ -811,8 +850,44 @@ fun BaseMpvPlayer(
         }
     }
 
+    LaunchedEffect(useComposeGlSurface) {
+        if (!useComposeGlSurface || engine.isHandleValid()) return@LaunchedEffect
+        val mpvExe = MpvLibrary.findLibraryFile()
+        if (mpvExe == null && !MpvLibrary.isAvailable) {
+            currentOnPlaybackError(MpvLibrary.probeFailureDetails())
+            return@LaunchedEffect
+        }
+        if (mpvExe != null) {
+            val mpvDir = mpvExe.parentFile
+            System.setProperty("jna.library.path", mpvDir.absolutePath)
+            val targets = listOf("libmpv-2", "mpv-2", "mpv-1", "mpv", "libmpv", "mpv-3.dll")
+            targets.forEach { target ->
+                com.sun.jna.NativeLibrary.addSearchPath(target, mpvDir.absolutePath)
+            }
+        }
+        val handle = engine.createAndInitialize(
+            canvasWid = 0L,
+            width = 1280,
+            height = 720,
+            onPreInit = { h, w, widthVal, heightVal ->
+                onPreInitialize?.invoke(h, w, widthVal, heightVal)
+            },
+            onPostInit = { h ->
+                onPostInitialize?.invoke(h)
+            },
+            renderApiMode = true,
+        )
+        if (handle == null) {
+            AppLogger.e("BaseMpvPlayer", "MPV GL render API initialization returned null handle")
+            return@LaunchedEffect
+        }
+        initializedHandle = handle
+        playerState?.attachEngine(engine)
+        isEngineReady = true
+    }
+
     LaunchedEffect(isExiting) {
-        if (isExiting) {
+        if (isExiting && !useComposeGlSurface) {
             videoCanvas.isVisible = false
             videoCanvas.bounds = java.awt.Rectangle(0, 0, 0, 0)
         }
@@ -821,15 +896,24 @@ fun BaseMpvPlayer(
     DisposableEffect(Unit) {
         onDispose {
             val isLinux = com.lagradost.common.platform.PlatformPaths.currentOS == com.lagradost.common.platform.PlatformPaths.OS.LINUX
-            videoCanvas.isVisible = false
-            isEngineReady = false
-            playerState?.detachEngine()
-            if (isLinux) {
-                com.lagradost.cloudstream3.desktop.platform.player.DesktopPlayerNativeHost.current.hidePlaybackWindow(0L)
-                engine.destroy { currentOnVideoWindowClosing?.invoke() }
-            } else {
+            if (useComposeGlSurface) {
+                isEngineReady = false
+                initializedHandle = null
+                playerState?.detachEngine()
+                // Free mpv_render_context synchronously before mpv_terminate_destroy runs on cs3-mpv-destroy.
                 currentOnVideoWindowClosing?.invoke()
                 engine.destroy()
+            } else {
+                videoCanvas.isVisible = false
+                isEngineReady = false
+                playerState?.detachEngine()
+                if (isLinux) {
+                    com.lagradost.cloudstream3.desktop.platform.player.DesktopPlayerNativeHost.current.hidePlaybackWindow(0L)
+                    engine.destroy { currentOnVideoWindowClosing?.invoke() }
+                } else {
+                    currentOnVideoWindowClosing?.invoke()
+                    engine.destroy()
+                }
             }
         }
     }
@@ -839,7 +923,7 @@ fun BaseMpvPlayer(
         onDismissRequest = { showShortcutsModal = false },
     )
 
-    videoRenderer(videoCanvas, null)
+    videoRenderer(videoCanvas, initializedHandle)
 }
 
 private fun configureStreamCache(

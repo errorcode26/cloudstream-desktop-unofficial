@@ -147,12 +147,12 @@ compose.desktop {
                 "-Xms64m",
                 "-Xmx512m",
                 "-XX:+UseG1GC",
+                "-XX:+ExplicitGCInvokesConcurrent",
                 "-XX:MaxGCPauseMillis=50",
                 "-XX:G1PeriodicGCInterval=60000",
                 "-XX:MinHeapFreeRatio=20",
                 "-XX:MaxHeapFreeRatio=40",
                 "-XX:CICompilerCount=2",
-                "-Djava.security.manager=allow",
                 "-Djava.net.preferIPv6Addresses=true",
                 "-Djava.library.path=\$APPDIR/resources/jni",
                 "-Djna.library.path=\$APPDIR/resources/mpv${File.pathSeparator}\$APPDIR/resources/jni",
@@ -269,8 +269,9 @@ val buildLinuxPlayerBridge by tasks.registering {
     val commonSrc = project.file("src/main/cpp/common/mpv_core.cpp")
     val commonHdr = project.file("src/main/cpp/include/player_bridge_common.h")
     val linuxSrc = project.file("src/main/cpp/linux/surface_linux.cpp")
+    val linuxGlSrc = project.file("src/main/cpp/linux/mpv_gl_render.cpp")
     val outSo = project.file("appResources/linux/jni/libplayer_bridge.so")
-    inputs.files(scriptFile, commonSrc, commonHdr, linuxSrc)
+    inputs.files(scriptFile, commonSrc, commonHdr, linuxSrc, linuxGlSrc)
     outputs.file(outSo)
 
     doLast {
@@ -309,6 +310,7 @@ tasks.matching { it.name == "run" }.configureEach {
         "-Xms64m",
         "-Xmx512m",
         "-XX:+UseG1GC",
+        "-XX:+ExplicitGCInvokesConcurrent",
         "-XX:MaxGCPauseMillis=50",
         "-XX:G1PeriodicGCInterval=60000",
         "-XX:MinHeapFreeRatio=20",
@@ -324,6 +326,111 @@ tasks.matching { it.name == "run" }.configureEach {
         runArgs += "-Dcloudstream.linux.sandbox.dir=${project.file("appResources/linux").absolutePath}"
     }
     runTask.jvmArgs(*runArgs.toTypedArray())
+}
+
+val stageDevRuntime by tasks.registering {
+    group = "application"
+    description = "Stages runtime classpath, workspace JARs, and native resources into an isolated dev-runtime snapshot."
+    val runTaskProvider = tasks.named<JavaExec>("run")
+    dependsOn(":mihon-worker:syncWorkerLibs")
+    dependsOn(tasks.named("jar"))
+    dependsOn(configurations.named("runtimeClasspath"))
+    if (isLinuxHost) {
+        dependsOn(buildLinuxSandboxNatives)
+        dependsOn(buildLinuxPlayerBridge)
+    }
+
+    val stageRootDir = project.layout.buildDirectory.dir("dev-runtime").get().asFile
+    val workspaceRootCanonical = rootProject.projectDir.canonicalFile
+    val sourceOsResourcesDir = project.file("appResources/$hostResourceOsDir")
+    val sourceWorkerLibsDir = mihonWorkerLibsDir.get().asFile
+    val javaExecutablePath = File(
+        org.gradle.internal.jvm.Jvm.current().javaHome,
+        if (isWindowsHost) "bin/java.exe" else "bin/java",
+    ).absolutePath
+
+    outputs.upToDateWhen { false }
+
+    doLast {
+        val runTask = runTaskProvider.get()
+        val mainClassName = runTask.mainClass.get()
+        val workspaceCpDir = File(stageRootDir, "workspace-cp")
+        val resourcesStageDir = File(stageRootDir, "resources")
+        workspaceCpDir.deleteRecursively()
+        resourcesStageDir.deleteRecursively()
+        workspaceCpDir.mkdirs()
+        resourcesStageDir.mkdirs()
+
+        fun copyTreePreservingExecutable(src: File, dst: File) {
+            if (src.isDirectory) {
+                dst.mkdirs()
+                src.listFiles()?.forEach { child ->
+                    copyTreePreservingExecutable(child, File(dst, child.name))
+                }
+            } else if (src.isFile) {
+                dst.parentFile?.mkdirs()
+                src.copyTo(dst, overwrite = true)
+                if (src.canExecute()) {
+                    dst.setExecutable(true, false)
+                }
+            }
+        }
+
+        if (sourceOsResourcesDir.isDirectory) {
+            copyTreePreservingExecutable(sourceOsResourcesDir, resourcesStageDir)
+        }
+        File(resourcesStageDir, "mpv").mkdirs()
+        if (sourceWorkerLibsDir.isDirectory) {
+            copyTreePreservingExecutable(sourceWorkerLibsDir, File(resourcesStageDir, "mihon-worker-libs"))
+        }
+
+        val rootPrefix = workspaceRootCanonical.path.trimEnd(File.separatorChar) + File.separatorChar
+        val classpathLines = mutableListOf<String>()
+        runTask.classpath.files.forEachIndexed { idx, entry ->
+            if (!entry.exists()) return@forEachIndexed
+            val canonical = entry.canonicalFile
+            if (canonical.path.startsWith(rootPrefix) || canonical == workspaceRootCanonical) {
+                val stagedName = "${idx.toString().padStart(3, '0')}_${entry.name}"
+                val stagedEntry = File(workspaceCpDir, stagedName)
+                copyTreePreservingExecutable(canonical, stagedEntry)
+                classpathLines += "@SNAPSHOT_DIR@/workspace-cp/$stagedName"
+            } else {
+                classpathLines += canonical.absolutePath
+            }
+        }
+        File(stageRootDir, "classpath.lines").writeText(classpathLines.joinToString("\n") + "\n")
+
+        val overriddenPrefixes = listOf(
+            "-Djna.library.path=",
+            "-Djava.library.path=",
+            "-Dmihon.worker.libs.dir=",
+            "-Dcloudstream.linux.sandbox.dir=",
+            "-Dcompose.application.resources.dir=",
+        )
+        val filteredJvmArgs = runTask.jvmArgs.orEmpty()
+            .filter { arg -> overriddenPrefixes.none { prefix -> arg.startsWith(prefix) } }
+            .toMutableList()
+        for ((k, v) in runTask.systemProperties) {
+            val flagPrefix = "-D$k="
+            if (overriddenPrefixes.none { flagPrefix.startsWith(it) } && filteredJvmArgs.none { it.startsWith(flagPrefix) }) {
+                filteredJvmArgs += "-D$k=$v"
+            }
+        }
+        filteredJvmArgs += "-Djna.library.path=@SNAPSHOT_DIR@/resources/mpv${File.pathSeparator}@SNAPSHOT_DIR@/resources/jni"
+        filteredJvmArgs += "-Djava.library.path=@SNAPSHOT_DIR@/resources/jni"
+        filteredJvmArgs += "-Dmihon.worker.libs.dir=@SNAPSHOT_DIR@/resources/mihon-worker-libs"
+        filteredJvmArgs += "-Dcompose.application.resources.dir=@SNAPSHOT_DIR@/resources"
+        if (isLinuxHost) {
+            filteredJvmArgs += "-Dcloudstream.linux.sandbox.dir=@SNAPSHOT_DIR@/resources"
+        }
+        File(stageRootDir, "jvm-args.lines").writeText(filteredJvmArgs.joinToString("\n") + "\n")
+        File(stageRootDir, "metadata.env").writeText(
+            buildString {
+                appendLine("JAVA_EXE=$javaExecutablePath")
+                appendLine("MAIN_CLASS=$mainClassName")
+            },
+        )
+    }
 }
 
 val generateInstallerVersion by tasks.registering {

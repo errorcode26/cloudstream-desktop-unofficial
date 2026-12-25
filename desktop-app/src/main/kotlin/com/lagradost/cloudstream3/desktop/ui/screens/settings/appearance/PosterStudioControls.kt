@@ -15,6 +15,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import com.lagradost.cloudstream3.desktop.ui.components.DesktopSlider
 import com.lagradost.cloudstream3.desktop.ui.components.LocalDesktopTheme
 import com.lagradost.cloudstream3.desktop.ui.theme.LocalDesktopButtonShapes
 import kotlin.math.roundToInt
@@ -112,16 +113,11 @@ fun StudioSliderControl(
                 )
             }
         }
-        Slider(
+        DesktopSlider(
             value = value,
             onValueChange = onValueChange,
             valueRange = valueRange,
             steps = sliderSteps,
-            colors = SliderDefaults.colors(
-                thumbColor = MaterialTheme.colorScheme.primary,
-                activeTrackColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.6f),
-                inactiveTrackColor = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.12f),
-            ),
         )
     }
 }

@@ -1,5 +1,6 @@
 package com.lagradost.cloudstream3.desktop.ui
 
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
@@ -15,6 +16,7 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -27,10 +29,13 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.InputMode
 import androidx.compose.ui.input.pointer.PointerButton
+import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
@@ -41,11 +46,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
 import com.arkivanov.decompose.extensions.compose.stack.Children
-import com.arkivanov.decompose.extensions.compose.stack.animation.fade
-import com.arkivanov.decompose.extensions.compose.stack.animation.plus
-import com.arkivanov.decompose.extensions.compose.stack.animation.stackAnimation
 import com.arkivanov.decompose.extensions.compose.subscribeAsState
 import com.lagradost.cloudstream3.desktop.platform.DesktopPlatformWindow
+import com.lagradost.cloudstream3.desktop.ui.components.DesktopNavigationTransitions
 import com.lagradost.cloudstream3.desktop.ui.components.FocusLayerBoundary
 import com.lagradost.cloudstream3.desktop.ui.components.RootFocusCoordinator
 import com.lagradost.cloudstream3.desktop.ui.components.desktopDirectionalFocusNavigation
@@ -57,6 +60,7 @@ import com.lagradost.cloudstream3.desktop.ui.screens.ComposeDetailsScreen
 import com.lagradost.cloudstream3.desktop.ui.screens.ComposeHomeScreen
 import com.lagradost.cloudstream3.desktop.ui.screens.ComposeLibraryScreen
 import com.lagradost.cloudstream3.desktop.ui.screens.extensions.ComposeExtensionScreen
+import com.lagradost.cloudstream3.desktop.ui.screens.player.isLinuxComposeGlPlayerEnabled
 import com.lagradost.common.logging.AppLogger
 import com.lagradost.common.storage.DesktopDataStore
 import com.lagradost.common.storage.WatchHistory
@@ -133,10 +137,32 @@ fun CloudstreamApp(rootComponent: RootComponent) {
     var returnCoverDrawn by remember { mutableStateOf<CompletableDeferred<Unit>?>(null) }
     var playerTransitionStartedAt by remember { androidx.compose.runtime.mutableLongStateOf(0L) }
     val composeOwner = LocalComposeWindow.current
+    val useComposeGlPlayer = remember { isLinuxComposeGlPlayerEnabled() }
+    val playerTransitionProgress = remember { Animatable(0f) }
+    var isComposePlayerExiting by remember { mutableStateOf(false) }
+    val reducedMotionForPlayer = DesktopNavigationTransitions.rememberReducedMotion()
 
     fun transitionElapsedMs() = java.util.concurrent.TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - playerTransitionStartedAt)
 
     fun requestVideo(video: VideoLaunchData?) {
+        if (useComposeGlPlayer) {
+            if (currentVideo != null) {
+                pendingVideo = video
+                if (isComposePlayerExiting) return
+                playerTransitionStartedAt = System.nanoTime()
+                isComposePlayerExiting = true
+                playerPresentation = PlayerPresentation.Closing
+            } else if (video != null) {
+                pendingVideo = null
+                isComposePlayerExiting = false
+                playerSession++
+                playerTransitionStartedAt = System.nanoTime()
+                playerPresentation = PlayerPresentation.Visible
+                handoffArtwork = null
+                currentVideo = video
+            }
+            return
+        }
         if (currentVideo != null) {
             pendingVideo = video
             if (playerPresentation == PlayerPresentation.CoveringReturn || playerPresentation == PlayerPresentation.Closing) return
@@ -169,7 +195,36 @@ fun CloudstreamApp(rootComponent: RootComponent) {
         }
     }
 
-    LaunchedEffect(playerSession, playerPresentation, webReadySession, entranceFinishedSession) {
+    LaunchedEffect(useComposeGlPlayer, playerSession, currentVideo != null, isComposePlayerExiting, reducedMotionForPlayer) {
+        if (!useComposeGlPlayer) return@LaunchedEffect
+        if (currentVideo == null) {
+            playerTransitionProgress.snapTo(0f)
+            return@LaunchedEffect
+        }
+        if (!isComposePlayerExiting) {
+            val enterMs = if (reducedMotionForPlayer) 100 else 380
+            playerTransitionProgress.animateTo(
+                targetValue = 1f,
+                animationSpec = tween(durationMillis = enterMs, easing = DesktopNavigationTransitions.EmphasizedDecelerate),
+            )
+            AppLogger.i("Player:Handoff", "Compose GL session $playerSession entered in ${transitionElapsedMs()} ms.")
+        } else {
+            val exitMs = if (reducedMotionForPlayer) 90 else 260
+            playerTransitionProgress.animateTo(
+                targetValue = 0f,
+                animationSpec = tween(durationMillis = exitMs, easing = DesktopNavigationTransitions.EmphasizedAccelerate),
+            )
+            AppLogger.i("Player:Handoff", "Compose GL session $playerSession returned in ${transitionElapsedMs()} ms.")
+            val next = pendingVideo
+            pendingVideo = null
+            currentVideo = null
+            isComposePlayerExiting = false
+            requestVideo(next)
+        }
+    }
+
+    LaunchedEffect(useComposeGlPlayer, playerSession, playerPresentation, webReadySession, entranceFinishedSession) {
+        if (useComposeGlPlayer) return@LaunchedEffect
         if (currentVideo != null && playerPresentation == PlayerPresentation.Preparing &&
             webReadySession == playerSession && entranceFinishedSession == playerSession
         ) {
@@ -186,8 +241,8 @@ fun CloudstreamApp(rootComponent: RootComponent) {
         }
     }
 
-    LaunchedEffect(playerSession, playerPresentation, currentVideo != null) {
-        if (currentVideo == null) return@LaunchedEffect
+    LaunchedEffect(useComposeGlPlayer, playerSession, playerPresentation, currentVideo != null) {
+        if (useComposeGlPlayer || currentVideo == null) return@LaunchedEffect
         when (playerPresentation) {
             PlayerPresentation.Preparing -> {
                 kotlinx.coroutines.delay(10_000)
@@ -243,6 +298,13 @@ fun CloudstreamApp(rootComponent: RootComponent) {
         }
     }
     val childStack by rootComponent.childStack.subscribeAsState()
+
+    androidx.compose.runtime.DisposableEffect(rootComponent) {
+        val unregister = com.lagradost.cloudstream3.desktop.ui.GlobalSearchHandler.register {
+            rootComponent.bringToFront(com.lagradost.cloudstream3.desktop.ui.navigation.Config.Search)
+        }
+        onDispose { unregister() }
+    }
 
     val isLightMode by com.lagradost.cloudstream3.desktop.ui.theme.AppearanceConfig.isLightMode.collectAsState()
     val amoledMode by com.lagradost.cloudstream3.desktop.ui.theme.AppearanceConfig.amoledMode.collectAsState()
@@ -335,39 +397,135 @@ fun CloudstreamApp(rootComponent: RootComponent) {
                     com.lagradost.cloudstream3.desktop.ui.components.LinuxRuntimeSetupDialog()
                     com.lagradost.cloudstream3.desktop.ui.components.PluginFailureDialog()
                     val isShowingProfileSelector = showStartupProfileSelect || showProfileManagerModal
+                    val currentIsShowingProfileSelector by rememberUpdatedState(isShowingProfileSelector)
+                    val currentShowStartupProfileSelect by rememberUpdatedState(showStartupProfileSelect)
+                    val currentShowProfileManagerModal by rememberUpdatedState(showProfileManagerModal)
+                    val currentIsVideoOpen by rememberUpdatedState(currentVideo != null)
+                    var forwardSettingsSubScreen by remember {
+                        mutableStateOf<com.lagradost.cloudstream3.desktop.ui.screens.settings.SettingsSubScreen?>(null)
+                    }
+                    LaunchedEffect(childStack.active.instance) {
+                        val active = childStack.active.instance
+                        if (active !is RootComponent.Child.Settings) {
+                            forwardSettingsSubScreen = null
+                            return@LaunchedEffect
+                        }
+                        snapshotFlow {
+                            com.lagradost.cloudstream3.desktop.ui.screens.settings.SettingsSession.activeSubScreen
+                        }.collect { subScreen ->
+                            if (subScreen != null) {
+                                forwardSettingsSubScreen = null
+                            }
+                        }
+                    }
                     androidx.compose.foundation.layout.Box(
                         modifier = androidx.compose.ui.Modifier
                             .fillMaxSize()
-                            .pointerInput(isShowingProfileSelector, showStartupProfileSelect, showProfileManagerModal) {
+                            .pointerInput(Unit) {
                                 awaitPointerEventScope {
+                                    var backPressed = false
+                                    var forwardPressed = false
                                     while (true) {
-                                        val event = awaitPointerEvent()
-                                        if (event.type == PointerEventType.Release && event.changes.any { !it.isConsumed }) {
-                                            // Ignore back/forward navigation if the video player is open
-                                            if (currentVideo == null) {
-                                                when (event.button) {
-                                                    PointerButton.Back -> {
-                                                        val activeChild = childStack.active.instance
+                                        val event = awaitPointerEvent(PointerEventPass.Initial)
+                                        if (currentIsVideoOpen) {
+                                            backPressed = false
+                                            forwardPressed = false
+                                            continue
+                                        }
+                                        val activeChild = childStack.active.instance
+                                        if (activeChild is RootComponent.Child.MangaReader) {
+                                            backPressed = false
+                                            forwardPressed = false
+                                            continue
+                                        }
+                                        val btn = event.button
+                                        if (btn != PointerButton.Back && btn != PointerButton.Forward) {
+                                            if (event.type == PointerEventType.Exit) {
+                                                backPressed = false
+                                                forwardPressed = false
+                                            }
+                                            continue
+                                        }
+                                        if (com.lagradost.cloudstream3.desktop.ui.components.GlobalDialogState.isAnyDialogOpen) {
+                                            event.changes.forEach { it.consume() }
+                                            backPressed = false
+                                            forwardPressed = false
+                                            continue
+                                        }
+                                        when (event.type) {
+                                            PointerEventType.Press -> {
+                                                if (btn == PointerButton.Back) backPressed = true else forwardPressed = true
+                                                event.changes.forEach { it.consume() }
+                                            }
+                                            PointerEventType.Release -> {
+                                                val unconsumed = event.changes.any { !it.isConsumed }
+                                                event.changes.forEach { it.consume() }
+                                                if (!unconsumed) {
+                                                    backPressed = false
+                                                    forwardPressed = false
+                                                    continue
+                                                }
+                                                when {
+                                                    btn == PointerButton.Back -> {
+                                                        backPressed = false
                                                         if (com.lagradost.cloudstream3.desktop.ui.components.GlobalContextMenuState.isActive) {
                                                             com.lagradost.cloudstream3.desktop.ui.components.GlobalContextMenuState.dismiss()
-                                                        } else if (isShowingProfileSelector) {
-                                                            if (showProfileManagerModal && !showStartupProfileSelect) {
+                                                        } else if (currentIsShowingProfileSelector) {
+                                                            if (currentShowProfileManagerModal && !currentShowStartupProfileSelect) {
                                                                 showProfileManagerModal = false
                                                             }
                                                         } else if (com.lagradost.cloudstream3.desktop.ui.screens.settings.SettingsSession.activeSubScreen != null) {
+                                                            forwardSettingsSubScreen =
+                                                                com.lagradost.cloudstream3.desktop.ui.screens.settings.SettingsSession.activeSubScreen
                                                             com.lagradost.cloudstream3.desktop.ui.screens.settings.SettingsSession.activeSubScreen = null
-                                                        } else if (activeChild is RootComponent.Child.Explore && activeChild.component.viewModel.uiState.value.drilledCatalog != null) {
-                                                            activeChild.component.viewModel.onEvent(com.lagradost.cloudstream3.desktop.explore.viewmodel.ExploreUiEvent.ReturnToShelves)
+                                                        } else if (activeChild is RootComponent.Child.Explore &&
+                                                            activeChild.component.viewModel.uiState.value.drilledCatalog != null
+                                                        ) {
+                                                            activeChild.component.viewModel.onEvent(
+                                                                com.lagradost.cloudstream3.desktop.explore.viewmodel.ExploreUiEvent.ReturnToShelves,
+                                                            )
+                                                        } else if (activeChild is RootComponent.Child.Details) {
+                                                            val detailsVm = activeChild.component.api?.let {
+                                                                activeChild.component.getOrCreateViewModel(it)
+                                                            }
+                                                            val detailsState = detailsVm?.uiState?.value
+                                                            when {
+                                                                detailsState?.trackers?.isDrawerOpen == true -> {
+                                                                    detailsVm.onEvent(
+                                                                        com.lagradost.cloudstream3.desktop.ui.screens.details.contract.DetailsUiEvent.OnDismissTrackerDrawer,
+                                                                    )
+                                                                }
+                                                                detailsState?.isPanelOpen == true -> {
+                                                                    detailsVm.onEvent(
+                                                                        com.lagradost.cloudstream3.desktop.ui.screens.details.contract.DetailsUiEvent.OnCloseLinksPanel,
+                                                                    )
+                                                                }
+                                                                else -> rootComponent.pop()
+                                                            }
                                                         } else {
                                                             rootComponent.pop()
                                                         }
                                                     }
-                                                    PointerButton.Forward -> {
-                                                        // Decompose doesn't natively have forward stack out of the box unless implemented.
+                                                    btn == PointerButton.Forward && (forwardPressed || unconsumed) -> {
+                                                        forwardPressed = false
+                                                        if (com.lagradost.cloudstream3.desktop.ui.components.GlobalContextMenuState.isActive) {
+                                                            com.lagradost.cloudstream3.desktop.ui.components.GlobalContextMenuState.dismiss()
+                                                        } else if (!currentIsShowingProfileSelector) {
+                                                            val pendingSub = forwardSettingsSubScreen
+                                                            if (activeChild is RootComponent.Child.Settings &&
+                                                                com.lagradost.cloudstream3.desktop.ui.screens.settings.SettingsSession.activeSubScreen == null &&
+                                                                pendingSub != null
+                                                            ) {
+                                                                forwardSettingsSubScreen = null
+                                                                com.lagradost.cloudstream3.desktop.ui.screens.settings.SettingsSession.activeSubScreen = pendingSub
+                                                            } else {
+                                                                rootComponent.forward()
+                                                            }
+                                                        }
                                                     }
-                                                    else -> {}
                                                 }
                                             }
+                                            else -> Unit
                                         }
                                     }
                                 }
@@ -627,9 +785,9 @@ fun CloudstreamApp(rootComponent: RootComponent) {
                                 val bakedFileRef = remember(playerSession) {
                                     java.util.concurrent.atomic.AtomicReference<java.io.File?>(null)
                                 }
-                                LaunchedEffect(playerSession, sessionActive) {
+                                LaunchedEffect(useComposeGlPlayer, playerSession, sessionActive) {
                                     val artwork = handoffArtwork
-                                    if (!sessionActive || artwork == null) {
+                                    if (useComposeGlPlayer || !sessionActive || artwork == null) {
                                         if (handoffBackdropState is HandoffBackdropState.Loading) {
                                             handoffBackdropState = HandoffBackdropState.Fallback
                                         }
@@ -675,16 +833,46 @@ fun CloudstreamApp(rootComponent: RootComponent) {
                                         }
                                     }
                                 }
+                                val isComposePlayerCovered by remember(useComposeGlPlayer) {
+                                    derivedStateOf {
+                                        useComposeGlPlayer &&
+                                            currentVideo != null &&
+                                            !isComposePlayerExiting &&
+                                            playerTransitionProgress.value >= 0.999f
+                                    }
+                                }
                                 val playerVisible = playerPresentation == PlayerPresentation.Visible
                                 val coveringEntry = playerPresentation == PlayerPresentation.CoveringEntry
                                 val revealingEntry = playerPresentation == PlayerPresentation.Revealing
                                 val coveringReturn = playerPresentation == PlayerPresentation.CoveringReturn
-                                val showPlayerSurface = playerVisible || revealingEntry || coveringReturn
-                                val removingCoveredPlayer = playerPresentation == PlayerPresentation.Closing && returnCoverDrawn != null
+                                val showPlayerSurface = useComposeGlPlayer || playerVisible || revealingEntry || coveringReturn
+                                val removingCoveredPlayer = !useComposeGlPlayer && playerPresentation == PlayerPresentation.Closing && returnCoverDrawn != null
                                 if (activeVideo != null && !removingCoveredPlayer) {
                                     val launchData = activeVideo
                                     val session = playerSession
                                     val hiddenOffset = -constraints.maxWidth - 1
+                                    val playerTransitionShapes = remember { Array(21) { RoundedCornerShape(it.dp) } }
+                                    val playerLayerModifier = if (useComposeGlPlayer) {
+                                        Modifier
+                                            .zIndex(1f)
+                                            .graphicsLayer {
+                                                val p = playerTransitionProgress.value.coerceIn(0f, 1f)
+                                                alpha = if (reducedMotionForPlayer) p else (p * 1.35f).coerceIn(0f, 1f)
+                                                if (!reducedMotionForPlayer) {
+                                                    val s = 0.93f + 0.07f * p
+                                                    scaleX = s
+                                                    scaleY = s
+                                                    val radiusIdx = ((1f - p) * 20f).toInt().coerceIn(0, 20)
+                                                    shape = playerTransitionShapes[radiusIdx]
+                                                    clip = radiusIdx > 0
+                                                    shadowElevation = (1f - p) * 24f
+                                                }
+                                            }
+                                    } else {
+                                        Modifier
+                                            .zIndex(if (playerVisible || revealingEntry) 1f else 0f)
+                                            .offset { IntOffset(if (showPlayerSurface) 0 else hiddenOffset, 0) }
+                                    }
                                     androidx.compose.runtime.key(session) {
                                         val playerViewModel = remember {
                                             com.lagradost.cloudstream3.desktop.ui.screens.player.EmbeddedPlayerViewModel()
@@ -693,26 +881,25 @@ fun CloudstreamApp(rootComponent: RootComponent) {
                                             launchData = launchData,
                                             initialLogoCandidates = handoffArtwork?.logoCandidates.orEmpty(),
                                             viewModel = playerViewModel,
-                                            modifier = Modifier
-                                                .zIndex(if (playerVisible || revealingEntry) 1f else 0f)
-                                                .offset { IntOffset(if (showPlayerSurface) 0 else hiddenOffset, 0) },
+                                            modifier = playerLayerModifier,
                                             bakedBackdropUri = (handoffBackdropState as? HandoffBackdropState.Baked)?.backdrop?.fileUri,
                                             awaitBakedBackdropUri = { bakedBackdropDeferred.await()?.fileUri },
                                             isPresentationVisible = showPlayerSurface,
-                                            isHandoffShieldActive = revealingEntry,
-                                            isExiting = playerPresentation == PlayerPresentation.Closing,
+                                            isHandoffShieldActive = !useComposeGlPlayer && revealingEntry,
+                                            isExiting = if (useComposeGlPlayer) isComposePlayerExiting else (playerPresentation == PlayerPresentation.Closing),
                                             onPresentationReady = {
-                                                if (playerSession == session && playerPresentation == PlayerPresentation.Preparing) {
+                                                if (!useComposeGlPlayer && playerSession == session && playerPresentation == PlayerPresentation.Preparing) {
                                                     webReadySession = session
                                                 }
                                             },
                                             onPresentationPainted = {
-                                                if (playerSession == session && playerPresentation == PlayerPresentation.Revealing) {
+                                                if (!useComposeGlPlayer && playerSession == session && playerPresentation == PlayerPresentation.Revealing) {
                                                     entryPaintedSession = session
                                                 }
                                             },
                                             onClose = {
-                                                if (playerSession == session && !coveringReturn && playerPresentation != PlayerPresentation.Closing) {
+                                                val alreadyClosing = if (useComposeGlPlayer) isComposePlayerExiting else (coveringReturn || playerPresentation == PlayerPresentation.Closing)
+                                                if (playerSession == session && !alreadyClosing) {
                                                     val exhausted = playerViewModel.uiState.value.phase as? com.lagradost.cloudstream3.desktop.ui.screens.player.contract.PlayerPhase.Exhausted
                                                     if (exhausted != null && exhausted.reason.isNotBlank()) {
                                                         com.lagradost.cloudstream3.desktop.ui.components.AppToastManager.showError("Playback Failed: ${exhausted.reason}")
@@ -726,7 +913,35 @@ fun CloudstreamApp(rootComponent: RootComponent) {
                                         )
                                     }
                                 }
-                                RetainedBrowsingLayer(covered = activeVideo != null && (playerVisible || revealingEntry)) {
+                                RetainedBrowsingLayer(
+                                    covered = if (useComposeGlPlayer) isComposePlayerCovered else (activeVideo != null && (playerVisible || revealingEntry)),
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxSize()
+                                            .then(
+                                                if (useComposeGlPlayer) {
+                                                    Modifier
+                                                        .graphicsLayer {
+                                                            val p = playerTransitionProgress.value.coerceIn(0f, 1f)
+                                                            if (!reducedMotionForPlayer && p > 0f) {
+                                                                val s = 1f - 0.045f * p
+                                                                scaleX = s
+                                                                scaleY = s
+                                                            }
+                                                        }
+                                                        .drawWithContent {
+                                                            drawContent()
+                                                            val p = playerTransitionProgress.value.coerceIn(0f, 1f)
+                                                            if (p > 0.001f) {
+                                                                drawRect(androidx.compose.ui.graphics.Color.Black.copy(alpha = 0.62f * p))
+                                                            }
+                                                        }
+                                                } else {
+                                                    Modifier
+                                                },
+                                            ),
+                                    ) {
                                     CompositionLocalProvider(
                                         androidx.compose.ui.platform.LocalDensity provides scaledDensity,
                                         LocalRawScreenDensity provides baseDensity,
@@ -749,7 +964,7 @@ fun CloudstreamApp(rootComponent: RootComponent) {
                                         showTopBar = showTopBar,
                                         applySafePadding = applySafePadding,
                                         onOpenProfileManager = { showProfileManagerModal = true },
-                                        browsingActive = activeVideo == null || returnCoverDrawn != null,
+                                        browsingActive = if (useComposeGlPlayer) (activeVideo == null || isComposePlayerExiting) else (activeVideo == null || returnCoverDrawn != null),
                                     ) {
                                         if (isShowingProfileSelector) {
                                             FocusLayerBoundary(
@@ -777,12 +992,13 @@ fun CloudstreamApp(rootComponent: RootComponent) {
                                                 )
                                             }
                                         } else {
+                                            val reducedMotion = DesktopNavigationTransitions.rememberReducedMotion()
                                             Children(
                                                 stack = childStack,
                                                 modifier = androidx.compose.ui.Modifier.fillMaxSize(),
-                                                animation = stackAnimation(
-                                                    fade(tween(160, easing = FastOutSlowInEasing)),
-                                                ),
+                                                animation = remember(reducedMotion) {
+                                                    DesktopNavigationTransitions.rootStackAnimation(reducedMotion)
+                                                },
                                             ) {
                                                 val isChildActive = (it.instance == activeInstance) && rootLayerActive && !isVideoPlayerOpen
                                                 FocusLayerBoundary(
@@ -807,21 +1023,10 @@ fun CloudstreamApp(rootComponent: RootComponent) {
                                                         } else {
                                                             androidx.compose.foundation.layout.Box(androidx.compose.ui.Modifier.fillMaxSize(), contentAlignment = androidx.compose.ui.Alignment.Center) {
                                                                 if (isMounting) {
-                                                                    Column(
-                                                                        horizontalAlignment = Alignment.CenterHorizontally,
-                                                                        verticalArrangement = Arrangement.spacedBy(16.dp),
-                                                                    ) {
-                                                                        androidx.compose.material3.CircularProgressIndicator(
-                                                                            modifier = Modifier.size(36.dp),
-                                                                            color = androidx.compose.ui.graphics.Color(0xFF38BDF8),
-                                                                            strokeWidth = 3.dp,
-                                                                        )
-                                                                        Text(
-                                                                            text = "Mounting extension ${child.component.config.providerName}...",
-                                                                            color = androidx.compose.ui.graphics.Color(0xFF94A3B8),
-                                                                            fontSize = 13.sp,
-                                                                        )
-                                                                    }
+                                                                    com.lagradost.cloudstream3.desktop.ui.components.DesktopLoadingIndicator(
+                                                                        label = "Mounting extension ${child.component.config.providerName}...",
+                                                                        size = 36.dp,
+                                                                    )
                                                                 } else {
                                                                     Column(
                                                                         horizontalAlignment = Alignment.CenterHorizontally,
@@ -975,21 +1180,10 @@ fun CloudstreamApp(rootComponent: RootComponent) {
                                                         } else {
                                                             androidx.compose.foundation.layout.Box(androidx.compose.ui.Modifier.fillMaxSize(), contentAlignment = androidx.compose.ui.Alignment.Center) {
                                                                 if (isMounting) {
-                                                                    Column(
-                                                                        horizontalAlignment = Alignment.CenterHorizontally,
-                                                                        verticalArrangement = Arrangement.spacedBy(16.dp),
-                                                                    ) {
-                                                                        androidx.compose.material3.CircularProgressIndicator(
-                                                                            modifier = Modifier.size(36.dp),
-                                                                            color = androidx.compose.ui.graphics.Color(0xFF38BDF8),
-                                                                            strokeWidth = 3.dp,
-                                                                        )
-                                                                        Text(
-                                                                            text = "Mounting extension ${child.component.providerName}...",
-                                                                            color = androidx.compose.ui.graphics.Color(0xFF94A3B8),
-                                                                            fontSize = 13.sp,
-                                                                        )
-                                                                    }
+                                                                    com.lagradost.cloudstream3.desktop.ui.components.DesktopLoadingIndicator(
+                                                                        label = "Mounting extension ${child.component.providerName}...",
+                                                                        size = 36.dp,
+                                                                    )
                                                                 } else {
                                                                     Column(
                                                                         horizontalAlignment = Alignment.CenterHorizontally,
@@ -1013,6 +1207,7 @@ fun CloudstreamApp(rootComponent: RootComponent) {
                                                             name = child.component.config.name,
                                                             image = child.component.config.image,
                                                             tmdbId = child.component.config.tmdbId,
+                                                            backdropUrl = child.component.config.backdropUrl,
                                                             onBack = { rootComponent.pop() },
                                                             onNavigate = { config -> rootComponent.bringToFront(config) },
                                                             viewModel = child.component.viewModel,
@@ -1025,6 +1220,7 @@ fun CloudstreamApp(rootComponent: RootComponent) {
                                                             logoUrl = child.component.config.logoUrl,
                                                             originCountry = child.component.config.originCountry,
                                                             isNetwork = child.component.config.isNetwork,
+                                                            backdropUrl = child.component.config.backdropUrl,
                                                             onBack = { rootComponent.pop() },
                                                             onNavigate = { config -> rootComponent.bringToFront(config) },
                                                             viewModel = child.component.viewModel,
@@ -1038,6 +1234,7 @@ fun CloudstreamApp(rootComponent: RootComponent) {
                                                             onBack = { rootComponent.pop() },
                                                             onNavigate = { config -> rootComponent.bringToFront(config) },
                                                             viewModel = child.component.viewModel,
+                                                            backdropUrl = child.component.config.backdropUrl,
                                                         )
                                                     }
                                                     is RootComponent.Child.Links -> {
@@ -1091,19 +1288,22 @@ fun CloudstreamApp(rootComponent: RootComponent) {
                                             }
                                         }
                                     }
+                                    }
                                 }
-                                androidx.compose.runtime.key(playerSession) {
-                                    val session = playerSession
-                                    PlayerHandoffOverlay(
-                                        artwork = handoffArtwork,
-                                        preparing = activeVideo != null && (playerPresentation == PlayerPresentation.Preparing || coveringEntry),
-                                        playerVisible = activeVideo != null && (playerVisible || revealingEntry),
-                                        playerZoom = globalUiScale,
-                                        bakedBackdropState = handoffBackdropState,
-                                        returnCoverDrawn = returnCoverDrawn,
-                                        showNativeReturnCover = coveringReturn || coveringEntry,
-                                        onEntranceFinished = { entranceFinishedSession = session },
-                                    )
+                                if (!useComposeGlPlayer) {
+                                    androidx.compose.runtime.key(playerSession) {
+                                        val session = playerSession
+                                        PlayerHandoffOverlay(
+                                            artwork = handoffArtwork,
+                                            preparing = activeVideo != null && (playerPresentation == PlayerPresentation.Preparing || coveringEntry),
+                                            playerVisible = activeVideo != null && (playerVisible || revealingEntry),
+                                            playerZoom = globalUiScale,
+                                            bakedBackdropState = handoffBackdropState,
+                                            returnCoverDrawn = returnCoverDrawn,
+                                            showNativeReturnCover = coveringReturn || coveringEntry,
+                                            onEntranceFinished = { entranceFinishedSession = session },
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -1121,13 +1321,15 @@ fun CloudstreamApp(rootComponent: RootComponent) {
                         com.lagradost.cloudstream3.desktop.ui.components.GlobalToastOverlay(isVideoPlaying = (currentVideo != null))
                     }
 
-                    // Global Development Unit Watermark (Visible across every Compose screen)
-                    GlobalDevelopmentWatermark(
-                        modifier = Modifier
-                            .align(Alignment.BottomStart)
-                            .padding(start = 14.dp, bottom = 10.dp)
-                            .zIndex(99f),
-                    )
+                    // Global Development Unit Watermark (hidden while the video player is active)
+                    if (currentVideo == null) {
+                        GlobalDevelopmentWatermark(
+                            modifier = Modifier
+                                .align(Alignment.BottomStart)
+                                .padding(start = 14.dp, bottom = 10.dp)
+                                .zIndex(99f),
+                        )
+                    }
                 }
             }
         }

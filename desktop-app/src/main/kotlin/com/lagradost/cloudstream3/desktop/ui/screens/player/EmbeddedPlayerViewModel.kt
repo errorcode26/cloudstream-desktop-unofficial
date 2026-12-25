@@ -60,7 +60,7 @@ class EmbeddedPlayerViewModel(
     private val historyPersistenceMutex = Mutex()
     private val scraper = PlayerStreamScraper(viewModelScope)
 
-    private val linkRetries = mutableMapOf<String, Int>()
+    private val linkRetries = ConcurrentHashMap<String, Int>()
     private enum class AutoSyncAttemptState {
         IN_FLIGHT,
         RETRYABLE,
@@ -150,6 +150,7 @@ class EmbeddedPlayerViewModel(
                 val currentData = uiState.value.launchData
                 val currentPhase = uiState.value.phase
                 val isPlayingPhase = currentPhase is PlayerPhase.Playing
+                val pendingSeek = playerState.targetSeekMs != -1L
 
                 if (currentPosSec <= 0L && lastSavedPositionSec > 0L) {
                     return@collect
@@ -162,9 +163,13 @@ class EmbeddedPlayerViewModel(
                     posSec = currentPosSec,
                     durSec = durSec,
                     isPaused = isPaused,
-                    isBuffering = playerState.isBuffering.value,
+                    isBuffering = playerState.isBuffering.value || pendingSeek,
                     isPlayingPhase = true,
                 )
+
+                // An optimistic seek target is not playback progress until mpv
+                // has delivered a confirmed position for it.
+                if (pendingSeek) return@collect
 
                 if (kotlin.math.abs(currentPosSec - lastSavedPositionSec) >= 5) {
                     lastSavedPositionSec = currentPosSec
@@ -198,13 +203,6 @@ class EmbeddedPlayerViewModel(
                 } else if (percentage < 0.85f && scraper.isPreScrapeActive) {
                     scraper.cancelPreScrape()
                 }
-
-                DiscordRpcCoordinator.updatePlaying(
-                    launchData = currentData,
-                    positionSeconds = currentPosSec,
-                    durationSeconds = durSec,
-                    isPaused = isPaused,
-                )
             }
         }
 
@@ -447,7 +445,7 @@ class EmbeddedPlayerViewModel(
                 val isProxied = phase.link.url.contains("/proxy") || phase.link.url.contains("/dash")
                 val isTimeoutDisabled = baseTimeoutMs <= 0L && !phase.isRetry && !isP2p
                 val timeoutMs = when {
-                    phase.isRetry -> 3_500L
+                    phase.isRetry -> if (isProxied) 12_000L else 10_000L
                     isP2p || isLocalLoopback -> 45_000L
                     isProxied -> if (baseTimeoutMs > 0L) maxOf(20_000L, baseTimeoutMs) else 0L
                     else -> baseTimeoutMs
@@ -509,8 +507,9 @@ class EmbeddedPlayerViewModel(
             }
         }
         updateState {
-            if (currentPhase is PlayerPhase.Probing) {
-                copy(phase = PlayerPhase.Playing(currentPhase.link, currentPhase.stillScraping))
+            val latestPhase = phase
+            if (latestPhase is PlayerPhase.Probing) {
+                copy(phase = PlayerPhase.Playing(latestPhase.link, latestPhase.stillScraping))
             } else {
                 this
             }
@@ -691,6 +690,13 @@ class EmbeddedPlayerViewModel(
         com.lagradost.cloudstream3.desktop.platform.player.DesktopPlayerNativeHost.current.overlayBridgeError?.let {
             parts += "overlayBridge=$it"
         }
+        val missingDeps = com.lagradost.cloudstream3.desktop.platform.player.DesktopPlayerNativeHost.current
+            .inspectRuntimeDiagnostics()
+            .dependencies
+            .filterNot { it.isAvailable }
+        if (missingDeps.isNotEmpty()) {
+            parts += "missingDeps=" + missingDeps.joinToString("; ") { "${it.name}: ${it.detail}" }
+        }
         return parts.joinToString(" | ")
     }
 
@@ -733,8 +739,8 @@ class EmbeddedPlayerViewModel(
         completionGuard.markError()
 
         val isFatal = PlayerErrorDiagnostics.isFatalPlaybackError(reason)
-        val isProbing = currentPhase is PlayerPhase.Probing
-        val maxRetries = if (isProbing) MAX_PROBE_RETRIES else MAX_PLAYING_RETRIES
+        val isInitialProbe = currentPhase is PlayerPhase.Probing && !currentPhase.isRetry
+        val maxRetries = if (isInitialProbe) MAX_PROBE_RETRIES else MAX_PLAYING_RETRIES
 
         val retries = linkRetries.getOrDefault(failedUrl, 0)
         if (!isFatal && retries < maxRetries) {
