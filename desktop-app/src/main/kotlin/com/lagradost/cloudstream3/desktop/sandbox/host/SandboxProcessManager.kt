@@ -53,6 +53,8 @@ class SandboxProcessManager(
     private companion object {
         // One slow request fails only that request; a worker that stops answering is recycled after this many in a row.
         const val RECYCLE_AFTER_TIMEOUTS = 3L
+        // How long a held stderr line waits for its stack trace before it is logged on its own.
+        const val STDERR_IDLE_FLUSH_MS = 200L
     }
 
     private val logger = LoggerFactory.getLogger(SandboxProcessManager::class.java)
@@ -235,27 +237,47 @@ class SandboxProcessManager(
             val errReader = process.stderr.source().buffer()
             val activeWorkerNetworkRequests = HashMap<Long, Long>()
             // Hold one line back so a stack trace is logged as a single block under its message.
+            val pendingLock = Any()
             var pendingLine: String? = null
             var pendingLevel = SandboxStderrLevel.ERROR
+            var pendingFlushJob: Job? = null
             fun flushPendingLine() {
-                val text = pendingLine ?: return
-                pendingLine = null
-                when (pendingLevel) {
-                    SandboxStderrLevel.ERROR -> com.lagradost.common.logging.AppLogger.e("Sandbox:Worker", text)
-                    SandboxStderrLevel.WARN -> com.lagradost.common.logging.AppLogger.w("Sandbox:Worker", text)
-                    SandboxStderrLevel.INFO -> com.lagradost.common.logging.AppLogger.i("Sandbox:Worker", text)
-                    SandboxStderrLevel.DEBUG -> com.lagradost.common.logging.AppLogger.d("Sandbox:Worker", text)
+                var text: String? = null
+                var level = SandboxStderrLevel.ERROR
+                synchronized(pendingLock) {
+                    text = pendingLine
+                    level = pendingLevel
+                    pendingLine = null
+                }
+                val line = text ?: return
+                when (level) {
+                    SandboxStderrLevel.ERROR -> com.lagradost.common.logging.AppLogger.e("Sandbox:Worker", line)
+                    SandboxStderrLevel.WARN -> com.lagradost.common.logging.AppLogger.w("Sandbox:Worker", line)
+                    SandboxStderrLevel.INFO -> com.lagradost.common.logging.AppLogger.i("Sandbox:Worker", line)
+                    SandboxStderrLevel.DEBUG -> com.lagradost.common.logging.AppLogger.d("Sandbox:Worker", line)
                 }
             }
+            fun holdPendingLine(text: String, level: SandboxStderrLevel) {
+                synchronized(pendingLock) {
+                    pendingLine = text
+                    pendingLevel = level
+                    pendingFlushJob?.cancel()
+                    // A lone line must not wait for the next stderr line: flush when the worker goes quiet.
+                    pendingFlushJob = scope.launch {
+                        kotlinx.coroutines.delay(STDERR_IDLE_FLUSH_MS)
+                        flushPendingLine()
+                    }
+                }
+            }
+            fun hasPendingLine(): Boolean = synchronized(pendingLock) { pendingLine != null }
             try {
                 while (isActive) {
                     val errLine = errReader.readDiagnosticLine(SandboxResourceLimits.LOG_LINE_BYTES) ?: break
                     val trimmed = errLine.trim()
                     if (trimmed.isEmpty()) continue
 
-                    flushPendingLine()
-
                     if (trimmed.startsWith("[CS_NET] START|")) {
+                        flushPendingLine()
                         val payload = trimmed.removePrefix("[CS_NET] START|")
                         val parts = payload.split("|", limit = 5)
                         if (parts.size >= 5) {
@@ -278,6 +300,7 @@ class SandboxProcessManager(
                             com.lagradost.common.logging.AppLogger.d("Sandbox:HTTP", "-> $method $url")
                         }
                     } else if (trimmed.startsWith("[CS_NET] END|")) {
+                        flushPendingLine()
                         val payload = trimmed.removePrefix("[CS_NET] END|")
                         val parts = payload.split("|", limit = 4)
                         if (parts.size >= 3) {
@@ -302,12 +325,11 @@ class SandboxProcessManager(
                             val statusLabel = if (statusCode > 0) "$statusCode" else (error ?: "FAILED")
                             com.lagradost.common.logging.AppLogger.d("Sandbox:HTTP", "<- $statusLabel (${durationMs}ms)")
                         }
-                    } else if (isStackTraceContinuationLine(trimmed) && pendingLine != null) {
-                        pendingLine = "$pendingLine\n$trimmed"
+                    } else if (isStackTraceContinuationLine(trimmed) && hasPendingLine()) {
+                        synchronized(pendingLock) { pendingLine = "${pendingLine}\n$trimmed" }
                     } else {
                         flushPendingLine()
-                        pendingLine = trimmed
-                        pendingLevel = classifyWorkerStderrLine(trimmed)
+                        holdPendingLine(trimmed, classifyWorkerStderrLine(trimmed))
                     }
                 }
             } catch (t: Throwable) {

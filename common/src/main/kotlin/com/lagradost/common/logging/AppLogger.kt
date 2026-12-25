@@ -49,14 +49,15 @@ object AppLogger {
         return false
     }
 
-    private fun isIgnorableMessage(message: String): Boolean {
-        val lower = message.lowercase()
-        return lower.contains("standalonecoroutine was cancelled") ||
-            lower.contains("jobcancellationexception") ||
-            lower.contains("forgottencoroutinescopeexception") ||
-            lower.contains("canceled") ||
-            lower.contains("cancelled")
-    }
+    // Only a cancellation message itself ("IOException: Canceled"), never a normal message that
+    // happens to contain "cancelled" (for example "challenge for cancelled.example").
+    private val CANCELLATION_MESSAGE = Regex(
+        """^(?:(?:[a-z0-9_$]+\.)*[a-z0-9_$]*(?:exception|error)\s*:\s*)?(?:canceled|cancelled|standalonecoroutine was cancelled)\.?$""",
+        RegexOption.IGNORE_CASE,
+    )
+
+    private fun isIgnorableMessage(message: String): Boolean =
+        CANCELLATION_MESSAGE.matches(message.trim())
 
     @JvmOverloads
     fun w(tag: String, message: String, t: Throwable? = null) {

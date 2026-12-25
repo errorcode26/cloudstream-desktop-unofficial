@@ -206,18 +206,20 @@ object SubtitleExtractionService {
             val rawBytes = if (url.startsWith("http://", ignoreCase = true) || url.startsWith("https://", ignoreCase = true)) {
                 val now = System.currentTimeMillis()
                 pruneSubtitleFailures(now)
-                val host = runCatching { URI(url).host?.lowercase() }.getOrNull()
+                // Proxy URLs all point at 127.0.0.1; their upstream cooldown belongs to the proxy.
+                val host = runCatching { URI(url).host?.lowercase() }.getOrNull()?.takeUnless { it == "127.0.0.1" || it == "localhost" }
                 if ((failedSubtitleUrls[url] ?: 0L) > now || (host?.let { subtitleHostCooldowns[it] } ?: 0L) > now) {
                     AppLogger.d(TAG, "Skipping subtitle fetch for $url (recent failure or host cooldown)")
                     return@withContext null
                 }
                 com.lagradost.cloudstream3.app.get(url, timeout = SUBTITLE_FETCH_TIMEOUT_MS).okhttpResponse.use { resp ->
                     if (!resp.isSuccessful) {
-                        failedSubtitleUrls[url] = now + SUBTITLE_FAILURE_TTL_MS
+                        val failedAt = System.currentTimeMillis()
+                        failedSubtitleUrls[url] = failedAt + SUBTITLE_FAILURE_TTL_MS
                         if ((resp.code == 429 || resp.code == 403) && host != null) {
                             val retryAfterSeconds = resp.header("Retry-After")?.trim()?.toLongOrNull()
                             val cooldownMs = retryAfterSeconds?.times(1000L)?.coerceIn(5_000L, 300_000L) ?: 60_000L
-                            subtitleHostCooldowns[host] = now + cooldownMs
+                            subtitleHostCooldowns.merge(host, failedAt + cooldownMs) { old, new -> maxOf(old, new) }
                         }
                         AppLogger.w(TAG, "Failed to fetch subtitle at $url (status: ${resp.code})")
                         return@withContext null

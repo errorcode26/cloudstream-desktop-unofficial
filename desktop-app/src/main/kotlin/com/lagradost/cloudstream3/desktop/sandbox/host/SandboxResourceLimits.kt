@@ -38,7 +38,8 @@ internal fun BufferedSource.readDiagnosticLine(limit: Long): String? {
     var truncated = false
     while (true) {
         if (!request(1)) break
-        val newline = indexOf('\n'.code.toByte(), 0, Long.MAX_VALUE)
+        // Scan only buffered bytes: a newline-free line must not grow the host buffer past limit.
+        val newline = indexOf('\n'.code.toByte(), 0, buffer.size)
         val chunkEnd = if (newline >= 0) newline else buffer.size
         val room = limit - kept.size
         val take = minOf(chunkEnd, room)

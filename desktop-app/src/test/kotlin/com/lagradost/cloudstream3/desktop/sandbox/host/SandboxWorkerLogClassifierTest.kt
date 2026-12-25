@@ -32,6 +32,15 @@ class SandboxWorkerLogClassifierTest {
     }
 
     @Test
+    fun `a long line without a newline is cut at the limit`() {
+        val source = Buffer().writeUtf8("c".repeat(200))
+        val line = source.readDiagnosticLine(64)
+        assertTrue(line != null && line.endsWith(" …[truncated]"))
+        assertEquals(64, line.length - " …[truncated]".length)
+        assertNull(source.readDiagnosticLine(64))
+    }
+
+    @Test
     fun `joinable stack trace lines are detected`() {
         assertTrue(isStackTraceContinuationLine("at java.base/java.io.WinNTFileSystem.getNameMax0(Native Method)"))
         assertTrue(isStackTraceContinuationLine("Caused by: java.lang.IllegalStateException: broken"))

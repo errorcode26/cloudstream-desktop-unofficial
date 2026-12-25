@@ -20,6 +20,17 @@ import java.util.Base64
 
 internal object ProxyRequestHandler {
 
+    /** Retry-After is either delay seconds or an HTTP-date (RFC 9110). */
+    private fun parseRetryAfterSeconds(value: String?): Long? {
+        val raw = value?.trim().orEmpty()
+        if (raw.isEmpty()) return null
+        raw.toLongOrNull()?.let { return it }
+        return runCatching {
+            java.time.ZonedDateTime.parse(raw, java.time.format.DateTimeFormatter.RFC_1123_DATE_TIME)
+                .toInstant().epochSecond - java.time.Instant.now().epochSecond
+        }.getOrNull()
+    }
+
     suspend fun handleRequest(
         call: ApplicationCall,
         sessions: Map<String, LocalStreamProxy.ProxySession>,
@@ -273,8 +284,14 @@ internal object ProxyRequestHandler {
             if (!response.isSuccessful) {
                 AppLogger.e("Proxy:LocalStream", "Proxy Request Failed! Code: ${response.code} URL: $url")
                 if (response.code == 403 || response.code == 429) {
-                    val retryAfterSeconds = response.header("Retry-After")?.trim()?.toLongOrNull()
-                    LocalStreamProxy.recordUpstreamRejection(sessionId, response.code, requestHost, retryAfterSeconds)
+                    val retryAfterSeconds = parseRetryAfterSeconds(response.header("Retry-After"))
+                    // Key the cooldown by the host that answered: a redirect may land on another host.
+                    LocalStreamProxy.recordUpstreamRejection(
+                        sessionId,
+                        response.code,
+                        response.request.url.host.lowercase(),
+                        retryAfterSeconds,
+                    )
                 }
                 if (response.code == 416) response.header("Content-Range")?.let { call.response.header("Content-Range", it) }
                 response.body?.close()

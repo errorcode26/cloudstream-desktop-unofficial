@@ -86,6 +86,7 @@ class CloudflareKiller(private val cookieJar: CookieJar? = null) : Interceptor {
 
         /** One warning and one toast per host per session; a challenged host repeats on every request. */
         private val challengeWarnedHosts = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+        private val bypassNoticeWarnedHosts = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
 
         internal val isSolverSupported: Boolean
             get() = com.lagradost.cloudstream3.desktop.platform.browser.DesktopBrowserBackends.browser.isSupported
@@ -200,22 +201,23 @@ class CloudflareKiller(private val cookieJar: CookieJar? = null) : Interceptor {
         }
 
         if (isCloudflareChallenge) {
-            val isFirstChallengeForHost = challengeWarnedHosts.add(host)
-            if (isFirstChallengeForHost) {
+            if (challengeWarnedHosts.add(host)) {
                 AppLogger.w("$TAG: Cloudflare challenge (HTTP ${response.code}) detected for $host.")
             }
 
             val isBypassAllowed = isBypassEnabled()
 
             if (!isBypassAllowed) {
+                // Tracked apart from the challenge warning: the solver may be disabled later.
+                val notifyBypassNotice = bypassNoticeWarnedHosts.add(host)
                 val warningText = if (!isSolverSupported) {
-                    if (isFirstChallengeForHost) AppLogger.w("$TAG: Cloudflare challenge detected for $host, but Cloudflare clearance is unavailable on this platform.")
-                    "This source requires Cloudflare clearance, which is not yet supported on Linux."
+                    if (notifyBypassNotice) AppLogger.w("$TAG: Cloudflare challenge detected for $host, but Cloudflare clearance is unavailable on this platform.")
+                    "This source ($host) requires Cloudflare clearance, which is not yet supported on Linux."
                 } else {
-                    if (isFirstChallengeForHost) AppLogger.w("$TAG: Cloudflare challenge detected for $host, but browser solver is disabled by user.")
-                    "This source requires Cloudflare clearance. Enable 'Experimental Cloudflare Solver' in Settings > Network. It uses a secure, isolated sandbox browser with zero access to your personal data, passwords, or accounts."
+                    if (notifyBypassNotice) AppLogger.w("$TAG: Cloudflare challenge detected for $host, but browser solver is disabled by user.")
+                    "This source ($host) requires Cloudflare clearance. Enable 'Experimental Cloudflare Solver' in Settings > Network. It uses a secure, isolated sandbox browser with zero access to your personal data, passwords, or accounts."
                 }
-                if (!isWorker && isFirstChallengeForHost) {
+                if (!isWorker && notifyBypassNotice) {
                     try {
                         com.lagradost.cloudstream3.desktop.ui.components.AppToastManager.showWarning(
                             warningText,
