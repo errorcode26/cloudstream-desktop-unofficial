@@ -35,7 +35,19 @@ git clone --recursive https://github.com/errorcode26/cloudstream-desktop-unoffic
 
 ### Linux (`x86_64`, X11 / XWayland)
 
-Install required runtime libraries (`libmpv`, WebKitGTK 4.1, X11, OpenGL):
+Download the `.flatpak` bundle or portable `.tar.gz` from [Releases](https://github.com/errorcode26/cloudstream-desktop-unofficial/releases).
+
+**Recommended — Flatpak (CLI install avoids GNOME Software/Discover `lvfs`/`fwupd` issues):**
+
+```bash
+flatpak remote-add --user --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo
+flatpak install --user ./CloudStream-Linux-x86_64-<version>.flatpak
+flatpak run io.github.errorcode26.CloudStreamDesktop
+```
+
+Flatpak stores app data separately under `~/.var/app/io.github.errorcode26.CloudStreamDesktop/data/CloudStreamDesktop/` (use **Settings → Backup / Restore** to migrate from a non-Flatpak install).
+
+**Portable `.tar.gz` / build from source** — install required runtime libraries (`libmpv`, WebKitGTK 4.1, X11, OpenGL):
 
 ```bash
 # Ubuntu 24.04+ / Debian 12+
