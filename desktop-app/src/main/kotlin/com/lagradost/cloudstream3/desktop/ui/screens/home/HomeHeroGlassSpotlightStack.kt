@@ -153,7 +153,7 @@ internal fun HomeHeroGlassSpotlightStack(
         }
     }
 
-    LaunchedEffect(currentIndex, heroMetaMap, displayItems) {
+    LaunchedEffect(currentIndex, heroMetaMap, displayItems, provider) {
         val active = displayItems.getOrNull(currentIndex)
         val meta = active?.let { heroMetaMap[it.url] }
         onHeroBackgroundChanged(meta?.backdropUrl ?: provider?.fixUrlNull(active?.posterUrl))
@@ -215,7 +215,6 @@ internal fun HomeHeroGlassSpotlightStack(
                         model = ImageRequest.Builder(LocalPlatformContext.current)
                             .data(targetUrl)
                             .size(1920, 1080)
-                            .crossfade(true)
                             .build(),
                         contentDescription = activeItem.name,
                         contentScale = ContentScale.Crop,

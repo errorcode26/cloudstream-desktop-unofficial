@@ -155,16 +155,45 @@ fun HomeHeroCarousel(
     heroMetaMap: Map<String, HeroMeta>,
     allBookmarks: Map<String, DesktopBookmark>,
     isAutoSlidePaused: Boolean = false,
+    backdropScrollAlpha: () -> Float = { 1f },
     onPrefetchHeroItem: (MainAPI?, SearchResponse) -> Unit,
     onHeroBackgroundChanged: (String?) -> Unit,
     onItemClick: (SearchResponse, String?, Boolean) -> Unit,
 ) {
     if (items.isEmpty()) return
 
+    val heroBannerStyle by AppearanceConfig.heroBannerStyle.collectAsState()
+
+    if (heroBannerStyle == HeroBannerStyle.CARDS_CAROUSEL) {
+        HomeHeroCardsCarousel(
+            items = items,
+            provider = provider,
+            heroMetaMap = heroMetaMap,
+            allBookmarks = allBookmarks,
+            isAutoSlidePaused = isAutoSlidePaused,
+            onPrefetchHeroItem = onPrefetchHeroItem,
+            onHeroBackgroundChanged = onHeroBackgroundChanged,
+            onItemClick = onItemClick,
+        )
+        return
+    }
+
+    if (heroBannerStyle == HeroBannerStyle.GLASS_SPOTLIGHT_STACK) {
+        HomeHeroGlassSpotlightStack(
+            items = items,
+            provider = provider,
+            heroMetaMap = heroMetaMap,
+            isAutoSlidePaused = isAutoSlidePaused,
+            onPrefetchHeroItem = onPrefetchHeroItem,
+            onHeroBackgroundChanged = onHeroBackgroundChanged,
+            onItemClick = onItemClick,
+        )
+        return
+    }
+
     val displayItems = remember(items) { items.take(6) }
 
     val autoSlideDelay by AppearanceConfig.heroAutoSlideDelaySeconds.collectAsState()
-    val heroBannerStyle by AppearanceConfig.heroBannerStyle.collectAsState()
     var currentIndex by rememberSaveable {
         mutableIntStateOf(0)
     }
@@ -205,7 +234,7 @@ fun HomeHeroCarousel(
         }
     }
 
-    LaunchedEffect(currentIndex) {
+    LaunchedEffect(currentIndex, displayItems, heroMetaMap, provider) {
         val currentItem = displayItems.getOrNull(currentIndex)
         val currentMeta = currentItem?.let { heroMetaMap[it.url] }
         val colorSourceUrl = currentMeta?.backdropUrl ?: provider?.fixUrlNull(currentItem?.posterUrl)
@@ -222,33 +251,6 @@ fun HomeHeroCarousel(
 
     val isLightMode = LocalDesktopTheme.current.isLightMode
     val dockPosition by AppearanceConfig.dockPosition.collectAsState()
-
-    if (heroBannerStyle == HeroBannerStyle.CARDS_CAROUSEL) {
-        HomeHeroCardsCarousel(
-            items = items,
-            provider = provider,
-            heroMetaMap = heroMetaMap,
-            allBookmarks = allBookmarks,
-            isAutoSlidePaused = isAutoSlidePaused,
-            onPrefetchHeroItem = onPrefetchHeroItem,
-            onHeroBackgroundChanged = onHeroBackgroundChanged,
-            onItemClick = onItemClick,
-        )
-        return
-    }
-
-    if (heroBannerStyle == HeroBannerStyle.GLASS_SPOTLIGHT_STACK) {
-        HomeHeroGlassSpotlightStack(
-            items = items,
-            provider = provider,
-            heroMetaMap = heroMetaMap,
-            isAutoSlidePaused = isAutoSlidePaused,
-            onPrefetchHeroItem = onPrefetchHeroItem,
-            onHeroBackgroundChanged = onHeroBackgroundChanged,
-            onItemClick = onItemClick,
-        )
-        return
-    }
 
     BoxWithConstraints(
         modifier = Modifier
@@ -322,6 +324,7 @@ fun HomeHeroCarousel(
                         heroBannerStyle = heroBannerStyle,
                         backdropHeight = backdropHeight,
                         dynamicHeight = dynamicHeight,
+                        scrollAlpha = backdropScrollAlpha,
                     )
 
                     Box(

@@ -188,7 +188,7 @@ fun HomeHeroCardsCarousel(
     }
 
     // Sync home ambient background blur with the active centered card
-    LaunchedEffect(settledIndex, heroMetaMap, displayItems) {
+    LaunchedEffect(settledIndex, heroMetaMap, displayItems, provider) {
         val currentItem = displayItems.getOrNull(settledIndex)
         val currentMeta = currentItem?.let { heroMetaMap[it.url] }
         val colorSourceUrl = currentMeta?.backdropUrl ?: provider?.fixUrlNull(currentItem?.posterUrl)

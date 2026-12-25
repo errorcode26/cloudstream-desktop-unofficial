@@ -17,6 +17,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.blur
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
@@ -67,33 +68,48 @@ fun ComposeHomeScreen(
         onDispose { unregister() }
     }
 
+    val hazeState = com.lagradost.cloudstream3.desktop.ui.LocalHazeState.current
     var currentHeroImageUrl by remember { mutableStateOf<String?>(null) }
+    val enhancedHeroBackdropUrl = remember(currentHeroImageUrl) {
+        com.lagradost.cloudstream3.desktop.utils.ImageUtils.enhanceBackdropUrl(currentHeroImageUrl)
+    }
 
-    Box(modifier = Modifier.fillMaxSize()) {
-        if (heroBackgroundBlurEnabled && !performanceModeEnabled && currentHeroImageUrl != null) {
-            androidx.compose.animation.Crossfade(
-                targetState = currentHeroImageUrl,
-                animationSpec = tween(2000),
-                label = "home_global_backdrop_crossfade",
-                modifier = Modifier.fillMaxSize(),
-            ) { targetBgUrl ->
-                Box(modifier = Modifier.fillMaxSize()) {
-                    val context = coil3.compose.LocalPlatformContext.current
-                    val imageRequest = remember(targetBgUrl) {
-                        coil3.request.ImageRequest.Builder(context)
-                            .data(targetBgUrl)
-                            .size(320, 180)
-                            .crossfade(true)
-                            .build()
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .then(if (hazeState != null) Modifier.hazeSource(state = hazeState) else Modifier),
+    ) {
+        if (heroBackgroundBlurEnabled && !performanceModeEnabled) {
+            Box(modifier = Modifier.fillMaxSize().clipToBounds()) {
+                androidx.compose.animation.Crossfade(
+                    targetState = enhancedHeroBackdropUrl,
+                    animationSpec = tween(900),
+                    label = "home_global_backdrop_crossfade",
+                    modifier = Modifier.fillMaxSize(),
+                ) { targetBgUrl ->
+                    if (targetBgUrl != null) {
+                        val context = coil3.compose.LocalPlatformContext.current
+                        val imageRequest = remember(context, targetBgUrl) {
+                            coil3.request.ImageRequest.Builder(context)
+                                .data(targetBgUrl)
+                                .size(320, 180)
+                                .build()
+                        }
+                        coil3.compose.AsyncImage(
+                            model = imageRequest,
+                            contentDescription = null,
+                            contentScale = androidx.compose.ui.layout.ContentScale.Crop,
+                            filterQuality = androidx.compose.ui.graphics.FilterQuality.Low,
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .blur(
+                                    heroBackdropBlurRadius.dp,
+                                    edgeTreatment = androidx.compose.ui.draw.BlurredEdgeTreatment.Rectangle,
+                                ),
+                        )
                     }
-                    coil3.compose.AsyncImage(
-                        model = imageRequest,
-                        contentDescription = null,
-                        contentScale = androidx.compose.ui.layout.ContentScale.Crop,
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .blur(heroBackdropBlurRadius.dp, edgeTreatment = androidx.compose.ui.draw.BlurredEdgeTreatment.Unbounded),
-                    )
+                }
+                if (enhancedHeroBackdropUrl != null) {
                     Box(modifier = Modifier.fillMaxSize().background(Color.Black.copy(alpha = heroBackdropDarkening)))
                 }
             }
@@ -197,7 +213,6 @@ fun ComposeHomeScreen(
                         }
 
                         val safeArea = com.lagradost.cloudstream3.desktop.ui.LocalSafeArea.current
-                        val hazeState = com.lagradost.cloudstream3.desktop.ui.LocalHazeState.current
 
                         // Extract individual safe padding components
                         val safeLeft = safeArea.calculateStartPadding(androidx.compose.ui.platform.LocalLayoutDirection.current)
@@ -258,13 +273,6 @@ fun ComposeHomeScreen(
                                     .desktopLazyColumnBoundaryScroll(
                                         listState = listState,
                                         topItemFocusRequester = if (isHeroShowing) heroFocusRequester else null,
-                                    )
-                                    .then(
-                                        if (hazeState != null) {
-                                            Modifier.graphicsLayer { }.hazeSource(state = hazeState)
-                                        } else {
-                                            Modifier
-                                        },
                                     ),
                                 verticalArrangement = Arrangement.spacedBy(homeVerticalSpacingDp.dp),
                                 contentPadding = PaddingValues(
@@ -293,6 +301,22 @@ fun ComposeHomeScreen(
                                                         heroMetaMap = uiState.heroMetaMap,
                                                         allBookmarks = uiState.bookmarks,
                                                         isAutoSlidePaused = !isHeroInViewport,
+                                                        backdropScrollAlpha = {
+                                                            if (listState.firstVisibleItemIndex > 0) {
+                                                                0f
+                                                            } else {
+                                                                val itemSize = listState.layoutInfo.visibleItemsInfo
+                                                                    .firstOrNull { it.index == 0 }?.size ?: 0
+                                                                if (itemSize <= 0) {
+                                                                    1f
+                                                                } else {
+                                                                    val offset = listState.firstVisibleItemScrollOffset.toFloat()
+                                                                    val fadeStart = itemSize * 0.25f
+                                                                    val fadeEnd = itemSize * 0.94f
+                                                                    (1f - ((offset - fadeStart) / (fadeEnd - fadeStart))).coerceIn(0f, 1f)
+                                                                }
+                                                            }
+                                                        },
                                                         onPrefetchHeroItem = { prov, item ->
                                                             viewModel.onEvent(HomeUiEvent.OnPrefetchHeroItem(prov ?: primaryProvider, item))
                                                         },
