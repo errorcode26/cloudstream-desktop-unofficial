@@ -38,11 +38,14 @@ import com.lagradost.cloudstream3.desktop.ui.components.SplitSidebarDetailRow
 import com.lagradost.cloudstream3.desktop.ui.components.SplitSidebarDivider
 import com.lagradost.cloudstream3.desktop.ui.components.SplitSidebarScrollPane
 import com.lagradost.cloudstream3.desktop.ui.components.desktopDragScroll
+import com.lagradost.cloudstream3.desktop.ui.components.getTextShadow
 import com.lagradost.cloudstream3.desktop.ui.components.posterDepthEffect
 import com.lagradost.cloudstream3.desktop.ui.navigation.Config
+import com.lagradost.cloudstream3.desktop.ui.screens.details.AmbientBlurredBackdrop
 import com.lagradost.cloudstream3.desktop.ui.screens.person.model.FilmographyCategory
 import com.lagradost.cloudstream3.desktop.ui.screens.person.model.PersonDetail
 import com.lagradost.cloudstream3.desktop.ui.screens.person.model.PersonMediaCredit
+import com.lagradost.cloudstream3.desktop.ui.theme.AppearanceConfig
 import java.time.LocalDate
 import java.time.Period
 
@@ -51,6 +54,7 @@ fun PersonScreen(
     name: String,
     image: String? = null,
     tmdbId: Int? = null,
+    backdropUrl: String? = null,
     onBack: () -> Unit,
     onNavigate: (Config) -> Unit,
     viewModel: PersonViewModel = remember { PersonViewModel() },
@@ -64,6 +68,11 @@ fun PersonScreen(
 
     DesktopDrilldownScaffold(
         onBack = onBack,
+        backgroundOverlay = {
+            AmbientBlurredBackdrop(
+                backdropUrl = backdropUrl?.takeIf { it.isNotBlank() } ?: uiState.personDetail?.profileUrl ?: image,
+            )
+        },
         dialogs = {
             val selectedCredit = uiState.selectedCreditForMatch
             if (selectedCredit != null) {
@@ -219,7 +228,10 @@ private fun PersonHeroSidebar(
 
         Text(
             text = detail.name,
-            style = MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.Bold),
+            style = MaterialTheme.typography.headlineSmall.copy(
+                fontWeight = FontWeight.Bold,
+                shadow = getTextShadow(),
+            ),
             color = theme.TextPrimary,
             textAlign = TextAlign.Center,
         )
@@ -234,7 +246,10 @@ private fun PersonHeroSidebar(
         ) {
             Text(
                 text = "Personal Info",
-                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                style = MaterialTheme.typography.titleMedium.copy(
+                    fontWeight = FontWeight.Bold,
+                    shadow = getTextShadow(),
+                ),
                 color = theme.TextPrimary,
             )
 
@@ -281,7 +296,10 @@ private fun PersonHeroSidebar(
             ) {
                 Text(
                     text = "Biography",
-                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                    style = MaterialTheme.typography.titleMedium.copy(
+                        fontWeight = FontWeight.Bold,
+                        shadow = getTextShadow(),
+                    ),
                     color = theme.TextPrimary,
                 )
 
@@ -296,8 +314,9 @@ private fun PersonHeroSidebar(
                     style = MaterialTheme.typography.bodyMedium.copy(
                         lineHeight = 22.sp,
                         letterSpacing = 0.15.sp,
+                        shadow = getTextShadow(),
                     ),
-                    color = theme.TextMuted,
+                    color = theme.TextPrimary.copy(alpha = 0.84f),
                     textAlign = TextAlign.Start,
                 )
             }
@@ -329,6 +348,7 @@ private fun FilmographySection(
 ) {
     val detail = uiState.personDetail ?: return
     val theme = LocalDesktopTheme.current
+    val posterWidthDp by AppearanceConfig.posterWidthDp.collectAsState()
 
     Column(modifier = Modifier.fillMaxSize()) {
         SplitCatalogSectionHeader(
@@ -394,7 +414,7 @@ private fun FilmographySection(
                 Box(modifier = Modifier.fillMaxSize()) {
                     LazyVerticalGrid(
                         state = gridState,
-                        columns = GridCells.Adaptive(minSize = 160.dp),
+                        columns = GridCells.Adaptive(minSize = posterWidthDp.dp),
                         modifier = Modifier
                             .fillMaxSize()
                             .desktopDragScroll(gridState, Orientation.Vertical),

@@ -65,6 +65,7 @@ fun DetailsCastSection(
     seasonCredits: Map<Int, List<ActorData>>? = null,
     onSeasonChange: ((Int?) -> Unit)? = null,
     availableSeasons: List<Int> = emptyList(),
+    backdropUrl: String? = null,
 ) {
     val baseActors = uiState?.enrichedActors ?: data.actors ?: emptyList()
     val hasAnimeDualCast = baseActors.any { it.voiceActor != null }
@@ -129,6 +130,7 @@ fun DetailsCastSection(
                 tmdbId = uiState?.tmdbId ?: data.syncData["tmdb"]?.toIntOrNull(),
                 availableSeasons = availableSeasons,
                 initialSeason = selectedSeason,
+                backdropUrl = backdropUrl,
             ),
         )
     }

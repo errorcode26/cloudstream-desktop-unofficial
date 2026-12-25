@@ -19,9 +19,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.blur
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -45,11 +43,14 @@ import com.lagradost.cloudstream3.desktop.ui.components.SplitSidebarDetailRow
 import com.lagradost.cloudstream3.desktop.ui.components.SplitSidebarDivider
 import com.lagradost.cloudstream3.desktop.ui.components.SplitSidebarScrollPane
 import com.lagradost.cloudstream3.desktop.ui.components.desktopDragScroll
+import com.lagradost.cloudstream3.desktop.ui.components.getTextShadow
 import com.lagradost.cloudstream3.desktop.ui.components.posterDepthEffect
 import com.lagradost.cloudstream3.desktop.ui.navigation.Config
+import com.lagradost.cloudstream3.desktop.ui.screens.details.AmbientBlurredBackdrop
 import com.lagradost.cloudstream3.desktop.ui.screens.studio.model.StudioCategory
 import com.lagradost.cloudstream3.desktop.ui.screens.studio.model.StudioDetail
 import com.lagradost.cloudstream3.desktop.ui.screens.studio.model.StudioMediaItem
+import com.lagradost.cloudstream3.desktop.ui.theme.AppearanceConfig
 
 @Composable
 fun StudioScreen(
@@ -58,6 +59,7 @@ fun StudioScreen(
     logoUrl: String? = null,
     originCountry: String? = null,
     isNetwork: Boolean = false,
+    backdropUrl: String? = null,
     onBack: () -> Unit,
     onNavigate: (Config) -> Unit,
     viewModel: StudioViewModel = remember { StudioViewModel() },
@@ -72,18 +74,10 @@ fun StudioScreen(
     DesktopDrilldownScaffold(
         onBack = onBack,
         backgroundOverlay = {
-            val ambientLogo = uiState.studioDetail?.logoUrl ?: logoUrl
-            if (!ambientLogo.isNullOrBlank()) {
-                AsyncImage(
-                    model = ambientLogo,
-                    contentDescription = null,
-                    contentScale = ContentScale.Fit,
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .blur(120.dp)
-                        .graphicsLayer(alpha = 0.08f),
-                )
-            }
+            AmbientBlurredBackdrop(
+                backdropUrl = backdropUrl?.takeIf { it.isNotBlank() }
+                    ?: uiState.studioDetail?.allTitles?.firstOrNull { !it.backdropUrl.isNullOrBlank() }?.backdropUrl,
+            )
         },
         dialogs = {
             uiState.selectedItemForMatch?.let { selectedItem ->
@@ -251,7 +245,10 @@ private fun StudioHeroSidebar(
 
         Text(
             text = detail.name,
-            style = MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.Bold),
+            style = MaterialTheme.typography.headlineSmall.copy(
+                fontWeight = FontWeight.Bold,
+                shadow = getTextShadow(),
+            ),
             color = theme.TextPrimary,
             textAlign = TextAlign.Center,
         )
@@ -278,7 +275,10 @@ private fun StudioHeroSidebar(
         ) {
             Text(
                 text = if (detail.isNetwork) "Network Info" else "Studio Info",
-                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                style = MaterialTheme.typography.titleMedium.copy(
+                    fontWeight = FontWeight.Bold,
+                    shadow = getTextShadow(),
+                ),
                 color = theme.TextPrimary,
             )
 
@@ -319,7 +319,10 @@ private fun StudioHeroSidebar(
             ) {
                 Text(
                     text = "About",
-                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                    style = MaterialTheme.typography.titleMedium.copy(
+                        fontWeight = FontWeight.Bold,
+                        shadow = getTextShadow(),
+                    ),
                     color = theme.TextPrimary,
                 )
 
@@ -330,8 +333,9 @@ private fun StudioHeroSidebar(
                     style = MaterialTheme.typography.bodyMedium.copy(
                         lineHeight = 22.sp,
                         letterSpacing = 0.15.sp,
+                        shadow = getTextShadow(),
                     ),
-                    color = theme.TextMuted,
+                    color = theme.TextPrimary.copy(alpha = 0.84f),
                     textAlign = TextAlign.Start,
                     maxLines = if (isDescExpanded) Int.MAX_VALUE else 7,
                     overflow = TextOverflow.Ellipsis,
@@ -361,6 +365,7 @@ private fun StudioCatalogSection(
 ) {
     val detail = uiState.studioDetail ?: return
     val theme = LocalDesktopTheme.current
+    val posterWidthDp by AppearanceConfig.posterWidthDp.collectAsState()
     val showMoviesTab = !detail.isNetwork || detail.movieTitles.isNotEmpty()
     val effectiveCategory = if (!showMoviesTab && uiState.selectedCategory == StudioCategory.MOVIES) {
         StudioCategory.ALL
@@ -434,7 +439,7 @@ private fun StudioCatalogSection(
                 Box(modifier = Modifier.fillMaxSize()) {
                     LazyVerticalGrid(
                         state = gridState,
-                        columns = GridCells.Adaptive(minSize = 160.dp),
+                        columns = GridCells.Adaptive(minSize = posterWidthDp.dp),
                         modifier = Modifier
                             .fillMaxSize()
                             .desktopDragScroll(gridState, Orientation.Vertical),

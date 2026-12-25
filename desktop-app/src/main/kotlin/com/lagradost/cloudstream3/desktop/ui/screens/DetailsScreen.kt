@@ -243,6 +243,21 @@ fun ComposeDetailsScreen(
                     )
                 } else null
                 val activeBackdrop = screenshotArtwork ?: backdrop
+                val detailsBackdropUrl = remember(
+                    backdrop,
+                    uiState.enrichedBackdropUrl,
+                    response?.backgroundPosterUrl,
+                    providerPoster,
+                    viewModel.preloadedBg,
+                    preloadedPoster,
+                ) {
+                    backdrop?.candidate?.url
+                        ?: provider.fixUrlNull(uiState.enrichedBackdropUrl)
+                        ?: provider.fixUrlNull(response?.backgroundPosterUrl)
+                        ?: providerPoster
+                        ?: provider.fixUrlNull(viewModel.preloadedBg)
+                        ?: preloadedPoster
+                }
                 val hasGenuineBackdrop = com.lagradost.cloudstream3.desktop.ui.screens.details.isGenuineLandscapeBackdrop(activeBackdrop)
                 if (currentStage != com.lagradost.cloudstream3.desktop.ui.components.ScreenStage.ERROR) {
                     DetailsBackdrop(
@@ -317,6 +332,7 @@ fun ComposeDetailsScreen(
                                 logo = logo,
                                 hasGenuineBackdrop = hasGenuineBackdrop,
                                 preloadedPoster = preloadedPoster,
+                                backdropUrl = detailsBackdropUrl,
                                 onEvent = viewModel::onEvent,
                                 topActionsRequester = topActionsRequester,
                                 detailsContentRequester = detailsContentRequester,
@@ -468,6 +484,7 @@ private fun DetailsContent(
     logo: DetailsArtwork?,
     hasGenuineBackdrop: Boolean = true,
     preloadedPoster: String? = null,
+    backdropUrl: String? = null,
     onEvent: (DetailsUiEvent) -> Unit = {},
     topActionsRequester: FocusRequester = remember { FocusRequester() },
     detailsContentRequester: FocusRequester = remember { FocusRequester() },
@@ -599,7 +616,7 @@ private fun DetailsContent(
                         },
                         onActorClick = { actor ->
                             val searchName = actor.voiceActor?.name?.takeIf { it.isNotBlank() } ?: actor.actor.name
-                            onNavigate(Config.Person(name = searchName, image = actor.actor.image, tmdbId = null))
+                            onNavigate(Config.Person(name = searchName, image = actor.actor.image, tmdbId = null, backdropUrl = backdropUrl))
                         },
                         onTrailerClick = { url ->
                             val trailer = uiState?.enrichedTrailers?.find { it.url == url }
@@ -658,7 +675,7 @@ private fun DetailsContent(
                                     uiState = uiState,
                                     onActorClick = { actor ->
                                         val searchName = actor.voiceActor?.name?.takeIf { it.isNotBlank() } ?: actor.actor.name
-                                        onNavigate(Config.Person(name = searchName, image = actor.actor.image, tmdbId = null))
+                                        onNavigate(Config.Person(name = searchName, image = actor.actor.image, tmdbId = null, backdropUrl = backdropUrl))
                                     },
                                     onNavigate = onNavigate,
                                     horizontalPadding = sectionHorizontalPadding,
@@ -666,6 +683,7 @@ private fun DetailsContent(
                                     seasonCredits = uiState?.seasonCredits,
                                     onSeasonChange = { onEvent(DetailsUiEvent.OnSelectSeason(it)) },
                                     availableSeasons = availableSeasons,
+                                    backdropUrl = backdropUrl,
                                 )
                             }
                         }
@@ -706,6 +724,7 @@ private fun DetailsContent(
                                                     logoUrl = comp.logoUrl,
                                                     originCountry = comp.originCountry,
                                                     isNetwork = true,
+                                                    backdropUrl = backdropUrl,
                                                 ),
                                             )
                                         },
@@ -729,6 +748,7 @@ private fun DetailsContent(
                                                     logoUrl = comp.logoUrl,
                                                     originCountry = comp.originCountry,
                                                     isNetwork = comp.isNetwork,
+                                                    backdropUrl = backdropUrl,
                                                 ),
                                             )
                                         },

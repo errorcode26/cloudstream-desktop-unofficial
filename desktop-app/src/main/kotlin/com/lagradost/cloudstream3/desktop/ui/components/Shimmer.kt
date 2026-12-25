@@ -748,7 +748,7 @@ fun SkeletonSplitMediaCatalog(
         Column(modifier = Modifier.weight(1f).fillMaxHeight()) {
             SkeletonPosterGrid(
                 itemCount = 12,
-                minItemSize = 155.dp,
+                minItemSize = null,
                 horizontalSpacing = 16.dp,
                 verticalSpacing = 20.dp,
                 showHeaderBar = true,

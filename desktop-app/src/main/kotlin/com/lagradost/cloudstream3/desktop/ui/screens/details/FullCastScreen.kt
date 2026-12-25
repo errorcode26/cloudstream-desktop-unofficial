@@ -72,12 +72,16 @@ fun FullCastScreen(
     onBack: () -> Unit,
     onNavigate: (Config) -> Unit,
     viewModel: FullCastViewModel,
+    backdropUrl: String? = null,
 ) {
     val uiState by viewModel.uiState.collectAsState()
     val invertedMap = remember { mutableStateMapOf<ActorData, Boolean>() }
     val theme = LocalDesktopTheme.current
 
-    DesktopDrilldownScaffold(onBack = onBack) {
+    DesktopDrilldownScaffold(
+        onBack = onBack,
+        backgroundOverlay = { AmbientBlurredBackdrop(backdropUrl = backdropUrl) },
+    ) {
         Column(modifier = Modifier.fillMaxSize()) {
                 // Header Row: Titles & Subtitle + Search Bar
                 Row(
@@ -349,7 +353,7 @@ fun FullCastScreen(
                                                 onInvertToggle = { invertedMap[actor] = !(invertedMap[actor] ?: false) },
                                                 onClick = {
                                                     val searchName = actor.voiceActor?.name?.takeIf { it.isNotBlank() } ?: actor.actor.name
-                                                    onNavigate(Config.Person(name = searchName, image = actor.actor.image, tmdbId = null))
+                                                    onNavigate(Config.Person(name = searchName, image = actor.actor.image, tmdbId = null, backdropUrl = backdropUrl))
                                                 },
                                             )
                                         }

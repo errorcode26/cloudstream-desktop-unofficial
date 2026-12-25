@@ -6,10 +6,16 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.BlurredEdgeTreatment
 import androidx.compose.ui.draw.blur
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
@@ -18,6 +24,13 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import coil3.compose.AsyncImage
+import coil3.compose.LocalPlatformContext
+import coil3.request.ImageRequest
+import coil3.request.crossfade
+import com.lagradost.cloudstream3.desktop.ui.components.LocalDesktopTheme
+import com.lagradost.cloudstream3.desktop.ui.theme.AppearanceConfig
+import com.lagradost.cloudstream3.desktop.utils.ImageUtils
 
 @Composable
 internal fun DetailsBackdrop(
@@ -108,6 +121,82 @@ private fun HeroBackdrop(artwork: DetailsArtwork, scrollState: LazyListState, mo
                 modifier = if (artwork.candidate.isPoster) Modifier.fillMaxSize().blur(18.dp) else Modifier.fillMaxSize(),
                 alignment = Alignment.TopCenter,
             )
+        }
+    }
+}
+
+/**
+ * Full-bleed blurred and shaded ambient backdrop matching DetailsScreen's settings,
+ * shared by drilldown screens navigated from Details (Full Cast & Crew, Person).
+ */
+@Composable
+fun AmbientBlurredBackdrop(
+    backdropUrl: String?,
+    modifier: Modifier = Modifier,
+) {
+    val heroBackgroundBlurEnabled by AppearanceConfig.heroBackgroundBlurEnabled.collectAsState()
+    val heroBackdropBlurRadius by AppearanceConfig.heroBackdropBlurRadius.collectAsState()
+    val heroBackdropDarkening by AppearanceConfig.heroBackdropDarkening.collectAsState()
+    val performanceModeEnabled by AppearanceConfig.performanceModeEnabled.collectAsState()
+    val isLightMode = LocalDesktopTheme.current.isLightMode
+    val shadeColor = if (isLightMode) MaterialTheme.colorScheme.background else Color.Black
+
+    val resolvedUrl = remember(backdropUrl) {
+        backdropUrl?.takeIf { it.isNotBlank() }?.let { ImageUtils.enhanceBackdropUrl(it) ?: it }
+    }
+
+    if (!heroBackgroundBlurEnabled || performanceModeEnabled) return
+
+    Crossfade(
+        targetState = resolvedUrl,
+        animationSpec = tween(400),
+        modifier = modifier.fillMaxSize().clipToBounds(),
+        label = "ambient_blurred_backdrop",
+    ) { url ->
+        if (!url.isNullOrBlank()) {
+            val context = LocalPlatformContext.current
+            val request = remember(url, context) {
+                ImageRequest.Builder(context)
+                    .data(url)
+                    .size(640, 360)
+                    .crossfade(false)
+                    .build()
+            }
+            Box(modifier = Modifier.fillMaxSize()) {
+                AsyncImage(
+                    model = request,
+                    contentDescription = null,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .blur(heroBackdropBlurRadius.dp, edgeTreatment = BlurredEdgeTreatment.Rectangle),
+                )
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(
+                            shadeColor.copy(
+                                alpha = if (isLightMode) {
+                                    (heroBackdropDarkening + 0.12f).coerceIn(0f, 0.90f)
+                                } else {
+                                    heroBackdropDarkening
+                                },
+                            ),
+                        ),
+                )
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(
+                            Brush.verticalGradient(
+                                0.00f to shadeColor.copy(alpha = 0.24f),
+                                0.45f to shadeColor.copy(alpha = 0.14f),
+                                0.78f to shadeColor.copy(alpha = 0.30f),
+                                1.00f to shadeColor.copy(alpha = 0.52f),
+                            ),
+                        ),
+                )
+            }
         }
     }
 }

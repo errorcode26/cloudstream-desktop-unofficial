@@ -1207,6 +1207,7 @@ fun CloudstreamApp(rootComponent: RootComponent) {
                                                             name = child.component.config.name,
                                                             image = child.component.config.image,
                                                             tmdbId = child.component.config.tmdbId,
+                                                            backdropUrl = child.component.config.backdropUrl,
                                                             onBack = { rootComponent.pop() },
                                                             onNavigate = { config -> rootComponent.bringToFront(config) },
                                                             viewModel = child.component.viewModel,
@@ -1219,6 +1220,7 @@ fun CloudstreamApp(rootComponent: RootComponent) {
                                                             logoUrl = child.component.config.logoUrl,
                                                             originCountry = child.component.config.originCountry,
                                                             isNetwork = child.component.config.isNetwork,
+                                                            backdropUrl = child.component.config.backdropUrl,
                                                             onBack = { rootComponent.pop() },
                                                             onNavigate = { config -> rootComponent.bringToFront(config) },
                                                             viewModel = child.component.viewModel,
@@ -1232,6 +1234,7 @@ fun CloudstreamApp(rootComponent: RootComponent) {
                                                             onBack = { rootComponent.pop() },
                                                             onNavigate = { config -> rootComponent.bringToFront(config) },
                                                             viewModel = child.component.viewModel,
+                                                            backdropUrl = child.component.config.backdropUrl,
                                                         )
                                                     }
                                                     is RootComponent.Child.Links -> {
