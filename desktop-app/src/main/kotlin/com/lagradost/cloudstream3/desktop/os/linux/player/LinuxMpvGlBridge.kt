@@ -22,6 +22,17 @@ internal object LinuxMpvGlBridge : MpvGlRenderBridge {
         frameCallback.set(cb)
     }
 
+    override fun withGlContext(displayPtr: Long, drawable: Long, glxCtxPtrPtr: Long, block: () -> Unit): Boolean {
+        val token = nativePushGlxContext(displayPtr, drawable, glxCtxPtrPtr)
+        if (token == 0L) return false
+        try {
+            block()
+            return true
+        } finally {
+            nativePopGlxContext(token)
+        }
+    }
+
     override fun initRenderContext(mpvHandlePtr: Long, mpvLibPath: String?): Int =
         nativeInitRenderContext(mpvHandlePtr, mpvLibPath)
 
@@ -42,6 +53,8 @@ internal object LinuxMpvGlBridge : MpvGlRenderBridge {
         frameCallback.get()?.invoke()
     }
 
+    @JvmStatic external fun nativePushGlxContext(displayPtr: Long, drawable: Long, glxCtxPtrPtr: Long): Long
+    @JvmStatic external fun nativePopGlxContext(token: Long)
     @JvmStatic external fun nativeInitRenderContext(mpvHandlePtr: Long, mpvLibPath: String?): Int
     @JvmStatic external fun nativeCreateAndAttachTexture(slot: Int, width: Int, height: Int): Int
     @JvmStatic external fun nativeDetachFbos()

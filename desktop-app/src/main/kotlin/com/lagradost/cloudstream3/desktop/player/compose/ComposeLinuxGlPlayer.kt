@@ -48,6 +48,7 @@ import com.lagradost.cloudstream3.ActorData
 import com.lagradost.cloudstream3.Episode
 import com.lagradost.cloudstream3.SubtitleFile
 import com.lagradost.cloudstream3.desktop.platform.player.DesktopPlayerNativeHost
+import com.lagradost.cloudstream3.desktop.platform.player.MpvGlRenderBridge
 import com.lagradost.cloudstream3.desktop.player.BaseMpvPlayer
 import com.lagradost.cloudstream3.desktop.player.DesktopTrickplayEngine
 import com.lagradost.cloudstream3.desktop.player.MpvLibrary
@@ -135,10 +136,57 @@ private fun findSkiaLayer(root: Component?): SkiaLayer? {
     return null
 }
 
-private fun extractDirectContext(skiaLayer: SkiaLayer?): DirectContext? {
+private object SkikoLinuxSurfaceAccess {
+    private val hardwareLayerCls by lazy { runCatching { Class.forName("org.jetbrains.skiko.HardwareLayer") }.getOrNull() }
+    private val surfaceCls by lazy { runCatching { Class.forName("org.jetbrains.skiko.LinuxDrawingSurface") }.getOrNull() }
+    private val helperCls by lazy { runCatching { Class.forName("org.jetbrains.skiko.AWTLinuxDrawingSurfaceKt") }.getOrNull() }
+    private val lockMethod by lazy {
+        val hw = hardwareLayerCls ?: return@lazy null
+        runCatching { helperCls?.getMethod("lockLinuxDrawingSurface", hw) }.getOrNull()
+    }
+    private val unlockMethod by lazy {
+        val s = surfaceCls ?: return@lazy null
+        runCatching { helperCls?.getMethod("unlockLinuxDrawingSurface", s) }.getOrNull()
+    }
+    private val getDisplayMethod by lazy { runCatching { surfaceCls?.getMethod("getDisplay") }.getOrNull() }
+    private val getWindowMethod by lazy { runCatching { surfaceCls?.getMethod("getWindow") }.getOrNull() }
+    private val getBackedLayerMethod by lazy { runCatching { SkiaLayer::class.java.getMethod("getBackedLayer\$skiko") }.getOrNull() }
+    private val getRedrawerMethod by lazy { runCatching { SkiaLayer::class.java.getMethod("getRedrawer\$skiko") }.getOrNull() }
+
+    fun getBackedLayer(skiaLayer: SkiaLayer): Component? =
+        runCatching { getBackedLayerMethod?.invoke(skiaLayer) as? Component }.getOrNull()
+
+    fun getRedrawer(skiaLayer: SkiaLayer): Any? =
+        runCatching { getRedrawerMethod?.invoke(skiaLayer) }.getOrNull()
+
+    fun withLockedSurface(backedLayer: Component, action: (displayPtr: Long, window: Long) -> Boolean): Boolean {
+        val lock = lockMethod ?: return false
+        val unlock = unlockMethod ?: return false
+        val getDisplay = getDisplayMethod ?: return false
+        val getWindow = getWindowMethod ?: return false
+        val surface = runCatching { lock.invoke(null, backedLayer) }.getOrNull() ?: return false
+        return try {
+            val dpy = (getDisplay.invoke(surface) as? Long) ?: return false
+            val win = (getWindow.invoke(surface) as? Long) ?: return false
+            action(dpy, win)
+        } finally {
+            runCatching { unlock.invoke(null, surface) }
+        }
+    }
+}
+
+private data class SkiaGlContextSnapshot(
+    val directContext: DirectContext,
+    val redrawerHash: Int,
+    /** Pointer to Skiko's heap-allocated GLXContext box (GLXContext*). */
+    val glxContextPtr: Long,
+    val backedLayer: Component?,
+)
+
+private fun extractSkiaGlContext(skiaLayer: SkiaLayer?): SkiaGlContextSnapshot? {
     if (skiaLayer == null) return null
     return runCatching {
-        val redrawer = skiaLayer.javaClass.getMethod("getRedrawer\$skiko").invoke(skiaLayer) ?: return null
+        val redrawer = SkikoLinuxSurfaceAccess.getRedrawer(skiaLayer) ?: return null
         val handlerField = generateSequence<Class<*>>(redrawer.javaClass) { it.superclass }
             .mapNotNull { cls -> runCatching { cls.getDeclaredField("contextHandler") }.getOrNull() }
             .firstOrNull() ?: return null
@@ -148,10 +196,33 @@ private fun extractDirectContext(skiaLayer: SkiaLayer?): DirectContext? {
             .mapNotNull { cls -> runCatching { cls.getDeclaredField("context") }.getOrNull() }
             .firstOrNull() ?: return null
         ctxField.isAccessible = true
-        ctxField.get(handler) as? DirectContext
+        val directCtx = ctxField.get(handler) as? DirectContext ?: return null
+        val glxCtxPtr = runCatching {
+            val f = redrawer.javaClass.getDeclaredField("context")
+            f.isAccessible = true
+            f.getLong(redrawer)
+        }.getOrDefault(0L)
+        SkiaGlContextSnapshot(
+            directContext = directCtx,
+            redrawerHash = System.identityHashCode(redrawer),
+            glxContextPtr = glxCtxPtr,
+            backedLayer = SkikoLinuxSurfaceAccess.getBackedLayer(skiaLayer),
+        )
     }.onFailure {
         AppLogger.w("ComposeLinuxGlPlayer", "Failed to read Skia DirectContext: ${it.message}")
     }.getOrNull()
+}
+
+private fun withSkiaGlContext(
+    snap: SkiaGlContextSnapshot,
+    glBridge: MpvGlRenderBridge,
+    block: () -> Unit,
+): Boolean {
+    val backedLayer = snap.backedLayer ?: return false
+    if (!backedLayer.isDisplayable || snap.glxContextPtr == 0L) return false
+    return SkikoLinuxSurfaceAccess.withLockedSurface(backedLayer) { displayPtr, window ->
+        glBridge.withGlContext(displayPtr, window, snap.glxContextPtr, block)
+    }
 }
 
 @OptIn(ExperimentalComposeUiApi::class)
@@ -510,12 +581,15 @@ internal fun ComposeLinuxGlPlayer(
     val glState = remember {
         object {
             var directContext: DirectContext? = null
+            var redrawerHash: Int = 0
+            var glxContextPtr: Long = 0L
             var glInitializedForHandle: Long = 0L
             var texWidth: Int = 0
             var texHeight: Int = 0
             var skiaImages: Array<Image?> = arrayOf(null, null)
             var activeSlot: Int = 0
             var lastRenderedSignal: Long = -1L
+            var needsVidReattach: Boolean = false
             val disposed = AtomicBoolean(false)
         }
     }
@@ -535,6 +609,8 @@ internal fun ComposeLinuxGlPlayer(
             glState.activeSlot = 0
             glState.lastRenderedSignal = -1L
             glState.glInitializedForHandle = 0L
+            glState.glxContextPtr = 0L
+            glState.redrawerHash = 0
             runCatching { bridge.destroyRenderContext() }
         }
     }
@@ -775,74 +851,161 @@ internal fun ComposeLinuxGlPlayer(
                 drawIntoCanvas { composeCanvas ->
                     val bridge = glBridge ?: return@drawIntoCanvas
                     val nativeCanvas = composeCanvas.nativeCanvas
-                    val ctx = glState.directContext ?: extractDirectContext(skiaLayer)?.also {
-                        glState.directContext = it
-                    } ?: return@drawIntoCanvas
+                    val liveSnap = extractSkiaGlContext(skiaLayer) ?: return@drawIntoCanvas
+                    val ctx = liveSnap.directContext
+                    if (glState.glInitializedForHandle != 0L &&
+                        glState.glxContextPtr != 0L &&
+                        liveSnap.glxContextPtr != 0L &&
+                        liveSnap.glxContextPtr != glState.glxContextPtr
+                    ) {
+                        AppLogger.w(
+                            "ComposeLinuxGlPlayer",
+                            "Skia redrawer/GLX context replaced (redrawer ${glState.redrawerHash}->${liveSnap.redrawerHash}, glx=0x${glState.glxContextPtr.toString(16)}->0x${liveSnap.glxContextPtr.toString(16)}); re-attaching mpv_render_context",
+                        )
+                        glState.glInitializedForHandle = 0L
+                        glState.texWidth = 0
+                        glState.texHeight = 0
+                        glState.needsVidReattach = true
+                    }
 
-                    if (glState.glInitializedForHandle != handleValue) {
-                        cleanupGlResources()
-                        val rc = bridge.initRenderContext(handleValue, MpvLibrary.loadedLibraryName)
-                        if (rc < 0) {
-                            glError = "GL render context init failed (rc=$rc)"
-                            AppLogger.e("ComposeLinuxGlPlayer", glError!!)
-                            return@drawIntoCanvas
-                        }
-                        glError = null
-                        glState.disposed.set(false)
-                        glState.glInitializedForHandle = handleValue
-                        glInfo = bridge.getGlInfo()
-                        bridge.setFrameCallback {
-                            if (!glState.disposed.get() && pendingRedraw.compareAndSet(false, true)) {
-                                SwingUtilities.invokeLater {
-                                    pendingRedraw.set(false)
-                                    if (glState.disposed.get()) return@invokeLater
-                                    frameSignal.longValue += 1L
-                                    if (skiaLayer != null && skiaLayer.isDisplayable) {
-                                        runCatching { skiaLayer.needRender() }
+                    val needsInit = glState.glInitializedForHandle != handleValue
+                    val resized = w != glState.texWidth || h != glState.texHeight || glState.skiaImages[0] == null || glState.skiaImages[1] == null
+                    val hasCachedFrame = glState.skiaImages[glState.activeSlot] != null
+                    val shouldRender = !(isExiting && hasCachedFrame) && (resized || signal != glState.lastRenderedSignal)
+                    if (needsInit || shouldRender) {
+                        // Skiko runs SkiaLayer.update() (PictureRecorder) without calling makeCurrent, so
+                        // another window's GLXContext (e.g. detached Dev Studio) may be current on the EDT.
+                        val bound = withSkiaGlContext(liveSnap, bridge) {
+                            if (needsInit) {
+                                cleanupGlResources()
+                                val rc = bridge.initRenderContext(handleValue, MpvLibrary.loadedLibraryName)
+                                if (rc < 0) {
+                                    glError = "GL render context init failed (rc=$rc)"
+                                    AppLogger.e("ComposeLinuxGlPlayer", glError!!)
+                                    return@withSkiaGlContext
+                                }
+                                glError = null
+                                glState.disposed.set(false)
+                                glState.directContext = ctx
+                                glState.redrawerHash = liveSnap.redrawerHash
+                                glState.glxContextPtr = liveSnap.glxContextPtr
+                                glState.glInitializedForHandle = handleValue
+                                glInfo = bridge.getGlInfo()
+                                AppLogger.i(
+                                    "ComposeLinuxGlPlayer",
+                                    "GL context: $glInfo | redrawer=${liveSnap.redrawerHash} glx=0x${liveSnap.glxContextPtr.toString(16)}",
+                                )
+                                if (glState.needsVidReattach && mpvHandle != null) {
+                                    glState.needsVidReattach = false
+                                    val safeHandle = mpvHandle
+                                    // Freeing mpv_render_context disables vo=libmpv (mpv/render.h); re-select vid so video resumes.
+                                    scope.launch(kotlinx.coroutines.Dispatchers.IO) {
+                                        val prevVid = runCatching { MpvLibrary.getPropertyString(safeHandle, "vid") }.getOrNull()
+                                            ?.takeIf { it.isNotBlank() && it != "no" } ?: "auto"
+                                        if (glState.disposed.get()) return@launch
+                                        AppLogger.i("ComposeLinuxGlPlayer", "Re-attaching vo=libmpv after GLX context change (vid=$prevVid)")
+                                        playerState?.setMpvProperty("vid", "no")
+                                        kotlinx.coroutines.delay(50)
+                                        if (!glState.disposed.get()) {
+                                            playerState?.setMpvProperty("vid", prevVid)
+                                        }
+                                    }
+                                }
+                                bridge.setFrameCallback {
+                                    if (!glState.disposed.get() && pendingRedraw.compareAndSet(false, true)) {
+                                        SwingUtilities.invokeLater {
+                                            pendingRedraw.set(false)
+                                            if (glState.disposed.get()) return@invokeLater
+                                            frameSignal.longValue += 1L
+                                            if (skiaLayer != null && skiaLayer.isDisplayable) {
+                                                runCatching { skiaLayer.needRender() }
+                                            }
+                                        }
                                     }
                                 }
                             }
-                        }
-                    }
 
-                    val resized = w != glState.texWidth || h != glState.texHeight || glState.skiaImages[0] == null || glState.skiaImages[1] == null
-                    val hasCachedFrame = glState.skiaImages[glState.activeSlot] != null
-                    if (!(isExiting && hasCachedFrame) && (resized || signal != glState.lastRenderedSignal)) {
-                        ctx.flush()
-                        if (resized) {
-                            bridge.detachFbos()
-                            var allSlotsOk = true
-                            for (i in 0..1) {
-                                glState.skiaImages[i]?.close()
-                                glState.skiaImages[i] = null
-                                val texId = bridge.createAndAttachTexture(i, w, h)
-                                if (texId != 0) {
-                                    val backendTex = BackendTexture.makeGL(w, h, false, texId, GL_TEXTURE_2D, GL_RGBA8)
-                                    glState.skiaImages[i] = Image.adoptTextureFrom(
-                                        ctx,
-                                        backendTex,
-                                        SurfaceOrigin.TOP_LEFT,
-                                        ColorType.RGBA_8888,
-                                    )
-                                    backendTex.close()
-                                } else {
-                                    allSlotsOk = false
+                            if (shouldRender) {
+                                ctx.flush()
+                                if (resized) {
+                                    bridge.detachFbos()
+                                    for (i in 0..1) {
+                                        runCatching { glState.skiaImages[i]?.close() }
+                                        glState.skiaImages[i] = null
+                                    }
+                                    // Execute deferred Skia texture deletions before allocating fresh IDs.
+                                    ctx.flush()
+                                    val newTexIds = IntArray(2)
+                                    var allSlotsOk = true
+                                    for (i in 0..1) {
+                                        val texId = bridge.createAndAttachTexture(i, w, h)
+                                        newTexIds[i] = texId
+                                        if (texId == 0) allSlotsOk = false
+                                    }
+                                    ctx.resetGLAll()
+                                    if (allSlotsOk) {
+                                        for (i in 0..1) {
+                                            val backendTex = BackendTexture.makeGL(w, h, false, newTexIds[i], GL_TEXTURE_2D, GL_RGBA8)
+                                            glState.skiaImages[i] = Image.adoptTextureFrom(
+                                                ctx,
+                                                backendTex,
+                                                SurfaceOrigin.TOP_LEFT,
+                                                ColorType.RGBA_8888,
+                                            )
+                                            backendTex.close()
+                                        }
+                                    }
+                                    if (allSlotsOk) {
+                                        glState.texWidth = w
+                                        glState.texHeight = h
+                                        glState.activeSlot = 0
+                                    }
                                 }
-                            }
-                            if (allSlotsOk) {
-                                glState.texWidth = w
-                                glState.texHeight = h
-                                glState.activeSlot = 0
+                                val t0 = System.nanoTime()
+                                val nextSlot = bridge.renderFrame(w, h, flipY = false, forceRender = resized)
+                                when {
+                                    nextSlot in 0..1 -> {
+                                        glState.activeSlot = nextSlot
+                                        lastMpvRenderMs = (System.nanoTime() - t0) / 1e6
+                                        glState.lastRenderedSignal = signal
+                                    }
+                                    nextSlot == -2 -> {
+                                        // FBO became incomplete — force texture/FBO recreation on next frame.
+                                        glState.texWidth = 0
+                                        glState.texHeight = 0
+                                        if (skiaLayer != null && skiaLayer.isDisplayable) {
+                                            runCatching { skiaLayer.needRender() }
+                                        }
+                                    }
+                                    nextSlot == -3 -> {
+                                        // Only tear down mpv_render_context if Skia's own GLX context actually changed;
+                                        // transient mismatches skip this frame instead of killing vo=libmpv.
+                                        val currentSnap = extractSkiaGlContext(skiaLayer)
+                                        val skiaCtxChanged = currentSnap != null &&
+                                            currentSnap.glxContextPtr != 0L &&
+                                            currentSnap.glxContextPtr != glState.glxContextPtr
+                                        if (skiaCtxChanged) {
+                                            glState.glInitializedForHandle = 0L
+                                            glState.texWidth = 0
+                                            glState.texHeight = 0
+                                            glState.needsVidReattach = true
+                                            if (skiaLayer != null && skiaLayer.isDisplayable) {
+                                                runCatching { skiaLayer.needRender() }
+                                            }
+                                        } else {
+                                            AppLogger.w(
+                                                "ComposeLinuxGlPlayer",
+                                                "Skipping frame on transient GLX mismatch (redrawer=${liveSnap.redrawerHash}, skiaGlx=0x${liveSnap.glxContextPtr.toString(16)})",
+                                            )
+                                        }
+                                    }
+                                }
+                                ctx.resetGLAll()
                             }
                         }
-                        val t0 = System.nanoTime()
-                        val nextSlot = bridge.renderFrame(w, h, flipY = false, forceRender = resized)
-                        if (nextSlot in 0..1) {
-                            glState.activeSlot = nextSlot
-                            lastMpvRenderMs = (System.nanoTime() - t0) / 1e6
-                            glState.lastRenderedSignal = signal
+                        if (!bound) {
+                            AppLogger.w("ComposeLinuxGlPlayer", "Skipping frame: could not bind Skia GLX context")
                         }
-                        ctx.resetGLAll()
                     }
 
                     val img = glState.skiaImages[glState.activeSlot]

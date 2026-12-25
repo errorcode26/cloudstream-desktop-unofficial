@@ -260,6 +260,11 @@ class DesktopMpvEngine(
             lib.mpv_set_option_string(handle, "vo", "libmpv")
             lib.mpv_set_option_string(handle, "gpu-api", "opengl")
             lib.mpv_set_option_string(handle, "force-window", "no")
+            // vo=libmpv uses vo_gpu, which does not support vo_gpu_next's "spline" tone-mapping curve.
+            val toneMapping = DesktopDataStore.getKey<String>(PlayerConfig.PREF_HDR_TONE_MAPPING) ?: "spline"
+            if (toneMapping.equals("spline", ignoreCase = true)) {
+                lib.mpv_set_option_string(handle, "tone-mapping", "bt.2390")
+            }
             // hwdec is applied by PlayerConfig.applyMpvSettings; keep auto-safe if unset.
             val hwdecPref = DesktopDataStore.getKey<String>(PlayerConfig.PREF_HWDEC)?.takeIf { it.isNotBlank() } ?: "auto-safe"
             lib.mpv_set_option_string(handle, "hwdec", hwdecPref)

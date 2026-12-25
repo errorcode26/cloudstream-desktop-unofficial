@@ -25,6 +25,10 @@ interface TrickplayRenderSurface : Closeable {
 interface MpvGlRenderBridge {
     fun ensureLoaded(): Boolean
     fun setFrameCallback(cb: (() -> Unit)?)
+    fun withGlContext(displayPtr: Long, drawable: Long, glxCtxPtrPtr: Long, block: () -> Unit): Boolean {
+        block()
+        return true
+    }
     fun initRenderContext(mpvHandlePtr: Long, mpvLibPath: String?): Int
     fun createAndAttachTexture(slot: Int, width: Int, height: Int): Int
     fun detachFbos()
