@@ -58,6 +58,14 @@ class SandboxHostCallbackHandler(
     private val allowedProxyMethods = setOf("GET", "HEAD", "POST", "PUT", "DELETE", "PATCH", "OPTIONS")
     private val maxSettingValueBytes = 256 * 1024
     private val lastSolveAttempts = LinkedHashMap<String, Long>()
+    private val rejectedSettingKeys = ConcurrentHashMap.newKeySet<String>()
+
+    /** Warns once per key: a plugin that writes the same undeclared key repeats it on every worker start. */
+    private fun warnRejectedSettingKey(action: String, key: String) {
+        if (rejectedSettingKeys.add(key)) {
+            logger.warn("Rejected unauthorized worker setting $action for key: $key (further rejections of this key are silent)")
+        }
+    }
 
     @Synchronized
     private fun reserveSolve(host: String): Boolean {
@@ -135,7 +143,7 @@ class SandboxHostCallbackHandler(
             if (isSettingKeyAllowed(key)) {
                 com.lagradost.common.storage.DesktopDataStore.setRawJson(key, valueJson)
             } else {
-                logger.warn("Rejected unauthorized worker setting write to key: $key")
+                warnRejectedSettingKey("write", key)
             }
             return
         }
@@ -145,7 +153,7 @@ class SandboxHostCallbackHandler(
             if (isSettingKeyAllowed(key)) {
                 com.lagradost.common.storage.DesktopDataStore.removeKey(key)
             } else {
-                logger.warn("Rejected unauthorized worker setting delete for key: $key")
+                warnRejectedSettingKey("delete", key)
             }
             return
         }

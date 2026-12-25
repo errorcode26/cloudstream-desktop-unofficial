@@ -80,6 +80,8 @@ object LocalStreamProxy {
         val originalUrl: String? = null,
         @Volatile var cachedClient: OkHttpClient? = null,
         @Volatile var upstreamThrottledCode: Int? = null,
+        /** Per-host cooldown end (epoch ms) taken from Retry-After; segment requests wait instead of hammering the host. */
+        val upstreamCooldowns: java.util.concurrent.ConcurrentHashMap<String, Long> = java.util.concurrent.ConcurrentHashMap(),
     ) {
         fun cancelPending() {
             masterCache.values.forEach { it.cancel() }
@@ -240,9 +242,15 @@ object LocalStreamProxy {
         return sessions[sessionId]?.upstreamThrottledCode != null
     }
 
-    internal fun recordUpstreamRejection(sessionId: String, statusCode: Int) {
+    internal fun recordUpstreamRejection(sessionId: String, statusCode: Int, host: String? = null, retryAfterSeconds: Long? = null) {
+        val session = sessions[sessionId] ?: return
         if (statusCode == 403 || statusCode == 429) {
-            sessions[sessionId]?.upstreamThrottledCode = statusCode
+            session.upstreamThrottledCode = statusCode
+        }
+        if (statusCode == 429 && !host.isNullOrBlank()) {
+            val cooldownMs = retryAfterSeconds?.times(1000L)?.coerceIn(1_000L, 120_000L) ?: 5_000L
+            val until = System.currentTimeMillis() + cooldownMs
+            session.upstreamCooldowns.merge(host, until) { old, new -> maxOf(old, new) }
         }
     }
 

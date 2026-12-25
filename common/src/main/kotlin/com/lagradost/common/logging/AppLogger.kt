@@ -49,6 +49,15 @@ object AppLogger {
         return false
     }
 
+    private fun isIgnorableMessage(message: String): Boolean {
+        val lower = message.lowercase()
+        return lower.contains("standalonecoroutine was cancelled") ||
+            lower.contains("jobcancellationexception") ||
+            lower.contains("forgottencoroutinescopeexception") ||
+            lower.contains("canceled") ||
+            lower.contains("cancelled")
+    }
+
     @JvmOverloads
     fun w(tag: String, message: String, t: Throwable? = null) {
         logAndRecord(LogLevel.WARN, tag, message, t)
@@ -70,7 +79,7 @@ object AppLogger {
     }
 
     private fun logAndRecord(level: LogLevel, tag: String?, message: String, t: Throwable?) {
-        if ((level == LogLevel.WARN || level == LogLevel.ERROR) && isIgnorableException(t)) return
+        if ((level == LogLevel.WARN || level == LogLevel.ERROR) && (isIgnorableException(t) || isIgnorableMessage(message))) return
         val safeMessage = LogBuffer.sanitize(message)
         val slf4jEnabled = when (level) {
             LogLevel.VERBOSE -> logger.isTraceEnabled

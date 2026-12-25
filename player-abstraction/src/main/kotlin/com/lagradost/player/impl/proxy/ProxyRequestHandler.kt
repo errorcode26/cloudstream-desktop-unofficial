@@ -195,6 +195,16 @@ internal object ProxyRequestHandler {
                 mergedHeaders.keys.filter { it.equals("Range", ignoreCase = true) }.forEach { mergedHeaders.remove(it) }
             }
 
+            // Honour the upstream cooldown instead of sending segments into a 429 storm.
+            val cooldownUntil = requestHost?.let { session.upstreamCooldowns[it] } ?: 0L
+            if (cooldownUntil > System.currentTimeMillis()) {
+                val waitSeconds = (cooldownUntil - System.currentTimeMillis()) / 1000L + 1L
+                AppLogger.d("Proxy:LocalStream", "Host $requestHost is cooling down after HTTP 429, answering 503 for ${waitSeconds}s: $url")
+                call.response.header("Retry-After", waitSeconds.toString())
+                call.respond(HttpStatusCode.ServiceUnavailable)
+                return
+            }
+
             val currentUa = mergedHeaders.entries.firstOrNull { it.key.equals("User-Agent", ignoreCase = true) }?.value
             val effectiveUa = resolveEffectiveUserAgent(sessionHost, requestHost, currentUa)
             mergedHeaders.keys.filter { it.equals("User-Agent", ignoreCase = true) }.toList().forEach { mergedHeaders.remove(it) }
@@ -231,14 +241,16 @@ internal object ProxyRequestHandler {
                     retryHeaders.forEach { (k, v) -> retryBuilder.safeHeader(k, v) }
 
                     var retryResponse: okhttp3.Response? = null
-                    for (attempt in 1..3) {
+                    // A 403 is usually a real denial (missing cookie, expired signed URL): try once, not three times.
+                    val retryAttempts = if (code == 403) 1 else 3
+                    for (attempt in 1..retryAttempts) {
                         try {
                             retryResponse = client.newCall(retryBuilder.build()).await()
                             if (retryResponse.isSuccessful || retryResponse.code in 400..499) break
                         } catch (e: Exception) {
                             lastError = e
                         }
-                        if (attempt < 3) {
+                        if (attempt < retryAttempts) {
                             retryResponse?.body?.close()
                             delay(200L * attempt)
                         }
@@ -261,7 +273,8 @@ internal object ProxyRequestHandler {
             if (!response.isSuccessful) {
                 AppLogger.e("Proxy:LocalStream", "Proxy Request Failed! Code: ${response.code} URL: $url")
                 if (response.code == 403 || response.code == 429) {
-                    LocalStreamProxy.recordUpstreamRejection(sessionId, response.code)
+                    val retryAfterSeconds = response.header("Retry-After")?.trim()?.toLongOrNull()
+                    LocalStreamProxy.recordUpstreamRejection(sessionId, response.code, requestHost, retryAfterSeconds)
                 }
                 if (response.code == 416) response.header("Content-Range")?.let { call.response.header("Content-Range", it) }
                 response.body?.close()
