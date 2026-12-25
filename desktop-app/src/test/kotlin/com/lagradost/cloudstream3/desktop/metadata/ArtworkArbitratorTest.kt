@@ -19,17 +19,17 @@ class ArtworkArbitratorTest {
         assertEquals("https://images.metahub.space/background/medium/tt1234567/img", cinemetaBannerWinner)
         assertEquals("https://images.metahub.space/logo/medium/tt1234567/img", cinemetaLogoWinner)
 
-        // TMDB arrives second with crisp w1280 backdrop and original logo assets and wins
+        // TMDB arrives second with crisp original backdrop and logo assets and wins
         val tmdbBannerWinner = arb.submitBackdrop("https://image.tmdb.org/t/p/original/hero.jpg", ArtworkSource.TMDB)
         val tmdbLogoWinner = arb.submitLogo("https://image.tmdb.org/t/p/original/title.png", ArtworkSource.TMDB)
-        assertEquals("https://image.tmdb.org/t/p/w1280/hero.jpg", tmdbBannerWinner)
+        assertEquals("https://image.tmdb.org/t/p/original/hero.jpg", tmdbBannerWinner)
         assertEquals("https://image.tmdb.org/t/p/original/title.png", tmdbLogoWinner)
 
         // Subsequent late secondary or Cinemeta emissions do not overwrite TMDB
         assertNull(arb.submitBackdrop("https://cdn.example.invalid/anilist-banner.jpg", ArtworkSource.SECONDARY))
         assertNull(arb.submitLogo("https://images.metahub.space/logo/medium/tt1234567/img", ArtworkSource.CINEMETA))
 
-        assertEquals("https://image.tmdb.org/t/p/w1280/hero.jpg", arb.bestBackdrop())
+        assertEquals("https://image.tmdb.org/t/p/original/hero.jpg", arb.bestBackdrop())
         assertEquals("https://image.tmdb.org/t/p/original/title.png", arb.bestLogo())
     }
 
@@ -42,7 +42,7 @@ class ArtworkArbitratorTest {
             ArtworkSource.TMDB,
             isPosterFallback = true,
         )
-        assertEquals("https://image.tmdb.org/t/p/w1280/poster.jpg", posterFallbackWinner)
+        assertEquals("https://image.tmdb.org/t/p/original/poster.jpg", posterFallbackWinner)
 
         val cinemetaBannerWinner = arb.submitBackdrop(
             "https://images.metahub.space/background/medium/tt9999999/img",

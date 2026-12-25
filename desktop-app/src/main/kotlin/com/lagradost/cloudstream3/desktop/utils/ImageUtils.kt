@@ -15,13 +15,14 @@ object ImageUtils {
     fun enhancePosterUrl(url: String?): String? {
         if (url.isNullOrBlank()) return null
 
-        // TMDB poster resolution upgrade: w92, w154, w185, w300, w342 -> w500
+        // TMDB poster resolution upgrade: w92, w154, w185, w300, w342, w500 -> w780
         if (url.contains("image.tmdb.org/t/p/")) {
-            return url.replace("/w92/", "/w500/")
-                .replace("/w154/", "/w500/")
-                .replace("/w185/", "/w500/")
-                .replace("/w300/", "/w500/")
-                .replace("/w342/", "/w500/")
+            return url.replace("/w92/", "/w780/")
+                .replace("/w154/", "/w780/")
+                .replace("/w185/", "/w780/")
+                .replace("/w300/", "/w780/")
+                .replace("/w342/", "/w780/")
+                .replace("/w500/", "/w780/")
         }
 
         // IMDb / Amazon image quality enhancement
@@ -72,15 +73,15 @@ object ImageUtils {
     }
 
     /**
-     * Upgrades backdrop / hero banner URLs to crisp desktop HD (w1280) resolution to avoid 4K decode bloat.
+     * Upgrades backdrop / hero banner URLs to original full resolution (Coil decode caps bound memory).
      */
     fun enhanceBackdropUrl(url: String?): String? {
         if (url.isNullOrBlank()) return null
         if (url.contains("image.tmdb.org/t/p/")) {
-            return url.replace("/w300/", "/w1280/")
-                .replace("/w500/", "/w1280/")
-                .replace("/w780/", "/w1280/")
-                .replace("/original/", "/w1280/")
+            return url.replace("/w300/", "/original/")
+                .replace("/w500/", "/original/")
+                .replace("/w780/", "/original/")
+                .replace("/w1280/", "/original/")
         }
         return enhancePosterUrl(url)
     }

@@ -82,14 +82,22 @@ class HardeningRegressionTest {
     }
 
     @Test
-    fun imageUtilsCapsBackdropAtW1280() {
+    fun imageUtilsUpgradesBackdropToOriginal() {
         assertEquals(
-            "https://image.tmdb.org/t/p/w1280/abc.jpg",
+            "https://image.tmdb.org/t/p/original/abc.jpg",
             ImageUtils.enhanceBackdropUrl("https://image.tmdb.org/t/p/original/abc.jpg"),
         )
         assertEquals(
-            "https://image.tmdb.org/t/p/w1280/abc.jpg",
+            "https://image.tmdb.org/t/p/original/abc.jpg",
+            ImageUtils.enhanceBackdropUrl("https://image.tmdb.org/t/p/w1280/abc.jpg"),
+        )
+        assertEquals(
+            "https://image.tmdb.org/t/p/original/abc.jpg",
             ImageUtils.enhanceBackdropUrl("https://image.tmdb.org/t/p/w500/abc.jpg"),
+        )
+        assertEquals(
+            "https://image.tmdb.org/t/p/w780/poster.jpg",
+            ImageUtils.enhancePosterUrl("https://image.tmdb.org/t/p/w500/poster.jpg"),
         )
     }
 

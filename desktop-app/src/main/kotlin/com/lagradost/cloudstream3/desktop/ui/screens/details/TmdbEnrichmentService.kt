@@ -521,7 +521,7 @@ object TmdbEnrichmentService {
                             val collectionNode = tmdbData.get("belongs_to_collection")
                             val collName = collectionNode?.get("name")?.asText()?.takeIf { it.isNotBlank() && it != "null" }
                             val collBgPath = collectionNode?.get("backdrop_path")?.asText() ?: collectionNode?.get("poster_path")?.asText()
-                            val collBgUrl = tmdbImageUrl(collBgPath, "w1280")
+                            val collBgUrl = tmdbImageUrl(collBgPath, "original")
 
                             val seasonsCount = tmdbData.get("number_of_seasons")?.asInt()?.takeIf { it > 0 }
                             val episodesCount = tmdbData.get("number_of_episodes")?.asInt()?.takeIf { it > 0 }
@@ -904,7 +904,7 @@ object TmdbEnrichmentService {
                                 backdropsNode.filter { it.get("iso_639_1")?.isNull ?: true }
                                     .take(15).forEach { img ->
                                         val path = img.get("file_path")?.asText()
-                                        val url = tmdbImageUrl(path, "w1280")
+                                        val url = tmdbImageUrl(path, "original")
                                         if (url != null) {
                                             images.add(url)
                                         }

@@ -230,16 +230,16 @@ fun ComposeDetailsScreen(
                                 }
                             }
                             .distinctBy { it.url },
-                        width = 1600,
-                        height = 900,
+                        width = 1920,
+                        height = 1080,
                     )
                 } else null
                 val screenshotArtwork = if (currentStage != com.lagradost.cloudstream3.desktop.ui.components.ScreenStage.ERROR && screenshot != null) {
                     rememberDetailsArtwork(
                         owner = viewModel,
                         candidates = listOfNotNull(ImageUtils.enhanceBackdropUrl(screenshot)?.let { ArtworkCandidate(it) }),
-                        width = 1600,
-                        height = 900,
+                        width = 1920,
+                        height = 1080,
                     )
                 } else null
                 val activeBackdrop = screenshotArtwork ?: backdrop

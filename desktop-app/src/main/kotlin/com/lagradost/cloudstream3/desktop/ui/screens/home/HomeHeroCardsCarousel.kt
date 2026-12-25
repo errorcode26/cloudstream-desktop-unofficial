@@ -568,7 +568,7 @@ private fun HeroStackedCard(
             AsyncImage(
                 model = ImageRequest.Builder(LocalPlatformContext.current)
                     .data(enhancedBackdrop)
-                    .size(1280, 720)
+                    .size(1920, 1080)
                     .crossfade(true)
                     .build(),
                 contentDescription = item.name,
