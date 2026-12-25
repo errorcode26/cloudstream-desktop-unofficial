@@ -7,8 +7,8 @@ import kotlin.math.min
 
 object HomeHeroCardsLayoutMath {
 
-    const val MAX_PEEK_CARDS_PER_SIDE = 4
-    const val DEFAULT_SCALE_STEP = 0.065f
+    const val MAX_PEEK_CARDS_PER_SIDE = 2
+    const val DEFAULT_SCALE_STEP = 0.095f
     const val BACKDROP_PARALLAX_SCALE = 1.08f
     const val MAX_BACKDROP_PARALLAX_RATIO = 0.032f
     const val MAX_FOREGROUND_PARALLAX_RATIO = 0.06f
@@ -38,7 +38,7 @@ object HomeHeroCardsLayoutMath {
         return delta
     }
 
-    /** Symmetrical scale step receding into stack depth (`1.00 -> 0.935 -> 0.87 -> 0.805 -> 0.74`). */
+    /** Symmetrical scale step receding into stack depth (`1.00 -> 0.905 -> 0.81`). */
     fun calculateScale(
         absOffset: Float,
         scaleStep: Float = DEFAULT_SCALE_STEP,
@@ -66,7 +66,7 @@ object HomeHeroCardsLayoutMath {
         return if (safe <= 0.001f) {
             0f
         } else {
-            (0.12f + safe * 0.11f).coerceIn(0f, 0.58f)
+            (0.16f + safe * 0.12f).coerceIn(0f, 0.64f)
         }
     }
 
@@ -94,8 +94,8 @@ object HomeHeroCardsLayoutMath {
 
         val halfCardPx = cardWidthPx * 0.5f
         val safeAvailablePx = availableSidePx.coerceAtLeast(0f)
-        val maxHealthyReachPx = cardWidthPx * 0.54f
-        val minIdealReachPx = cardWidthPx * 0.28f
+        val maxHealthyReachPx = cardWidthPx * 0.44f
+        val minIdealReachPx = cardWidthPx * 0.24f
         val targetSideReachPx = min(safeAvailablePx, max(minIdealReachPx, maxHealthyReachPx))
             .coerceAtMost(safeAvailablePx)
 

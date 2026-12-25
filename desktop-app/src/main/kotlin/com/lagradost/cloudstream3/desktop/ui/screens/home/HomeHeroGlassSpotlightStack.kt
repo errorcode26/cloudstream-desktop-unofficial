@@ -3,8 +3,10 @@ package com.lagradost.cloudstream3.desktop.ui.screens.home
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.CubicBezierEasing
+import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -36,6 +38,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -119,6 +122,8 @@ internal fun HomeHeroGlassSpotlightStack(
     var currentIndex by rememberSaveable { mutableIntStateOf(0) }
     var userInteractionTrigger by remember { mutableIntStateOf(0) }
     var isSpotlightFocused by remember { mutableStateOf(false) }
+    var isDraggingSpotlight by remember { mutableStateOf(false) }
+    var spotlightDragPx by remember { mutableFloatStateOf(0f) }
 
     LaunchedEffect(displayItems.size) {
         if (currentIndex >= displayItems.size) {
@@ -129,10 +134,10 @@ internal fun HomeHeroGlassSpotlightStack(
     HeroAutoSlideEffect(
         itemCount = displayItems.size,
         autoSlideDelaySeconds = autoSlideDelay,
-        isPaused = isSpotlightFocused || isAutoSlidePaused,
+        isPaused = isSpotlightFocused || isDraggingSpotlight || isAutoSlidePaused,
         restartKey = userInteractionTrigger,
         onAdvance = {
-            if (!isSpotlightFocused && !isAutoSlidePaused) {
+            if (!isSpotlightFocused && !isDraggingSpotlight && !isAutoSlidePaused) {
                 currentIndex = (currentIndex + 1) % displayItems.size
             }
         },
@@ -169,12 +174,29 @@ internal fun HomeHeroGlassSpotlightStack(
     val heroBackdropHazeState = remember { HazeState() }
     val safeArea = LocalSafeArea.current
     val safeBottom = safeArea.calculateBottomPadding()
+    val dragThresholdPx = with(density) { 56.dp.toPx() }
+    val maxDragShiftPx = with(density) { 44.dp.toPx() }
+    val animatedDragShift by animateFloatAsState(
+        targetValue = if (isDraggingSpotlight) (spotlightDragPx * 0.22f).coerceIn(-maxDragShiftPx, maxDragShiftPx) else 0f,
+        animationSpec = spring(stiffness = if (isDraggingSpotlight) Spring.StiffnessHigh else Spring.StiffnessMediumLow),
+        label = "spotlight_drag_shift",
+    )
 
     BoxWithConstraints(
         modifier = Modifier
             .fillMaxWidth()
             .height(heroHeight)
-            .onFocusChanged { isSpotlightFocused = it.hasFocus },
+            .onFocusChanged { isSpotlightFocused = it.hasFocus }
+            .heroHorizontalSwipe(
+                enabled = displayItems.size > 1,
+                thresholdPx = dragThresholdPx,
+                onDragActiveChange = { isDraggingSpotlight = it },
+                onDragOffsetPx = { spotlightDragPx = it },
+                onSwipeStep = { step ->
+                    currentIndex = HomeHeroCardsLayoutMath.safeWrapIndex(currentIndex + step, displayItems.size)
+                    userInteractionTrigger++
+                },
+            ),
     ) {
         val rootWidth = maxWidth
         val isCompact = rootWidth < 760.dp
@@ -269,6 +291,7 @@ internal fun HomeHeroGlassSpotlightStack(
             modifier = Modifier
                 .align(Alignment.BottomStart)
                 .fillMaxWidth()
+                .graphicsLayer { translationX = animatedDragShift }
                 .padding(
                     start = paddingStart,
                     end = paddingEnd,

@@ -7,16 +7,16 @@ import org.junit.jupiter.api.Test
 class HomeHeroCardsLayoutMathTest {
 
     @Test
-    fun `effectivePeeksPerSide caps small catalogs symmetrically and allows 4 peeks for 9+ items`() {
+    fun `effectivePeeksPerSide caps small catalogs symmetrically and caps at 2 peeks per side`() {
         assertEquals(0, HomeHeroCardsLayoutMath.effectivePeeksPerSide(0))
         assertEquals(0, HomeHeroCardsLayoutMath.effectivePeeksPerSide(1))
         assertEquals(1, HomeHeroCardsLayoutMath.effectivePeeksPerSide(2))
         assertEquals(1, HomeHeroCardsLayoutMath.effectivePeeksPerSide(3))
         assertEquals(1, HomeHeroCardsLayoutMath.effectivePeeksPerSide(4))
         assertEquals(2, HomeHeroCardsLayoutMath.effectivePeeksPerSide(5))
-        assertEquals(3, HomeHeroCardsLayoutMath.effectivePeeksPerSide(8))
-        assertEquals(4, HomeHeroCardsLayoutMath.effectivePeeksPerSide(9))
-        assertEquals(4, HomeHeroCardsLayoutMath.effectivePeeksPerSide(12))
+        assertEquals(2, HomeHeroCardsLayoutMath.effectivePeeksPerSide(8))
+        assertEquals(2, HomeHeroCardsLayoutMath.effectivePeeksPerSide(9))
+        assertEquals(2, HomeHeroCardsLayoutMath.effectivePeeksPerSide(12))
     }
 
     @Test
@@ -58,18 +58,18 @@ class HomeHeroCardsLayoutMathTest {
             prevOuterEdge = outerEdge
         }
 
-        // Wide HiDPI stage: 4th layer should expand proportionally into availableSidePx instead of hitting a low raw-px ceiling
+        // Wide HiDPI stage: outer layer should expand proportionally into availableSidePx instead of hitting a low raw-px ceiling
         val wideCardPx = 1200f
         val wideSidePx = 620f
-        val wideLayer4X = HomeHeroCardsLayoutMath.calculateStackTranslationXPx(
-            signedOffset = 4f,
+        val wideLayer2X = HomeHeroCardsLayoutMath.calculateStackTranslationXPx(
+            signedOffset = 2f,
             cardWidthPx = wideCardPx,
             availableSidePx = wideSidePx,
-            effectivePeeks = 4,
+            effectivePeeks = 2,
         )
-        val wideLayer4Outer = wideLayer4X + wideCardPx * 0.5f * HomeHeroCardsLayoutMath.calculateScale(4f)
+        val wideLayer2Outer = wideLayer2X + wideCardPx * 0.5f * HomeHeroCardsLayoutMath.calculateScale(2f)
         assertTrue(
-            wideLayer4Outer - (wideCardPx * 0.5f) > 550f,
+            wideLayer2Outer - (wideCardPx * 0.5f) > 480f,
             "Wide stage flank should expand proportionally without dead space",
         )
     }
