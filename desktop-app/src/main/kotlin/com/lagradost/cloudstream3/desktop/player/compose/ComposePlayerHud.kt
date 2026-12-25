@@ -13,6 +13,7 @@ import androidx.compose.foundation.Image as ComposeImage
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.*
@@ -425,6 +426,8 @@ internal fun ComposePlayerBottomBar(
     onJumpLive: () -> Unit,
     onTogglePanel: (ActivePlayerPanel) -> Unit,
     onToggleFullscreen: () -> Unit,
+    isPipMode: Boolean = false,
+    onTogglePip: (() -> Unit)? = null,
     onControlsHeightChanged: (Int) -> Unit = {},
 ) {
     val accent = MaterialTheme.colorScheme.primary
@@ -675,6 +678,16 @@ internal fun ComposePlayerBottomBar(
                         active = activePanel == ActivePlayerPanel.SETTINGS,
                         onClick = { onTogglePanel(ActivePlayerPanel.SETTINGS) },
                     )
+                    if (onTogglePip != null) {
+                        PlayerHudIconButton(
+                            icon = Icons.Default.PictureInPictureAlt,
+                            contentDescription = if (isPipMode) "Exit Picture-in-Picture" else "Picture-in-Picture",
+                            shape = btnShape,
+                            frameless = true,
+                            active = isPipMode,
+                            onClick = onTogglePip,
+                        )
+                    }
                     PlayerHudIconButton(
                         icon = Icons.Default.Fullscreen,
                         contentDescription = "Fullscreen",
@@ -1009,6 +1022,269 @@ internal fun VolumeOsdPill(
                 fontWeight = FontWeight.Bold,
                 modifier = Modifier.widthIn(min = 42.dp),
             )
+        }
+    }
+}
+
+/**
+ * Compact floating Picture-in-Picture overlay for the Linux Compose GL player.
+ * Supports screen-space drag-to-move (works even without GTK/WebKit booted),
+ * click to play/pause, double-click to restore, hover controls, and slim scrub bar.
+ */
+@OptIn(ExperimentalComposeUiApi::class)
+@Composable
+internal fun ComposePlayerPipOverlay(
+    title: String,
+    window: java.awt.Window?,
+    hazeState: HazeState,
+    positionMs: Long,
+    durationMs: Long,
+    isPaused: Boolean,
+    onTogglePlay: () -> Unit,
+    onSeekRelative: (Long) -> Unit,
+    onSeekTo: (Long) -> Unit,
+    onExitPip: () -> Unit,
+    onClose: () -> Unit,
+) {
+    val accent = MaterialTheme.colorScheme.primary
+    var isHovered by remember { mutableStateOf(false) }
+    var isScrubbing by remember { mutableStateOf(false) }
+    var scrubFraction by remember { mutableFloatStateOf(0f) }
+    var seekBarWidthPx by remember { mutableFloatStateOf(1f) }
+
+    val showOverlay = isHovered || isPaused || isScrubbing
+    val effectivePos = if (isScrubbing && durationMs > 0L) {
+        (scrubFraction * durationMs).toLong()
+    } else {
+        positionMs.coerceIn(0L, durationMs.coerceAtLeast(1L))
+    }
+    val progressFraction = if (durationMs > 0L) {
+        (effectivePos.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f)
+    } else {
+        0f
+    }
+    val remainingMs = (durationMs - effectivePos).coerceAtLeast(0L)
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .border(1.dp, Color.White.copy(alpha = 0.16f))
+            .onPointerEvent(PointerEventType.Enter) { isHovered = true }
+            .onPointerEvent(PointerEventType.Exit) { isHovered = false }
+            .pointerInput(window) {
+                var startPointerX = 0
+                var startPointerY = 0
+                var startWinX = 0
+                var startWinY = 0
+                detectDragGestures(
+                    onDragStart = {
+                        val w = window ?: return@detectDragGestures
+                        runCatching {
+                            val pt = java.awt.MouseInfo.getPointerInfo().location
+                            startPointerX = pt.x
+                            startPointerY = pt.y
+                            startWinX = w.x
+                            startWinY = w.y
+                        }
+                    },
+                    onDrag = { change, _ ->
+                        val w = window ?: return@detectDragGestures
+                        change.consume()
+                        runCatching {
+                            val pt = java.awt.MouseInfo.getPointerInfo().location
+                            w.setLocation(
+                                startWinX + (pt.x - startPointerX),
+                                startWinY + (pt.y - startPointerY),
+                            )
+                        }
+                    },
+                )
+            }
+            .pointerInput(Unit) {
+                detectTapGestures(
+                    onTap = { onTogglePlay() },
+                    onDoubleTap = { onExitPip() },
+                )
+            },
+    ) {
+        AnimatedVisibility(
+            visible = showOverlay,
+            enter = fadeIn(tween(150)),
+            exit = fadeOut(tween(200)),
+            modifier = Modifier.fillMaxSize(),
+        ) {
+            Box(modifier = Modifier.fillMaxSize()) {
+                // Top scrim + compact title + Expand / Close
+                Row(
+                    modifier = Modifier
+                        .align(Alignment.TopCenter)
+                        .fillMaxWidth()
+                        .background(
+                            Brush.verticalGradient(
+                                listOf(Color(0xC8000000), Color.Transparent),
+                            ),
+                        )
+                        .padding(horizontal = 10.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Text(
+                        text = title,
+                        color = Color.White,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f).padding(end = 8.dp),
+                    )
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        PlayerHudIconButton(
+                            icon = Icons.Default.OpenInFull,
+                            contentDescription = "Return to Full Player",
+                            shape = RoundedCornerShape(8.dp),
+                            size = 28.dp,
+                            iconSize = 15.dp,
+                            onClick = onExitPip,
+                        )
+                        PlayerHudIconButton(
+                            icon = Icons.Default.Close,
+                            contentDescription = "Close Player",
+                            shape = RoundedCornerShape(8.dp),
+                            size = 28.dp,
+                            iconSize = 15.dp,
+                            onClick = onClose,
+                        )
+                    }
+                }
+
+                // Center compact transport controls
+                Row(
+                    modifier = Modifier
+                        .align(Alignment.Center)
+                        .playerGlass(hazeState, RoundedCornerShape(999.dp))
+                        .background(Color(0x880B0D12), RoundedCornerShape(999.dp))
+                        .padding(horizontal = 8.dp, vertical = 5.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    PlayerHudIconButton(
+                        icon = Icons.Default.Replay10,
+                        contentDescription = "Rewind 10s",
+                        shape = CircleShape,
+                        frameless = true,
+                        size = 32.dp,
+                        iconSize = 19.dp,
+                        onClick = { onSeekRelative(-10_000L) },
+                    )
+                    PlayerHudIconButton(
+                        icon = if (isPaused) Icons.Default.PlayArrow else Icons.Default.Pause,
+                        contentDescription = "Play/Pause",
+                        shape = CircleShape,
+                        frameless = true,
+                        size = 40.dp,
+                        iconSize = 26.dp,
+                        onClick = onTogglePlay,
+                    )
+                    PlayerHudIconButton(
+                        icon = Icons.Default.Forward10,
+                        contentDescription = "Forward 10s",
+                        shape = CircleShape,
+                        frameless = true,
+                        size = 32.dp,
+                        iconSize = 19.dp,
+                        onClick = { onSeekRelative(10_000L) },
+                    )
+                }
+
+                // Bottom scrim + slim seekbar + remaining time
+                Column(
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .fillMaxWidth()
+                        .background(
+                            Brush.verticalGradient(
+                                listOf(Color.Transparent, Color(0xD8000000)),
+                            ),
+                        )
+                        .padding(start = 10.dp, end = 10.dp, top = 12.dp, bottom = 8.dp),
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = formatPlayerTime(effectivePos),
+                            color = Color.White.copy(alpha = 0.9f),
+                            fontSize = 10.5.sp,
+                            fontFamily = FontFamily.Monospace,
+                            fontWeight = FontWeight.Medium,
+                        )
+                        if (durationMs > 0L) {
+                            Text(
+                                text = "-${formatPlayerTime(remainingMs)}",
+                                color = Color.White.copy(alpha = 0.72f),
+                                fontSize = 10.5.sp,
+                                fontFamily = FontFamily.Monospace,
+                            )
+                        }
+                    }
+                    Spacer(Modifier.height(4.dp))
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(14.dp)
+                            .onSizeChanged { seekBarWidthPx = it.width.toFloat().coerceAtLeast(1f) }
+                            .pointerHoverIcon(PointerIcon.Hand)
+                            .pointerInput(durationMs) {
+                                detectTapGestures { offset ->
+                                    if (durationMs > 0L) {
+                                        val frac = (offset.x / seekBarWidthPx).coerceIn(0f, 1f)
+                                        onSeekTo((frac * durationMs).toLong())
+                                    }
+                                }
+                            }
+                            .pointerInput(durationMs) {
+                                detectHorizontalDragGestures(
+                                    onDragStart = { offset ->
+                                        isScrubbing = true
+                                        scrubFraction = (offset.x / seekBarWidthPx).coerceIn(0f, 1f)
+                                    },
+                                    onDragEnd = {
+                                        if (durationMs > 0L) {
+                                            onSeekTo((scrubFraction * durationMs).toLong())
+                                        }
+                                        isScrubbing = false
+                                    },
+                                    onDragCancel = { isScrubbing = false },
+                                    onHorizontalDrag = { change, _ ->
+                                        change.consume()
+                                        scrubFraction = (change.position.x / seekBarWidthPx).coerceIn(0f, 1f)
+                                    },
+                                )
+                            },
+                        contentAlignment = Alignment.CenterStart,
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(3.dp)
+                                .clip(CircleShape)
+                                .background(Color.White.copy(alpha = 0.28f)),
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth(progressFraction)
+                                    .fillMaxHeight()
+                                    .background(accent),
+                            )
+                        }
+                    }
+                }
+            }
         }
     }
 }

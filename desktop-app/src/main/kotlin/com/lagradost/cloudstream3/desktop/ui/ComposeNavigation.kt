@@ -1321,13 +1321,15 @@ fun CloudstreamApp(rootComponent: RootComponent) {
                         com.lagradost.cloudstream3.desktop.ui.components.GlobalToastOverlay(isVideoPlaying = (currentVideo != null))
                     }
 
-                    // Global Development Unit Watermark (Visible across every Compose screen)
-                    GlobalDevelopmentWatermark(
-                        modifier = Modifier
-                            .align(Alignment.BottomStart)
-                            .padding(start = 14.dp, bottom = 10.dp)
-                            .zIndex(99f),
-                    )
+                    // Global Development Unit Watermark (hidden while the video player is active)
+                    if (currentVideo == null) {
+                        GlobalDevelopmentWatermark(
+                            modifier = Modifier
+                                .align(Alignment.BottomStart)
+                                .padding(start = 14.dp, bottom = 10.dp)
+                                .zIndex(99f),
+                        )
+                    }
                 }
             }
         }

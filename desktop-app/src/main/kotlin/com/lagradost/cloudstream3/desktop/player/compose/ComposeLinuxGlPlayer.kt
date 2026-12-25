@@ -35,8 +35,10 @@ import androidx.compose.ui.graphics.toComposeImageBitmap
 import androidx.compose.ui.input.key.*
 import androidx.compose.ui.input.pointer.PointerButton
 import androidx.compose.ui.input.pointer.PointerEventType
+import androidx.compose.ui.input.pointer.PointerIcon
 import androidx.compose.ui.input.pointer.isSecondaryPressed
 import androidx.compose.ui.input.pointer.onPointerEvent
+import androidx.compose.ui.input.pointer.pointerHoverIcon
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.text.font.FontWeight
@@ -56,6 +58,7 @@ import com.lagradost.cloudstream3.desktop.player.PlayerConfig
 import com.lagradost.cloudstream3.desktop.player.QualityDataHelper
 import com.lagradost.cloudstream3.desktop.player.skip.SkipInterval
 import com.lagradost.cloudstream3.desktop.ui.LocalComposeWindow
+import com.lagradost.cloudstream3.desktop.ui.PipState
 import com.lagradost.cloudstream3.desktop.ui.components.PlayerShortcutsModal
 import com.lagradost.cloudstream3.desktop.ui.screens.details.EpisodeHistoryLookup
 import com.lagradost.cloudstream3.desktop.ui.screens.player.PlayerState
@@ -298,8 +301,19 @@ internal fun ComposeLinuxGlPlayer(
 
     val buttonShapeStyle by AppearanceConfig.buttonShapeStyle.collectAsState()
     val antiSpoilerEnabled by AppearanceConfig.antiSpoilerEnabled.collectAsState()
+    val isPipMode by PipState.isPipMode.collectAsState()
     val btnRadius = ComposePlayerTokens.buttonRadius(buttonShapeStyle)
     val btnShape = remember(btnRadius) { RoundedCornerShape(btnRadius) }
+
+    val closePlayer: () -> Unit = {
+        if (PipState.isPipMode.value) PipState.setPipMode(false)
+        onCloseRequest()
+    }
+    DisposableEffect(Unit) {
+        onDispose {
+            if (PipState.isPipMode.value) PipState.setPipMode(false)
+        }
+    }
 
     val positionMs by (playerState?.positionMs ?: ZERO_LONG_FLOW).collectAsState(0L)
     val durationMs by (playerState?.durationMs ?: ZERO_LONG_FLOW).collectAsState(0L)
@@ -527,7 +541,51 @@ internal fun ComposeLinuxGlPlayer(
     }
 
     // Dynamic subtitle lift so mpv subtitles clear the bottom controls dock when HUD is visible
-    val bottomHudVisible = controlsVisible && !isProbing && activePanel != ActivePlayerPanel.EPISODES
+    val bottomHudVisible = controlsVisible && !isProbing && !isPipMode && activePanel != ActivePlayerPanel.EPISODES
+
+    val togglePip: () -> Unit = {
+        activePanel = ActivePlayerPanel.NONE
+        contextMenuPos = null
+        showShortcuts = false
+        PipState.setPipMode(!PipState.isPipMode.value)
+    }
+
+    // Auto-hide mouse cursor when player UI auto-hides during active playback (Linux Compose GL player)
+    val shouldHideCursor = !isPipMode &&
+        !controlsVisible &&
+        !isPaused &&
+        !isProbing &&
+        activePanel == ActivePlayerPanel.NONE &&
+        !showShortcuts &&
+        contextMenuPos == null
+    val blankCursor = remember {
+        runCatching {
+            val img = java.awt.image.BufferedImage(16, 16, java.awt.image.BufferedImage.TYPE_INT_ARGB)
+            java.awt.Toolkit.getDefaultToolkit().createCustomCursor(
+                img,
+                java.awt.Point(0, 0),
+                "cloudstream_player_blank_cursor",
+            )
+        }.getOrNull()
+    }
+    val blankPointerIcon = remember(blankCursor) { blankCursor?.let { PointerIcon(it) } }
+    DisposableEffect(shouldHideCursor, skiaLayer, window, blankCursor) {
+        val targetCursor = if (shouldHideCursor && blankCursor != null) {
+            blankCursor
+        } else {
+            java.awt.Cursor.getDefaultCursor()
+        }
+        val backed = skiaLayer?.let { SkikoLinuxSurfaceAccess.getBackedLayer(it) }
+        runCatching { skiaLayer?.cursor = targetCursor }
+        runCatching { backed?.cursor = targetCursor }
+        runCatching { window?.cursor = targetCursor }
+        onDispose {
+            val defaultCursor = java.awt.Cursor.getDefaultCursor()
+            runCatching { skiaLayer?.cursor = defaultCursor }
+            runCatching { backed?.cursor = defaultCursor }
+            runCatching { window?.cursor = defaultCursor }
+        }
+    }
     val density = androidx.compose.ui.platform.LocalDensity.current
     LaunchedEffect(bottomHudVisible, userBaseSubPos, bottomControlsHeightPx, rootSizePx.height, playerState, link) {
         val ps = playerState ?: return@LaunchedEffect
@@ -668,7 +726,7 @@ internal fun ComposeLinuxGlPlayer(
         onPlaybackError = onPlaybackError,
         onFinished = onFinished,
         onPositionChange = onPositionChange,
-        onCloseRequest = onCloseRequest,
+        onCloseRequest = closePlayer,
         isLive = isLive,
         isExiting = isExiting,
         onFullscreenToggle = onFullscreenToggle,
@@ -683,6 +741,13 @@ internal fun ComposeLinuxGlPlayer(
             modifier = modifier
                 .fillMaxSize()
                 .background(Color.Black)
+                .then(
+                    if (shouldHideCursor && blankPointerIcon != null) {
+                        Modifier.pointerHoverIcon(blankPointerIcon, overrideDescendants = true)
+                    } else {
+                        Modifier
+                    },
+                )
                 .onSizeChanged { rootSizePx = it }
                 .focusRequester(focusRequester)
                 .focusable()
@@ -722,7 +787,8 @@ internal fun ComposeLinuxGlPlayer(
                             showShortcuts -> showShortcuts = false
                             activePanel == ActivePlayerPanel.SUBTITLE_APPEARANCE -> activePanel = ActivePlayerPanel.AUDIO_SUBS
                             activePanel != ActivePlayerPanel.NONE -> activePanel = ActivePlayerPanel.NONE
-                            else -> onCloseRequest()
+                            isPipMode -> PipState.setPipMode(false)
+                            else -> closePlayer()
                         }
                     }
                 }
@@ -738,8 +804,13 @@ internal fun ComposeLinuxGlPlayer(
                                 showShortcuts -> showShortcuts = false
                                 activePanel == ActivePlayerPanel.SUBTITLE_APPEARANCE -> activePanel = ActivePlayerPanel.AUDIO_SUBS
                                 activePanel != ActivePlayerPanel.NONE -> activePanel = ActivePlayerPanel.NONE
-                                else -> onCloseRequest()
+                                isPipMode -> PipState.setPipMode(false)
+                                else -> closePlayer()
                             }
+                            true
+                        }
+                        Key.P -> {
+                            togglePip()
                             true
                         }
                         Key.Spacebar, Key.K -> {
@@ -1022,9 +1093,26 @@ internal fun ComposeLinuxGlPlayer(
                 }
             }
 
+            // ── Compact floating Picture-in-Picture overlay ───────────────────
+            if (isPipMode) {
+                ComposePlayerPipOverlay(
+                    title = title.orEmpty(),
+                    window = window,
+                    hazeState = hazeState,
+                    positionMs = positionMs,
+                    durationMs = durationMs,
+                    isPaused = isPaused,
+                    onTogglePlay = { playerState?.togglePlayPause() },
+                    onSeekRelative = { delta -> playerState?.seekBy(delta) },
+                    onSeekTo = { targetMs -> playerState?.seekTo(targetMs) },
+                    onExitPip = { PipState.setPipMode(false) },
+                    onClose = closePlayer,
+                )
+            }
+
             // ── Pause Metadata & Starring Cast Overlay ────────────────────────
             ComposePlayerPauseInfo(
-                visible = showPauseInfo && !isProbing,
+                visible = !isPipMode && showPauseInfo && !isProbing,
                 hazeState = hazeState,
                 title = title.orEmpty(),
                 episodeSubtitle = episodeSubtitle,
@@ -1045,7 +1133,7 @@ internal fun ComposeLinuxGlPlayer(
             // ── Frameless Cinema Top Bar (hidden while Episodes drawer is open) ──
             Box(modifier = Modifier.align(Alignment.TopCenter).fillMaxWidth()) {
                 ComposePlayerTopBar(
-                    visible = controlsVisible && !isProbing && activePanel != ActivePlayerPanel.EPISODES,
+                    visible = !isPipMode && controlsVisible && !isProbing && activePanel != ActivePlayerPanel.EPISODES,
                     hazeState = hazeState,
                     title = title.orEmpty(),
                     activeLink = link,
@@ -1058,7 +1146,7 @@ internal fun ComposeLinuxGlPlayer(
                     nextEpisode = nextEpisode,
                     activePanel = activePanel,
                     btnShape = btnShape,
-                    onBack = onCloseRequest,
+                    onBack = closePlayer,
                     onOpenQuality = {
                         activePanel = if (activePanel == ActivePlayerPanel.QUALITY_SERVER) ActivePlayerPanel.NONE else ActivePlayerPanel.QUALITY_SERVER
                     },
@@ -1090,7 +1178,7 @@ internal fun ComposeLinuxGlPlayer(
 
             // ── Skip Intro / Outro pill ───────────────────────────────────────
             val skip = activeSkipInterval
-            if (skip != null && !isProbing) {
+            if (!isPipMode && skip != null && !isProbing) {
                 PlayerGlassPill(
                     label = "Skip ${skip.label}",
                     leadingIcon = Icons.Default.FastForward,
@@ -1105,7 +1193,7 @@ internal fun ComposeLinuxGlPlayer(
 
             // ── Resume floating pill ──────────────────────────────────────────
             AnimatedVisibility(
-                visible = showResumePill && !isProbing && startPositionMs >= 5000L,
+                visible = !isPipMode && showResumePill && !isProbing && startPositionMs >= 5000L,
                 enter = fadeIn(),
                 exit = fadeOut(),
                 modifier = Modifier
@@ -1141,7 +1229,7 @@ internal fun ComposeLinuxGlPlayer(
             }
 
             // ── Stats for Nerds ───────────────────────────────────────────────
-            if (showStats && !isProbing) {
+            if (!isPipMode && showStats && !isProbing) {
                 StatsOverlayCard(
                     hazeState = hazeState,
                     videoCodec = videoCodec,
@@ -1162,7 +1250,7 @@ internal fun ComposeLinuxGlPlayer(
             // ── Frameless Cinema Bottom Bar (hidden while Episodes drawer is open) ──
             Box(modifier = Modifier.align(Alignment.BottomCenter).fillMaxWidth()) {
                 ComposePlayerBottomBar(
-                    visible = controlsVisible && !isProbing && activePanel != ActivePlayerPanel.EPISODES,
+                    visible = !isPipMode && controlsVisible && !isProbing && activePanel != ActivePlayerPanel.EPISODES,
                     hazeState = hazeState,
                     playerTheme = playerTheme,
                     positionMs = positionMs,
@@ -1209,6 +1297,8 @@ internal fun ComposeLinuxGlPlayer(
                         activePanel = if (activePanel == panel) ActivePlayerPanel.NONE else panel
                     },
                     onToggleFullscreen = { onFullscreenToggle?.invoke() },
+                    isPipMode = isPipMode,
+                    onTogglePip = togglePip,
                     onControlsHeightChanged = { h -> bottomControlsHeightPx = h },
                 )
             }
