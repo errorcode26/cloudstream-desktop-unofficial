@@ -53,6 +53,8 @@ interface PlayerNativeHost {
     fun onBeforeMpvInit() = Unit
     fun onAfterMpvInit() = Unit
     fun onMpvDestroyed() = Unit
+    fun tryRecoverMpvDependencies(candidateDirs: List<java.io.File>): Boolean = false
+    fun diagnoseMpvLoadError(rawError: String?): String? = null
     fun hidePlaybackWindow(windowHandle: Long)
     fun createTrickplaySurface(): TrickplayRenderSurface
     fun inspectRuntimeDiagnostics(): PlayerRuntimeDiagnostics =

@@ -176,6 +176,54 @@ interface MpvLibrary : Library {
             return concise.replace('\n', ' ').replace(Regex("\\s+"), " ").take(220)
         }
 
+        private fun attemptLoad(
+            candidateDirs: List<java.io.File>,
+            targets: List<String>,
+            names: List<String>,
+            errors: MutableList<String>,
+        ): MpvLibrary? {
+            for (dir in candidateDirs) {
+                for (name in names) {
+                    val f = java.io.File(dir, name)
+                    if (f.isFile && f.exists()) {
+                        try {
+                            val loaded = com.sun.jna.Native.load(f.absolutePath, MpvLibrary::class.java) as MpvLibrary
+                            loadedLibraryName = f.absolutePath
+                            lastLoadError = null
+                            AppLogger.i("Player:MPV", "Successfully loaded native mpv library directly: ${f.absolutePath}")
+                            return loaded
+                        } catch (e: Throwable) {
+                            val msg = "${f.name}: ${cleanJnaLoadError(e.message ?: e.javaClass.simpleName)}"
+                            errors += msg
+                            AppLogger.d("Player:MPV", "Direct load error for $msg")
+                        }
+                    }
+                }
+            }
+
+            // Fallback to JNA target name resolution
+            for (target in targets) {
+                try {
+                    val loaded = com.sun.jna.Native.load(target, MpvLibrary::class.java) as MpvLibrary
+                    loadedLibraryName = target
+                    lastLoadError = null
+                    AppLogger.i("Player:MPV", "Successfully loaded native mpv library: $target")
+                    return loaded
+                } catch (e: UnsatisfiedLinkError) {
+                    val msg = "$target: ${cleanJnaLoadError(e.message ?: "UnsatisfiedLinkError")}"
+                    errors += msg
+                    AppLogger.d("Player:MPV", "Failed to load native mpv library $msg")
+                } catch (e: IllegalArgumentException) {
+                    AppLogger.d("Player:MPV", "Illegal arg for native mpv library $target: ${e.message}")
+                } catch (e: Throwable) {
+                    val msg = "$target: ${cleanJnaLoadError(e.message ?: e.javaClass.simpleName)}"
+                    errors += msg
+                    AppLogger.d("Player:MPV", "Error loading native mpv library $msg")
+                }
+            }
+            return null
+        }
+
         private fun loadOrGetInstance(): MpvLibrary? {
             cachedInstance?.let { return it }
             val result = synchronized(loadLock) {
@@ -192,50 +240,15 @@ interface MpvLibrary : Library {
                     }
                 }
 
-                var loaded: MpvLibrary? = null
                 val errors = mutableListOf<String>()
                 val names = libraryFileNames()
-                for (dir in candidateDirs) {
-                    for (name in names) {
-                        val f = java.io.File(dir, name)
-                        if (f.isFile && f.exists()) {
-                            try {
-                                loaded = com.sun.jna.Native.load(f.absolutePath, MpvLibrary::class.java) as MpvLibrary
-                                loadedLibraryName = f.absolutePath
-                                lastLoadError = null
-                                AppLogger.i("Player:MPV", "Successfully loaded native mpv library directly: ${f.absolutePath}")
-                                break
-                            } catch (e: Throwable) {
-                                val msg = "${f.name}: ${cleanJnaLoadError(e.message ?: e.javaClass.simpleName)}"
-                                errors += msg
-                                AppLogger.d("Player:MPV", "Direct load error for $msg")
-                            }
-                        }
-                    }
-                    if (loaded != null) break
-                }
-
-                // Fallback to JNA target name resolution
-                if (loaded == null) {
-                    for (target in targets) {
-                        try {
-                            loaded = com.sun.jna.Native.load(target, MpvLibrary::class.java) as MpvLibrary
-                            loadedLibraryName = target
-                            lastLoadError = null
-                            AppLogger.i("Player:MPV", "Successfully loaded native mpv library: $target")
-                            break
-                        } catch (e: UnsatisfiedLinkError) {
-                            val msg = "$target: ${cleanJnaLoadError(e.message ?: "UnsatisfiedLinkError")}"
-                            errors += msg
-                            AppLogger.d("Player:MPV", "Failed to load native mpv library $msg")
-                        } catch (e: IllegalArgumentException) {
-                            AppLogger.d("Player:MPV", "Illegal arg for native mpv library $target: ${e.message}")
-                        } catch (e: Throwable) {
-                            val msg = "$target: ${cleanJnaLoadError(e.message ?: e.javaClass.simpleName)}"
-                            errors += msg
-                            AppLogger.d("Player:MPV", "Error loading native mpv library $msg")
-                        }
-                    }
+                var loaded = attemptLoad(candidateDirs, targets, names, errors)
+                if (loaded == null &&
+                    com.lagradost.cloudstream3.desktop.platform.player.DesktopPlayerNativeHost.current
+                        .tryRecoverMpvDependencies(candidateDirs)
+                ) {
+                    errors.clear()
+                    loaded = attemptLoad(candidateDirs, targets, names, errors)
                 }
 
                 if (loaded == null) {
@@ -264,6 +277,9 @@ interface MpvLibrary : Library {
 
         fun probeFailureDetails(): String {
             val err = lastLoadError
+            com.lagradost.cloudstream3.desktop.platform.player.DesktopPlayerNativeHost.current
+                .diagnoseMpvLoadError(err)
+                ?.let { return it }
             return when (com.lagradost.common.platform.PlatformPaths.currentOS) {
                 com.lagradost.common.platform.PlatformPaths.OS.LINUX -> buildString {
                     append("Missing MPV library (libmpv.so.2) — install libmpv2 / mpv-libs / mpv")
@@ -281,6 +297,13 @@ interface MpvLibrary : Library {
         }
 
         val INSTANCE: MpvLibrary
-            get() = instanceOrNull ?: throw RuntimeException("Failed to load native MPV library (${lastLoadError ?: "unavailable"}).")
+            get() = instanceOrNull ?: throw RuntimeException(
+                "Failed to load native MPV library (${
+                    com.lagradost.cloudstream3.desktop.platform.player.DesktopPlayerNativeHost.current
+                        .diagnoseMpvLoadError(lastLoadError)
+                        ?: lastLoadError
+                        ?: "unavailable"
+                }).",
+            )
     }
 }

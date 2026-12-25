@@ -50,3 +50,39 @@ if (-not (Test-Path $dllPath)) {
     exit 1
 }
 Write-Host "libmpv-2.dll ready at $dllPath."
+
+# Bundle a fallback Vulkan 1.1+ loader in vulkan-fallback/ so pre-Vulkan-1.1 Windows machines
+# (missing vkGetPhysicalDeviceProperties2 in System32\vulkan-1.dll) can load libmpv-2.dll
+# without shadowing healthy OS Vulkan loaders on modern systems.
+$vulkanFallbackDir = Join-Path $OutputDir "vulkan-fallback"
+$vulkanZipPath = if ($env:RUNNER_TEMP) {
+    Join-Path $env:RUNNER_TEMP "vulkan-rt.zip"
+} else {
+    "vulkan-rt.zip"
+}
+try {
+    New-Item -ItemType Directory -Force -Path $vulkanFallbackDir | Out-Null
+    Write-Host "Fetching fallback Vulkan loader (x64/vulkan-1.dll) from LunarG..."
+    Invoke-WebRequest -Uri "https://sdk.lunarg.com/sdk/download/latest/windows/vulkan-runtime-components.zip" -OutFile $vulkanZipPath
+    Add-Type -AssemblyName System.IO.Compression.FileSystem
+    $zip = [System.IO.Compression.ZipFile]::OpenRead($vulkanZipPath)
+    try {
+        $dllEntry = $zip.Entries | Where-Object { $_.FullName -match '(?i)/x64/vulkan-1\.dll$' } | Select-Object -First 1
+        if ($null -eq $dllEntry) {
+            throw "x64/vulkan-1.dll not found inside vulkan-runtime-components.zip"
+        }
+        $dstDll = Join-Path $vulkanFallbackDir "vulkan-1.dll"
+        [System.IO.Compression.ZipFileExtensions]::ExtractToFile($dllEntry, $dstDll, $true)
+        $licEntry = $zip.Entries | Where-Object { $_.FullName -match '(?i)/VulkanRT-License\.txt$' } | Select-Object -First 1
+        if ($null -ne $licEntry) {
+            [System.IO.Compression.ZipFileExtensions]::ExtractToFile($licEntry, (Join-Path $vulkanFallbackDir "VulkanRT-License.txt"), $true)
+        }
+        Write-Host "Fallback Vulkan loader ready at $dstDll."
+    } finally {
+        $zip.Dispose()
+    }
+} catch {
+    Write-Warning "Failed to fetch fallback vulkan-1.dll: $($_.Exception.Message). Older pre-Vulkan-1.1 systems will fall back to WebView2's loader or system Vulkan Runtime."
+} finally {
+    Remove-Item -Path $vulkanZipPath -Force -ErrorAction SilentlyContinue
+}
