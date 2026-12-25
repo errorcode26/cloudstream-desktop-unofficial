@@ -507,6 +507,12 @@ class ProxyHandlersAndTransferE2ETest {
         assertTrue(ProxyUrlGuard.isBlockedOrPrivateUrl("http://127.0.0.1/x"))
         assertTrue(ProxyUrlGuard.isBlockedOrPrivateUrl("http://100.64.0.1/x"))
         assertTrue(ProxyUrlGuard.isBlockedOrPrivateUrl("http://[::ffff:127.0.0.1]/x"))
+        assertTrue(ProxyUrlGuard.isBlockedOrPrivateUrl("http://0.1.2.3/x"))
+        assertTrue(ProxyUrlGuard.isBlockedOrPrivateUrl("http://198.18.0.1/x"))
+        assertTrue(ProxyUrlGuard.isBlockedOrPrivateUrl("http://240.0.0.1/x"))
+        assertTrue(ProxyUrlGuard.isBlockedOrPrivateUrl("http://[::127.0.0.1]/x"))
+        assertTrue(ProxyUrlGuard.isBlockedOrPrivateUrl("http://[64:ff9b::1]/x"))
+        assertTrue(ProxyUrlGuard.isBlockedOrPrivateUrl("http://[2002:7f00:1::1]/x"))
         assertTrue(ProxyUrlGuard.isBlockedOrPrivateUrl("not-a-url"))
     }
 

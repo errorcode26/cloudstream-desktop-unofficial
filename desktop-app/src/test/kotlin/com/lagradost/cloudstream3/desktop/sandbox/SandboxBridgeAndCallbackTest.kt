@@ -18,7 +18,9 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.yield
 import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
@@ -175,6 +177,17 @@ class SandboxBridgeAndCallbackTest {
             ),
         )
         assertFalse(DesktopDataStore.containsKey("unauthorized_other_key"))
+
+        handler.handleWorkerCallback(
+            WorkerCallbackRequest(
+                callbackId = 41L,
+                action = WorkerCallbackRequest.ACTION_SAVE_SETTING,
+                key = "OtherPlugin_quality",
+                valueJson = "\"hacked\"",
+                pluginPath = pluginFile.absolutePath,
+            ),
+        )
+        assertFalse(DesktopDataStore.containsKey("OtherPlugin_quality"))
 
         val server = HttpServer.create(InetSocketAddress(InetAddress.getLoopbackAddress(), 0), 0)
         server.createContext("/secret") { ex ->
@@ -390,5 +403,23 @@ class SandboxBridgeAndCallbackTest {
             currentUrl = "https://origin.example:8443/other",
         )
         assertEquals(setOf("Accept", "User-Agent"), crossPort.keys)
+    }
+
+    @Test
+    fun `withPluginContext propagates pluginPath across dispatcher switches`() = runBlocking {
+        val out = StringWriter()
+        WorkerHostBridge.rpcWriter = BufferedWriter(out)
+        try {
+            WorkerHostBridge.withPluginContext("/tmp/propagation-plugin.jar") {
+                withContext(Dispatchers.Default) {
+                    yield()
+                    WorkerHostBridge.saveSetting("Propagation_key", "\"value\"")
+                }
+            }
+            val line = out.toString()
+            assertTrue(line.contains("\"pluginPath\":\"/tmp/propagation-plugin.jar\""), line)
+        } finally {
+            WorkerHostBridge.rpcWriter = null
+        }
     }
 }

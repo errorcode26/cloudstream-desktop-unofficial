@@ -478,6 +478,7 @@ object DesktopBackupEngine {
                 )
                 val stagedCookies = File(stagingDir, ENTRY_COOKIES_JSON)
                 if (options.restoreCredentials && stagedCookies.exists()) {
+                    // Windows DPAPI-encrypted cookies only decrypt for the user/machine that created the backup.
                     val targetCookies = File(PlatformPaths.appDataDir, "network/cookies.json")
                     targetCookies.parentFile?.mkdirs()
                     stagedCookies.copyTo(targetCookies, overwrite = true)
@@ -682,10 +683,14 @@ object DesktopBackupEngine {
                 if (cleanName.startsWith("/") || cleanName.contains("..") || cleanName.contains(":")) {
                     throw SecurityException("Unsafe path inside backup archive: ${entry.name}")
                 }
-                val expectedSha = if (cleanName != ENTRY_MANIFEST) {
+                val hasChecksums = manifest.checksums.isNotEmpty()
+                val expectedSha = if (cleanName == ENTRY_MANIFEST) {
+                    null
+                } else if (hasChecksums) {
                     manifest.checksums[cleanName]
                         ?: throw SecurityException("Backup archive contains an entry not listed in manifest: $cleanName")
                 } else {
+                    // Legacy backups created before manifest checksums were introduced have an empty checksum map.
                     null
                 }
                 val outFile = targetCanon.resolve(cleanName).normalize().toFile()

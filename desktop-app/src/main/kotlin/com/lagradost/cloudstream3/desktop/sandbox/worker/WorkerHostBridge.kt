@@ -5,6 +5,8 @@ import com.lagradost.cloudstream3.desktop.sandbox.protocol.WorkerCallbackRequest
 import com.lagradost.cloudstream3.desktop.sandbox.protocol.WorkerCallbackResponse
 import com.lagradost.cloudstream3.desktop.sandbox.protocol.WorkerProtocolSerializer
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.asContextElement
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.Cookie
 import org.slf4j.LoggerFactory
@@ -35,14 +37,8 @@ object WorkerHostBridge {
     @Volatile var rpcWriter: BufferedWriter? = null
     private val currentPluginPath = ThreadLocal<String?>()
 
-    suspend fun <T> withPluginContext(pluginPath: String?, block: suspend () -> T): T {
-        currentPluginPath.set(pluginPath)
-        return try {
-            block()
-        } finally {
-            currentPluginPath.remove()
-        }
-    }
+    suspend fun <T> withPluginContext(pluginPath: String?, block: suspend () -> T): T =
+        withContext(currentPluginPath.asContextElement(pluginPath)) { block() }
 
     suspend fun requestCloudflareSolve(
         url: String,

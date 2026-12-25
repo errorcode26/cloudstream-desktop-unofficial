@@ -83,7 +83,7 @@ internal object ProxyImageHandler {
             if (url.startsWith("//")) {
                 url = "https:$url"
             }
-            if (!url.startsWith("http://") && !url.startsWith("https://")) {
+            if (!url.startsWith("http://", ignoreCase = true) && !url.startsWith("https://", ignoreCase = true)) {
                 call.respond(HttpStatusCode.BadRequest)
                 return
             }
@@ -112,7 +112,7 @@ internal object ProxyImageHandler {
                         call.respond(HttpStatusCode.BadRequest)
                         return
                     }
-                    if (!resolved.startsWith("http://") && !resolved.startsWith("https://")) {
+                    if (!resolved.startsWith("http://", ignoreCase = true) && !resolved.startsWith("https://", ignoreCase = true)) {
                         call.respond(HttpStatusCode.BadRequest)
                         return
                     }

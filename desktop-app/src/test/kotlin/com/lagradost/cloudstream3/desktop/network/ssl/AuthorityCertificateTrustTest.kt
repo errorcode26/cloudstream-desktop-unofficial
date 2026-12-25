@@ -142,6 +142,12 @@ class AuthorityCertificateTrustTest {
         assertFalse(AuthorityCertificateTrust.isAllowedAiaUrl("https://127.0.0.1/ca.crt"))
         assertFalse(AuthorityCertificateTrust.isAllowedAiaUrl("https://localhost/ca.crt"))
         assertFalse(AuthorityCertificateTrust.isAllowedAiaUrl("https://192.168.1.10/ca.crt"))
+        assertFalse(AuthorityCertificateTrust.isAllowedAiaUrl("https://0.1.2.3/ca.crt"))
+        assertFalse(AuthorityCertificateTrust.isAllowedAiaUrl("https://198.18.0.1/ca.crt"))
+        assertFalse(AuthorityCertificateTrust.isAllowedAiaUrl("https://240.0.0.1/ca.crt"))
+        assertFalse(AuthorityCertificateTrust.isAllowedAiaUrl("https://[::127.0.0.1]/ca.crt"))
+        assertFalse(AuthorityCertificateTrust.isAllowedAiaUrl("https://[64:ff9b::1]/ca.crt"))
+        assertFalse(AuthorityCertificateTrust.isAllowedAiaUrl("https://[2002:7f00:1::1]/ca.crt"))
 
         val oversized = ByteArray(600_000) { 1 }
         assertNull(AuthorityCertificateTrust.readBoundedBytes(ByteArrayInputStream(oversized), 512 * 1024))

@@ -222,25 +222,32 @@ class DesktopCookieJar : CookieJar {
                 AppLogger.e("DesktopCookieJar: Failed to protect cookies; keeping them in memory only", e)
                 return
             }
-            cacheFile.parentFile?.let { if (!it.exists()) it.mkdirs() }
-            val tmpFile = File(cacheFile.parentFile, "${cacheFile.name}.tmp")
-            tmpFile.writeBytes(protectedBytes)
-            protector.applyFilePermissions(tmpFile)
+            val parentDir = cacheFile.parentFile ?: return
+            if (!parentDir.exists()) parentDir.mkdirs()
+            val tmpPath = Files.createTempFile(parentDir.toPath(), "${cacheFile.name}.", ".tmp")
             try {
-                Files.move(
-                    tmpFile.toPath(),
-                    cacheFile.toPath(),
-                    StandardCopyOption.REPLACE_EXISTING,
-                    StandardCopyOption.ATOMIC_MOVE,
-                )
-            } catch (_: AtomicMoveNotSupportedException) {
-                Files.move(
-                    tmpFile.toPath(),
-                    cacheFile.toPath(),
-                    StandardCopyOption.REPLACE_EXISTING,
-                )
+                val tmpFile = tmpPath.toFile()
+                tmpFile.writeBytes(protectedBytes)
+                protector.applyFilePermissions(tmpFile)
+                try {
+                    Files.move(
+                        tmpPath,
+                        cacheFile.toPath(),
+                        StandardCopyOption.REPLACE_EXISTING,
+                        StandardCopyOption.ATOMIC_MOVE,
+                    )
+                } catch (_: AtomicMoveNotSupportedException) {
+                    Files.move(
+                        tmpPath,
+                        cacheFile.toPath(),
+                        StandardCopyOption.REPLACE_EXISTING,
+                    )
+                }
+                protector.applyFilePermissions(cacheFile)
+            } catch (e: Exception) {
+                runCatching { Files.deleteIfExists(tmpPath) }
+                throw e
             }
-            protector.applyFilePermissions(cacheFile)
         } catch (e: Exception) {
             AppLogger.e("Failed to save cookies to disk", e)
         }

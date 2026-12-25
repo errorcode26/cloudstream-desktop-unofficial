@@ -423,4 +423,47 @@ class DesktopBackupEngineTest {
             vm.dispose()
         }
     }
+
+    @Test
+    fun `legacy backup without manifest checksums still restores`() = runBlocking {
+        DesktopDataStore.setKey("legacy_pref", "value")
+        val safeArchive = File(tempDirB, "legacy_source.${DesktopBackupEngine.BACKUP_EXTENSION}")
+        DesktopBackupEngine.createBackup(
+            targetFile = safeArchive,
+            options = BackupOptions(includeExtensionBinaries = false),
+        )
+
+        val mapper = com.fasterxml.jackson.module.kotlin.jacksonObjectMapper()
+        val legacyArchive = File(tempDirB, "legacy_no_checksums.${DesktopBackupEngine.BACKUP_EXTENSION}")
+        ZipFile(safeArchive).use { srcZip ->
+            ZipOutputStream(FileOutputStream(legacyArchive)).use { dstZip ->
+                val entries = srcZip.entries()
+                while (entries.hasMoreElements()) {
+                    val entry = entries.nextElement()
+                    dstZip.putNextEntry(ZipEntry(entry.name))
+                    if (entry.name == "backup_manifest.json") {
+                        val node = mapper.readTree(srcZip.getInputStream(entry)) as com.fasterxml.jackson.databind.node.ObjectNode
+                        node.remove("checksums")
+                        dstZip.write(mapper.writeValueAsBytes(node))
+                    } else {
+                        srcZip.getInputStream(entry).use { it.copyTo(dstZip) }
+                    }
+                    dstZip.closeEntry()
+                }
+            }
+        }
+
+        val restored = DesktopBackupEngine.restoreBackup(
+            backupFile = legacyArchive,
+            options = RestoreOptions(
+                restoreDatabase = false,
+                restoreCredentials = false,
+                restoreRepositories = false,
+                restoreExtensionBinaries = false,
+                restoreAssetsAndCookies = false,
+            ),
+            reloadRuntimeComponents = false,
+        )
+        assertTrue(restored.success, restored.message)
+    }
 }
